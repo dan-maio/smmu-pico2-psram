@@ -135,8 +135,8 @@ $(BUILD)/apps/%.bin: $(BUILD)/apps/%.elf
 	$(OBJCOPY) -O binary $< $@
 	@ls -l $@
 
-$(BUILD)/seed_apps.h: $(BUILD)/apps/hello.bin $(BUILD)/apps/vmem.bin
-	@python3 -c "import pathlib; out=['#pragma once','#include <stdint.h>']; [out.append(f'static const uint8_t g_seed_{n}_bin[{len(d)}] = {{ ' + ', '.join(f'0x{b:02x}' for b in d) + ' };') for n,p in [('hello','$(BUILD)/apps/hello.bin'),('vmem','$(BUILD)/apps/vmem.bin')] for d in [pathlib.Path(p).read_bytes()]]; pathlib.Path('$@').write_text('\n'.join(out)+'\n')"
+$(BUILD)/seed_apps.h: $(BUILD)/apps/hello.bin $(BUILD)/apps/vmem.bin $(BUILD)/apps/smpapp.bin
+	@python3 -c "import pathlib; out=['#pragma once','#include <stdint.h>']; [out.append(f'static const uint8_t g_seed_{n}_bin[{len(d)}] = {{ ' + ', '.join(f'0x{b:02x}' for b in d) + ' };') for n,p in [('hello','$(BUILD)/apps/hello.bin'),('vmem','$(BUILD)/apps/vmem.bin'),('smpapp','$(BUILD)/apps/smpapp.bin')] for d in [pathlib.Path(p).read_bytes()]]; pathlib.Path('$@').write_text('\n'.join(out)+'\n')"
 
 define GEN_UOS_CPP
 $(BUILD)/uos/$(notdir $(1:.cpp=.cpp.o)): $(1) | $(BUILD)/uos

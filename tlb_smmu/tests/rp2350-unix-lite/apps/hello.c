@@ -43,7 +43,7 @@ app_entry (const unix_api_t* sys, uint32_t arg)
       arr[idx + 7] = ~(sig ^ i);
     }
 
-  sys->yield ();
+  sys->sleep_ms (15u);
 
   uint32_t bad = 0u;
   for (uint32_t i = 0u; i < 12u; ++i)
@@ -71,6 +71,7 @@ app_entry (const unix_api_t* sys, uint32_t arg)
   fname[4] = 'O'; fname[5] = ' '; fname[6] = ' '; fname[7] = ' ';
   fname[8] = 'L'; fname[9] = 'O'; fname[10] = 'G'; fname[11] = '\0';
 
+  sys->puts (msg);
   (void)sys->write_file (fname, msg, 28u);
   sys->munmap (p, 4u << 20);
   return (bad == 0u) ? (int)(0x100u + asid) : -2;

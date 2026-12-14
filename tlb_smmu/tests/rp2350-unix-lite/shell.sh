@@ -5,7 +5,10 @@
 # Usage:
 #   ./shell.sh                           # build, flash, and open interactive shell
 #   ./shell.sh --attach                  # attach directly to already-running board
-#   ./shell.sh --test                    # build, flash, and run 18-check UART0 test
+#   ./shell.sh --mux                     # open 3-pane split-screen TUI (shell + proc0 + proc1)
+#   ./shell.sh --pty                     # expose 3 Linux PTYs (/tmp/rp2350-shell/proc0/proc1)
+#   ./shell.sh --mux-test                # run automated SMP + per-app mux hardware test
+#   ./shell.sh --test                    # build, flash, and run UART0 shell test
 #   ./shell.sh --push <file> [REMOTE]    # upload to FAT32 over UART0, then stay in shell!
 #   ./shell.sh --pull <REMOTE> [local]   # download FAT32 file to host over UART0
 #   ./shell.sh --cmd "<shell command>"   # run one shell command over UART0
@@ -28,6 +31,12 @@ MODE="flash"
 case "${1:-}" in
   -a|--attach) MODE="attach" ;;
   -t|--test)   MODE="test" ;;
+  --mux)
+    exec ./mux.py "$DEV" ;;
+  --pty)
+    exec ./mux.py --pty "$DEV" ;;
+  --mux-test)
+    exec ./mux.py --test "$DEV" ;;
   --push)
     shift
     ./xfer.py push "$DEV" "$@"
@@ -39,7 +48,7 @@ case "${1:-}" in
     shift
     exec ./xfer.py cmd "$DEV" "$@" ;;
   -h|--help)
-    echo "Usage: $0 [--attach | --test | --push <file> [REMOTE] | --pull <REMOTE> [local] | --cmd <cmd>]"
+    echo "Usage: $0 [--attach | --mux | --pty | --mux-test | --test | --push <file> [REMOTE] | --pull <REMOTE> [local] | --cmd <cmd>]"
     exit 0 ;;
 esac
 

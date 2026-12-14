@@ -17,6 +17,7 @@
 #include <cmsis-plus/rtos/os.h>
 
 #include <bsp/rp2350.hpp>
+#include <bsp/uart.hpp>
 
 #include <tlb_smmu/uos_smp.h>
 
@@ -24,6 +25,7 @@
 #include "seed_apps.h"
 #include "unix_abi.h"
 
+#include <cstdarg>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -46,6 +48,64 @@ extern "C"
   uint32_t app_cycles (void);
   uint32_t app_cpu_hz (void);
   uint32_t port_cpu_id (void);
+  void     port_smp_ipi (unsigned cpu);
+}
+
+/* -------------------------------------------------------------------------
+ * Per-App Virtual Terminal Multiplexer (ASCII-safe UART0 framing)
+ *
+ * When g_mux_mode == false (default): plain UART0 output (100% compatible
+ *   with ./shell.sh, ./test-shell.py, ./xfer.py, and serial terminals).
+ * When g_mux_mode == true (`mux on`): every chunk is wrapped in an atomic
+ *   frame `\x1e<ch><payload>\x1f` emitted in a single uart::write() call
+ *   (serialized by RP2350 SIO spinlock 1 so Core 0 and Core 1 never mix):
+ *     ch '0' = Kernel / Shell (`rp2350:/# `)
+ *     ch '1' = Process Slot 0 (`proc0` - all threads of App 0, any CPU!)
+ *     ch '2' = Process Slot 1 (`proc1` - all threads of App 1, any CPU!)
+ * ------------------------------------------------------------------------- */
+
+static volatile bool g_mux_mode = false;
+
+static void
+mux_emit (unsigned ch, const char* s)
+{
+  if (!s || !*s)
+    return;
+  if (!g_mux_mode)
+    {
+      aprintf ("%s", s);
+      return;
+    }
+
+  char        frame[300];
+  const char* p = s;
+  while (*p)
+    {
+      unsigned pos = 0u;
+      frame[pos++] = '\x1e';
+      frame[pos++] = static_cast<char> ('0' + (ch & 3u));
+      while (*p && pos < sizeof (frame) - 2u)
+        {
+          char c = *p++;
+          if (c == '\x1e' || c == '\x1f')
+            continue;
+          frame[pos++] = c;
+        }
+      frame[pos++] = '\x1f';
+      frame[pos]   = '\0';
+      uart::write (frame);
+    }
+}
+
+static void
+shprintf (const char* fmt, ...)
+{
+  char    buf[256];
+  va_list ap;
+  va_start (ap, fmt);
+  std::vsnprintf (buf, sizeof (buf), fmt, ap);
+  va_end (ap);
+  mux_emit (0u, buf);
 }
 
 /* -------------------------------------------------------------------------
@@ -58,6 +118,7 @@ static uint8_t s_frames[FRAMES_KB << 10] __attribute__ ((aligned (4096)));
 TLB_VRAM_BSS static uint32_t g_kbuf_vram[4u << 20];
 
 static fat32_vol_t g_fs;
+static mutex       s_fs_mtx{ "fs" };
 static int         s_pass = 0;
 static int         s_fail = 0;
 
@@ -74,41 +135,63 @@ check (bool cond, const char* msg)
 }
 
 /* -------------------------------------------------------------------------
- * Process table (2 simultaneous dual-core SMP PIC execution slots)
+ * Process table (2 simultaneous unpinned SMP PIC slots, up to 2 threads each)
  * ------------------------------------------------------------------------- */
 
-constexpr unsigned kMaxProcs = 2u;
+constexpr unsigned kMaxProcs          = 2u;
+constexpr unsigned kMaxThreadsPerProc = 2u;
 
 struct proc_slot_t
 {
-  uint8_t       code[4096] __attribute__ ((aligned (32)));
-  uint8_t       stack[4096] __attribute__ ((aligned (8)));
-  tlb_space_t   space;
-  thread*       th;
-  char          name[16];
-  uint32_t      pid;
-  uint32_t      arg;
-  unsigned      target_cpu;
-  uint32_t      code_len;
-  uint32_t      entry_off;
-  volatile bool ready;
-  volatile bool done;
-  volatile int  exit_code;
-  volatile bool active;
+  uint8_t        code[4096] __attribute__ ((aligned (32)));
+  uint8_t        stack[kMaxThreadsPerProc][4096] __attribute__ ((aligned (8)));
+  tlb_space_t    space;
+  thread*        th[kMaxThreadsPerProc];
+  char           name[16];
+  uint32_t       pid;
+  uint32_t       arg;
+  unsigned       slot_idx;
+  uint32_t       code_len;
+  uint32_t       entry_off;
+  volatile bool  ready;
+  volatile bool  done;
+  volatile int   exit_code;
+  volatile bool  active;
+  /* Secondary worker thread spawned by the PIC app via sys->thread_create(). */
+  upic_thread_fn worker_fn;
+  uint32_t       worker_arg;
+  volatile bool  worker_ready;
+  volatile bool  worker_done;
+  volatile int   worker_rc;
+  volatile bool  worker_active;
+  /* Per-CPU presence flags (separate bytes -> no RP2350 SRAM atomic race). */
+  volatile uint8_t seen_cpu[2];
 };
 
 static proc_slot_t s_procs[kMaxProcs];
 static uint32_t    s_next_pid = 1u;
 
-/* Look up calling process slot by CPU ID (each core runs at most 1 user proc). */
+/* Look up calling process slot by µOS++ thread pointer (CPU-independent!). */
 static proc_slot_t*
 current_proc (void)
 {
   unsigned cpu = port_cpu_id ();
+  thread*  cur = os::rtos::scheduler::current_thread_[cpu];
+  if (!cur)
+    return nullptr;
   for (unsigned i = 0u; i < kMaxProcs; ++i)
-    if (s_procs[i].active && s_procs[i].target_cpu == cpu)
-      return &s_procs[i];
+    if (s_procs[i].active)
+      for (unsigned t = 0u; t < kMaxThreadsPerProc; ++t)
+        if (s_procs[i].th[t] == cur)
+          return &s_procs[i];
   return nullptr;
+}
+
+static unsigned
+current_proc_channel (void)
+{
+  proc_slot_t* p = current_proc ();
+  return p ? (p->slot_idx + 1u) : 0u;
 }
 
 /* -------------------------------------------------------------------------
@@ -118,19 +201,25 @@ current_proc (void)
 static void
 sys_puts (const char* s)
 {
-  aprintf ("%s", s ? s : "");
+  mux_emit (current_proc_channel (), s ? s : "");
 }
 
 static void
 sys_put_hex (const char* p, uint32_t v)
 {
-  aprintf ("%s0x%08lx\n", p ? p : "", static_cast<unsigned long> (v));
+  char buf[128];
+  std::snprintf (buf, sizeof (buf), "%s0x%08lx\n", p ? p : "",
+                 static_cast<unsigned long> (v));
+  mux_emit (current_proc_channel (), buf);
 }
 
 static void
 sys_put_dec (const char* p, uint32_t v)
 {
-  aprintf ("%s%lu\n", p ? p : "", static_cast<unsigned long> (v));
+  char buf[128];
+  std::snprintf (buf, sizeof (buf), "%s%lu\n", p ? p : "",
+                 static_cast<unsigned long> (v));
+  mux_emit (current_proc_channel (), buf);
 }
 
 static void*
@@ -173,7 +262,11 @@ sys_getpid (void)
 static uint32_t
 sys_getcpu (void)
 {
-  return port_cpu_id ();
+  unsigned     cpu = port_cpu_id () & 1u;
+  proc_slot_t* p   = current_proc ();
+  if (p)
+    p->seen_cpu[cpu] = 1u;
+  return cpu;
 }
 
 static uint32_t
@@ -192,13 +285,19 @@ sys_cycles (void)
 static int
 sys_write_file (const char* name, const void* data, uint32_t len)
 {
-  return fat32_write_file (&g_fs, name, data, len);
+  s_fs_mtx.lock ();
+  int r = fat32_write_file (&g_fs, name, data, len);
+  s_fs_mtx.unlock ();
+  return r;
 }
 
 static int
 sys_read_file (const char* name, void* dst, uint32_t max_len, uint32_t* out_len)
 {
-  return fat32_read_file (&g_fs, name, dst, max_len, out_len);
+  s_fs_mtx.lock ();
+  int r = fat32_read_file (&g_fs, name, dst, max_len, out_len);
+  s_fs_mtx.unlock ();
+  return r;
 }
 
 static void
@@ -207,32 +306,100 @@ sys_yield (void)
   this_thread::yield ();
 }
 
+static void
+sys_sleep_ms (uint32_t ms)
+{
+  sysclock.sleep_for (ms);
+}
+
+static int sys_thread_create (upic_thread_fn fn, uint32_t arg);
+static int sys_thread_join (int tid);
+
 static const unix_api_t g_unix_api = {
-  sys_puts,    sys_put_hex, sys_put_dec,    sys_mmap,      sys_munmap,
-  sys_mprotect, sys_vmalloc, sys_vfree,      sys_getpid,    sys_getcpu,
-  sys_getasid, sys_cycles,  sys_write_file, sys_read_file, sys_yield
+  sys_puts,          sys_put_hex,    sys_put_dec,    sys_mmap,
+  sys_munmap,        sys_mprotect,   sys_vmalloc,    sys_vfree,
+  sys_getpid,        sys_getcpu,     sys_getasid,    sys_cycles,
+  sys_write_file,    sys_read_file,  sys_yield,      sys_thread_create,
+  sys_thread_join,   sys_sleep_ms
 };
 
 /* -------------------------------------------------------------------------
- * Process thread trampoline & spawn/wait helpers
+ * Process & worker thread trampolines (unpinned SMP across Core 0 + Core 1)
  * ------------------------------------------------------------------------- */
 
-static bool g_core1_mpu_ready = false;
+static void*
+worker_trampoline (void* arg)
+{
+  proc_slot_t* p = static_cast<proc_slot_t*> (arg);
+  while (!p->worker_ready)
+    this_thread::yield ();
+
+  p->seen_cpu[port_cpu_id () & 1u] = 1u;
+  __asm__ volatile ("dsb sy\n\tisb" ::: "memory");
+
+  int rc                           = p->worker_fn (&g_unix_api, p->worker_arg);
+  p->seen_cpu[port_cpu_id () & 1u] = 1u;
+  p->worker_rc                     = rc;
+  __asm__ volatile ("dmb" ::: "memory");
+  p->worker_done = true;
+  return nullptr;
+}
+
+static int
+sys_thread_create (upic_thread_fn fn, uint32_t arg)
+{
+  proc_slot_t* p = current_proc ();
+  if (!p || !fn || p->worker_active)
+    return -1;
+
+  p->worker_fn     = fn;
+  p->worker_arg    = arg;
+  p->worker_ready  = false;
+  p->worker_done   = false;
+  p->worker_rc     = 0;
+  p->worker_active = true;
+
+  thread::attributes attr = thread::initializer;
+  attr.th_stack_address    = p->stack[1];
+  attr.th_stack_size_bytes = sizeof (p->stack[1]);
+  p->th[1]                 = new thread ("upic-w", worker_trampoline, p, attr);
+  tlb_uos_bind_thread (p->th[1], &p->space);
+  p->th[1]->cpu_affinity (0x3u); /* unpinned: free to run on Core 0 OR Core 1 */
+  __asm__ volatile ("dmb" ::: "memory");
+  p->worker_ready = true;
+  port_smp_ipi (1u ^ (port_cpu_id () & 1u));
+  return 1;
+}
+
+static int
+sys_thread_join (int tid)
+{
+  proc_slot_t* p = current_proc ();
+  if (!p || tid != 1 || !p->worker_active)
+    return -1;
+
+  while (!p->worker_done)
+    sysclock.sleep_for (1);
+  sysclock.sleep_for (2);
+
+  int rc = p->worker_rc;
+  tlb_uos_unbind_thread (p->th[1]);
+  delete p->th[1];
+  p->th[1]         = nullptr;
+  p->worker_active = false;
+  return rc;
+}
 
 static void*
 proc_trampoline (void* arg)
 {
   proc_slot_t* p = static_cast<proc_slot_t*> (arg);
 
-  /* Wait until kernel has applied cpu_affinity() and bound private ASID space. */
-  while (!p->ready || port_cpu_id () != p->target_cpu)
+  /* Wait until kernel has bound private ASID space (unpinned: any core!). */
+  while (!p->ready)
     this_thread::yield ();
 
-  if (p->target_cpu == 1u && !g_core1_mpu_ready)
-    {
-      tlb_uos_smp_core1_init ();
-      g_core1_mpu_ready = true;
-    }
+  p->seen_cpu[port_cpu_id () & 1u] = 1u;
 
   /* Synchronize instruction stream before jumping into dynamically loaded SRAM code! */
   __asm__ volatile ("dsb sy\n\tisb" ::: "memory");
@@ -240,15 +407,16 @@ proc_trampoline (void* arg)
   uintptr_t     entry_addr = reinterpret_cast<uintptr_t> (p->code) + p->entry_off;
   upic_entry_fn entry      = reinterpret_cast<upic_entry_fn> (entry_addr | 1u);
 
-  int rc       = entry (&g_unix_api, p->arg);
-  p->exit_code = rc;
+  int rc                           = entry (&g_unix_api, p->arg);
+  p->seen_cpu[port_cpu_id () & 1u] = 1u;
+  p->exit_code                     = rc;
   __asm__ volatile ("dmb" ::: "memory");
   p->done = true;
   return nullptr;
 }
 
 static int
-proc_spawn (unsigned slot, unsigned cpu, const char* filename, uint32_t arg)
+proc_spawn (unsigned slot, const char* filename, uint32_t arg)
 {
   if (slot >= kMaxProcs || s_procs[slot].active)
     return -1;
@@ -257,31 +425,43 @@ proc_spawn (unsigned slot, unsigned cpu, const char* filename, uint32_t arg)
   std::memset (p->code, 0, sizeof (p->code));
 
   uint32_t flen = 0u;
-  if (fat32_read_file (&g_fs, filename, p->code, sizeof (p->code), &flen) != 0
-      || flen < sizeof (upic_header_t))
+  s_fs_mtx.lock ();
+  int fr = fat32_read_file (&g_fs, filename, p->code, sizeof (p->code), &flen);
+  s_fs_mtx.unlock ();
+  if (fr != 0 || flen < sizeof (upic_header_t))
     {
-      aprintf ("exec: cannot read '%s' from FAT32\n", filename);
+      shprintf ("exec: cannot read '%s' from FAT32\n", filename);
       return -2;
     }
 
   const upic_header_t* hdr = reinterpret_cast<const upic_header_t*> (p->code);
   if (hdr->magic != UPIC_MAGIC || hdr->entry_offset >= flen)
     {
-      aprintf ("exec: '%s' invalid UPIC header (magic=0x%08lx)\n", filename,
-               static_cast<unsigned long> (hdr->magic));
+      shprintf ("exec: '%s' invalid UPIC header (magic=0x%08lx)\n", filename,
+                static_cast<unsigned long> (hdr->magic));
       return -3;
     }
 
   std::snprintf (p->name, sizeof (p->name), "%s", filename);
-  p->pid        = s_next_pid++;
-  p->arg        = arg;
-  p->target_cpu = cpu & 1u;
-  p->code_len   = flen;
-  p->entry_off  = hdr->entry_offset;
-  p->ready      = false;
-  p->done       = false;
-  p->exit_code  = -999;
-  p->active     = true;
+  p->pid           = s_next_pid++;
+  p->arg           = arg;
+  p->slot_idx      = slot;
+  p->code_len      = flen;
+  p->entry_off     = hdr->entry_offset;
+  p->th[0]         = nullptr;
+  p->th[1]         = nullptr;
+  p->ready         = false;
+  p->done          = false;
+  p->exit_code     = -999;
+  p->worker_fn     = nullptr;
+  p->worker_arg    = 0u;
+  p->worker_ready  = false;
+  p->worker_done   = false;
+  p->worker_rc     = 0;
+  p->worker_active = false;
+  p->seen_cpu[0]   = 0u;
+  p->seen_cpu[1]   = 0u;
+  p->active        = true;
 
   if (tlb_space_init (&p->space, p->name) != TLB_OK)
     {
@@ -290,35 +470,66 @@ proc_spawn (unsigned slot, unsigned cpu, const char* filename, uint32_t arg)
     }
 
   thread::attributes attr = thread::initializer;
-  attr.th_stack_address    = p->stack;
-  attr.th_stack_size_bytes = sizeof (p->stack);
-  p->th                    = new thread (p->name, proc_trampoline, p, attr);
-  tlb_uos_bind_thread (p->th, &p->space);
-  p->th->cpu_affinity (1u << p->target_cpu);
+  attr.th_stack_address    = p->stack[0];
+  attr.th_stack_size_bytes = sizeof (p->stack[0]);
+  p->th[0]                 = new thread (p->name, proc_trampoline, p, attr);
+  tlb_uos_bind_thread (p->th[0], &p->space);
+  p->th[0]->cpu_affinity (0x3u); /* unpinned: free to run on Core 0 OR Core 1 */
   __asm__ volatile ("dmb" ::: "memory");
   p->ready = true;
+  port_smp_ipi (1u ^ (port_cpu_id () & 1u));
   return 0;
 }
 
 static int
-proc_wait (unsigned slot)
+proc_wait (unsigned slot, uint8_t* out_cpu_mask = nullptr)
 {
   proc_slot_t* p = &s_procs[slot];
   while (!p->done)
     {
       tlb_uos_flush_core1_fault ();
-      sysclock.sleep_for (10);
+      sysclock.sleep_for (5);
     }
-  sysclock.sleep_for (10);
+  /* Clean up any unjoined worker thread before destroying the ASID space. */
+  if (p->worker_active && p->th[1])
+    {
+      while (!p->worker_done)
+        {
+          tlb_uos_flush_core1_fault ();
+          sysclock.sleep_for (5);
+        }
+      sysclock.sleep_for (5);
+      tlb_uos_unbind_thread (p->th[1]);
+      delete p->th[1];
+      p->th[1]         = nullptr;
+      p->worker_active = false;
+    }
+  sysclock.sleep_for (5);
   tlb_uos_flush_core1_fault ();
 
+  if (out_cpu_mask)
+    *out_cpu_mask = static_cast<uint8_t> ((p->seen_cpu[0] ? 1u : 0u)
+                                          | (p->seen_cpu[1] ? 2u : 0u));
+
   int rc = p->exit_code;
-  tlb_uos_unbind_thread (p->th);
+  tlb_uos_unbind_thread (p->th[0]);
   tlb_space_destroy (&p->space);
-  delete p->th;
-  p->th     = nullptr;
+  delete p->th[0];
+  p->th[0]  = nullptr;
   p->active = false;
   return rc;
+}
+
+static const char*
+cpu_mask_str (uint8_t m)
+{
+  if (m == 3u)
+    return "0+1";
+  if (m == 2u)
+    return "1";
+  if (m == 1u)
+    return "0";
+  return "-";
 }
 
 /* -------------------------------------------------------------------------
@@ -328,9 +539,9 @@ proc_wait (unsigned slot)
 static void
 ls_cb (const fat32_dirent_info_t* e, void*)
 {
-  aprintf ("  %-12s %8lu B  (clus %lu)\n", e->name,
-           static_cast<unsigned long> (e->size),
-           static_cast<unsigned long> (e->first_clus));
+  shprintf ("  %-12s %8lu B  (clus %lu)\n", e->name,
+            static_cast<unsigned long> (e->size),
+            static_cast<unsigned long> (e->first_clus));
 }
 
 static void
@@ -343,42 +554,42 @@ cmd_free (void)
   uint32_t total_f = FRAMES_KB >> 2;
   uint32_t used_f  = total_f - st.free_frames;
 
-  aprintf ("  Memory       Total        Used        Free\n");
-  aprintf ("  SRAM Pool  : %4lu KB    %4lu KB    %4lu KB  (%lu/%lu frames)\n",
-           static_cast<unsigned long> (FRAMES_KB),
-           static_cast<unsigned long> (used_f * 4u),
-           static_cast<unsigned long> (st.free_frames * 4u),
-           static_cast<unsigned long> (st.free_frames),
-           static_cast<unsigned long> (total_f));
-  aprintf ("  VRAM Win   :  256 MB   %4lu L2     256 MB  (2-level L1->PSRAM L2)\n",
-           static_cast<unsigned long> (st.l2_in_use));
-  aprintf ("  SD Swap    : %4lu MiB  %4lu KB   %4lu MiB  (SD %lu rd / %lu wr, %lu err)\n",
-           static_cast<unsigned long> (st.max_swap_slots >> 8),
-           static_cast<unsigned long> (st.used_swap_slots * 4u),
-           static_cast<unsigned long> ((st.max_swap_slots - st.used_swap_slots) >> 8),
-           static_cast<unsigned long> (sds.read_pages),
-           static_cast<unsigned long> (sds.write_pages),
-           static_cast<unsigned long> (sds.errors));
-  aprintf ("  Soft-TLB   : hits=%lu misses=%lu shootdowns=%lu swaps(out=%lu in=%lu)\n",
-           static_cast<unsigned long> (st.tlb_hits),
-           static_cast<unsigned long> (st.tlb_misses),
-           static_cast<unsigned long> (st.tlb_shootdowns),
-           static_cast<unsigned long> (st.swap_outs),
-           static_cast<unsigned long> (st.swap_ins));
+  shprintf ("  Memory       Total        Used        Free\n");
+  shprintf ("  SRAM Pool  : %4lu KB    %4lu KB    %4lu KB  (%lu/%lu frames)\n",
+            static_cast<unsigned long> (FRAMES_KB),
+            static_cast<unsigned long> (used_f * 4u),
+            static_cast<unsigned long> (st.free_frames * 4u),
+            static_cast<unsigned long> (st.free_frames),
+            static_cast<unsigned long> (total_f));
+  shprintf ("  VRAM Win   :  256 MB   %4lu L2     256 MB  (2-level L1->PSRAM L2)\n",
+            static_cast<unsigned long> (st.l2_in_use));
+  shprintf ("  SD Swap    : %4lu MiB  %4lu KB   %4lu MiB  (SD %lu rd / %lu wr, %lu err)\n",
+            static_cast<unsigned long> (st.max_swap_slots >> 8),
+            static_cast<unsigned long> (st.used_swap_slots * 4u),
+            static_cast<unsigned long> ((st.max_swap_slots - st.used_swap_slots) >> 8),
+            static_cast<unsigned long> (sds.read_pages),
+            static_cast<unsigned long> (sds.write_pages),
+            static_cast<unsigned long> (sds.errors));
+  shprintf ("  Soft-TLB   : hits=%lu misses=%lu shootdowns=%lu swaps(out=%lu in=%lu)\n",
+            static_cast<unsigned long> (st.tlb_hits),
+            static_cast<unsigned long> (st.tlb_misses),
+            static_cast<unsigned long> (st.tlb_shootdowns),
+            static_cast<unsigned long> (st.swap_outs),
+            static_cast<unsigned long> (st.swap_ins));
 }
 
 static void
 cmd_ps (void)
 {
-  aprintf ("  PID  CPU  ASID  STATE   CMD\n");
-  aprintf ("    0    0     0  RUN     kernel/shell\n");
+  shprintf ("  PID  TTY    TH  AFF  ASID  STATE   CMD\n");
+  shprintf ("    0  shell   1  0+1     0  RUN     kernel/shell\n");
   for (unsigned i = 0u; i < kMaxProcs; ++i)
     if (s_procs[i].active)
-      aprintf ("  %3lu    %u  %4u  %-6s  %s\n",
-               static_cast<unsigned long> (s_procs[i].pid),
-               s_procs[i].target_cpu,
-               static_cast<unsigned> (s_procs[i].space.asid),
-               s_procs[i].done ? "ZOMBIE" : "RUN", s_procs[i].name);
+      shprintf ("  %3lu  proc%u   %u  0+1  %4u  %-6s  %s\n",
+                static_cast<unsigned long> (s_procs[i].pid), i,
+                s_procs[i].worker_active ? 2u : 1u,
+                static_cast<unsigned> (s_procs[i].space.asid),
+                s_procs[i].done ? "ZOMBIE" : "RUN", s_procs[i].name);
 }
 
 /* -------------------------------------------------------------------------
@@ -602,7 +813,7 @@ static int
 run_shell_cmd (const char* line, bool echo_prompt = true)
 {
   if (echo_prompt)
-    aprintf ("rp2350:/# %s\n", line);
+    shprintf ("rp2350:/# %s\n", line);
 
   char buf[128];
   std::snprintf (buf, sizeof (buf), "%s", line);
@@ -620,29 +831,47 @@ run_shell_cmd (const char* line, bool echo_prompt = true)
 
   if (std::strcmp (argv[0], "help") == 0)
     {
-      aprintf ("  Commands: uname, ls, cat <f>, write <f> <txt>, rm <f>, echo <txt>,\n"
-               "            rx <f> <sz>, tx <f>, free, ps, exec <bin>,\n"
-               "            spawn <bin0> <bin1>, vtest, exit\n");
+      shprintf ("  Commands: uname, ls, cat <f>, write <f> <txt>, rm <f>, echo <txt>,\n"
+                "            rx <f> <sz>, tx <f>, free, ps, exec <bin>,\n"
+                "            spawn <bin0> <bin1>, mux [on|off], vtest, exit\n");
+      return 0;
+    }
+  if (std::strcmp (argv[0], "mux") == 0)
+    {
+      if (argc >= 2 && std::strcmp (argv[1], "on") == 0)
+        {
+          g_mux_mode = true;
+          shprintf ("  mux: ON (ch0=shell, ch1=proc0, ch2=proc1)\n");
+          return 0;
+        }
+      if (argc >= 2 && std::strcmp (argv[1], "off") == 0)
+        {
+          g_mux_mode = false;
+          shprintf ("  mux: OFF (plain UART0)\n");
+          return 0;
+        }
+      shprintf ("  mux: %s (usage: mux on | mux off)\n",
+                g_mux_mode ? "ON" : "OFF");
       return 0;
     }
   if (std::strcmp (argv[0], "echo") == 0)
     {
       const char* text = (argc >= 2) ? std::strstr (line, argv[1]) : "";
-      aprintf ("  %s\n", text ? text : "");
+      shprintf ("  %s\n", text ? text : "");
       return 0;
     }
   if (std::strcmp (argv[0], "uname") == 0)
     {
-      aprintf ("  RP2350-UnixLite 0.1.0 cortex-m33 2-core SMP %uMHz "
-               "(µOS++ IIIe + libtlb_smmu.a + FAT32)\n",
-               static_cast<unsigned> (app_cpu_hz () / 1000000u));
+      shprintf ("  RP2350-UnixLite 0.2.0 cortex-m33 2-core SMP %uMHz "
+                "(µOS++ IIIe + libtlb_smmu.a + FAT32 + PTY-Mux)\n",
+                static_cast<unsigned> (app_cpu_hz () / 1000000u));
       return 0;
     }
   if (std::strcmp (argv[0], "ls") == 0)
     {
       int n = fat32_list_root (&g_fs, ls_cb, nullptr);
-      aprintf ("  (%d entries on %lu MiB FAT32 Partition 1)\n", n,
-               static_cast<unsigned long> (g_fs.part_sectors / 2048u));
+      shprintf ("  (%d entries on %lu MiB FAT32 Partition 1)\n", n,
+                static_cast<unsigned long> (g_fs.part_sectors / 2048u));
       return (n >= 0) ? 0 : -1;
     }
   if (std::strcmp (argv[0], "cat") == 0 && argc >= 2)
@@ -651,13 +880,13 @@ run_shell_cmd (const char* line, bool echo_prompt = true)
       uint32_t got = 0u;
       if (fat32_read_file (&g_fs, argv[1], tmp, sizeof (tmp) - 1u, &got) != 0)
         {
-          aprintf ("  cat: cannot open '%s'\n", argv[1]);
+          shprintf ("  cat: cannot open '%s'\n", argv[1]);
           return -1;
         }
       tmp[got] = '\0';
-      aprintf ("  %s", tmp);
+      shprintf ("  %s", tmp);
       if (got == 0u || tmp[got - 1u] != '\n')
-        aprintf ("\n");
+        shprintf ("\n");
       return 0;
     }
   if (std::strcmp (argv[0], "write") == 0 && argc >= 3)
@@ -668,15 +897,15 @@ run_shell_cmd (const char* line, bool echo_prompt = true)
       int r = fat32_write_file (&g_fs, argv[1], text,
                                 static_cast<uint32_t> (std::strlen (text)));
       if (r == 0)
-        aprintf ("  wrote %u bytes to /%s\n",
-                 static_cast<unsigned> (std::strlen (text)), argv[1]);
+        shprintf ("  wrote %u bytes to /%s\n",
+                  static_cast<unsigned> (std::strlen (text)), argv[1]);
       return r;
     }
   if (std::strcmp (argv[0], "rm") == 0 && argc >= 2)
     {
       int r = fat32_remove_file (&g_fs, argv[1]);
       if (r == 0)
-        aprintf ("  removed /%s\n", argv[1]);
+        shprintf ("  removed /%s\n", argv[1]);
       return r;
     }
   if (std::strcmp (argv[0], "free") == 0)
@@ -692,26 +921,27 @@ run_shell_cmd (const char* line, bool echo_prompt = true)
   if (std::strcmp (argv[0], "exec") == 0 && argc >= 2)
     {
       uint32_t t0 = app_cycles ();
-      if (proc_spawn (0u, 1u, argv[1], 0x42u) != 0)
+      if (proc_spawn (0u, argv[1], 0x42u) != 0)
         return -1;
-      uint32_t pid  = s_procs[0].pid;
-      uint16_t asid = s_procs[0].space.asid;
-      int      rc   = proc_wait (0u);
-      uint32_t ms   = static_cast<uint32_t> (
+      uint32_t pid   = s_procs[0].pid;
+      uint16_t asid  = s_procs[0].space.asid;
+      uint8_t  cmask = 0u;
+      int      rc    = proc_wait (0u, &cmask);
+      uint32_t ms    = static_cast<uint32_t> (
           (static_cast<uint64_t> (app_cycles () - t0) * 1000ull) / app_cpu_hz ());
-      aprintf ("  [pid=%lu cpu=1 asid=%u] '%s' exited with 0x%x in %lu ms\n",
-               static_cast<unsigned long> (pid), static_cast<unsigned> (asid),
-               argv[1], static_cast<unsigned> (rc),
-               static_cast<unsigned long> (ms));
+      shprintf ("  [pid=%lu tty=proc0 cpus=%s asid=%u] '%s' exited with 0x%x in %lu ms\n",
+                static_cast<unsigned long> (pid), cpu_mask_str (cmask),
+                static_cast<unsigned> (asid), argv[1],
+                static_cast<unsigned> (rc), static_cast<unsigned long> (ms));
       return (rc >= 0) ? 0 : -1;
     }
   if (std::strcmp (argv[0], "spawn") == 0 && argc >= 3)
     {
-      /* Launch TWO isolated PIC processes concurrently on Core 0 & Core 1! */
+      /* Launch TWO unpinned SMP PIC processes concurrently across Core 0 + Core 1! */
       uint32_t t0 = app_cycles ();
-      if (proc_spawn (0u, 0u, argv[1], 0x101u) != 0)
+      if (proc_spawn (0u, argv[1], 0x101u) != 0)
         return -1;
-      if (proc_spawn (1u, 1u, argv[2], 0x202u) != 0)
+      if (proc_spawn (1u, argv[2], 0x202u) != 0)
         {
           (void)proc_wait (0u);
           return -1;
@@ -719,17 +949,19 @@ run_shell_cmd (const char* line, bool echo_prompt = true)
       cmd_ps ();
       uint32_t p0 = s_procs[0].pid, p1 = s_procs[1].pid;
       uint16_t a0 = s_procs[0].space.asid, a1 = s_procs[1].space.asid;
-      int      r0 = proc_wait (0u);
-      int      r1 = proc_wait (1u);
+      uint8_t  m0 = 0u, m1 = 0u;
+      int      r0 = proc_wait (0u, &m0);
+      int      r1 = proc_wait (1u, &m1);
       uint32_t ms = static_cast<uint32_t> (
           (static_cast<uint64_t> (app_cycles () - t0) * 1000ull) / app_cpu_hz ());
-      aprintf ("  dual-core spawn finished in %lu ms:\n"
-               "    core0 [pid=%lu asid=%u] %-10s -> exit 0x%x\n"
-               "    core1 [pid=%lu asid=%u] %-10s -> exit 0x%x\n",
-               static_cast<unsigned long> (ms), static_cast<unsigned long> (p0),
-               static_cast<unsigned> (a0), argv[1], static_cast<unsigned> (r0),
-               static_cast<unsigned long> (p1), static_cast<unsigned> (a1),
-               argv[2], static_cast<unsigned> (r1));
+      shprintf ("  dual-core spawn finished in %lu ms:\n"
+                "    proc0 [pid=%lu cpus=%-3s asid=%u] %-10s -> exit 0x%x\n"
+                "    proc1 [pid=%lu cpus=%-3s asid=%u] %-10s -> exit 0x%x\n",
+                static_cast<unsigned long> (ms), static_cast<unsigned long> (p0),
+                cpu_mask_str (m0), static_cast<unsigned> (a0), argv[1],
+                static_cast<unsigned> (r0), static_cast<unsigned long> (p1),
+                cpu_mask_str (m1), static_cast<unsigned> (a1), argv[2],
+                static_cast<unsigned> (r1));
       return (r0 >= 0 && r1 >= 0) ? 0 : -1;
     }
   if (std::strcmp (argv[0], "rx") == 0 && argc >= 3)
@@ -753,17 +985,17 @@ run_shell_cmd (const char* line, bool echo_prompt = true)
       bool ok   = (a[0] == 1.25f && a[kN - 1] == 99.5f);
       delete[] a;
 
-      g_kbuf_vram[0]            = 0x55AA1234u;
+      g_kbuf_vram[0]              = 0x55AA1234u;
       g_kbuf_vram[(4u << 20) - 1] = 0xAA554321u;
       ok = ok && (g_kbuf_vram[0] == 0x55AA1234u)
            && (g_kbuf_vram[(4u << 20) - 1] == 0xAA554321u);
       tlb_madvise (g_kbuf_vram, sizeof (g_kbuf_vram), TLB_MADV_DONTNEED);
-      aprintf ("  vtest: 16 MiB new float[4M]/delete[] + 16 MiB .vram_bss: %s\n",
-               ok ? "OK" : "FAIL");
+      shprintf ("  vtest: 16 MiB new float[4M]/delete[] + 16 MiB .vram_bss: %s\n",
+                ok ? "OK" : "FAIL");
       return ok ? 0 : -1;
     }
 
-  aprintf ("  unknown command '%s' (try 'help')\n", argv[0]);
+  shprintf ("  unknown command '%s' (try 'help')\n", argv[0]);
   return -1;
 }
 
@@ -774,11 +1006,16 @@ run_shell_cmd (const char* line, bool echo_prompt = true)
 static void
 redraw_line (const char* line, unsigned len, unsigned cursor)
 {
-  aprintf ("\r\x1b[Krp2350:/# ");
-  for (unsigned i = 0u; i < len; ++i)
-    aprintf ("%c", line[i]);
-  if (cursor < len)
-    aprintf ("\x1b[%uD", len - cursor);
+  char     buf[160];
+  unsigned pos = static_cast<unsigned> (
+      std::snprintf (buf, sizeof (buf), "\r\x1b[Krp2350:/# "));
+  for (unsigned i = 0u; i < len && pos + 16u < sizeof (buf); ++i)
+    buf[pos++] = line[i];
+  if (cursor < len && pos + 16u < sizeof (buf))
+    pos += static_cast<unsigned> (
+        std::snprintf (buf + pos, sizeof (buf) - pos, "\x1b[%uD", len - cursor));
+  buf[pos] = '\0';
+  mux_emit (0u, buf);
 }
 
 static void
@@ -800,7 +1037,7 @@ interactive_uart_loop (void)
       (void)sink;
     }
 
-  aprintf ("\nInteractive shell ready on UART0 (115200 8N1). Type 'help'.\n");
+  shprintf ("\nInteractive shell ready on UART0 (115200 8N1). Type 'help'.\n");
   char line[kLineMax + 1u];
 
   for (;;)
@@ -809,7 +1046,7 @@ interactive_uart_loop (void)
       unsigned cursor   = 0u;
       int      hist_pos = static_cast<int> (hist_count);
       line[0]           = '\0';
-      aprintf ("rp2350:/# ");
+      shprintf ("rp2350:/# ");
 
       for (;;)
         {
@@ -817,13 +1054,13 @@ interactive_uart_loop (void)
 
           if (c == '\r' || c == '\n')
             {
-              aprintf ("\n");
+              shprintf ("\n");
               line[len] = '\0';
               break;
             }
           if (c == 0x03) /* Ctrl-C: cancel line */
             {
-              aprintf ("^C\n");
+              shprintf ("^C\n");
               len       = 0u;
               cursor    = 0u;
               line[0]   = '\0';
@@ -831,7 +1068,7 @@ interactive_uart_loop (void)
             }
           if (c == 0x0C) /* Ctrl-L: clear screen & redraw */
             {
-              aprintf ("\x1b[2J\x1b[H");
+              shprintf ("\x1b[2J\x1b[H");
               redraw_line (line, len, cursor);
               continue;
             }
@@ -839,7 +1076,7 @@ interactive_uart_loop (void)
             {
               if (cursor > 0u)
                 {
-                  aprintf ("\x1b[%uD", cursor);
+                  shprintf ("\x1b[%uD", cursor);
                   cursor = 0u;
                 }
               continue;
@@ -848,7 +1085,7 @@ interactive_uart_loop (void)
             {
               if (cursor < len)
                 {
-                  aprintf ("\x1b[%uC", len - cursor);
+                  shprintf ("\x1b[%uC", len - cursor);
                   cursor = len;
                 }
               continue;
@@ -877,7 +1114,7 @@ interactive_uart_loop (void)
                       if (cursor > 0u)
                         {
                           cursor--;
-                          aprintf ("\x1b[D");
+                          shprintf ("\x1b[D");
                         }
                     }
                   else if (c2 == 'C') /* Right arrow */
@@ -885,7 +1122,7 @@ interactive_uart_loop (void)
                       if (cursor < len)
                         {
                           cursor++;
-                          aprintf ("\x1b[C");
+                          shprintf ("\x1b[C");
                         }
                     }
                   else if (c2 == 'A') /* Up arrow: older history */
@@ -930,7 +1167,7 @@ interactive_uart_loop (void)
                     {
                       if (cursor > 0u)
                         {
-                          aprintf ("\x1b[%uD", cursor);
+                          shprintf ("\x1b[%uD", cursor);
                           cursor = 0u;
                         }
                     }
@@ -938,7 +1175,7 @@ interactive_uart_loop (void)
                     {
                       if (cursor < len)
                         {
-                          aprintf ("\x1b[%uC", len - cursor);
+                          shprintf ("\x1b[%uC", len - cursor);
                           cursor = len;
                         }
                     }
@@ -959,12 +1196,12 @@ interactive_uart_loop (void)
                       (void)uart0_getc ();
                       if (c2 == '1' && cursor > 0u)
                         {
-                          aprintf ("\x1b[%uD", cursor);
+                          shprintf ("\x1b[%uD", cursor);
                           cursor = 0u;
                         }
                       else if (c2 == '4' && cursor < len)
                         {
-                          aprintf ("\x1b[%uC", len - cursor);
+                          shprintf ("\x1b[%uC", len - cursor);
                           cursor = len;
                         }
                     }
@@ -978,7 +1215,7 @@ interactive_uart_loop (void)
                   line[len++] = c;
                   cursor      = len;
                   line[len]   = '\0';
-                  aprintf ("%c", c);
+                  shprintf ("%c", c);
                 }
               else
                 {
@@ -996,7 +1233,8 @@ interactive_uart_loop (void)
         {
           if (std::strcmp (line, "exit") == 0 || std::strcmp (line, "quit") == 0)
             {
-              aprintf ("  bye! (shell exiting)\n");
+              shprintf ("  bye! (shell exiting)\n");
+              g_mux_mode = false;
               for (;;)
                 {
                   char c = uart0_getc ();
@@ -1085,9 +1323,14 @@ os_main (int argc, char* argv[])
                            sizeof (g_seed_vmem_bin))
              == 0,
          "install /VMEM.BIN PIC app onto FAT32");
-  aprintf ("Installed PIC userland apps on FAT32: /HELLO.BIN (%u B), /VMEM.BIN (%u B)\n\n",
+  check (fat32_write_file (&g_fs, "SMPAPP.BIN", g_seed_smpapp_bin,
+                           sizeof (g_seed_smpapp_bin))
+             == 0,
+         "install /SMPAPP.BIN multi-threaded PIC app onto FAT32");
+  aprintf ("Installed PIC apps on FAT32: /HELLO.BIN (%u B), /VMEM.BIN (%u B), /SMPAPP.BIN (%u B)\n\n",
            static_cast<unsigned> (sizeof (g_seed_hello_bin)),
-           static_cast<unsigned> (sizeof (g_seed_vmem_bin)));
+           static_cast<unsigned> (sizeof (g_seed_vmem_bin)),
+           static_cast<unsigned> (sizeof (g_seed_smpapp_bin)));
 
   /* Run automated Unix-Lite OS verification session. */
   check (run_shell_cmd ("uname") == 0, "cmd: uname");
@@ -1098,11 +1341,13 @@ os_main (int argc, char* argv[])
   check (run_shell_cmd ("cat NOTE.TXT") == 0, "cmd: cat NOTE.TXT");
   check (run_shell_cmd ("rm NOTE.TXT") == 0, "cmd: rm NOTE.TXT");
   check (run_shell_cmd ("exec HELLO.BIN") == 0,
-         "cmd: exec /HELLO.BIN (dynamic PIC load on Core 1, private ASID)");
+         "cmd: exec /HELLO.BIN (unpinned SMP PIC app, private ASID)");
   check (run_shell_cmd ("cat HELLO.LOG") == 0,
          "cmd: cat /HELLO.LOG (written by userland PIC app!)");
+  check (run_shell_cmd ("exec SMPAPP.BIN") == 0,
+         "cmd: exec /SMPAPP.BIN (single PIC app using BOTH Core 0 + Core 1 threads!)");
   check (run_shell_cmd ("spawn HELLO.BIN VMEM.BIN") == 0,
-         "cmd: dual-core concurrent PIC spawn (Core 0 + Core 1, separate ASIDs @ 0x60000000 + SD swap)");
+         "cmd: unpinned dual-app concurrent SMP spawn (separate ASIDs @ 0x60000000 + SD swap)");
   check (run_shell_cmd ("vtest") == 0,
          "cmd: vtest (16 MiB C++ new[]/delete[] + 16 MiB .vram_bss)");
   check (run_shell_cmd ("free") == 0, "cmd: free");

@@ -1,6 +1,11 @@
 /*
  * unix_abi.h - Syscall table & binary header ABI for dynamically loaded
  *              Cortex-M33 PIC userland apps on rp2350-unix-lite.
+ *
+ * Processes run UNPINNED across both Cortex-M33 cores (Core 0 + Core 1) and
+ * can spawn worker threads via thread_create()/thread_join() sharing the
+ * same private 256 MB ASID virtual address space. Output via puts()/put_*()
+ * routes automatically to the calling process's own virtual terminal channel!
  */
 
 #ifndef RP2350_UNIX_ABI_H_
@@ -28,7 +33,10 @@ extern "C" {
 #define U_MAP_GUARD   (1u << 6)
 #define U_MAP_FAILED  ((void*)(uintptr_t)-1)
 
-/* Syscall table passed to app_entry(const unix_api_t* sys, int argc, const char** argv). */
+struct unix_api;
+typedef int (*upic_thread_fn) (const struct unix_api* sys, uint32_t arg);
+
+/* Syscall table passed to app_entry(const unix_api_t* sys, uint32_t arg). */
 typedef struct unix_api
 {
   void     (*puts) (const char* s);
@@ -47,6 +55,10 @@ typedef struct unix_api
   int      (*read_file) (const char* name83, void* dst, uint32_t max_len,
                          uint32_t* out_len);
   void     (*yield) (void);
+  /* Multi-threading inside the same private ASID space (unpinned SMP!). */
+  int      (*thread_create) (upic_thread_fn fn, uint32_t arg);
+  int      (*thread_join) (int tid);
+  void     (*sleep_ms) (uint32_t ms);
 } unix_api_t;
 
 typedef int (*upic_entry_fn) (const unix_api_t* sys, uint32_t arg);
@@ -56,7 +68,7 @@ typedef struct upic_header
 {
   uint32_t magic;        /* UPIC_MAGIC */
   uint32_t entry_offset; /* byte offset from header start to Thumb entry */
-  uint32_t code_bytes;   /* total binary size in bytes */
+  uint32_t code_bytes;   /* reserved */
   uint32_t flags;        /* reserved */
 } upic_header_t;
 

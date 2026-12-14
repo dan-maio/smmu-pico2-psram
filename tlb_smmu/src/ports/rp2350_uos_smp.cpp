@@ -70,6 +70,11 @@ namespace
   bool          g_psram_ok    = false;
   bool          g_semi_enable = true;
 
+  uint8_t       s_idle1_stack[2048] __attribute__ ((aligned (8)));
+  volatile bool g_core1_launched = false;
+  volatile bool g_core1_mpu_req  = false;
+  volatile bool g_core1_mpu_done = false;
+
   /* 32 KB swap bitmap in SRAM: supports up to 262,144 x 4 KB = 1 GB swap! */
   uint32_t g_swap_bitmap[TLB_MAX_SWAP_SLOTS / 32u];
 
@@ -465,6 +470,18 @@ extern "C"
     if (rc != TLB_OK)
       return rc;
 
+    /* If Core 1 is already active, install Core 1's MPU + DWT right now so
+     * unpinned SMP threads can immediately run on EITHER core! */
+    if (g_core1_launched && !g_core1_mpu_done)
+      {
+        g_core1_mpu_req = true;
+        __asm__ volatile ("dsb sy\n\tsev" ::: "memory");
+        uint32_t t0 = app_cycles ();
+        uint32_t lim = app_cpu_hz () / 10u; /* 100 ms safety timeout */
+        while (!g_core1_mpu_done && (app_cycles () - t0) < lim)
+          __asm__ volatile ("sev" ::: "memory");
+      }
+
     /* Auto-map linker-script .vram_bss (demand-zero) & .vram_data (Flash CoW). */
     if (__vram_bss_start__ && __vram_bss_end__
         && +__vram_bss_end__ > +__vram_bss_start__)
@@ -512,13 +529,20 @@ extern "C"
       }
   }
 
-  static uint8_t s_idle1_stack[2048] __attribute__ ((aligned (8)));
-
   static void*
   secondary_idle_func (void*)
   {
     for (;;)
-      __asm__ volatile ("wfi");
+      {
+        if ((g_core1_mpu_req || tlb_g.ready) && !g_core1_mpu_done)
+          {
+            core_enable_dwt ();
+            (void)tlb_mpu_install ();
+            __asm__ volatile ("dmb" ::: "memory");
+            g_core1_mpu_done = true;
+          }
+        __asm__ volatile ("wfe");
+      }
     return nullptr;
   }
 
@@ -526,6 +550,8 @@ extern "C"
   tlb_uos_smp_launch_core1 (void)
   {
     using namespace os::rtos;
+    g_core1_mpu_done = false;
+    g_core1_mpu_req  = false;
     thread::attributes attr = thread::initializer;
     attr.th_stack_address    = s_idle1_stack;
     attr.th_stack_size_bytes = sizeof (s_idle1_stack);
@@ -533,6 +559,7 @@ extern "C"
         = new thread ("idle1", secondary_idle_func, nullptr, attr);
     multicore::launch_core1 (port_smp_secondary_start, port_core1_stack_top ());
     port_smp_core0_ipi_enable ();
+    g_core1_launched = true;
   }
 
   int

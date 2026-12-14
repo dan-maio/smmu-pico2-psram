@@ -23,6 +23,8 @@ __attribute__ ((section (".text.app_entry"), used))
 int
 app_entry (const unix_api_t* sys, uint32_t arg)
 {
+  uint32_t pid  = sys->getpid ();
+  uint32_t cpu  = sys->getcpu ();
   uint32_t asid = sys->getasid ();
 
   void* p = sys->mmap ((void*)0x60000000u, 16u << 20, U_PROT_RW,
@@ -33,20 +35,20 @@ app_entry (const unix_api_t* sys, uint32_t arg)
   volatile uint32_t* arr = (volatile uint32_t*)p;
   uint32_t           sig = 0x55000000u | (asid << 16) | (arg & 0xFFFFu);
 
-  /* 24 pages spaced 512 KB apart across 16 MB. */
-  for (uint32_t i = 0u; i < 24u; ++i)
+  /* 36 pages spaced 384 KB apart across 16 MB (144 KB > 128 KB SRAM -> real SD swap!). */
+  for (uint32_t i = 0u; i < 36u; ++i)
     {
-      uint32_t idx  = i * (512u * 256u);
+      uint32_t idx  = i * (384u * 256u);
       arr[idx]      = sig + i;
       arr[idx + 15] = ~(sig + i);
     }
 
-  sys->yield ();
+  sys->sleep_ms (15u);
 
   uint32_t bad = 0u;
-  for (uint32_t i = 0u; i < 24u; ++i)
+  for (uint32_t i = 0u; i < 36u; ++i)
     {
-      uint32_t idx = i * (512u * 256u);
+      uint32_t idx = i * (384u * 256u);
       if (arr[idx] != (sig + i) || arr[idx + 15] != ~(sig + i))
         bad++;
     }
@@ -64,6 +66,20 @@ app_entry (const unix_api_t* sys, uint32_t arg)
         bad++;
       sys->vfree (tmp);
     }
+
+  /* Emit status line to this process's own virtual terminal channel! */
+  char msg[40];
+  msg[0]  = 'V'; msg[1]  = 'M'; msg[2]  = 'E'; msg[3]  = 'M';
+  msg[4]  = ' '; msg[5]  = 'P'; msg[6]  = 'I'; msg[7]  = 'D'; msg[8]  = '=';
+  msg[9]  = (char)('0' + (pid % 10u));
+  msg[10] = ' '; msg[11] = 'C'; msg[12] = 'P'; msg[13] = 'U'; msg[14] = '=';
+  msg[15] = (char)('0' + (cpu & 1u));
+  msg[16] = ' '; msg[17] = 'A'; msg[18] = 'S'; msg[19] = 'I'; msg[20] = 'D';
+  msg[21] = '='; msg[22] = (char)('0' + (asid % 10u));
+  msg[23] = ' '; msg[24] = '1'; msg[25] = '6'; msg[26] = 'M'; msg[27] = 'B';
+  msg[28] = ' '; msg[29] = bad ? 'F' : 'O'; msg[30] = bad ? 'A' : 'K';
+  msg[31] = '\n'; msg[32] = '\0';
+  sys->puts (msg);
 
   sys->munmap (p, 16u << 20);
   return (bad == 0u) ? (int)(0x200u + asid) : -3;

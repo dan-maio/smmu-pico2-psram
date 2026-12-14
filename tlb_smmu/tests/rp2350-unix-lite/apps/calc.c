@@ -71,6 +71,7 @@ app_entry (const unix_api_t* sys, uint32_t arg)
   fname[4] = ' '; fname[5] = ' '; fname[6] = ' '; fname[7] = ' ';
   fname[8] = 'L'; fname[9] = 'O'; fname[10] = 'G'; fname[11] = '\0';
 
+  sys->puts (msg);
   (void)sys->write_file (fname, msg, 35u);
   sys->munmap (a, 8u << 20);
   (void)arg;
