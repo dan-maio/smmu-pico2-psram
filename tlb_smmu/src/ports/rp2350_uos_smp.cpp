@@ -1,0 +1,675 @@
+/*
+ * rp2350_uos_smp.cpp - One-call RP2350 + µOS++ IIIe SMP port for tlb_smmu.
+ *
+ * Provides:
+ *   - Early RP2350 bring-up (clocks 150/250 MHz, UART0, LED GP5, DWT, PSRAM
+ *     GP47 with 250 MHz QMI M1 timing, µOS++ free-store init)
+ *   - Hardware SIO spinlock 31 for tlb_port_lock/unlock
+ *   - Automatic per-thread tlb_space_t lookup via
+ *     os::rtos::scheduler::current_thread_[cpu] (zero context-switch hook!)
+ *   - Fault chaining from tlb_fault_m33.S to Core-0-safe fault_report()
+ *   - One-call tlb_uos_smp_init() supporting PSRAM or 1 GB microSD swap
+ *     (and optional automatic L2 page-table pool placement in PSRAM!)
+ */
+
+#include <cmsis_device.h>
+
+#include <cmsis-plus/rtos/os.h>
+#include <cmsis-plus/estd/memory_resource>
+
+#include <bsp/clocks.hpp>
+#include <bsp/led.hpp>
+#include <bsp/multicore.hpp>
+#include <bsp/psram.hpp>
+#include <bsp/rp2350.hpp>
+#include <bsp/uart.hpp>
+
+extern "C"
+{
+  void     port_smp_secondary_start (void);
+  uint32_t port_core1_stack_top (void);
+  void     port_smp_core0_ipi_enable (void);
+}
+
+#include <tlb_smmu/uos_smp.h>
+#include "../tlb_internal.h"
+
+#include <cstdarg>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+
+#if !defined(PICO2_SYS_CLK_KHZ)
+#define PICO2_SYS_CLK_KHZ 250000
+#endif
+
+namespace
+{
+  using rp2350::reg;
+
+  constexpr uint32_t kSioCpuid       = 0xD0000000u;
+  constexpr uint32_t kSioSpinlock31  = 0xD0000100u + 31u * 4u;
+  constexpr uint32_t kQmiM1Timing    = 0x400D0020u;
+  constexpr uint32_t kPsramCached    = 0x11000000u;
+  constexpr uint32_t kPsramUncached  = 0x15000000u;
+  constexpr uint32_t kPsramSize      = 8u << 20;
+  constexpr uint32_t kPsramL2Offset  = 0u;        /* first 512 KB for L2 pool */
+  constexpr uint32_t kPsramL2Tables  = 256u;      /* 256 x 2 KB = 512 KB = 256 MB! */
+  constexpr uint32_t kPsramSwapOff   = 1u << 20;  /* upper 7 MB for PSRAM swap */
+  constexpr uint32_t kPsramSwapBytes = 7u << 20;
+
+  constexpr unsigned kMaxThreadBinds = 16u;
+
+  struct thread_bind_t
+  {
+    void*        thread;
+    tlb_space_t* space;
+  };
+
+  thread_bind_t g_binds[kMaxThreadBinds];
+  bool          g_psram_ok    = false;
+  bool          g_semi_enable = true;
+
+  /* 32 KB swap bitmap in SRAM: supports up to 262,144 x 4 KB = 1 GB swap! */
+  uint32_t g_swap_bitmap[TLB_MAX_SWAP_SLOTS / 32u];
+
+  tlb_backend_t    g_swap_be;
+  tlb_mem_be_ctx_t g_psram_ctx;
+  tlb_sd_be_ctx_t  g_sd_ctx;
+
+  /* Hybrid µOS++ pmr::memory_resource (Linux glibc MMAP_THRESHOLD style):
+   *   bytes < threshold  -> fast SRAM free store (safe for RTOS stacks/DMA)
+   *   bytes >= threshold -> tlb_vmalloc_global() in 256 MB VRAM (+ guard page)
+   */
+  class tlb_hybrid_memory_resource final : public os::estd::pmr::memory_resource
+  {
+  public:
+    void
+    configure (os::estd::pmr::memory_resource* sram_res, std::size_t threshold)
+    {
+      sram_      = sram_res;
+      threshold_ = threshold;
+    }
+
+  protected:
+    void*
+    do_allocate (std::size_t bytes, std::size_t alignment) override
+    {
+      if (tlb_g.ready && threshold_ > 0u && bytes >= threshold_)
+        return tlb_vmalloc_global (bytes);
+      return sram_ ? sram_->allocate (bytes, alignment) : nullptr;
+    }
+
+    void
+    do_deallocate (void* addr, std::size_t bytes,
+                   std::size_t alignment) noexcept override
+    {
+      if (tlb_g.ready && addr != nullptr
+          && tlb_in_window (
+              static_cast<uint32_t> (reinterpret_cast<uintptr_t> (addr))))
+        {
+          tlb_vfree (addr);
+          return;
+        }
+      if (sram_)
+        sram_->deallocate (addr, bytes, alignment);
+    }
+
+  private:
+    os::estd::pmr::memory_resource* sram_      = nullptr;
+    std::size_t                     threshold_ = 0u;
+  };
+
+  tlb_hybrid_memory_resource      g_hybrid_res;
+  os::estd::pmr::memory_resource* g_orig_sram_res    = nullptr;
+  bool                            g_hybrid_installed = false;
+
+  bool
+  debugger (void)
+  {
+    return (reg (0xE000EDF0u) & 1u) != 0u;
+  }
+
+  void
+  semi_write0 (const char* s)
+  {
+    if (!g_semi_enable || !debugger ())
+      return;
+    register unsigned    r0 __asm__ ("r0") = 0x04u;
+    register const char* r1 __asm__ ("r1") = s;
+    __asm__ volatile ("bkpt 0xAB" : "+r"(r0) : "r"(r1) : "memory");
+  }
+
+  bool
+  psram_verify_uncached (void)
+  {
+    volatile uint32_t* lo = reinterpret_cast<volatile uint32_t*> (kPsramUncached);
+    volatile uint32_t* hi = reinterpret_cast<volatile uint32_t*> (
+        kPsramUncached + kPsramSize - 4u);
+    *lo = 0xA55A1234u;
+    *hi = 0x5AA5FEDCu;
+    __asm__ volatile ("dmb sy" ::: "memory");
+    return (*lo == 0xA55A1234u) && (*hi == 0x5AA5FEDCu);
+  }
+} // namespace
+
+/* Symbols referenced by micro-os-plus-iii-cortexm/src/rtos/os-core-rp2350.cpp */
+extern "C"
+{
+  volatile void*         g_sw_old      = nullptr;
+  volatile void*         g_sw_new      = nullptr;
+  volatile void*         g_sw_outsp    = nullptr;
+  const char*            g_sw_old_name = "none";
+  const char*            g_sw_new_name = "none";
+  volatile unsigned long g_sw_count    = 0;
+  const char*            g_sw_hist[8]  = { 0 };
+  volatile unsigned      g_boot_stage  = 0;
+
+  void g_boot_mark (unsigned s) { g_boot_stage = s; }
+
+  void os_startup_initialize_free_store (void* heap_address,
+                                         unsigned int heap_size_bytes);
+  extern char _Heap_Begin;
+  extern char _Heap_Limit;
+
+  /* Optional linker-script VRAM sections (weak: 0 if script omits VRAM). */
+  extern char __vram_bss_start__[]  __attribute__ ((weak));
+  extern char __vram_bss_end__[]    __attribute__ ((weak));
+  extern char __vram_data_start__[] __attribute__ ((weak));
+  extern char __vram_data_end__[]   __attribute__ ((weak));
+  extern char __vram_data_load__[]  __attribute__ ((weak));
+}
+
+namespace os
+{
+  namespace rtos
+  {
+    namespace scheduler
+    {
+      extern thread* os_idle_thread_core[OS_NCPU];
+    }
+    namespace port
+    {
+      volatile void* os_dbg_last_frame = nullptr;
+    }
+  }
+}
+
+extern "C"
+{
+  volatile bool g_core1_faulted = false;
+  char          g_core1_fault_buf[256];
+
+  void
+  core_enable_dwt (void)
+  {
+    reg (0xE000EDFCu) |= 1u << 24;
+    reg (0xE0001004u) = 0u;
+    reg (0xE0001000u) |= 1u;
+  }
+
+  uint32_t
+  app_cycles (void)
+  {
+    return reg (0xE0001004u);
+  }
+
+  uint32_t
+  app_cpu_hz (void)
+  {
+    return PICO2_SYS_CLK_KHZ * 1000u;
+  }
+
+  uint32_t
+  tlb_uos_core_cycles (void)
+  {
+    return reg (0xE0001004u);
+  }
+
+  bool
+  tlb_uos_psram_ok (void)
+  {
+    return g_psram_ok;
+  }
+
+  void
+  tlb_uos_set_semihosting (bool enable)
+  {
+    g_semi_enable = enable;
+  }
+
+  void
+  aprintf (const char* fmt, ...)
+  {
+    char    buf[256];
+    va_list ap;
+    va_start (ap, fmt);
+    vsnprintf (buf, sizeof buf, fmt, ap);
+    va_end (ap);
+    uart::write (buf);
+    if (rp2350::cpu_id () == 0u)
+      semi_write0 (buf);
+  }
+
+  [[noreturn]] void
+  app_exit (int code)
+  {
+    uart::flush ();
+    if (debugger ())
+      {
+        register unsigned r0 __asm__ ("r0") = 0x18u;
+        register unsigned r1 __asm__ ("r1") = code == 0 ? 0x20026u : 0x20023u;
+        __asm__ volatile ("bkpt 0xAB" : : "r"(r0), "r"(r1) : "memory");
+      }
+    for (;;)
+      __asm__ volatile ("wfi");
+  }
+
+  __attribute__ ((constructor (101))) static void
+  tlb_rp2350_early_init (void)
+  {
+    clocks::init ();
+    uart::init ();
+    led::init ();
+    core_enable_dwt ();
+
+    bool ok = psram::init ();
+#if PICO2_SYS_CLK_KHZ > 150000
+    {
+      constexpr uint32_t div = (PICO2_SYS_CLK_KHZ + 74999u) / 75000u;
+      uint32_t min_des = (50u * PICO2_SYS_CLK_KHZ + 999999u) / 1000000u;
+      if (min_des < 6u)
+        min_des = 6u;
+      if (min_des > 31u)
+        min_des = 31u;
+      reg (kQmiM1Timing) = (0x2u << 28) | (3u << 23) | (1u << 30) | (1u << 8)
+                           | (14u << 17) | (min_des << 12) | (div & 0xFFu);
+      __asm__ volatile ("dsb sy\n\tisb" ::: "memory");
+      ok = psram_verify_uncached ();
+    }
+#else
+    if (ok)
+      ok = psram_verify_uncached ();
+#endif
+    g_psram_ok = ok;
+
+    os_startup_initialize_free_store (
+        &_Heap_Begin,
+        static_cast<unsigned int> (&_Heap_Limit - &_Heap_Begin));
+  }
+
+  /* =========================================================================
+   * tlb_smmu port hooks (SIO spinlock 31 + per-thread µOS++ space lookup)
+   * ========================================================================= */
+
+  unsigned
+  tlb_port_cpu_id (void)
+  {
+    return reg (kSioCpuid) & 1u;
+  }
+
+  uint32_t
+  tlb_port_lock (void)
+  {
+    uint32_t pm;
+    __asm__ volatile ("mrs %0, primask\n\tcpsid i" : "=r"(pm)::"memory");
+    while (reg (kSioSpinlock31) == 0u)
+      {
+      }
+    __asm__ volatile ("dmb" ::: "memory");
+    return pm;
+  }
+
+  void
+  tlb_port_unlock (uint32_t saved)
+  {
+    __asm__ volatile ("dmb" ::: "memory");
+    reg (kSioSpinlock31) = 1u;
+    __asm__ volatile ("msr primask, %0" ::"r"(saved) : "memory");
+  }
+
+  tlb_space_t*
+  tlb_port_current_space (void)
+  {
+    unsigned cpu = tlb_port_cpu_id ();
+    void*    th  = os::rtos::scheduler::current_thread_[cpu];
+    if (th != nullptr)
+      {
+        for (unsigned i = 0u; i < kMaxThreadBinds; ++i)
+          if (g_binds[i].thread == th)
+            return g_binds[i].space;
+      }
+    return tlb_g.active[cpu];
+  }
+
+  [[noreturn]] void
+  tlb_port_panic (const tlb_fault_info_t* info, const char* msg)
+  {
+    unsigned cpu = tlb_port_cpu_id ();
+    char     buf[256];
+    std::snprintf (buf, sizeof buf,
+                   "\n!! tlb_smmu panic (core %u, asid %u): %s\n"
+                   "   va=0x%08lx pc=0x%08lx insn=0x%08lx wr=%u reason=%u\n",
+                   cpu, info ? (unsigned)info->asid : 0u, msg ? msg : "",
+                   info ? (unsigned long)info->va : 0ul,
+                   info ? (unsigned long)info->pc : 0ul,
+                   info ? (unsigned long)info->insn : 0ul,
+                   info ? (unsigned)info->write : 0u,
+                   info ? (unsigned)info->reason : 0u);
+    uart::write (buf);
+    if (cpu == 0u)
+      {
+        semi_write0 (buf);
+        aprintf ("RESULT: FAIL\n");
+        app_exit (1);
+      }
+    for (unsigned i = 0u; i < sizeof (g_core1_fault_buf) - 1u && buf[i]; ++i)
+      g_core1_fault_buf[i] = buf[i];
+    __asm__ volatile ("dmb" ::: "memory");
+    g_core1_faulted = true;
+    for (;;)
+      __asm__ volatile ("wfi");
+  }
+
+  void
+  tlb_uos_flush_core1_fault (void)
+  {
+    if (g_core1_faulted)
+      {
+        aprintf ("%sRESULT: FAIL\n", g_core1_fault_buf);
+        app_exit (1);
+      }
+  }
+
+  /* =========================================================================
+   * One-call µOS++ IIIe SMP initialization & per-thread space binding
+   * ========================================================================= */
+
+  int
+  tlb_uos_smp_init (const tlb_uos_cfg_t* cfg, tlb_sd_info_t* sd_out)
+  {
+    if (!cfg || !cfg->frames || cfg->nframes == 0u)
+      return TLB_E_INVAL;
+
+    std::memset (g_binds, 0, sizeof (g_binds));
+
+    tlb_config_t tc;
+    std::memset (&tc, 0, sizeof (tc));
+    tc.window_base = cfg->window_base ? cfg->window_base : 0x60000000u;
+    tc.window_size = cfg->window_size ? cfg->window_size : TLB_MAX_WIN; /* 256 MB */
+    tc.mpu_region  = 0u;
+    tc.frames      = cfg->frames;
+    tc.nframes     = cfg->nframes;
+
+    if (cfg->l2_pool != nullptr && cfg->nl2_tables > 0u)
+      {
+        tc.l2_pool    = cfg->l2_pool;
+        tc.nl2_tables = cfg->nl2_tables;
+      }
+    else
+      {
+        if (!g_psram_ok)
+          return TLB_E_NOMEM;
+        /* Place 256 x 2 KB L2 page tables in cached PSRAM (0x11000000) ->
+         * covers full 256 MB virtual space with 0 bytes of SRAM L2 overhead! */
+        tc.l2_pool    = reinterpret_cast<tlb_l2_table_t*> (
+            kPsramCached + kPsramL2Offset);
+        tc.nl2_tables = cfg->nl2_tables ? cfg->nl2_tables : kPsramL2Tables;
+      }
+
+    if (cfg->swap_kind == TLB_SWAP_PSRAM)
+      {
+        if (!g_psram_ok)
+          return TLB_E_IO;
+        uint32_t bytes = cfg->max_swap_bytes ? cfg->max_swap_bytes
+                                             : kPsramSwapBytes;
+        if (bytes > kPsramSwapBytes)
+          bytes = kPsramSwapBytes;
+        tlb_backend_memory_init (
+            &g_swap_be, &g_psram_ctx,
+            reinterpret_cast<void*> (kPsramUncached + kPsramSwapOff), bytes,
+            false);
+        tc.swap              = &g_swap_be;
+        tc.swap_bitmap       = g_swap_bitmap;
+        tc.swap_bitmap_words = sizeof (g_swap_bitmap) / sizeof (g_swap_bitmap[0]);
+      }
+    else if (cfg->swap_kind == TLB_SWAP_SDCARD)
+      {
+        tlb_sd_info_t sd;
+        int           rc = tlb_sd_init (&sd, cfg->max_swap_bytes);
+        if (rc != 0)
+          return TLB_E_IO;
+        if (cfg->clean_sd_swap)
+          {
+            rc = tlb_sd_clean_swap (&sd);
+            if (rc != 0)
+              return TLB_E_IO;
+          }
+        /* Reserve top 256 KB of Partition 2 for persistent SMMU/mmap demos. */
+        uint32_t swap_sz = (sd.swap_bytes > (512u << 10))
+                               ? (sd.swap_bytes - (256u << 10))
+                               : sd.swap_bytes;
+        tlb_backend_sdcard_init (&g_swap_be, &g_sd_ctx, sd.swap_lba, swap_sz,
+                                 0u);
+        tc.swap              = &g_swap_be;
+        tc.swap_bitmap       = g_swap_bitmap;
+        tc.swap_bitmap_words = sizeof (g_swap_bitmap) / sizeof (g_swap_bitmap[0]);
+        if (sd_out)
+          *sd_out = sd;
+      }
+
+    int rc = tlb_init (&tc);
+    if (rc != TLB_OK)
+      return rc;
+    rc = tlb_mpu_install ();
+    if (rc != TLB_OK)
+      return rc;
+
+    /* Auto-map linker-script .vram_bss (demand-zero) & .vram_data (Flash CoW). */
+    if (__vram_bss_start__ && __vram_bss_end__
+        && +__vram_bss_end__ > +__vram_bss_start__)
+      {
+        size_t sz
+            = static_cast<size_t> (+__vram_bss_end__ - +__vram_bss_start__);
+        if (tlb_mmap (__vram_bss_start__, sz, TLB_PROT_RW,
+                      TLB_MAP_ANON | TLB_MAP_FIXED | TLB_MAP_GLOBAL, nullptr,
+                      0u)
+            == TLB_MAP_FAILED)
+          return TLB_E_NOMEM;
+      }
+    if (__vram_data_start__ && __vram_data_end__ && __vram_data_load__
+        && +__vram_data_end__ > +__vram_data_start__)
+      {
+        size_t sz
+            = static_cast<size_t> (+__vram_data_end__ - +__vram_data_start__);
+        if (tlb_mmap (__vram_data_start__, sz, TLB_PROT_RW,
+                      TLB_MAP_DIRECT | TLB_MAP_PRIVATE | TLB_MAP_FIXED
+                          | TLB_MAP_GLOBAL,
+                      __vram_data_load__, 0u)
+            == TLB_MAP_FAILED)
+          return TLB_E_NOMEM;
+      }
+
+    if (cfg->malloc_vram_threshold > 0u)
+      tlb_uos_enable_vram_heap (cfg->malloc_vram_threshold);
+
+    return TLB_OK;
+  }
+
+  void
+  tlb_uos_enable_vram_heap (size_t threshold_bytes)
+  {
+    if (!g_hybrid_installed)
+      {
+        g_orig_sram_res = os::estd::pmr::get_default_resource ();
+        g_hybrid_res.configure (g_orig_sram_res, threshold_bytes);
+        os::estd::pmr::set_default_resource (&g_hybrid_res);
+        g_hybrid_installed = true;
+      }
+    else
+      {
+        g_hybrid_res.configure (g_orig_sram_res, threshold_bytes);
+      }
+  }
+
+  static uint8_t s_idle1_stack[2048] __attribute__ ((aligned (8)));
+
+  static void*
+  secondary_idle_func (void*)
+  {
+    for (;;)
+      __asm__ volatile ("wfi");
+    return nullptr;
+  }
+
+  void
+  tlb_uos_smp_launch_core1 (void)
+  {
+    using namespace os::rtos;
+    thread::attributes attr = thread::initializer;
+    attr.th_stack_address    = s_idle1_stack;
+    attr.th_stack_size_bytes = sizeof (s_idle1_stack);
+    scheduler::os_idle_thread_core[1]
+        = new thread ("idle1", secondary_idle_func, nullptr, attr);
+    multicore::launch_core1 (port_smp_secondary_start, port_core1_stack_top ());
+    port_smp_core0_ipi_enable ();
+  }
+
+  int
+  tlb_uos_smp_core1_init (void)
+  {
+    core_enable_dwt ();
+    return tlb_mpu_install ();
+  }
+
+  int
+  tlb_uos_bind_thread (void* uos_thread, tlb_space_t* sp)
+  {
+    if (!uos_thread)
+      return TLB_E_INVAL;
+    uint32_t s = tlb_port_lock ();
+    int      free_idx = -1;
+    for (unsigned i = 0u; i < kMaxThreadBinds; ++i)
+      {
+        if (g_binds[i].thread == uos_thread)
+          {
+            g_binds[i].space = sp;
+            tlb_port_unlock (s);
+            return TLB_OK;
+          }
+        if (g_binds[i].thread == nullptr && free_idx < 0)
+          free_idx = static_cast<int> (i);
+      }
+    if (free_idx < 0)
+      {
+        tlb_port_unlock (s);
+        return TLB_E_NOMEM;
+      }
+    g_binds[free_idx].thread = uos_thread;
+    g_binds[free_idx].space  = sp;
+    tlb_port_unlock (s);
+    return TLB_OK;
+  }
+
+  void
+  tlb_uos_unbind_thread (void* uos_thread)
+  {
+    if (!uos_thread)
+      return;
+    uint32_t s = tlb_port_lock ();
+    for (unsigned i = 0u; i < kMaxThreadBinds; ++i)
+      if (g_binds[i].thread == uos_thread)
+        {
+          g_binds[i].thread = nullptr;
+          g_binds[i].space  = nullptr;
+        }
+    tlb_port_unlock (s);
+  }
+
+  /* =========================================================================
+   * Unhandled exception chaining (from tlb_fault_m33.S)
+   * ========================================================================= */
+
+  void
+  fault_report (unsigned long* frame, const char* which)
+  {
+    unsigned cpu = rp2350::cpu_id ();
+    char     buf[256];
+    std::snprintf (
+        buf, sizeof buf,
+        "\n!! %s on core %u: boot=0x%lx CFSR=0x%08lx HFSR=0x%08lx "
+        "MMFAR=0x%08lx BFAR=0x%08lx PC=0x%08lx LR=0x%08lx xPSR=0x%08lx\n",
+        which, cpu, static_cast<unsigned long> (g_boot_stage),
+        static_cast<unsigned long> (reg (0xE000ED28u)),
+        static_cast<unsigned long> (reg (0xE000ED2Cu)),
+        static_cast<unsigned long> (reg (0xE000ED34u)),
+        static_cast<unsigned long> (reg (0xE000ED38u)),
+        frame ? frame[6] : 0ul, frame ? frame[5] : 0ul,
+        frame ? frame[7] : 0ul);
+    uart::write (buf);
+    if (cpu == 0u)
+      {
+        semi_write0 (buf);
+        aprintf ("RESULT: FAIL\n");
+        app_exit (1);
+      }
+    for (unsigned i = 0u; i < sizeof (g_core1_fault_buf) - 1u && buf[i]; ++i)
+      g_core1_fault_buf[i] = buf[i];
+    __asm__ volatile ("dmb" ::: "memory");
+    g_core1_faulted = true;
+    for (;;)
+      __asm__ volatile ("wfi");
+  }
+
+  __attribute__ ((naked)) void
+  BusFault_Handler (void)
+  {
+    __asm__ volatile ("tst lr, #4\n\t"
+                      "ite eq\n\t"
+                      "mrseq r0, msp\n\t"
+                      "mrsne r0, psp\n\t"
+                      "ldr r1, =1f\n\t"
+                      "b fault_report\n\t"
+                      "1: .asciz \"BUSFAULT\"\n\t"
+                      ".align 2\n\t");
+  }
+
+  __attribute__ ((naked)) void
+  UsageFault_Handler (void)
+  {
+    __asm__ volatile ("tst lr, #4\n\t"
+                      "ite eq\n\t"
+                      "mrseq r0, msp\n\t"
+                      "mrsne r0, psp\n\t"
+                      "ldr r1, =1f\n\t"
+                      "b fault_report\n\t"
+                      "1: .asciz \"USAGEFAULT\"\n\t"
+                      ".align 2\n\t");
+  }
+
+  __attribute__ ((naked)) void
+  tlb_memmanage_unhandled (void)
+  {
+    __asm__ volatile ("tst lr, #4\n\t"
+                      "ite eq\n\t"
+                      "mrseq r0, msp\n\t"
+                      "mrsne r0, psp\n\t"
+                      "ldr r1, =1f\n\t"
+                      "b fault_report\n\t"
+                      "1: .asciz \"MEMMANAGE\"\n\t"
+                      ".align 2\n\t");
+  }
+
+  __attribute__ ((naked)) void
+  tlb_hardfault_unhandled (void)
+  {
+    __asm__ volatile ("tst lr, #4\n\t"
+                      "ite eq\n\t"
+                      "mrseq r0, msp\n\t"
+                      "mrsne r0, psp\n\t"
+                      "ldr r1, =1f\n\t"
+                      "b fault_report\n\t"
+                      "1: .asciz \"HARDFAULT\"\n\t"
+                      ".align 2\n\t");
+  }
+}

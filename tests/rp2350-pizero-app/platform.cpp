@@ -1,0 +1,252 @@
+/*
+ * platform.cpp - Pi-Zero RP2350B board support for rp2350-pizero-app.
+ *
+ * Uses the µOS++ cortexm-pico2 RAM-exec start-up (read-only), relocates the
+ * vector table into SRAM, configures safe PSRAM QMI timing at 150..250 MHz,
+ * provides UART + semihosting output, DWT cycle timing, and SIO spinlock 31
+ * for the smmu port hooks.
+ */
+
+#include <cmsis_device.h>
+
+#include <bsp/clocks.hpp>
+#include <bsp/psram.hpp>
+#include <bsp/uart.hpp>
+
+#include <smmu/smmu-port.h>
+#include <smmu/smmu.h>
+
+#include <cstdarg>
+#include <cstdint>
+#include <cstdio>
+
+#if !defined(PICO2_SYS_CLK_KHZ)
+#define PICO2_SYS_CLK_KHZ 150000
+#endif
+
+namespace
+{
+  inline volatile std::uint32_t&
+  reg (std::uint32_t a)
+  {
+    return *reinterpret_cast<volatile std::uint32_t*> (a);
+  }
+
+  bool
+  debugger (void)
+  {
+    return (reg (0xE000EDF0u) & 1u) != 0; /* DHCSR.C_DEBUGEN */
+  }
+
+  void
+  semi_write0 (const char* s)
+  {
+    if (!debugger ())
+      return;
+    register unsigned r0 __asm__ ("r0") = 0x04u;
+    register const char* r1 __asm__ ("r1") = s;
+    __asm__ volatile ("bkpt 0xAB" : "+r"(r0) : "r"(r1) : "memory");
+  }
+
+  constexpr std::uint32_t kSioCpuid = 0xD0000000u;
+  constexpr std::uint32_t kSioSpinlock31 = 0xD0000100u + 31u * 4u;
+  constexpr std::uint32_t kQmiM1Timing = 0x400D0020u;
+  constexpr std::uint32_t kPsramUncached = 0x15000000u;
+
+  /* SRAM copy of __vector_table (16 system + 52 RP2350 IRQs). */
+  alignas (512) std::uint32_t g_ram_vectors[68];
+
+  bool
+  psram_verify_uncached (void)
+  {
+    volatile std::uint32_t* lo
+        = reinterpret_cast<volatile std::uint32_t*> (kPsramUncached);
+    volatile std::uint32_t* hi = reinterpret_cast<volatile std::uint32_t*> (
+        kPsramUncached + (8u << 20) - 4u);
+    *lo = 0xA55A1234u;
+    *hi = 0x5AA5FEDCu;
+    __asm__ volatile ("dmb sy" ::: "memory");
+    return (*lo == 0xA55A1234u) && (*hi == 0x5AA5FEDCu);
+  }
+} // namespace
+
+extern "C" const std::uint32_t __vector_table[68];
+
+extern "C"
+{
+  void
+  aprintf (const char* fmt, ...)
+  {
+    char buf[256];
+    va_list ap;
+    va_start (ap, fmt);
+    vsnprintf (buf, sizeof buf, fmt, ap);
+    va_end (ap);
+    char out[300];
+    unsigned j = 0;
+    for (unsigned i = 0; buf[i] && j < sizeof out - 2; ++i)
+      {
+        if (buf[i] == '\n')
+          out[j++] = '\r';
+        out[j++] = buf[i];
+      }
+    out[j] = 0;
+    uart::write (out);
+    semi_write0 (buf);
+  }
+
+  [[noreturn]] void
+  app_exit (int code)
+  {
+    uart::flush ();
+    if (debugger ())
+      {
+        register unsigned r0 __asm__ ("r0") = 0x18u;
+        register unsigned r1 __asm__ ("r1") = code == 0 ? 0x20026u : 0x20023u;
+        __asm__ volatile ("bkpt 0xAB" : : "r"(r0), "r"(r1) : "memory");
+      }
+    for (;;)
+      {
+        __asm__ volatile ("wfi");
+      }
+  }
+
+  std::uint32_t
+  app_cycles (void)
+  {
+    return reg (0xE0001004u);
+  }
+
+  std::uint32_t
+  app_cpu_hz (void)
+  {
+    return PICO2_SYS_CLK_KHZ * 1000u;
+  }
+
+  std::uint32_t
+  app_us_from_cycles (std::uint32_t cyc)
+  {
+    return static_cast<std::uint32_t> (
+        (static_cast<std::uint64_t> (cyc) * 1000000u) / app_cpu_hz ());
+  }
+
+  bool
+  platform_init (void)
+  {
+    clocks::init ();
+
+    for (unsigned i = 0; i < 68u; ++i)
+      g_ram_vectors[i] = __vector_table[i];
+    reg (0xE000ED08u) = reinterpret_cast<std::uint32_t> (g_ram_vectors);
+    __asm__ volatile ("dsb\n\tisb" ::: "memory");
+
+    uart::init ();
+    reg (0xE000EDFCu) |= 1u << 24; /* DEMCR.TRCENA */
+    reg (0xE0001004u) = 0;
+    reg (0xE0001000u) |= 1u; /* DWT_CTRL.CYCCNTENA */
+
+    bool ok = psram::init ();
+#if PICO2_SYS_CLK_KHZ > 150000
+    {
+      constexpr std::uint32_t div = (PICO2_SYS_CLK_KHZ + 74999u) / 75000u;
+      std::uint32_t min_des = (50u * PICO2_SYS_CLK_KHZ + 999999u) / 1000000u;
+      if (min_des < 6u)
+        min_des = 6u;
+      if (min_des > 31u)
+        min_des = 31u;
+      reg (kQmiM1Timing) = (0x2u << 28)      /* PAGEBREAK = 1 KB */
+                           | (3u << 23)      /* SELECT_HOLD = 3 */
+                           | (1u << 30)      /* COOLDOWN = 1 */
+                           | (1u << 8)       /* RXDELAY = 1 */
+                           | (14u << 17)     /* MAX_SELECT <= 8 us */
+                           | (min_des << 12) /* MIN_DESELECT >= 50 ns */
+                           | (div & 0xFFu);
+      __asm__ volatile ("dsb sy\n\tisb" ::: "memory");
+      ok = psram_verify_uncached ();
+    }
+#else
+    if (ok)
+      ok = psram_verify_uncached ();
+#endif
+    return ok;
+  }
+
+  /* ---- smmu port ------------------------------------------------------ */
+
+  unsigned
+  smmu_port_cpu_id (void)
+  {
+    return reg (kSioCpuid) & 1u;
+  }
+
+  std::uint32_t
+  smmu_port_lock (void)
+  {
+    std::uint32_t pm;
+    __asm__ volatile ("mrs %0, primask\n\tcpsid i" : "=r"(pm)::"memory");
+    while (reg (kSioSpinlock31) == 0)
+      {
+      }
+    __asm__ volatile ("dmb" ::: "memory");
+    return pm;
+  }
+
+  void
+  smmu_port_unlock (std::uint32_t state)
+  {
+    __asm__ volatile ("dmb" ::: "memory");
+    reg (kSioSpinlock31) = 1u;
+    __asm__ volatile ("msr primask, %0" ::"r"(state) : "memory");
+  }
+
+  [[noreturn]] void
+  smmu_port_panic (const smmu_fault_info_t* info, const char* why)
+  {
+    aprintf ("\n!! smmu panic: %s\n", why);
+    if (info != nullptr)
+      aprintf ("   va 0x%08lx pc 0x%08lx insn %04x %04x write %u reason %u\n",
+               (unsigned long)info->va, (unsigned long)info->pc,
+               info->insn[0], info->insn[1], info->write, info->reason);
+    aprintf ("RESULT: FAIL\n");
+    app_exit (1);
+  }
+
+  void
+  unexpected_exception (std::uint32_t* frame, std::uint32_t exc_return)
+  {
+    std::uint32_t ipsr;
+    __asm__ volatile ("mrs %0, ipsr" : "=r"(ipsr));
+    aprintf ("\n!! unexpected exception %lu, pc 0x%08lx, lr 0x%08lx, "
+             "EXC_RETURN 0x%08lx, CFSR 0x%08lx, HFSR 0x%08lx, "
+             "MMFAR 0x%08lx\n",
+             (unsigned long)ipsr, (unsigned long)frame[6],
+             (unsigned long)frame[5], (unsigned long)exc_return,
+             (unsigned long)reg (0xE000ED28u),
+             (unsigned long)reg (0xE000ED2Cu),
+             (unsigned long)reg (0xE000ED34u));
+    aprintf ("RESULT: FAIL\n");
+    app_exit (1);
+  }
+
+  __attribute__ ((naked)) void
+  smmu_hardfault_unhandled (void)
+  {
+    __asm__ volatile ("tst lr, #4\n\t"
+                      "ite eq\n\t"
+                      "mrseq r0, msp\n\t"
+                      "mrsne r0, psp\n\t"
+                      "mov r1, lr\n\t"
+                      "b unexpected_exception");
+  }
+
+  __attribute__ ((naked)) void
+  smmu_memmanage_unhandled (void)
+  {
+    __asm__ volatile ("tst lr, #4\n\t"
+                      "ite eq\n\t"
+                      "mrseq r0, msp\n\t"
+                      "mrsne r0, psp\n\t"
+                      "mov r1, lr\n\t"
+                      "b unexpected_exception");
+  }
+}

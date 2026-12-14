@@ -1,0 +1,11 @@
+# Build outputs and temporary artifacts
+build/
+build-*/
+*.o
+*.d
+*.a
+*.elf
+*.map
+*.log
+*.BIN
+__pycache__/

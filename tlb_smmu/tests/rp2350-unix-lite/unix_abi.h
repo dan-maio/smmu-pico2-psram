@@ -1,0 +1,67 @@
+/*
+ * unix_abi.h - Syscall table & binary header ABI for dynamically loaded
+ *              Cortex-M33 PIC userland apps on rp2350-unix-lite.
+ */
+
+#ifndef RP2350_UNIX_ABI_H_
+#define RP2350_UNIX_ABI_H_
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define UPIC_MAGIC 0x43495055u /* "UPIC" */
+
+/* Protection & mmap flags (mirrors tlb_smmu/posix.h). */
+#define U_PROT_NONE  0x0u
+#define U_PROT_READ  0x1u
+#define U_PROT_WRITE 0x2u
+#define U_PROT_RW    (U_PROT_READ | U_PROT_WRITE)
+
+#define U_MAP_ANON    (1u << 0)
+#define U_MAP_PRIVATE (1u << 1)
+#define U_MAP_SHARED  (1u << 2)
+#define U_MAP_FIXED   (1u << 3)
+#define U_MAP_GUARD   (1u << 6)
+#define U_MAP_FAILED  ((void*)(uintptr_t)-1)
+
+/* Syscall table passed to app_entry(const unix_api_t* sys, int argc, const char** argv). */
+typedef struct unix_api
+{
+  void     (*puts) (const char* s);
+  void     (*put_hex) (const char* prefix, uint32_t val);
+  void     (*put_dec) (const char* prefix, uint32_t val);
+  void*    (*mmap) (void* addr, size_t len, uint32_t prot, uint32_t flags);
+  int      (*munmap) (void* addr, size_t len);
+  int      (*mprotect) (void* addr, size_t len, uint32_t prot);
+  void*    (*vmalloc) (size_t bytes);
+  void     (*vfree) (void* ptr);
+  uint32_t (*getpid) (void);
+  uint32_t (*getcpu) (void);
+  uint32_t (*getasid) (void);
+  uint32_t (*cycles) (void);
+  int      (*write_file) (const char* name83, const void* data, uint32_t len);
+  int      (*read_file) (const char* name83, void* dst, uint32_t max_len,
+                         uint32_t* out_len);
+  void     (*yield) (void);
+} unix_api_t;
+
+typedef int (*upic_entry_fn) (const unix_api_t* sys, uint32_t arg);
+
+/* 16-byte header at offset 0 of every .BIN app stored on FAT32. */
+typedef struct upic_header
+{
+  uint32_t magic;        /* UPIC_MAGIC */
+  uint32_t entry_offset; /* byte offset from header start to Thumb entry */
+  uint32_t code_bytes;   /* total binary size in bytes */
+  uint32_t flags;        /* reserved */
+} upic_header_t;
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* RP2350_UNIX_ABI_H_ */

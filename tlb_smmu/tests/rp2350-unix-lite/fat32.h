@@ -1,0 +1,53 @@
+/*
+ * fat32.h - Minimal, SPI1-lock-safe bare-metal FAT32 driver for MBR Part 1
+ *           (coexists safely with libtlb_smmu.a 1 GB swap on MBR Part 2!).
+ */
+
+#ifndef RP2350_UNIX_FAT32_H_
+#define RP2350_UNIX_FAT32_H_
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct fat32_vol
+{
+  uint32_t part_lba;
+  uint32_t part_sectors;
+  uint32_t fat_lba;
+  uint32_t data_lba;
+  uint32_t secs_per_fat;
+  uint32_t secs_per_clus;
+  uint32_t root_clus;
+  uint32_t total_clus;
+  uint8_t  num_fats;
+  uint8_t  mounted;
+} fat32_vol_t;
+
+typedef struct fat32_dirent_info
+{
+  char     name[13]; /* "HELLO.BIN\0" */
+  uint32_t size;
+  uint32_t first_clus;
+  uint8_t  attr;
+} fat32_dirent_info_t;
+
+typedef void (*fat32_list_cb_t) (const fat32_dirent_info_t* ent, void* ctx);
+
+int  fat32_mount (fat32_vol_t* vol);
+void fat32_to_83 (const char* human, char out11[11]);
+int  fat32_list_root (const fat32_vol_t* vol, fat32_list_cb_t cb, void* ctx);
+int  fat32_read_file (const fat32_vol_t* vol, const char* name, void* dst,
+                      uint32_t max_len, uint32_t* out_len);
+int  fat32_write_file (const fat32_vol_t* vol, const char* name,
+                       const void* src, uint32_t len);
+int  fat32_remove_file (const fat32_vol_t* vol, const char* name);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* RP2350_UNIX_FAT32_H_ */

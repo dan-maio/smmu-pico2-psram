@@ -1,0 +1,175 @@
+#!/usr/bin/env python3
+"""
+test-shell.py - Live UART0 automated test suite for the RP2350-UnixLite
+                interactive shell (`rp2350:/# `).
+
+Uses Python stdlib (os, termios, select) with zero external dependencies.
+Drives the real RP2350-PiZero over /dev/ttyACM0 (115200 8N1) and verifies
+every interactive command, FAT32 persistence, dynamic PIC execution,
+dual-core concurrent spawn, 16 MiB new[]/delete[], backspace editing,
+and unknown-command handling.
+
+Usage:
+  ./test-shell.py [/dev/ttyACM0]
+"""
+
+import os
+import select
+import sys
+import termios
+import time
+
+
+PROMPT = "rp2350:/# "
+
+
+def open_serial(dev: str, baud: int = termios.B115200) -> int:
+    fd = os.open(dev, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+    attrs = termios.tcgetattr(fd)
+    # Raw 115200 8N1, no echo, no flow control
+    attrs[0] = 0
+    attrs[1] = 0
+    attrs[2] = termios.CS8 | termios.CREAD | termios.CLOCAL
+    attrs[3] = 0
+    attrs[4] = baud
+    attrs[5] = baud
+    attrs[6][termios.VMIN] = 0
+    attrs[6][termios.VTIME] = 0
+    termios.tcsetattr(fd, termios.TCSANOW, attrs)
+    termios.tcflush(fd, termios.TCIOFLUSH)
+    return fd
+
+
+def read_until(fd: int, needle: str, timeout: float = 8.0, end_only: bool = False) -> str:
+    buf = []
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        rem = max(0.05, deadline - time.monotonic())
+        r, _, _ = select.select([fd], [], [], min(0.2, rem))
+        if r:
+            try:
+                chunk = os.read(fd, 4096)
+            except BlockingIOError:
+                continue
+            if chunk:
+                text = chunk.decode("utf-8", errors="replace").replace("\r", "")
+                buf.append(text)
+                joined = "".join(buf)
+                if end_only:
+                    if joined.endswith(needle) and "\n" in joined:
+                        return joined
+                elif needle in joined:
+                    return joined
+    return "".join(buf)
+
+
+def send_cmd(fd: int, cmd: str, timeout: float = 8.0) -> str:
+    for ch in cmd:
+        os.write(fd, ch.encode("ascii"))
+        time.sleep(0.002)
+    os.write(fd, b"\r")
+    return read_until(fd, PROMPT, timeout=timeout, end_only=True)
+
+
+def main() -> int:
+    dev = sys.argv[1] if len(sys.argv) > 1 else "/dev/ttyACM0"
+    print(f"=== RP2350-UnixLite Live UART0 Shell Test ({dev} @ 115200 8N1) ===")
+
+    fd = open_serial(dev)
+    try:
+        # Drain any in-flight boot text until UART is quiet for 0.3 s, then wake prompt
+        quiet_end = time.monotonic() + 4.0
+        while time.monotonic() < quiet_end:
+            r, _, _ = select.select([fd], [], [], 0.3)
+            if not r:
+                break
+            try:
+                os.read(fd, 4096)
+            except BlockingIOError:
+                break
+        os.write(fd, b"\r")
+        boot = read_until(fd, PROMPT, timeout=4.0, end_only=True)
+        if not boot.endswith(PROMPT):
+            os.write(fd, b"\r")
+            boot += read_until(fd, PROMPT, timeout=4.0, end_only=True)
+        if not boot.endswith(PROMPT):
+            print("FAIL: did not receive 'rp2350:/# ' prompt on UART0!")
+            print("Captured:", repr(boot[-300:]))
+            return 1
+        print("[OK] Connected to live 'rp2350:/# ' prompt!\n")
+
+        tests = [
+            ("help", "Commands:", "help lists commands"),
+            ("uname", "RP2350-UnixLite", "uname identifies 2-core SMP OS"),
+            ("echo Hello_Interactive_Shell!", "Hello_Interactive_Shell!", "echo prints args"),
+            ("ls", "HELLO.BIN", "ls shows FAT32 PIC binaries"),
+            ("write SH.TXT Interactive_FAT32_Test_OK!", "wrote 26 bytes", "write creates /SH.TXT on FAT32"),
+            ("cat SH.TXT", "Interactive_FAT32_Test_OK!", "cat reads back /SH.TXT"),
+            ("exec HELLO.BIN", "exited with 0x10", "exec dynamically runs /HELLO.BIN on Core 1"),
+            ("cat HELLO.LOG", "OK", "cat verifies /HELLO.LOG written by PIC app"),
+            ("spawn HELLO.BIN VMEM.BIN", "dual-core spawn finished", "spawn runs 2 isolated PIC apps concurrently on Core 0 + Core 1"),
+            ("vtest", "vtest: 16 MiB new float[4M]/delete[] + 16 MiB .vram_bss: OK", "vtest passes 16 MiB new[]/delete[] + 16 MiB .vram_bss"),
+            ("ps", "kernel/shell", "ps reports kernel/shell"),
+            ("free", "32/32 frames", "free reports 32/32 SRAM frames free & Soft-TLB stats"),
+            ("rm SH.TXT", "removed /SH.TXT", "rm deletes /SH.TXT cleanly"),
+            ("cat SH.TXT", "cannot open", "cat confirms /SH.TXT is gone"),
+            ("notacmd", "unknown command", "unknown command handled cleanly"),
+        ]
+
+        passed = 0
+        failed = 0
+        for cmd, expect, desc in tests:
+            out = send_cmd(fd, cmd)
+            # Strip trailing prompt for clean display
+            body = out[:-len(PROMPT)] if out.endswith(PROMPT) else out
+            ok = (PROMPT in out) and (expect in out)
+            tag = "PASS" if ok else "FAIL"
+            if ok:
+                passed += 1
+            else:
+                failed += 1
+            print(f"[{tag}] {cmd:28s} -> {desc}")
+            for ln in body.strip().splitlines()[1:]:
+                print(f"       {ln}")
+
+        # Test backspace editing: send "echX<BS>o Backspace_Works!"
+        bs_cmd = "echX\x7fo Backspace_Works!"
+        out = send_cmd(fd, bs_cmd)
+        ok = (PROMPT in out) and ("Backspace_Works!" in out)
+        if ok:
+            passed += 1
+            print("[PASS] backspace editing            -> 'echX<BS>o Backspace_Works!' executed cleanly")
+        else:
+            failed += 1
+            print("[FAIL] backspace editing            -> unexpected output:", repr(out))
+
+        # Test Left/Right arrow mid-line insert: "echo A_C" + Left + "B" -> "echo A_BC"
+        arrow_cmd = "echo A_C\x1b[DB"
+        out = send_cmd(fd, arrow_cmd)
+        ok = (PROMPT in out) and ("A_BC" in out)
+        if ok:
+            passed += 1
+            print("[PASS] Left-arrow mid-line insert   -> 'echo A_C<Left>B' printed 'A_BC'")
+        else:
+            failed += 1
+            print("[FAIL] Left-arrow mid-line insert   -> unexpected output:", repr(out))
+
+        # Test Up-arrow history recall: recalls previous "echo A_BC" command!
+        out = send_cmd(fd, "\x1b[A")
+        ok = (PROMPT in out) and ("A_BC" in out)
+        if ok:
+            passed += 1
+            print("[PASS] Up-arrow history recall      -> '<Up><CR>' re-ran 'echo A_BC'")
+        else:
+            failed += 1
+            print("[FAIL] Up-arrow history recall      -> unexpected output:", repr(out))
+
+        print(f"\n=== Shell Test Summary: {passed} pass / {failed} fail ===")
+        print("RESULT:", "PASS" if failed == 0 else "FAIL")
+        return 0 if failed == 0 else 1
+    finally:
+        os.close(fd)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
