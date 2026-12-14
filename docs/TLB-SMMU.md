@@ -728,6 +728,7 @@ Every PIC process in `RP2350-UnixLite` now runs **unpinned** across **both** Cor
   - `int tid = sys->thread_create (worker_fn, arg);` — creates a second unpinned µOS++ SMP thread (`upic-w`, 4 KB stack) bound to the exact same `tlb_space_t` (same ASID) and nudges the peer core via `port_smp_ipi()`.
   - `int rc = sys->thread_join (tid);` — waits cleanly for the worker thread to finish and reaps its stack/binding (any unjoined worker is also automatically reaped by `proc_wait()` before ASID teardown).
   - `sys->sleep_ms (ms);` — sleeps via µOS++ `sysclock.sleep_for(ms)`, yielding the core to other threads/apps.
+  - `sys->should_stop ();` — returns non-zero when the user presses **`Ctrl-C`** in the Root Shell (clean `SIGINT`-style graceful stop for infinite-loop apps like `SMPAPP.BIN` and `VMEM.BIN`, which print their live loop index `iter=0, 1, 2, ...` continuously until `Ctrl-C`).
 - **Multiple Simultaneous Apps Share All Cores:** Up to **4 concurrent processes** (`kMaxProcs = 4`, up to 8 unpinned threads total) can run simultaneously via `spawn <b1> <b2> [b3] [b4]`, dynamically sharing Core 0 and Core 1 under µOS++ IIIe SMP while keeping their 256 MB virtual address spaces isolated by distinct ASIDs.
 - **Zero-Relocation PIC Worker Functions:** Declaring `static __attribute__((noinline)) int worker_fn(...)` lets ARM GCC (`-fPIC`) compute the function address with pure PC-relative `ldr r0, [pc, #off]; add r0, pc` (zero GOT, zero relocations).
 - **Hardware-Verified Boot Session (`SMPAPP.BIN`, 824 B, 250 MHz):**

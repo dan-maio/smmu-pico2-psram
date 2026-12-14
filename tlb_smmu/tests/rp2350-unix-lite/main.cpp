@@ -174,6 +174,7 @@ struct proc_slot_t
   uint32_t       entry_off;
   volatile bool  ready;
   volatile bool  done;
+  volatile bool  stop_req;
   volatile int   exit_code;
   volatile bool  active;
   /* Secondary worker thread spawned by the PIC app via sys->thread_create(). */
@@ -377,6 +378,13 @@ sys_sleep_ms (uint32_t ms)
   sysclock.sleep_for (ms);
 }
 
+static int
+sys_should_stop (void)
+{
+  proc_slot_t* p = current_proc ();
+  return (p && p->stop_req) ? 1 : 0;
+}
+
 static int sys_thread_create (upic_thread_fn fn, uint32_t arg);
 static int sys_thread_join (int tid);
 
@@ -385,7 +393,7 @@ static const unix_api_t g_unix_api = {
   sys_munmap,        sys_mprotect,   sys_vmalloc,    sys_vfree,
   sys_getpid,        sys_getcpu,     sys_getasid,    sys_cycles,
   sys_write_file,    sys_read_file,  sys_yield,      sys_thread_create,
-  sys_thread_join,   sys_sleep_ms
+  sys_thread_join,   sys_sleep_ms,   sys_should_stop
 };
 
 /* -------------------------------------------------------------------------
@@ -518,6 +526,7 @@ proc_spawn (unsigned slot, const char* filename, uint32_t arg)
   p->th[1]         = nullptr;
   p->ready         = false;
   p->done          = false;
+  p->stop_req      = false;
   p->exit_code     = -999;
   p->worker_fn     = nullptr;
   p->worker_arg    = 0u;
@@ -547,15 +556,72 @@ proc_spawn (unsigned slot, const char* filename, uint32_t arg)
   return 0;
 }
 
+/* Non-blocking UART0 Ctrl-C check while apps are running in foreground. */
+static bool
+uart0_poll_ctrl_c (void)
+{
+  constexpr uint32_t kUart0Dr = 0x40070000u;
+  constexpr uint32_t kUart0Fr = 0x40070018u;
+  constexpr uint32_t kFrRxfe  = 1u << 4;
+  bool               got_c    = false;
+  while ((rp2350::reg (kUart0Fr) & kFrRxfe) == 0u)
+    {
+      uint8_t ch = static_cast<uint8_t> (rp2350::reg (kUart0Dr) & 0xFFu);
+      if (ch == 0x03u)
+        got_c = true;
+    }
+  return got_c;
+}
+
+static uint32_t g_boot_auto_stop_ms = 0u; /* >0 only during boot self-test */
+
+static void
+proc_wait_slots (unsigned count)
+{
+  uint32_t t0         = app_cycles ();
+  bool     sent_stop  = false;
+  uint32_t auto_limit = (g_boot_auto_stop_ms > 0u)
+                            ? static_cast<uint32_t> (
+                                  (static_cast<uint64_t> (app_cpu_hz ())
+                                   * g_boot_auto_stop_ms)
+                                  / 1000ull)
+                            : 0u;
+  for (;;)
+    {
+      bool all_done = true;
+      for (unsigned i = 0u; i < count; ++i)
+        if (s_procs[i].active && !s_procs[i].done)
+          all_done = false;
+      if (all_done)
+        break;
+
+      tlb_uos_flush_core1_fault ();
+      if (!sent_stop && uart0_poll_ctrl_c ())
+        {
+          sent_stop = true;
+          shprintf ("^C (stopping running apps...)\n");
+          for (unsigned i = 0u; i < count; ++i)
+            s_procs[i].stop_req = true;
+          __asm__ volatile ("dmb" ::: "memory");
+        }
+      else if (!sent_stop && auto_limit > 0u
+               && (app_cycles () - t0) >= auto_limit)
+        {
+          sent_stop = true;
+          for (unsigned i = 0u; i < count; ++i)
+            s_procs[i].stop_req = true;
+          __asm__ volatile ("dmb" ::: "memory");
+        }
+      sysclock.sleep_for (5);
+    }
+}
+
 static int
 proc_wait (unsigned slot, uint8_t* out_cpu_mask = nullptr)
 {
   proc_slot_t* p = &s_procs[slot];
-  while (!p->done)
-    {
-      tlb_uos_flush_core1_fault ();
-      sysclock.sleep_for (5);
-    }
+  if (!p->done)
+    proc_wait_slots (slot + 1u);
   /* Clean up any unjoined worker thread before destroying the ASID space. */
   if (p->worker_active && p->th[1])
     {
@@ -1039,6 +1105,7 @@ run_shell_cmd (const char* line, bool echo_prompt = true)
           pids[i]  = s_procs[i].pid;
           asids[i] = s_procs[i].space.asid;
         }
+      proc_wait_slots (launched);
       for (unsigned i = 0u; i < launched; ++i)
         {
           rcs[i] = proc_wait (i, &masks[i]);
@@ -1436,10 +1503,14 @@ os_main (int argc, char* argv[])
          "cmd: exec /HELLO.BIN (unpinned SMP PIC app, private ASID)");
   check (run_shell_cmd ("cat HELLO.LOG") == 0,
          "cmd: cat /HELLO.LOG (written by userland PIC app!)");
+  /* Boot self-test: run infinite-loop apps briefly (350 ms) then SIGINT them,
+   * then clear g_boot_auto_stop_ms = 0 so interactive shell runs them forever! */
+  g_boot_auto_stop_ms = 350u;
   check (run_shell_cmd ("exec SMPAPP.BIN") == 0,
          "cmd: exec /SMPAPP.BIN (single PIC app using BOTH Core 0 + Core 1 threads!)");
   check (run_shell_cmd ("spawn HELLO.BIN VMEM.BIN SMPAPP.BIN") == 0,
          "cmd: 3-app concurrent unpinned SMP spawn (4 threads on 2 cores, 3 ASIDs + SD swap)");
+  g_boot_auto_stop_ms = 0u;
   check (run_shell_cmd ("vtest") == 0,
          "cmd: vtest (16 MiB C++ new[]/delete[] + 16 MiB .vram_bss)");
   check (run_shell_cmd ("free") == 0, "cmd: free");

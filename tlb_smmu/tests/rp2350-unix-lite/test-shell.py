@@ -63,11 +63,14 @@ def read_until(fd: int, needle: str, timeout: float = 8.0, end_only: bool = Fals
     return "".join(buf)
 
 
-def send_cmd(fd: int, cmd: str, timeout: float = 8.0) -> str:
+def send_cmd(fd: int, cmd: str, timeout: float = 8.0, ctrl_c_after: float = 0.0) -> str:
     for ch in cmd:
         os.write(fd, ch.encode("ascii"))
         time.sleep(0.002)
     os.write(fd, b"\r")
+    if ctrl_c_after > 0.0:
+        time.sleep(ctrl_c_after)
+        os.write(fd, b"\x03")
     return read_until(fd, PROMPT, timeout=timeout, end_only=True)
 
 
@@ -121,7 +124,9 @@ def main() -> int:
         passed = 0
         failed = 0
         for cmd, expect, desc in tests:
-            out = send_cmd(fd, cmd)
+            # Infinite-loop apps (SMPAPP.BIN / VMEM.BIN) run until Ctrl-C!
+            cc = 0.6 if ("SMPAPP.BIN" in cmd or "VMEM.BIN" in cmd) else 0.0
+            out = send_cmd(fd, cmd, ctrl_c_after=cc)
             # Strip trailing prompt for clean display
             body = out[:-len(PROMPT)] if out.endswith(PROMPT) else out
             ok = (PROMPT in out) and (expect in out)

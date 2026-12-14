@@ -225,6 +225,48 @@ def leave_mux_mode(fd: int) -> None:
 # ---------------------------------------------------------------------------
 
 
+def run_mux_for_duration_then_ctrl_c(
+    fd: int,
+    parser: MuxParser,
+    cmd: str,
+    run_s: float = 0.8,
+    timeout: float = 12.0,
+) -> tuple[dict[int, str], list[tuple[int, str]], list[tuple[int, str]]]:
+    """Run an infinite-loop app command, collect output for run_s, then send Ctrl-C."""
+    write_slow(fd, cmd + "\r")
+    ch_text: dict[int, str] = {0: ""}
+    opened: list[tuple[int, str]] = []
+    closed: list[tuple[int, str]] = []
+    stop_at = time.monotonic() + run_s
+    deadline = time.monotonic() + timeout
+    sent_ctrl_c = False
+    while time.monotonic() < deadline:
+        now = time.monotonic()
+        if not sent_ctrl_c and now >= stop_at:
+            os.write(fd, b"\x03")
+            sent_ctrl_c = True
+        r, _, _ = select.select([fd], [], [], 0.1)
+        if not r:
+            continue
+        try:
+            raw = os.read(fd, 4096)
+        except BlockingIOError:
+            continue
+        if not raw:
+            continue
+        for kind, ch, payload in parser.feed(raw):
+            if kind == "open":
+                opened.append((ch, str(payload)))
+            elif kind == "close":
+                closed.append((ch, str(payload)))
+            else:
+                txt = bytes(payload).decode("utf-8", errors="replace").replace("\r", "")
+                ch_text[ch] = ch_text.get(ch, "") + txt
+        if sent_ctrl_c and ch_text[0].endswith(PROMPT) and "\n" in ch_text[0]:
+            return ch_text, opened, closed
+    return ch_text, opened, closed
+
+
 def run_test(dev: str) -> int:
     print(f"=== RP2350-UnixLite Dynamic Per-App PTY + SMP Hardware Test ({dev}) ===")
     fd = open_serial(dev)
@@ -247,26 +289,26 @@ def run_test(dev: str) -> int:
         if not ok:
             return 1
 
-        # Test 1: Single multi-threaded app -> dynamically opens ONLY 1 app PTY (tty1)!
-        write_slow(fd, "exec SMPAPP.BIN\r")
-        r1, op1, cl1 = read_mux_until(fd, parser, PROMPT, timeout=12.0, end_only=True)
+        # Test 1: Infinite-loop multi-threaded SMPAPP.BIN -> runs iter=0,1,... then stops cleanly on Ctrl-C!
+        r1, op1, cl1 = run_mux_for_duration_then_ctrl_c(fd, parser, "exec SMPAPP.BIN", run_s=0.6)
         chk("exited with 0x4" in r1[0] and "cpus=0+1" in r1[0],
-            "exec SMPAPP.BIN ran on BOTH Core 0 + Core 1 (`cpus=0+1`)", repr(r1[0]))
+            "exec SMPAPP.BIN ran on BOTH Core 0 + Core 1 (`cpus=0+1`) & stopped on Ctrl-C", repr(r1[0]))
         chk(len(op1) == 1 and op1[0][0] == 1 and "SMPAPP.BIN" in op1[0][1],
             "dynamically opened ONLY tty1 for SMPAPP.BIN", repr(op1))
         chk(len(cl1) == 1 and cl1[0][0] == 1 and "0x4" in cl1[0][1],
-            "dynamically closed tty1 on SMPAPP.BIN exit", repr(cl1))
-        chk("[SMPAPP t0]" in r1.get(1, "") and "[SMPAPP t1]" in r1.get(1, "")
+            "dynamically closed tty1 on SMPAPP.BIN Ctrl-C exit", repr(cl1))
+        chk("iter=0" in r1.get(1, "") and "iter=1" in r1.get(1, "")
             and "[SMPAPP] t0+t1 8MB OK" in r1.get(1, ""),
-            "tty1 captured BOTH t0 & t1 output + 8MB verification", repr(r1.get(1, "")))
+            "tty1 captured multiple infinite-loop iterations (iter=0, iter=1) + 8MB OK", repr(r1.get(1, "")))
         chk("[SMPAPP t0]" not in r1[0] and 2 not in r1 and 3 not in r1,
             "root (ch 0) stayed clean & no unused PTYs opened", repr(list(r1.keys())))
 
-        # Test 2: 3 simultaneous apps on 2 CPUs -> dynamically opens 3 app PTYs (tty1, tty2, tty3)!
-        write_slow(fd, "spawn HELLO.BIN VMEM.BIN SMPAPP.BIN\r")
-        r2, op2, cl2 = read_mux_until(fd, parser, PROMPT, timeout=18.0, end_only=True)
+        # Test 2: 3 simultaneous apps (HELLO + infinite VMEM + infinite SMPAPP) -> 3 dynamic PTYs!
+        r2, op2, cl2 = run_mux_for_duration_then_ctrl_c(
+            fd, parser, "spawn HELLO.BIN VMEM.BIN SMPAPP.BIN", run_s=0.9
+        )
         chk("dual-core spawn (3 apps)" in r2[0],
-            "spawn HELLO.BIN VMEM.BIN SMPAPP.BIN (3 apps, 4 threads on 2 cores) finished",
+            "spawn HELLO.BIN VMEM.BIN SMPAPP.BIN (3 apps, 4 threads on 2 cores) stopped cleanly",
             repr(r2[0]))
         opened_chs = sorted(ch for ch, _ in op2)
         closed_chs = sorted(ch for ch, _ in cl2)
@@ -274,7 +316,6 @@ def run_test(dev: str) -> int:
             "dynamically opened & closed 3 app PTYs (tty1, tty2, tty3) > 2 CPUs!",
             f"open={op2} close={cl2}")
 
-        # Verify each dynamic channel received ONLY its own app's stdout!
         by_name = {info.split(":", 1)[1]: ch for ch, info in op2 if ":" in info}
         h_ch = by_name.get("HELLO.BIN", -1)
         v_ch = by_name.get("VMEM.BIN", -1)
@@ -282,13 +323,13 @@ def run_test(dev: str) -> int:
         chk("HELLO PID=" in r2.get(h_ch, "") and "VMEM" not in r2.get(h_ch, "")
             and "SMPAPP" not in r2.get(h_ch, ""),
             f"HELLO.BIN dynamic tty{h_ch} had ZERO cross-app mixing", repr(r2.get(h_ch, "")))
-        chk("VMEM PID=" in r2.get(v_ch, "") and "16MB OK" in r2.get(v_ch, "")
+        chk("VMEM iter=0" in r2.get(v_ch, "") and "16MB OK" in r2.get(v_ch, "")
             and "HELLO" not in r2.get(v_ch, "") and "SMPAPP" not in r2.get(v_ch, ""),
-            f"VMEM.BIN dynamic tty{v_ch} had ZERO cross-app mixing", repr(r2.get(v_ch, "")))
-        chk("[SMPAPP] t0+t1 8MB OK" in r2.get(s_ch, "")
+            f"VMEM.BIN dynamic tty{v_ch} printed loop index (`iter=0..`) with ZERO mixing", repr(r2.get(v_ch, "")))
+        chk("iter=0" in r2.get(s_ch, "") and "[SMPAPP] t0+t1 8MB OK" in r2.get(s_ch, "")
             and "HELLO" not in r2.get(s_ch, "") and "VMEM" not in r2.get(s_ch, ""),
-            f"SMPAPP.BIN dynamic tty{s_ch} had ZERO cross-app mixing", repr(r2.get(s_ch, "")))
-        chk("HELLO PID=" not in r2[0] and "VMEM PID=" not in r2[0]
+            f"SMPAPP.BIN dynamic tty{s_ch} printed loop index (`iter=0..`) with ZERO mixing", repr(r2.get(s_ch, "")))
+        chk("HELLO PID=" not in r2[0] and "VMEM iter=" not in r2[0]
             and "[SMPAPP t0]" not in r2[0],
             "root (ch 0) stayed 100% separate from all 3 concurrent apps", repr(r2[0]))
 

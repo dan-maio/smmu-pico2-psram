@@ -59,6 +59,8 @@ typedef struct unix_api
   int      (*thread_create) (upic_thread_fn fn, uint32_t arg);
   int      (*thread_join) (int tid);
   void     (*sleep_ms) (uint32_t ms);
+  /* Non-zero once kernel requests graceful stop (e.g. Ctrl-C in shell). */
+  int      (*should_stop) (void);
 } unix_api_t;
 
 typedef int (*upic_entry_fn) (const unix_api_t* sys, uint32_t arg);
