@@ -68,41 +68,36 @@ namespace
   constexpr uint32_t kPadSlewFast = 1u << 0;
 
   bool g_sdhc = false;
-  bool g_led_on = false;
+  bool g_led_phase = true;
   uint32_t g_led_last_cyc = 0;
 
-  /* Rapid ~20 Hz activity blink on GP5 while SD transfers are active. */
+  /* Flash GP5 LED strictly during active SD-card transfers (~20 Hz flicker on
+   * sustained bursts, immediate flash on single ops, ALWAYS OFF when idle!). */
   void
-  sd_led_pulse (void)
+  sd_led_begin (void)
   {
     uint32_t now = app_cycles ();
     uint32_t period = app_cpu_hz () / 40u; /* toggle every 25 ms -> 20 Hz */
-    if (!g_led_on && (now - g_led_last_cyc) > period * 4u)
+    if ((now - g_led_last_cyc) > period * 4u)
       {
-        /* Fresh burst: turn ON immediately. */
-        g_led_on = true;
+        g_led_phase = true;
         g_led_last_cyc = now;
-        led::on ();
       }
     else if ((now - g_led_last_cyc) >= period)
       {
-        g_led_on = !g_led_on;
+        g_led_phase = !g_led_phase;
         g_led_last_cyc = now;
-        if (g_led_on)
-          led::on ();
-        else
-          led::off ();
       }
+    if (g_led_phase)
+      led::on ();
+    else
+      led::off ();
   }
 
   void
   sd_led_idle (void)
   {
-    if (g_led_on)
-      {
-        g_led_on = false;
-        led::off ();
-      }
+    led::off ();
   }
 
   inline void
@@ -418,12 +413,15 @@ extern "C"
   {
     if (count == 0u || dst == nullptr)
       return -1;
-    sd_led_pulse ();
+    sd_led_begin ();
     uint32_t addr = g_sdhc ? lba : (lba << 9);
     uint8_t* p = static_cast<uint8_t*> (dst);
 
     if (!sd_select ())
-      return -2;
+      {
+        sd_led_idle ();
+        return -2;
+      }
 
     bool ok = true;
     if (count == 1u)
@@ -452,6 +450,7 @@ extern "C"
       }
 
     sd_deselect ();
+    sd_led_idle ();
     return ok ? 0 : -3;
   }
 
@@ -460,12 +459,15 @@ extern "C"
   {
     if (count == 0u || src == nullptr)
       return -1;
-    sd_led_pulse ();
+    sd_led_begin ();
     uint32_t addr = g_sdhc ? lba : (lba << 9);
     const uint8_t* p = static_cast<const uint8_t*> (src);
 
     if (!sd_select ())
-      return -2;
+      {
+        sd_led_idle ();
+        return -2;
+      }
 
     bool ok = true;
     if (count == 1u)
@@ -497,6 +499,7 @@ extern "C"
       }
 
     sd_deselect ();
+    sd_led_idle ();
     return ok ? 0 : -3;
   }
 
