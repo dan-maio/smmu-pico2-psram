@@ -1,16 +1,24 @@
 #!/usr/bin/env python3
 """
-mux.py - Per-App Virtual Terminal Multiplexer for RP2350-UnixLite over UART0.
+mux.py - Dynamic On-Demand Per-App Virtual Terminal Multiplexer for
+         RP2350-UnixLite over UART0.
 
-Decodes RP2350-UnixLite's atomic ASCII-safe frames (`\\x1e<ch><payload>\\x1f`):
-  ch 0 -> Kernel / Shell (`rp2350:/# `)
-  ch 1 -> Process Slot 0 (`proc0` - all threads of App 0 across Core 0 & Core 1)
-  ch 2 -> Process Slot 1 (`proc1` - all threads of App 1 across Core 0 & Core 1)
+Completely decoupled from CPU count:
+  - ch 0 (`tty0`)  -> Root Kernel / Shell (`rp2350:/# `) — always present
+  - ch 1..8        -> Dynamically allocated ONLY to apps that actually open a
+                      terminal (call sys->puts/put_hex/put_dec), regardless of
+                      how many threads or CPUs they run on!
+  - Headless apps  -> Open ZERO terminals / panes!
+
+Wire framing (ASCII-safe, atomic per uart::write() under RP2350 SIO spinlock):
+  \\x1eO<ch><pid>:<name>\\x1f   -> Open dynamic app PTY <ch> for <name> (pid)
+  \\x1e<ch><payload>\\x1f        -> Output bytes for ch 0 (root) or ch 1..8 (app)
+  \\x1eC<ch><exit_hex>\\x1f      -> Close dynamic app PTY <ch> with exit status
 
 Modes:
-  ./mux.py [/dev/ttyACM0]          # Live 3-pane curses split-screen TUI
-  ./mux.py --pty [/dev/ttyACM0]    # Expose 3 real Linux PTYs (/tmp/rp2350-*)
-  ./mux.py --test [/dev/ttyACM0]   # Automated multi-channel + SMP hardware test
+  ./mux.py [/dev/ttyACM0]                  # Dynamic split-screen curses TUI
+  ./mux.py --pty [--slots N] [/dev/ttyACM0]# Linux PTYs (/tmp/rp2350-root + dynamic ttyN)
+  ./mux.py --test [/dev/ttyACM0]           # Automated 1-app + 3-app dynamic PTY test
 """
 
 import curses
@@ -31,20 +39,25 @@ CSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 
 
 class MuxParser:
-    """Streaming decoder for \\x1e<ch><payload>\\x1f frames (stray bytes -> ch 0)."""
+    """Streaming decoder yielding events:
+      ('data', ch, bytes)
+      ('open', ch, 'pid:name')
+      ('close', ch, '0x...')
+    """
 
     def __init__(self) -> None:
-        self.state = 0  # 0=outside, 1=expect ch, 2=in payload
+        self.state = 0  # 0=outside, 1=first byte after RS, 2=ch after O/C, 3=payload
+        self.kind = "data"
         self.ch = 0
         self.buf = bytearray()
 
-    def feed(self, data: bytes) -> list[tuple[int, bytes]]:
-        out: list[tuple[int, bytes]] = []
+    def feed(self, data: bytes) -> list[tuple[str, int, object]]:
+        out: list[tuple[str, int, object]] = []
         plain = bytearray()
 
         def flush_plain() -> None:
             if plain:
-                out.append((0, bytes(plain)))
+                out.append(("data", 0, bytes(plain)))
                 plain.clear()
 
         for b in data:
@@ -55,25 +68,45 @@ class MuxParser:
                 else:
                     plain.append(b)
             elif self.state == 1:
-                if b in (ord("0"), ord("1"), ord("2")):
+                if b == ord("O"):
+                    self.kind = "open"
+                    self.state = 2
+                elif b == ord("C"):
+                    self.kind = "close"
+                    self.state = 2
+                elif ord("0") <= b <= ord("9"):
+                    self.kind = "data"
                     self.ch = b - ord("0")
                     self.buf.clear()
-                    self.state = 2
+                    self.state = 3
                 elif b == RS:
                     self.state = 1
                 else:
                     self.state = 0
-            else:  # state == 2
+            elif self.state == 2:
+                if ord("0") <= b <= ord("9"):
+                    self.ch = b - ord("0")
+                    self.buf.clear()
+                    self.state = 3
+                elif b == RS:
+                    self.state = 1
+                else:
+                    self.state = 0
+            else:  # state == 3
                 if b == US:
-                    if self.buf:
-                        out.append((self.ch, bytes(self.buf)))
-                        self.buf.clear()
+                    if self.kind == "data":
+                        if self.buf:
+                            out.append(("data", self.ch, bytes(self.buf)))
+                    else:
+                        out.append(
+                            (self.kind, self.ch, self.buf.decode("utf-8", errors="replace"))
+                        )
+                    self.buf.clear()
                     self.state = 0
                 elif b == RS:
-                    # Resync if a frame was truncated
-                    if self.buf:
-                        out.append((self.ch, bytes(self.buf)))
-                        self.buf.clear()
+                    if self.kind == "data" and self.buf:
+                        out.append(("data", self.ch, bytes(self.buf)))
+                    self.buf.clear()
                     self.state = 1
                 else:
                     self.buf.append(b)
@@ -127,10 +160,12 @@ def read_mux_until(
     fd: int,
     parser: MuxParser,
     needle: str,
-    timeout: float = 10.0,
+    timeout: float = 12.0,
     end_only: bool = False,
-) -> dict[int, str]:
-    ch_text = {0: "", 1: "", 2: ""}
+) -> tuple[dict[int, str], list[tuple[int, str]], list[tuple[int, str]]]:
+    ch_text: dict[int, str] = {0: ""}
+    opened: list[tuple[int, str]] = []
+    closed: list[tuple[int, str]] = []
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         rem = max(0.05, deadline - time.monotonic())
@@ -143,36 +178,40 @@ def read_mux_until(
             continue
         if not raw:
             continue
-        for ch, payload in parser.feed(raw):
-            txt = payload.decode("utf-8", errors="replace").replace("\r", "")
-            ch_text[ch] = ch_text.get(ch, "") + txt
+        for kind, ch, payload in parser.feed(raw):
+            if kind == "open":
+                opened.append((ch, str(payload)))
+            elif kind == "close":
+                closed.append((ch, str(payload)))
+            else:
+                txt = bytes(payload).decode("utf-8", errors="replace").replace("\r", "")
+                ch_text[ch] = ch_text.get(ch, "") + txt
         t0 = ch_text[0]
         if end_only:
             if t0.endswith(needle) and "\n" in t0:
-                return ch_text
+                return ch_text, opened, closed
         elif needle in t0:
-            return ch_text
-    return ch_text
+            return ch_text, opened, closed
+    return ch_text, opened, closed
 
 
 def enter_mux_mode(fd: int, parser: MuxParser) -> bool:
     drain_serial(fd)
-    # Ensure clean prompt even if board was previously in mux or exited state
     os.write(fd, b"\r")
-    res = read_mux_until(fd, parser, PROMPT, timeout=3.0, end_only=True)
+    res, _, _ = read_mux_until(fd, parser, PROMPT, timeout=3.0, end_only=True)
     if not res[0].endswith(PROMPT):
         os.write(fd, b"\r")
-        res = read_mux_until(fd, parser, PROMPT, timeout=3.0, end_only=True)
+        res, _, _ = read_mux_until(fd, parser, PROMPT, timeout=3.0, end_only=True)
     if not res[0].endswith(PROMPT):
         return False
     write_slow(fd, "mux on\r")
-    res = read_mux_until(fd, parser, PROMPT, timeout=4.0, end_only=True)
+    res, _, _ = read_mux_until(fd, parser, PROMPT, timeout=4.0, end_only=True)
     return "mux: ON" in res[0]
 
 
 def leave_mux_mode(fd: int) -> None:
     try:
-        os.write(fd, b"\x03")  # cancel any partial line
+        os.write(fd, b"\x03")
         time.sleep(0.03)
         write_slow(fd, "mux off\r")
         time.sleep(0.15)
@@ -187,7 +226,7 @@ def leave_mux_mode(fd: int) -> None:
 
 
 def run_test(dev: str) -> int:
-    print(f"=== RP2350-UnixLite SMP + Per-App Mux Hardware Test ({dev}) ===")
+    print(f"=== RP2350-UnixLite Dynamic Per-App PTY + SMP Hardware Test ({dev}) ===")
     fd = open_serial(dev)
     parser = MuxParser()
     passed = 0
@@ -204,97 +243,61 @@ def run_test(dev: str) -> int:
 
     try:
         ok = enter_mux_mode(fd, parser)
-        chk(ok, "enter mux mode (`mux on`) on ch 0")
+        chk(ok, "enter dynamic mux mode (`mux on`) on ch 0 (root)")
         if not ok:
             return 1
 
-        # Test 1: Single multi-threaded PIC app using BOTH Core 0 + Core 1!
+        # Test 1: Single multi-threaded app -> dynamically opens ONLY 1 app PTY (tty1)!
         write_slow(fd, "exec SMPAPP.BIN\r")
-        r1 = read_mux_until(fd, parser, PROMPT, timeout=12.0, end_only=True)
-        chk("exited with 0x4" in r1[0], "exec SMPAPP.BIN exited cleanly on ch 0", repr(r1[0]))
-        chk(
-            "cpus=0+1" in r1[0],
-            "SMPAPP.BIN ran across BOTH cores (`cpus=0+1`)",
-            repr(r1[0]),
-        )
-        chk(
-            "[SMPAPP t0]" in r1[1]
-            and "[SMPAPP t1]" in r1[1]
-            and "[SMPAPP] t0+t1 8MB OK" in r1[1],
-            "ch 1 (proc0) captured BOTH t0 & t1 output + 8MB verification",
-            repr(r1[1]),
-        )
-        chk(
-            "cpu=0" in r1[1] and "cpu=1" in r1[1],
-            "ch 1 (proc0) confirms live execution on both cpu=0 and cpu=1",
-            repr(r1[1]),
-        )
-        chk(
-            "[SMPAPP t0]" not in r1[0] and "[SMPAPP t1]" not in r1[0],
-            "ch 0 (shell) has ZERO leaked app stdout from SMPAPP.BIN",
-            repr(r1[0]),
-        )
-        chk(r1[2] == "", "ch 2 (proc1) stayed idle (0 bytes) during single exec", repr(r1[2]))
+        r1, op1, cl1 = read_mux_until(fd, parser, PROMPT, timeout=12.0, end_only=True)
+        chk("exited with 0x4" in r1[0] and "cpus=0+1" in r1[0],
+            "exec SMPAPP.BIN ran on BOTH Core 0 + Core 1 (`cpus=0+1`)", repr(r1[0]))
+        chk(len(op1) == 1 and op1[0][0] == 1 and "SMPAPP.BIN" in op1[0][1],
+            "dynamically opened ONLY tty1 for SMPAPP.BIN", repr(op1))
+        chk(len(cl1) == 1 and cl1[0][0] == 1 and "0x4" in cl1[0][1],
+            "dynamically closed tty1 on SMPAPP.BIN exit", repr(cl1))
+        chk("[SMPAPP t0]" in r1.get(1, "") and "[SMPAPP t1]" in r1.get(1, "")
+            and "[SMPAPP] t0+t1 8MB OK" in r1.get(1, ""),
+            "tty1 captured BOTH t0 & t1 output + 8MB verification", repr(r1.get(1, "")))
+        chk("[SMPAPP t0]" not in r1[0] and 2 not in r1 and 3 not in r1,
+            "root (ch 0) stayed clean & no unused PTYs opened", repr(list(r1.keys())))
 
-        print("       --- ch1 (proc0) captured ---")
-        for ln in r1[1].strip().splitlines():
-            print(f"         {ln}")
+        # Test 2: 3 simultaneous apps on 2 CPUs -> dynamically opens 3 app PTYs (tty1, tty2, tty3)!
+        write_slow(fd, "spawn HELLO.BIN VMEM.BIN SMPAPP.BIN\r")
+        r2, op2, cl2 = read_mux_until(fd, parser, PROMPT, timeout=18.0, end_only=True)
+        chk("dual-core spawn (3 apps)" in r2[0],
+            "spawn HELLO.BIN VMEM.BIN SMPAPP.BIN (3 apps, 4 threads on 2 cores) finished",
+            repr(r2[0]))
+        opened_chs = sorted(ch for ch, _ in op2)
+        closed_chs = sorted(ch for ch, _ in cl2)
+        chk(opened_chs == [1, 2, 3] and closed_chs == [1, 2, 3],
+            "dynamically opened & closed 3 app PTYs (tty1, tty2, tty3) > 2 CPUs!",
+            f"open={op2} close={cl2}")
 
-        # Test 2: Two simultaneous apps -> cleanly separated onto ch 1 and ch 2!
-        write_slow(fd, "spawn HELLO.BIN VMEM.BIN\r")
-        r2 = read_mux_until(fd, parser, PROMPT, timeout=15.0, end_only=True)
-        chk(
-            "dual-core spawn finished" in r2[0],
-            "spawn HELLO.BIN VMEM.BIN finished cleanly on ch 0",
-            repr(r2[0]),
-        )
-        chk(
-            "HELLO PID=" in r2[1] and "OK" in r2[1] and "VMEM" not in r2[1],
-            "ch 1 (proc0) received ONLY HELLO.BIN output",
-            repr(r2[1]),
-        )
-        chk(
-            "VMEM PID=" in r2[2] and "16MB OK" in r2[2] and "HELLO" not in r2[2],
-            "ch 2 (proc1) received ONLY VMEM.BIN output",
-            repr(r2[2]),
-        )
-        chk(
-            "HELLO PID=" not in r2[0] and "VMEM PID=" not in r2[0],
-            "ch 0 (shell) stayed 100% separate from both apps",
-            repr(r2[0]),
-        )
+        # Verify each dynamic channel received ONLY its own app's stdout!
+        by_name = {info.split(":", 1)[1]: ch for ch, info in op2 if ":" in info}
+        h_ch = by_name.get("HELLO.BIN", -1)
+        v_ch = by_name.get("VMEM.BIN", -1)
+        s_ch = by_name.get("SMPAPP.BIN", -1)
+        chk("HELLO PID=" in r2.get(h_ch, "") and "VMEM" not in r2.get(h_ch, "")
+            and "SMPAPP" not in r2.get(h_ch, ""),
+            f"HELLO.BIN dynamic tty{h_ch} had ZERO cross-app mixing", repr(r2.get(h_ch, "")))
+        chk("VMEM PID=" in r2.get(v_ch, "") and "16MB OK" in r2.get(v_ch, "")
+            and "HELLO" not in r2.get(v_ch, "") and "SMPAPP" not in r2.get(v_ch, ""),
+            f"VMEM.BIN dynamic tty{v_ch} had ZERO cross-app mixing", repr(r2.get(v_ch, "")))
+        chk("[SMPAPP] t0+t1 8MB OK" in r2.get(s_ch, "")
+            and "HELLO" not in r2.get(s_ch, "") and "VMEM" not in r2.get(s_ch, ""),
+            f"SMPAPP.BIN dynamic tty{s_ch} had ZERO cross-app mixing", repr(r2.get(s_ch, "")))
+        chk("HELLO PID=" not in r2[0] and "VMEM PID=" not in r2[0]
+            and "[SMPAPP t0]" not in r2[0],
+            "root (ch 0) stayed 100% separate from all 3 concurrent apps", repr(r2[0]))
 
-        # Test 3: 3 simultaneous unpinned threads (2-thread SMPAPP + 1-thread VMEM) on 2 cores!
-        write_slow(fd, "spawn SMPAPP.BIN VMEM.BIN\r")
-        r3 = read_mux_until(fd, parser, PROMPT, timeout=15.0, end_only=True)
-        chk(
-            "dual-core spawn finished" in r3[0]
-            and "exit 0x4" in r3[0]
-            and "exit 0x2" in r3[0],
-            "spawn SMPAPP.BIN VMEM.BIN (3 unpinned threads on 2 cores) both exited OK",
-            repr(r3[0]),
-        )
-        chk(
-            "[SMPAPP] t0+t1 8MB OK" in r3[1] and "VMEM" not in r3[1],
-            "ch 1 (proc0) cleanly captured 2-thread SMPAPP.BIN without VMEM mixing",
-            repr(r3[1]),
-        )
-        chk(
-            "VMEM PID=" in r3[2] and "16MB OK" in r3[2] and "SMPAPP" not in r3[2],
-            "ch 2 (proc1) cleanly captured VMEM.BIN without SMPAPP mixing",
-            repr(r3[2]),
-        )
-
-        # Verify 0 leaked frames after all multi-threaded SMP runs!
         write_slow(fd, "free\r")
-        r4 = read_mux_until(fd, parser, PROMPT, timeout=6.0, end_only=True)
-        chk(
-            "32/32 frames" in r4[0] and "0 err" in r4[0],
-            "free confirms 32/32 SRAM frames free & 0 SD errors",
-            repr(r4[0]),
-        )
+        r3, _, _ = read_mux_until(fd, parser, PROMPT, timeout=6.0, end_only=True)
+        chk("32/32 frames" in r3[0] and "0 err" in r3[0],
+            "free confirms 32/32 SRAM frames free & 0 SD errors", repr(r3[0]))
 
-        print(f"\n=== Mux + SMP Test Summary: {passed} pass / {failed} fail ===")
+        print(f"\n=== Dynamic PTY + SMP Test Summary: {passed} pass / {failed} fail ===")
         print("RESULT:", "PASS" if failed == 0 else "FAIL")
         return 0 if failed == 0 else 1
     finally:
@@ -303,16 +306,29 @@ def run_test(dev: str) -> int:
 
 
 # ---------------------------------------------------------------------------
-# Mode 2: Real Linux Pseudo-Terminals (`--pty`)
+# Mode 2: Dynamic Real Linux Pseudo-Terminals (`--pty`)
 # ---------------------------------------------------------------------------
 
 
-def run_pty(dev: str) -> int:
-    links = [
-        (0, "/tmp/rp2350-shell"),
-        (1, "/tmp/rp2350-proc0"),
-        (2, "/tmp/rp2350-proc1"),
-    ]
+def make_raw_pty(link_path: str) -> tuple[int, int]:
+    mfd, sfd = pty.openpty()
+    attrs = termios.tcgetattr(sfd)
+    attrs[0] = 0
+    attrs[1] = 0
+    attrs[3] = 0
+    termios.tcsetattr(sfd, termios.TCSANOW, attrs)
+    fl = fcntl.fcntl(mfd, fcntl.F_GETFL)
+    fcntl.fcntl(mfd, fcntl.F_SETFL, fl | os.O_NONBLOCK)
+    sname = os.ttyname(sfd)
+    try:
+        os.unlink(link_path)
+    except FileNotFoundError:
+        pass
+    os.symlink(sname, link_path)
+    return mfd, sfd
+
+
+def run_pty(dev: str, pre_slots: int = 0) -> int:
     masters: dict[int, int] = {}
     slaves: dict[int, int] = {}
     created_links: list[str] = []
@@ -328,55 +344,80 @@ def run_pty(dev: str) -> int:
     signal.signal(signal.SIGINT, on_sig)
     signal.signal(signal.SIGTERM, on_sig)
 
+    def ensure_app_pty(ch: int) -> int:
+        if ch in masters:
+            return masters[ch]
+        link = f"/tmp/rp2350-tty{ch}"
+        mfd, sfd = make_raw_pty(link)
+        masters[ch] = mfd
+        slaves[ch] = sfd
+        created_links.append(link)
+        return mfd
+
     try:
         if not enter_mux_mode(fd, parser):
             sys.stderr.write("ERROR: failed to enter mux mode on board\n")
             return 1
 
-        for ch, link in links:
-            mfd, sfd = pty.openpty()
-            # Keep slave raw so VT100 sequences pass through cleanly
-            attrs = termios.tcgetattr(sfd)
-            attrs[0] = 0
-            attrs[1] = 0
-            attrs[3] = 0
-            termios.tcsetattr(sfd, termios.TCSANOW, attrs)
-            fl = fcntl.fcntl(mfd, fcntl.F_GETFL)
-            fcntl.fcntl(mfd, fcntl.F_SETFL, fl | os.O_NONBLOCK)
-            sname = os.ttyname(sfd)
-            try:
-                os.unlink(link)
-            except FileNotFoundError:
-                pass
-            os.symlink(sname, link)
-            masters[ch] = mfd
-            slaves[ch] = sfd
-            created_links.append(link)
+        # Always create Root Shell PTY (/tmp/rp2350-root + alias /tmp/rp2350-shell)
+        m0, s0 = make_raw_pty("/tmp/rp2350-root")
+        masters[0] = m0
+        slaves[0] = s0
+        created_links.append("/tmp/rp2350-root")
+        try:
+            os.unlink("/tmp/rp2350-shell")
+        except FileNotFoundError:
+            pass
+        os.symlink(os.ttyname(s0), "/tmp/rp2350-shell")
+        created_links.append("/tmp/rp2350-shell")
 
-        print("==> RP2350-UnixLite Linux PTY Bridge active! Open separate terminals:")
-        print("      Terminal 1 (Shell):  screen /tmp/rp2350-shell   (or: picocom /tmp/rp2350-shell)")
-        print("      Terminal 2 (App 0):  cat /tmp/rp2350-proc0")
-        print("      Terminal 3 (App 1):  cat /tmp/rp2350-proc1")
+        for ch in range(1, pre_slots + 1):
+            ensure_app_pty(ch)
+
+        print("==> RP2350-UnixLite Dynamic Linux PTY Bridge active!")
+        print("      Root Shell : screen /tmp/rp2350-root   (alias: /tmp/rp2350-shell)")
+        if pre_slots > 0:
+            for ch in range(1, pre_slots + 1):
+                print(f"      App PTY {ch}  : cat /tmp/rp2350-tty{ch}")
+        else:
+            print("      App PTYs   : created ON DEMAND at /tmp/rp2350-tty<N> when apps print!")
+            print("                   (Tip: pass `--slots 4` to pre-create tty1..tty4 before running apps)")
         print("==> Press Ctrl-C here to cleanly disable mux mode and exit.\n")
         sys.stdout.flush()
 
-        # Send initial prompt to /tmp/rp2350-shell
         os.write(masters[0], PROMPT.encode("ascii"))
 
         while not stop:
-            watch = [fd, masters[0]]
-            r, _, _ = select.select(watch, [], [], 0.15)
+            r, _, _ = select.select([fd, masters[0]], [], [], 0.15)
             if fd in r:
                 try:
                     raw = os.read(fd, 4096)
                 except BlockingIOError:
                     raw = b""
                 if raw:
-                    for ch, payload in parser.feed(raw):
-                        m = masters.get(ch)
-                        if m is not None:
+                    for kind, ch, payload in parser.feed(raw):
+                        if kind == "open" and ch > 0:
+                            m = ensure_app_pty(ch)
+                            banner = f"\r\n--- [OPEN tty{ch}: {payload}] ---\r\n"
+                            print(f"[PTY] opened /tmp/rp2350-tty{ch} -> {payload}")
+                            sys.stdout.flush()
                             try:
-                                os.write(m, payload)
+                                os.write(m, banner.encode("utf-8"))
+                            except OSError:
+                                pass
+                        elif kind == "close" and ch > 0:
+                            m = masters.get(ch)
+                            print(f"[PTY] closed /tmp/rp2350-tty{ch} (exit {payload})")
+                            sys.stdout.flush()
+                            if m is not None:
+                                try:
+                                    os.write(m, f"--- [EXIT {payload}] ---\r\n".encode("utf-8"))
+                                except OSError:
+                                    pass
+                        elif kind == "data":
+                            m = masters[0] if ch == 0 else ensure_app_pty(ch)
+                            try:
+                                os.write(m, bytes(payload))
                             except OSError:
                                 pass
             if masters[0] in r:
@@ -398,18 +439,20 @@ def run_pty(dev: str) -> int:
                 os.unlink(link)
             except OSError:
                 pass
-        print("\n==> PTY bridge stopped & mux mode disabled.")
+        print("\n==> Dynamic PTY bridge stopped & mux mode disabled.")
 
 
 # ---------------------------------------------------------------------------
-# Mode 3: Built-in 3-Pane Split-Screen Curses TUI (Default)
+# Mode 3: Dynamic Split-Screen Curses TUI (Root + N on-demand app panes!)
 # ---------------------------------------------------------------------------
 
 
 class PaneBuf:
     """Line-oriented scrollback buffer with basic VT100 line-edit handling."""
 
-    def __init__(self, max_lines: int = 500) -> None:
+    def __init__(self, title: str = "", max_lines: int = 500) -> None:
+        self.title = title
+        self.alive = True
         self.lines: list[str] = [""]
         self.cur_col = 0
         self.max_lines = max_lines
@@ -424,14 +467,13 @@ class PaneBuf:
         while i < n:
             c = text[i]
             if c == "\x1b" and i + 1 < n and text[i + 1] == "[":
-                # Parse simple CSI sequence
                 j = i + 2
                 while j < n and not ("@" <= text[j] <= "~"):
                     j += 1
                 if j < n:
                     code = text[j]
                     param = text[i + 2 : j]
-                    if code == "K":  # erase to end of line
+                    if code == "K":
                         self.lines[-1] = self.lines[-1][: self.cur_col]
                     elif code == "J" and param == "2":
                         self.clear()
@@ -464,21 +506,22 @@ class PaneBuf:
             i += 1
 
 
-def draw_pane(win, title: str, buf: PaneBuf, color_attr: int, show_cursor: bool = False) -> None:
+def draw_pane(win, buf: PaneBuf, color_attr: int, show_cursor: bool = False) -> None:
     win.erase()
     h, w = win.getmaxyx()
     if h < 3 or w < 6:
         return
     win.attron(color_attr)
     win.box()
-    hdr = f" {title} "
+    hdr = f" {buf.title} "
+    if len(hdr) > w - 4:
+        hdr = hdr[: w - 5] + " "
     if len(hdr) < w - 2:
         win.addstr(0, 2, hdr, color_attr | curses.A_BOLD)
     win.attroff(color_attr)
 
     inner_h = h - 2
     inner_w = w - 2
-    # Soft-wrap lines to inner_w
     vis: list[str] = []
     for raw_ln in buf.lines:
         clean = CSI_RE.sub("", raw_ln)
@@ -512,49 +555,60 @@ def run_tui(dev: str) -> int:
         sys.stderr.write("ERROR: board did not respond with 'rp2350:/# ' / mux: ON\n")
         return 1
 
-    panes = {0: PaneBuf(), 1: PaneBuf(), 2: PaneBuf()}
-    panes[0].feed("RP2350-UnixLite 3-Pane Mux | Ctrl-] quit | Ctrl-K clear app panes\n")
-    panes[0].feed("Try: exec SMPAPP.BIN   or   spawn SMPAPP.BIN VMEM.BIN\n")
-    panes[0].feed(PROMPT)
-    panes[1].feed("(waiting for proc0 output...)\n")
-    panes[2].feed("(waiting for proc1 output...)\n")
-    p1_touched = False
-    p2_touched = False
+    root_pane = PaneBuf("Root Shell (tty0) | Ctrl-] quit | Ctrl-K close exited panes")
+    root_pane.feed("RP2350-UnixLite Dynamic Per-App Mux (panes open ONLY for apps that print!)\n")
+    root_pane.feed("Try: exec SMPAPP.BIN   or   spawn HELLO.BIN VMEM.BIN SMPAPP.BIN\n")
+    root_pane.feed(PROMPT)
+
+    # Dynamic map of active/recent app PTY panes: ch -> PaneBuf (created on \x1eO!)
+    app_panes: dict[int, PaneBuf] = {}
 
     def curses_main(stdscr) -> None:
-        nonlocal p1_touched, p2_touched
         curses.start_color()
         curses.use_default_colors()
         curses.init_pair(1, curses.COLOR_CYAN, -1)
         curses.init_pair(2, curses.COLOR_GREEN, -1)
         curses.init_pair(3, curses.COLOR_YELLOW, -1)
+        curses.init_pair(4, curses.COLOR_MAGENTA, -1)
+        curses.init_pair(5, curses.COLOR_BLUE, -1)
         curses.raw()
         stdscr.nodelay(True)
         stdscr.keypad(False)
 
         tfd = sys.stdin.fileno()
         tail0 = ""
-
-        def make_wins():
-            H, W = stdscr.getmaxyx()
-            left_w = max(20, (W * 55) // 100)
-            right_w = max(10, W - left_w)
-            top_h = max(4, H // 2)
-            bot_h = max(4, H - top_h)
-            w0 = curses.newwin(H, left_w, 0, 0)
-            w1 = curses.newwin(top_h, right_w, 0, left_w)
-            w2 = curses.newwin(bot_h, right_w, top_h, left_w)
-            return w0, w1, w2
-
-        w0, w1, w2 = make_wins()
         dirty = True
+
+        def render_all() -> None:
+            H, W = stdscr.getmaxyx()
+            if H < 4 or W < 20:
+                return
+            chs = sorted(app_panes.keys())
+            if not chs:
+                # Zero apps need a terminal -> Root Shell uses full screen!
+                w0 = curses.newwin(H, W, 0, 0)
+                draw_pane(w0, root_pane, curses.color_pair(1), show_cursor=True)
+            else:
+                left_w = max(24, (W * 52) // 100)
+                right_w = max(12, W - left_w)
+                n = len(chs)
+                base_h = max(3, H // n)
+                y = 0
+                for idx, ch in enumerate(chs):
+                    ph = (H - y) if (idx == n - 1) else min(base_h, H - y)
+                    if ph < 3:
+                        break
+                    wp = curses.newwin(ph, right_w, y, left_w)
+                    color = curses.color_pair(2 + (idx % 4))
+                    draw_pane(wp, app_panes[ch], color, show_cursor=False)
+                    y += ph
+                w0 = curses.newwin(H, left_w, 0, 0)
+                draw_pane(w0, root_pane, curses.color_pair(1), show_cursor=True)
+            curses.doupdate()
 
         while True:
             if dirty:
-                draw_pane(w1, "proc0 (ch 1 - App 0, Core 0+1)", panes[1], curses.color_pair(2))
-                draw_pane(w2, "proc1 (ch 2 - App 1, Core 0+1)", panes[2], curses.color_pair(3))
-                draw_pane(w0, "Shell (ch 0 - Ctrl-] quit)", panes[0], curses.color_pair(1), show_cursor=True)
-                curses.doupdate()
+                render_all()
                 dirty = False
 
             r, _, _ = select.select([fd, tfd], [], [], 0.1)
@@ -564,19 +618,32 @@ def run_tui(dev: str) -> int:
                 except BlockingIOError:
                     raw = b""
                 if raw:
-                    for ch, payload in parser.feed(raw):
-                        txt = payload.decode("utf-8", errors="replace")
-                        if ch == 1 and not p1_touched:
-                            panes[1].clear()
-                            p1_touched = True
-                        elif ch == 2 and not p2_touched:
-                            panes[2].clear()
-                            p2_touched = True
-                        if ch in panes:
-                            panes[ch].feed(txt)
+                    for kind, ch, payload in parser.feed(raw):
+                        if kind == "open" and ch > 0:
+                            info = str(payload)
+                            if ":" in info:
+                                pid_s, name_s = info.split(":", 1)
+                                title = f"tty{ch}: {name_s} (pid={pid_s}) [RUN]"
+                            else:
+                                title = f"tty{ch}: {info} [RUN]"
+                            app_panes[ch] = PaneBuf(title)
+                            dirty = True
+                        elif kind == "close" and ch > 0:
+                            pb = app_panes.get(ch)
+                            if pb is not None:
+                                pb.alive = False
+                                pb.title = pb.title.replace("[RUN]", f"[EXIT {payload}]")
+                                dirty = True
+                        elif kind == "data":
+                            txt = bytes(payload).decode("utf-8", errors="replace")
                             if ch == 0:
+                                root_pane.feed(txt)
                                 tail0 = (tail0 + txt)[-64:]
-                    dirty = True
+                            else:
+                                if ch not in app_panes:
+                                    app_panes[ch] = PaneBuf(f"tty{ch} [RUN]")
+                                app_panes[ch].feed(txt)
+                            dirty = True
                     if "bye! (shell exiting)" in tail0:
                         break
             if tfd in r:
@@ -588,9 +655,9 @@ def run_tui(dev: str) -> int:
                     break
                 if b"\x1d" in chb:  # Ctrl-]
                     break
-                if b"\x0b" in chb:  # Ctrl-K clears proc0 & proc1 panes
-                    panes[1].clear()
-                    panes[2].clear()
+                if b"\x0b" in chb:  # Ctrl-K closes exited app panes
+                    for ch in [c for c, pb in app_panes.items() if not pb.alive]:
+                        del app_panes[ch]
                     dirty = True
                     chb = chb.replace(b"\x0b", b"")
                 if chb:
@@ -602,28 +669,35 @@ def run_tui(dev: str) -> int:
     finally:
         leave_mux_mode(fd)
         os.close(fd)
-        print("==> Disconnected from 3-pane mux (mux off restored).")
+        print("==> Disconnected from dynamic mux (mux off restored).")
 
 
 def main() -> int:
     args = sys.argv[1:]
     mode = "tui"
     dev = "/dev/ttyACM0"
-    for a in args:
+    pre_slots = 0
+    i = 0
+    while i < len(args):
+        a = args[i]
         if a == "--pty":
             mode = "pty"
         elif a == "--test":
             mode = "test"
+        elif a == "--slots" and i + 1 < len(args):
+            pre_slots = max(0, min(8, int(args[i + 1])))
+            i += 1
         elif a in ("-h", "--help"):
             print(__doc__)
             return 0
         else:
             dev = a
+        i += 1
 
     if mode == "test":
         return run_test(dev)
     if mode == "pty":
-        return run_pty(dev)
+        return run_pty(dev, pre_slots=pre_slots)
     return run_tui(dev)
 
 

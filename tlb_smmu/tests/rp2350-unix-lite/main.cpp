@@ -52,19 +52,36 @@ extern "C"
 }
 
 /* -------------------------------------------------------------------------
- * Per-App Virtual Terminal Multiplexer (ASCII-safe UART0 framing)
+ * Dynamic On-Demand Per-App Virtual Terminal Multiplexer (UART0)
  *
- * When g_mux_mode == false (default): plain UART0 output (100% compatible
- *   with ./shell.sh, ./test-shell.py, ./xfer.py, and serial terminals).
- * When g_mux_mode == true (`mux on`): every chunk is wrapped in an atomic
- *   frame `\x1e<ch><payload>\x1f` emitted in a single uart::write() call
- *   (serialized by RP2350 SIO spinlock 1 so Core 0 and Core 1 never mix):
- *     ch '0' = Kernel / Shell (`rp2350:/# `)
- *     ch '1' = Process Slot 0 (`proc0` - all threads of App 0, any CPU!)
- *     ch '2' = Process Slot 1 (`proc1` - all threads of App 1, any CPU!)
+ * Completely decoupled from CPU count!
+ *   - Channel '0' is always the Root Kernel/Shell (`rp2350:/# `).
+ *   - Apps start with NO terminal (`tty_ch = 0`). The first time an app calls
+ *     sys->puts()/put_hex()/put_dec(), the kernel dynamically allocates a free
+ *     channel '1'..'8' and emits an open control frame:
+ *       `\x1eO<ch><pid>:<name>\x1f`
+ *   - All threads of that app (on Core 0 or Core 1) stream on `\x1e<ch><data>\x1f`.
+ *   - On process exit, if a channel was opened, the kernel emits:
+ *       `\x1eC<ch><exit_hex>\x1f`
+ *   - Headless apps (that never print) open ZERO terminals!
+ *   - Default is `mux off` (plain UART0 for ./shell.sh, test-shell.py, xfer.py).
  * ------------------------------------------------------------------------- */
 
 static volatile bool g_mux_mode = false;
+constexpr unsigned   kMaxAppTtys = 8u;
+static mutex         s_tty_mtx{ "tty" };
+static uint32_t      s_tty_mask = 0u; /* bit (ch-1) set when channel ch is open */
+
+static void
+mux_ctrl (char op, unsigned ch, const char* info)
+{
+  if (!g_mux_mode)
+    return;
+  char frame[96];
+  std::snprintf (frame, sizeof (frame), "\x1e%c%c%s\x1f", op,
+                 static_cast<char> ('0' + (ch & 0xFu)), info ? info : "");
+  uart::write (frame);
+}
 
 static void
 mux_emit (unsigned ch, const char* s)
@@ -83,7 +100,7 @@ mux_emit (unsigned ch, const char* s)
     {
       unsigned pos = 0u;
       frame[pos++] = '\x1e';
-      frame[pos++] = static_cast<char> ('0' + (ch & 3u));
+      frame[pos++] = static_cast<char> ('0' + (ch & 0xFu));
       while (*p && pos < sizeof (frame) - 2u)
         {
           char c = *p++;
@@ -135,10 +152,11 @@ check (bool cond, const char* msg)
 }
 
 /* -------------------------------------------------------------------------
- * Process table (2 simultaneous unpinned SMP PIC slots, up to 2 threads each)
+ * Process table (4 concurrent unpinned SMP PIC slots, up to 2 threads each;
+ * completely independent of the 2 Cortex-M33 cores!)
  * ------------------------------------------------------------------------- */
 
-constexpr unsigned kMaxProcs          = 2u;
+constexpr unsigned kMaxProcs          = 4u;
 constexpr unsigned kMaxThreadsPerProc = 2u;
 
 struct proc_slot_t
@@ -151,6 +169,7 @@ struct proc_slot_t
   uint32_t       pid;
   uint32_t       arg;
   unsigned       slot_idx;
+  uint8_t        tty_ch; /* 0 = headless (no terminal yet), 1..8 = dynamic PTY */
   uint32_t       code_len;
   uint32_t       entry_off;
   volatile bool  ready;
@@ -187,11 +206,57 @@ current_proc (void)
   return nullptr;
 }
 
+/* Dynamically allocate a PTY channel (1..kMaxAppTtys) the first time an app
+ * writes to its terminal. Headless apps never allocate a channel! */
 static unsigned
 current_proc_channel (void)
 {
   proc_slot_t* p = current_proc ();
-  return p ? (p->slot_idx + 1u) : 0u;
+  if (!p)
+    return 0u;
+  if (p->tty_ch != 0u)
+    return p->tty_ch;
+
+  s_tty_mtx.lock ();
+  if (p->tty_ch == 0u)
+    {
+      for (unsigned ch = 1u; ch <= kMaxAppTtys; ++ch)
+        {
+          uint32_t bit = 1u << (ch - 1u);
+          if ((s_tty_mask & bit) == 0u)
+            {
+              s_tty_mask |= bit;
+              p->tty_ch = static_cast<uint8_t> (ch);
+              char info[48];
+              std::snprintf (info, sizeof (info), "%lu:%s",
+                             static_cast<unsigned long> (p->pid), p->name);
+              mux_ctrl ('O', ch, info);
+              break;
+            }
+        }
+    }
+  unsigned ch = p->tty_ch;
+  s_tty_mtx.unlock ();
+  return ch;
+}
+
+static void
+proc_release_tty (proc_slot_t* p, int exit_code)
+{
+  if (!p || p->tty_ch == 0u)
+    return;
+  s_tty_mtx.lock ();
+  unsigned ch = p->tty_ch;
+  if (ch >= 1u && ch <= kMaxAppTtys)
+    {
+      char info[24];
+      std::snprintf (info, sizeof (info), "0x%x",
+                     static_cast<unsigned> (exit_code));
+      mux_ctrl ('C', ch, info);
+      s_tty_mask &= ~(1u << (ch - 1u));
+      p->tty_ch = 0u;
+    }
+  s_tty_mtx.unlock ();
 }
 
 /* -------------------------------------------------------------------------
@@ -446,6 +511,7 @@ proc_spawn (unsigned slot, const char* filename, uint32_t arg)
   p->pid           = s_next_pid++;
   p->arg           = arg;
   p->slot_idx      = slot;
+  p->tty_ch        = 0u; /* headless until the app actually writes to a terminal! */
   p->code_len      = flen;
   p->entry_off     = hdr->entry_offset;
   p->th[0]         = nullptr;
@@ -512,6 +578,7 @@ proc_wait (unsigned slot, uint8_t* out_cpu_mask = nullptr)
                                           | (p->seen_cpu[1] ? 2u : 0u));
 
   int rc = p->exit_code;
+  proc_release_tty (p, rc);
   tlb_uos_unbind_thread (p->th[0]);
   tlb_space_destroy (&p->space);
   delete p->th[0];
@@ -582,14 +649,22 @@ static void
 cmd_ps (void)
 {
   shprintf ("  PID  TTY    TH  AFF  ASID  STATE   CMD\n");
-  shprintf ("    0  shell   1  0+1     0  RUN     kernel/shell\n");
+  shprintf ("    0  root    1  0+1     0  RUN     kernel/shell\n");
   for (unsigned i = 0u; i < kMaxProcs; ++i)
     if (s_procs[i].active)
-      shprintf ("  %3lu  proc%u   %u  0+1  %4u  %-6s  %s\n",
-                static_cast<unsigned long> (s_procs[i].pid), i,
-                s_procs[i].worker_active ? 2u : 1u,
-                static_cast<unsigned> (s_procs[i].space.asid),
-                s_procs[i].done ? "ZOMBIE" : "RUN", s_procs[i].name);
+      {
+        char tty_s[8];
+        if (s_procs[i].tty_ch != 0u)
+          std::snprintf (tty_s, sizeof (tty_s), "tty%u",
+                         static_cast<unsigned> (s_procs[i].tty_ch));
+        else
+          std::snprintf (tty_s, sizeof (tty_s), "none");
+        shprintf ("  %3lu  %-5s   %u  0+1  %4u  %-6s  %s\n",
+                  static_cast<unsigned long> (s_procs[i].pid), tty_s,
+                  s_procs[i].worker_active ? 2u : 1u,
+                  static_cast<unsigned> (s_procs[i].space.asid),
+                  s_procs[i].done ? "ZOMBIE" : "RUN", s_procs[i].name);
+      }
 }
 
 /* -------------------------------------------------------------------------
@@ -833,7 +908,7 @@ run_shell_cmd (const char* line, bool echo_prompt = true)
     {
       shprintf ("  Commands: uname, ls, cat <f>, write <f> <txt>, rm <f>, echo <txt>,\n"
                 "            rx <f> <sz>, tx <f>, free, ps, exec <bin>,\n"
-                "            spawn <bin0> <bin1>, mux [on|off], vtest, exit\n");
+                "            spawn <b1> <b2> [b3] [b4], mux [on|off], vtest, exit\n");
       return 0;
     }
   if (std::strcmp (argv[0], "mux") == 0)
@@ -841,7 +916,7 @@ run_shell_cmd (const char* line, bool echo_prompt = true)
       if (argc >= 2 && std::strcmp (argv[1], "on") == 0)
         {
           g_mux_mode = true;
-          shprintf ("  mux: ON (ch0=shell, ch1=proc0, ch2=proc1)\n");
+          shprintf ("  mux: ON (ch0=root, ch1..8=dynamic per-app PTYs)\n");
           return 0;
         }
       if (argc >= 2 && std::strcmp (argv[1], "off") == 0)
@@ -929,7 +1004,7 @@ run_shell_cmd (const char* line, bool echo_prompt = true)
       int      rc    = proc_wait (0u, &cmask);
       uint32_t ms    = static_cast<uint32_t> (
           (static_cast<uint64_t> (app_cycles () - t0) * 1000ull) / app_cpu_hz ());
-      shprintf ("  [pid=%lu tty=proc0 cpus=%s asid=%u] '%s' exited with 0x%x in %lu ms\n",
+      shprintf ("  [pid=%lu cpus=%s asid=%u] '%s' exited with 0x%x in %lu ms\n",
                 static_cast<unsigned long> (pid), cpu_mask_str (cmask),
                 static_cast<unsigned> (asid), argv[1],
                 static_cast<unsigned> (rc), static_cast<unsigned long> (ms));
@@ -937,32 +1012,49 @@ run_shell_cmd (const char* line, bool echo_prompt = true)
     }
   if (std::strcmp (argv[0], "spawn") == 0 && argc >= 3)
     {
-      /* Launch TWO unpinned SMP PIC processes concurrently across Core 0 + Core 1! */
+      /* Launch 2..4 unpinned SMP PIC processes concurrently across Core 0 + Core 1! */
+      unsigned n = static_cast<unsigned> (argc - 1);
+      if (n > kMaxProcs)
+        n = kMaxProcs;
       uint32_t t0 = app_cycles ();
-      if (proc_spawn (0u, argv[1], 0x101u) != 0)
-        return -1;
-      if (proc_spawn (1u, argv[2], 0x202u) != 0)
+      unsigned launched = 0u;
+      for (unsigned i = 0u; i < n; ++i)
         {
-          (void)proc_wait (0u);
-          return -1;
+          if (proc_spawn (i, argv[1u + i], 0x101u * (i + 1u)) != 0)
+            {
+              for (unsigned j = 0u; j < launched; ++j)
+                (void)proc_wait (j);
+              return -1;
+            }
+          launched++;
         }
       cmd_ps ();
-      uint32_t p0 = s_procs[0].pid, p1 = s_procs[1].pid;
-      uint16_t a0 = s_procs[0].space.asid, a1 = s_procs[1].space.asid;
-      uint8_t  m0 = 0u, m1 = 0u;
-      int      r0 = proc_wait (0u, &m0);
-      int      r1 = proc_wait (1u, &m1);
+      uint32_t pids[kMaxProcs];
+      uint16_t asids[kMaxProcs];
+      uint8_t  masks[kMaxProcs];
+      int      rcs[kMaxProcs];
+      bool     all_ok = true;
+      for (unsigned i = 0u; i < launched; ++i)
+        {
+          pids[i]  = s_procs[i].pid;
+          asids[i] = s_procs[i].space.asid;
+        }
+      for (unsigned i = 0u; i < launched; ++i)
+        {
+          rcs[i] = proc_wait (i, &masks[i]);
+          if (rcs[i] < 0)
+            all_ok = false;
+        }
       uint32_t ms = static_cast<uint32_t> (
           (static_cast<uint64_t> (app_cycles () - t0) * 1000ull) / app_cpu_hz ());
-      shprintf ("  dual-core spawn finished in %lu ms:\n"
-                "    proc0 [pid=%lu cpus=%-3s asid=%u] %-10s -> exit 0x%x\n"
-                "    proc1 [pid=%lu cpus=%-3s asid=%u] %-10s -> exit 0x%x\n",
-                static_cast<unsigned long> (ms), static_cast<unsigned long> (p0),
-                cpu_mask_str (m0), static_cast<unsigned> (a0), argv[1],
-                static_cast<unsigned> (r0), static_cast<unsigned long> (p1),
-                cpu_mask_str (m1), static_cast<unsigned> (a1), argv[2],
-                static_cast<unsigned> (r1));
-      return (r0 >= 0 && r1 >= 0) ? 0 : -1;
+      shprintf ("  dual-core spawn (%u apps) finished in %lu ms:\n", launched,
+                static_cast<unsigned long> (ms));
+      for (unsigned i = 0u; i < launched; ++i)
+        shprintf ("    app%u [pid=%lu cpus=%-3s asid=%u] %-10s -> exit 0x%x\n",
+                  i, static_cast<unsigned long> (pids[i]),
+                  cpu_mask_str (masks[i]), static_cast<unsigned> (asids[i]),
+                  argv[1u + i], static_cast<unsigned> (rcs[i]));
+      return all_ok ? 0 : -1;
     }
   if (std::strcmp (argv[0], "rx") == 0 && argc >= 3)
     {
@@ -1346,8 +1438,8 @@ os_main (int argc, char* argv[])
          "cmd: cat /HELLO.LOG (written by userland PIC app!)");
   check (run_shell_cmd ("exec SMPAPP.BIN") == 0,
          "cmd: exec /SMPAPP.BIN (single PIC app using BOTH Core 0 + Core 1 threads!)");
-  check (run_shell_cmd ("spawn HELLO.BIN VMEM.BIN") == 0,
-         "cmd: unpinned dual-app concurrent SMP spawn (separate ASIDs @ 0x60000000 + SD swap)");
+  check (run_shell_cmd ("spawn HELLO.BIN VMEM.BIN SMPAPP.BIN") == 0,
+         "cmd: 3-app concurrent unpinned SMP spawn (4 threads on 2 cores, 3 ASIDs + SD swap)");
   check (run_shell_cmd ("vtest") == 0,
          "cmd: vtest (16 MiB C++ new[]/delete[] + 16 MiB .vram_bss)");
   check (run_shell_cmd ("free") == 0, "cmd: free");

@@ -5,9 +5,9 @@
 # Usage:
 #   ./shell.sh                           # build, flash, and open interactive shell
 #   ./shell.sh --attach                  # attach directly to already-running board
-#   ./shell.sh --mux                     # open 3-pane split-screen TUI (shell + proc0 + proc1)
-#   ./shell.sh --pty                     # expose 3 Linux PTYs (/tmp/rp2350-shell/proc0/proc1)
-#   ./shell.sh --mux-test                # run automated SMP + per-app mux hardware test
+#   ./shell.sh --mux                     # dynamic split-screen TUI (root + N app panes)
+#   ./shell.sh --pty [--slots N]         # Linux PTYs (/tmp/rp2350-root + dynamic tty1..N)
+#   ./shell.sh --mux-test                # automated dynamic PTY + 3-app SMP hardware test
 #   ./shell.sh --test                    # build, flash, and run UART0 shell test
 #   ./shell.sh --push <file> [REMOTE]    # upload to FAT32 over UART0, then stay in shell!
 #   ./shell.sh --pull <REMOTE> [local]   # download FAT32 file to host over UART0
@@ -34,7 +34,8 @@ case "${1:-}" in
   --mux)
     exec ./mux.py "$DEV" ;;
   --pty)
-    exec ./mux.py --pty "$DEV" ;;
+    shift
+    exec ./mux.py --pty "$@" "$DEV" ;;
   --mux-test)
     exec ./mux.py --test "$DEV" ;;
   --push)

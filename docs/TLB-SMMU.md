@@ -728,40 +728,45 @@ Every PIC process in `RP2350-UnixLite` now runs **unpinned** across **both** Cor
   - `int tid = sys->thread_create (worker_fn, arg);` — creates a second unpinned µOS++ SMP thread (`upic-w`, 4 KB stack) bound to the exact same `tlb_space_t` (same ASID) and nudges the peer core via `port_smp_ipi()`.
   - `int rc = sys->thread_join (tid);` — waits cleanly for the worker thread to finish and reaps its stack/binding (any unjoined worker is also automatically reaped by `proc_wait()` before ASID teardown).
   - `sys->sleep_ms (ms);` — sleeps via µOS++ `sysclock.sleep_for(ms)`, yielding the core to other threads/apps.
-- **Multiple Simultaneous Apps Share All Cores:** When two apps run concurrently (`spawn SMPAPP.BIN VMEM.BIN`), up to 3–4 unpinned threads dynamically share Core 0 and Core 1 under µOS++ IIIe SMP while keeping their 256 MB virtual address spaces isolated by distinct ASIDs.
+- **Multiple Simultaneous Apps Share All Cores:** Up to **4 concurrent processes** (`kMaxProcs = 4`, up to 8 unpinned threads total) can run simultaneously via `spawn <b1> <b2> [b3] [b4]`, dynamically sharing Core 0 and Core 1 under µOS++ IIIe SMP while keeping their 256 MB virtual address spaces isolated by distinct ASIDs.
 - **Zero-Relocation PIC Worker Functions:** Declaring `static __attribute__((noinline)) int worker_fn(...)` lets ARM GCC (`-fPIC`) compute the function address with pure PC-relative `ldr r0, [pc, #off]; add r0, pc` (zero GOT, zero relocations).
 - **Hardware-Verified Boot Session (`SMPAPP.BIN`, 824 B, 250 MHz):**
   - `exec HELLO.BIN` -> `cpus=0+1`, `asid=1`, `exit 0x101` (migrated across both cores mid-run).
   - `exec SMPAPP.BIN` -> **`cpus=0+1`**, `asid=2`, `t0` (lower 4 MB) + `t1` (upper 4 MB) verified coherently (`[SMPAPP] t0+t1 8MB OK`, `exit 0x402` in `99 ms`).
-  - `spawn HELLO.BIN VMEM.BIN` -> both `proc0` and `proc1` active (`RUN`, `AFF=0+1`), **`48` live microSD swap-outs + `48` swap-ins**, `0` SD errors, `32/32` SRAM frames free (`21/21 PASS`).
+  - `spawn HELLO.BIN VMEM.BIN SMPAPP.BIN` -> **3 simultaneous apps (4 userland threads + shell)** sharing 2 Cortex-M33 cores (`AFF=0+1`), **`56` live microSD swap-outs + `56` swap-ins**, `0` SD errors, `32/32` SRAM frames free (`21/21 PASS`).
 
-## 8.4 Per-App Virtual Terminal Multiplexer (`mux.py` — 3-Pane TUI & Real Linux PTYs)
+## 8.4 Dynamic On-Demand Per-App PTY Multiplexer (`mux.py` — Dynamic TUI & Linux PTYs)
 
-Because threads migrate freely across Core 0 and Core 1, virtual terminal output is bound to the **Process Slot (App)** — not the CPU — by looking up `current_proc()` from the calling µOS++ thread pointer:
+Virtual terminals are **completely decoupled from CPU count** and allocated **on demand only to apps that actually need a terminal**:
 
-| Channel | Owner | What appears in this view |
+| Channel | Owner | Allocation |
 |---|---|---|
-| **`ch 0`** | Kernel / Shell | `rp2350:/# ` prompt, `ls`, `ps`, `free`, `cat`, `exec`/`spawn` summaries |
-| **`ch 1`** | `proc0` (App Slot 0) | All `sys->puts()` / `put_dec()` / `put_hex()` from App 0 (both `t0` and `t1`, on Core 0 or Core 1!) |
-| **`ch 2`** | `proc1` (App Slot 1) | All `sys->puts()` / `put_dec()` / `put_hex()` from App 1 (both `t0` and `t1`, on Core 0 or Core 1!) |
+| **`ch 0` (`root`)** | Root Kernel / Shell | Always open (`rp2350:/# ` prompt, `ls`, `ps`, `free`, `cat`, `exec`/`spawn`) |
+| **`ch 1..8` (`tty1..tty8`)** | Apps that call `puts`/`put_*` | Allocated lazily on the **first** terminal write from any thread of that app (on Core 0 or Core 1), and closed automatically on process exit |
+| **`none`** | Headless apps | Apps that never write to a terminal open **zero** PTY channels and **zero** UI panes! |
 
 - **Wire Protocol (ASCII-Safe, Atomic Dual-Core):**
   - Plain UART0 mode is the **default** (`mux off`), keeping `./shell.sh`, `./test-shell.py`, and `./xfer.py` 100% compatible.
-  - Sending `mux on` enables framing: every output chunk is wrapped in `\x1e<ch><payload>\x1f` (ASCII RS `0x1E`, channel `'0'`/`'1'`/`'2'`, payload, ASCII US `0x1F`) and emitted in a single `uart::write()` call guarded by RP2350 SIO spinlock 1 so Core 0 and Core 1 never interleave mid-frame.
+  - Sending `mux on` enables framing (every frame is emitted atomically in one `uart::write()` under RP2350 SIO spinlock 1):
+    - `\x1eO<ch><pid>:<name>\x1f` — dynamically opens app PTY `<ch>` when the app first prints.
+    - `\x1e<ch><payload>\x1f` — output bytes for Root (`ch 0`) or dynamic app PTY (`ch 1..8`).
+    - `\x1eC<ch><exit_hex>\x1f` — closes app PTY `<ch>` on process exit.
   - On exit, `mux.py` automatically sends `mux off` to restore plain UART0 mode.
 - **Three Host Views (`tlb_smmu/tests/rp2350-unix-lite/mux.py`, pure Python stdlib):**
   ```sh
   cd tlb_smmu/tests/rp2350-unix-lite
 
-  # 1) Built-in 3-pane split-screen TUI (Left: Shell | Top-Right: proc0 | Bottom-Right: proc1)
-  ./shell.sh --mux          # Ctrl-] quits cleanly, Ctrl-K clears proc0/proc1 panes
+  # 1) Dynamic split-screen TUI (starts full-screen Root; opens N right-hand panes ONLY for apps that print!)
+  ./shell.sh --mux          # Ctrl-] quits cleanly, Ctrl-K closes finished app panes
 
-  # 2) Real Linux Pseudo-Terminals (open 3 separate terminal windows!)
-  ./shell.sh --pty
-  #   Terminal 1: screen /tmp/rp2350-shell
-  #   Terminal 2: cat /tmp/rp2350-proc0
-  #   Terminal 3: cat /tmp/rp2350-proc1
+  # 2) Dynamic Linux Pseudo-Terminals (Root + on-demand /tmp/rp2350-tty<N>)
+  ./shell.sh --pty                  # /tmp/rp2350-root + on-demand /tmp/rp2350-tty1..N
+  ./shell.sh --pty --slots 4        # pre-create tty1..tty4 if attaching `cat` before spawn
+  #   Window 1: screen /tmp/rp2350-root
+  #   Window 2: cat /tmp/rp2350-tty1
+  #   Window 3: cat /tmp/rp2350-tty2
+  #   Window 4: cat /tmp/rp2350-tty3
 
-  # 3) Automated hardware verification of SMPAPP.BIN + spawn channel separation
+  # 3) Automated live hardware verification (13/13 PASS: 1-app + 3-app dynamic PTYs on 2 CPUs!)
   ./shell.sh --mux-test
   ```
