@@ -65,10 +65,12 @@ running:
 | XV-Link CMSIS-DAP probe (`0416:5951`) | SWD debug probe **and** a USB serial bridge | OpenOCD flashes through it; **`/dev/ttyACM0` is its serial bridge**, wired to the board's UART0 (GPIO0 TX, GPIO1 RX, 115200 8N1) |
 | GP5 LED | Lights only while the SD card is being read or written | A quick visual "swap is working" signal |
 
-**Important:** `/dev/ttyACM0` belongs to the probe. While OpenOCD keeps the
-probe busy (for example during `run.sh`, Section 6.3), a terminal on
-`/dev/ttyACM0` shows nothing, although the board is printing. `shell.sh`
-releases the probe after flashing, so your terminal works with it.
+**Important:** `/dev/ttyACM0` (or `/dev/ttyACM1` after replug; `shell.sh`
+auto-detects it via `/dev/serial/by-id/*XV-Link*`) belongs to the probe. While
+OpenOCD keeps the probe busy (for example during `run.sh`, Section 6.3), a
+terminal on `/dev/ttyACMx` shows nothing, although the board is printing.
+`shell.sh` releases the probe after flashing, and `term.py`/`mux.py`/`xfer.py`
+reset the probe's internal UART ring buffer automatically on open (Section 6.5.8).
 
 ## 2.2 Words used in this document
 
@@ -537,6 +539,58 @@ probe, the serial line is silent.
 On the wire, framed mode uses `\x1e<ch>text\x1f` for output,
 `\x1eO<ch>pid:name\x1f` to open a window, `\x1eC<ch>...\x1f` to close it and
 `\x1eI<ch>...\x1f` for keyboard input to an app.
+
+### 6.5.8 XV-Link Probe (`0416:5951`) USB-UART Findings & Fixes
+
+During high-speed testing (after the 7 MB PSRAM tier shortened boot from ~40 s
+to ~6 s), we uncovered and fixed a subtle hardware/driver quirk of the
+**Winbond/Nuvoton XV-Link CMSIS-DAP probe (`0416:5951`)**:
+
+1. **1,024-byte UART-RX ring-buffer wrap bug:** The probe's USB-CDC firmware
+   buffers incoming UART0 bytes in a 1 KB circular buffer. If the RP2350
+   transmits more than 1,024 bytes while `/dev/ttyACMx` is closed (for example,
+   during OpenOCD `reset run; shutdown` right before a terminal opens), the
+   probe's ring wraps by 1 KB. From that moment on, every `N` new bytes sent by
+   the RP2350 push out `N` stale bytes from **1,024 bytes earlier**: boot output
+   appears to stop mid-line until you press Enter repeatedly, and `mux.py` times
+   out waiting for `mux: ON`.
+2. **Why reopening at 115200 does not clear it:** Linux's `cdc_acm` driver
+   caches the port's last line coding (`115200 8N1`). Reopening `/dev/ttyACMx`
+   at `115200` does **not** send a USB `SET_LINE_CODING` control transfer to the
+   probe, so its wrapped 1 KB ring buffer is never reset.
+3. **Why unplugging only one USB cable may not reset it:** Because the
+   RP2350-PiZero and XV-Link share `3.3V`, `GND`, SWD, and UART TX (`GP0` idles
+   HIGH at 3.3 V), unplugging only one USB cable can back-power the other MCU
+   through its I/O protection diodes, preventing a true power-on reset unless
+   both USB cables are disconnected.
+4. **Why `/dev/ttyACM0` changes to `ttyACM1`, `ttyACM2`...:** Suspending a
+   terminal with **`Ctrl-Z`** (instead of quitting with `Ctrl-C` or `Ctrl-]`)
+   leaves the background `T`-state process holding the old device node open, so
+   Linux assigns the next number on USB re-enumeration.
+
+**Permanent fixes built into the tools and OS:**
+
+- **Automatic `9600 → 115200` baud bounce on open** (`mux.py`, `term.py`,
+  `xfer.py`): forces Linux `cdc_acm` to send two real USB `SET_LINE_CODING`
+  control transfers (30 ms apart), which causes XV-Link's CDC firmware to reset
+  its internal 1 KB UART ring buffer to **0 bytes lag** immediately — no cable
+  unplugging needed.
+- **2.0 s `INTERACTIVE=1` startup pause** (`main.cpp`) + no `sleep 1` in
+  `shell.sh`: ensures `term.py` / `mux.py` opens the port and completes the
+  baud bounce *before* byte #1 of the 71-check boot log is sent.
+- **Immediate `FATAL:` detection** (`mux.py`): if the board prints a `FATAL:`
+  boot error, `mux.py` prints it and exits immediately instead of waiting 120 s.
+- **Automatic probe device discovery** (`shell.sh`): resolves
+  `/dev/serial/by-id/*XV-Link*` automatically (or accepts `--dev /dev/ttyACMx` /
+  `DEV=...`), so `ttyACM0` → `ttyACM1` renumbering works seamlessly.
+
+**Tip for third-party terminals (`tio`, `minicom`, `screen`):** If an external
+serial terminal ever shows stale/lagged output on the XV-Link probe, bounce the
+baud rate once before opening it:
+
+```sh
+stty -F /dev/ttyACM0 9600 && stty -F /dev/ttyACM0 115200
+```
 
 ## 6.6 Storage Speedups & Measured Benchmarks
 
@@ -1031,8 +1085,8 @@ copied to a running board with `./shell.sh --push FILE.BIN`.
 | `exec: all 4 process slots busy` | 4 apps already running | `ps`, then `kill` |
 | An app's thread call returns `-1` | it runs as a guest | threads exist only for native apps |
 | `tlb_sd_init` returns `-5` (`TLB_E_IO`) right after switching to `--sdio` | microSD card is still latched in SPI mode from an earlier `--spi` run (SD spec) | power-cycle the board once (unplug/replug USB or re-insert the microSD card); subsequent SDIO flashes need no power cycle |
-| UART output lags by ~1 KB or stops mid-line until Enter is pressed | XV-Link (`0416:5951`) internal 1 KB CDC-ACM ring buffer overflowed while `/dev/ttyACMx` was closed | fixed automatically in `mux.py`, `term.py`, and `xfer.py` (each bounces `9600 -> 115200` on open to force USB `SET_LINE_CODING` and reset the probe's ring buffer, plus a 2 s `INTERACTIVE=1` startup pause in `main.cpp`) |
-| `/dev/ttyACM0` changed to `ttyACM1`/`ttyACM2` after replug | previous terminal suspended (`Ctrl-Z`) or USB re-enumerated | quit terminals with `Ctrl-C`/`Ctrl-]` (never `Ctrl-Z`); `shell.sh` now auto-detects `/dev/serial/by-id/*XV-Link*` automatically |
+| UART output lags by ~1 KB or stops mid-line until Enter is pressed | XV-Link (`0416:5951`) internal 1 KB CDC-ACM ring buffer overflowed while `/dev/ttyACMx` was closed (Section 6.5.8) | fixed automatically in `mux.py`, `term.py`, and `xfer.py` (`9600 -> 115200` `SET_LINE_CODING` bounce on open + 2 s startup pause in `main.cpp`); for external tools like `tio`, run `stty -F /dev/ttyACMx 9600 && stty -F /dev/ttyACMx 115200` |
+| `/dev/ttyACM0` changed to `ttyACM1`/`ttyACM2` after replug | previous terminal suspended (`Ctrl-Z`) or USB re-enumerated (Section 6.5.8) | quit terminals with `Ctrl-C`/`Ctrl-]` (never `Ctrl-Z`); `shell.sh` auto-detects `/dev/serial/by-id/*XV-Link*` automatically |
 | App prints `cpu=0` only | light app, or Core 1 is a guest right now | `arch` shows whether Core 1 is online |
 
 # 10. Where Everything Is

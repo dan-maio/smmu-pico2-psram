@@ -1035,6 +1035,7 @@ including `VMEM_LR`/`VMEM_SC` for the ARM guest's `LDREX`/`STREX`.
 - **Init order:** the RISC-V root runs from XIP flash, so it brings up PSRAM
   (QMI) and the SD swap before launching Core 1; the ARM root (in SRAM)
   launches Core 1 first.
+- **XV-Link USB-UART probe (`0416:5951`) ring-buffer reset:** if >1 KB arrives while `/dev/ttyACMx` is closed, XV-Link's internal 1 KB CDC-ACM ring wraps and lags by 1 KB because Linux `cdc_acm` skips `SET_LINE_CODING` when reopening at the cached baud rate (`115200`). `mux.py`, `term.py`, and `xfer.py` now bounce `9600 → 115200` on open (plus a 2 s `INTERACTIVE=1` startup pause in `main.cpp` and `/dev/serial/by-id/*XV-Link*` auto-detection in `shell.sh`) so serial output starts at 0-byte lag every time (see `docs/TLB-SMMU-MIXT.md` §6.5.8).
 - **Flashing:** both roots are flashed through the Arm DAP. After
   `reset run` a RISC-V image takes the Cortex-M33 debug ports away and
   OpenOCD exits with `[rp2350.cm1] DP initialisation failed` although the
