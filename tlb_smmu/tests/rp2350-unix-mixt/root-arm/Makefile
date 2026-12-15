@@ -3,7 +3,7 @@
 
 SYS_KHZ     ?= 250000
 SD_SPI_MHZ  ?= 42
-SD_PIO_SDIO ?= 1
+SD_PIO_SDIO ?= 0
 INTERACTIVE ?= 0
 BUILD       ?= $(CURDIR)/build-arm-$(if $(filter 1,$(INTERACTIVE)),interactive-,)$(SYS_KHZ)
 

@@ -242,12 +242,13 @@ next to `shell.sh`).
 ```sh
 cd tlb_smmu/tests/rp2350-unix-mixt
 
-./shell.sh --root arm            # build + flash ARM root (default: 7 MB PSRAM + PIO 4-bit SDIO 41.66 MHz)
-./shell.sh --root riscv          # build + flash RISC-V root (default: 7 MB PSRAM + PIO 4-bit SDIO 41.66 MHz)
+./shell.sh --root arm            # build + flash ARM root (default: 7 MB PSRAM + SPI1 41.66 MHz)
+./shell.sh --root riscv          # build + flash RISC-V root (default: 7 MB PSRAM + SPI1 41.66 MHz)
 ./shell.sh --root riscv --mux    # ... then the split-screen terminal (6.5)
 ./shell.sh --root arm --pty      # ... then real Linux pseudo-terminals (6.5)
-./shell.sh --root arm --spi --sd-mhz 42    # optional SPI1 fallback @ 41.66 MHz (no power-cycle needed)
+./shell.sh --root arm --sdio --sd-mhz 42   # opt-in PIO0 4-bit SDIO @ 41.66 MHz (needs 1 USB power-cycle)
 ./shell.sh --root arm --spi --sd-mhz 25    # optional stock SPI1 @ 25.00 MHz
+./shell.sh --dev /dev/ttyACM1 --attach     # optional explicit serial device (otherwise auto-detected via /dev/serial/by-id)
 
 ./shell.sh --attach              # talk to the board that is already running
 ./shell.sh --mux                 # split-screen on the running board (no flash)
@@ -559,11 +560,11 @@ At `clk_sys = 250 MHz`, the Waveshare RP2350-PiZero memory buses run at:
      when swapped-out working sets exceed **7 MB**. If a board has no PSRAM,
      `TLB_SWAP_TIERED` automatically falls back to SD-only swap.
    - `free` reports both tiers live (`PSRAM 7 MB: rd/wr | SD: rd/wr, err`).
-2. **SPI1 Clock Boost (`--sd-mhz 32` / `--sd-mhz 42`):**
+2. **SPI1 Clock Boost (`--sd-mhz 42`, now the default, `41.66 MHz`):**
    - At `clk_sys = 250 MHz`, RP2350 PL022 `SPI1` integer dividers produce exact
-     clocks of **25.00 MHz** (`div=10`, default), **31.25 MHz** (`div=8`,
-     `--sd-mhz 32`), and **41.66 MHz** (`div=6`, `--sd-mhz 42`).
-3. **Native RP2350 PIO0 4-bit SDIO (`--sdio --sd-mhz 42`, now the default, `backend_sdio_pio.cpp`):**
+     clocks of **25.00 MHz** (`div=10`), **31.25 MHz** (`div=8`,
+     `--sd-mhz 32`), and **41.66 MHz** (`div=6`, `--sd-mhz 42`, default).
+3. **Native RP2350 PIO0 4-bit SDIO (`--sdio --sd-mhz 42`, opt-in, `backend_sdio_pio.cpp`):**
    - Uses RP2350's extended **`PIO0` `GPIOBASE = 16`** (`0x50200168`) to drive
      the Pi-Zero's 4-bit microSD wiring directly (`CLK = GP30` / PIO pin 14,
      `CMD = GP31` SIO, `DAT0..3 = GP40..43` / PIO pins 24..27) with a compact
@@ -1030,6 +1031,8 @@ copied to a running board with `./shell.sh --push FILE.BIN`.
 | `exec: all 4 process slots busy` | 4 apps already running | `ps`, then `kill` |
 | An app's thread call returns `-1` | it runs as a guest | threads exist only for native apps |
 | `tlb_sd_init` returns `-5` (`TLB_E_IO`) right after switching to `--sdio` | microSD card is still latched in SPI mode from an earlier `--spi` run (SD spec) | power-cycle the board once (unplug/replug USB or re-insert the microSD card); subsequent SDIO flashes need no power cycle |
+| UART output lags by ~1 KB or stops mid-line until Enter is pressed | XV-Link (`0416:5951`) internal 1 KB CDC-ACM ring buffer overflowed while `/dev/ttyACMx` was closed | fixed automatically in `mux.py`, `term.py`, and `xfer.py` (each bounces `9600 -> 115200` on open to force USB `SET_LINE_CODING` and reset the probe's ring buffer, plus a 2 s `INTERACTIVE=1` startup pause in `main.cpp`) |
+| `/dev/ttyACM0` changed to `ttyACM1`/`ttyACM2` after replug | previous terminal suspended (`Ctrl-Z`) or USB re-enumerated | quit terminals with `Ctrl-C`/`Ctrl-]` (never `Ctrl-Z`); `shell.sh` now auto-detects `/dev/serial/by-id/*XV-Link*` automatically |
 | App prints `cpu=0` only | light app, or Core 1 is a guest right now | `arch` shows whether Core 1 is online |
 
 # 10. Where Everything Is

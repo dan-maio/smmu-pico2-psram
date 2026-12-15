@@ -19,7 +19,7 @@ XP         := $(UOS_BUILD)/xpacks/@micro-os-plus
 
 SYS_KHZ    ?= 250000
 SD_SPI_MHZ ?= 42
-SD_PIO_SDIO?= 1
+SD_PIO_SDIO?= 0
 FRAMES_KB  ?= 128
 INTERACTIVE?= 0
 

@@ -131,16 +131,21 @@ def open_serial(dev: str) -> int:
             f"ERROR: cannot exclusively open {dev}: {e} (another terminal open?)\n"
         )
         sys.exit(1)
-    attrs = termios.tcgetattr(fd)
-    attrs[0] = 0
-    attrs[1] = 0
-    attrs[2] = termios.CS8 | termios.CREAD | termios.CLOCAL
-    attrs[3] = 0
-    attrs[4] = termios.B115200
-    attrs[5] = termios.B115200
-    attrs[6][termios.VMIN] = 0
-    attrs[6][termios.VTIME] = 0
-    termios.tcsetattr(fd, termios.TCSANOW, attrs)
+    # Bounce baud 9600 -> 115200 so Linux cdc_acm sends SET_LINE_CODING to the
+    # XV-Link probe, resetting its internal 1 KB UART-RX ring buffer (clears any
+    # overflow lag from earlier boots when /dev/ttyACMx was closed).
+    for baud in (termios.B9600, termios.B115200):
+        attrs = termios.tcgetattr(fd)
+        attrs[0] = 0
+        attrs[1] = 0
+        attrs[2] = termios.CS8 | termios.CREAD | termios.CLOCAL | baud
+        attrs[3] = 0
+        attrs[4] = baud
+        attrs[5] = baud
+        attrs[6][termios.VMIN] = 0
+        attrs[6][termios.VTIME] = 0
+        termios.tcsetattr(fd, termios.TCSANOW, attrs)
+        time.sleep(0.03)
     termios.tcflush(fd, termios.TCIOFLUSH)
     return fd
 
@@ -215,7 +220,7 @@ def read_mux_until(
 
 
 def wait_for_idle_prompt(fd: int, parser: MuxParser, timeout: float = 120.0,
-                         quiet_s: float = 1.0) -> bool:
+                         quiet_s: float = 2.0) -> bool:
     """Wait until the board sits at the shell prompt.
 
     Right after a flash the kernel runs its boot self-test (~40 s), which
@@ -240,7 +245,12 @@ def wait_for_idle_prompt(fd: int, parser: MuxParser, timeout: float = 120.0,
                 for kind, ch, payload in parser.feed(raw):
                     if kind == "data" and ch == 0:
                         txt = bytes(payload).decode("utf-8", errors="replace")
-                        tail = (tail + txt.replace("\r", ""))[-256:]
+                        tail = (tail + txt.replace("\r", ""))[-512:]
+                        if "FATAL:" in tail:
+                            for line in tail.splitlines():
+                                if "FATAL:" in line:
+                                    sys.stderr.write(f"ERROR (board): {line.strip()}\n")
+                            return False
                 continue
         if time.monotonic() - last_rx >= quiet_s:
             if tail.endswith(PROMPT):

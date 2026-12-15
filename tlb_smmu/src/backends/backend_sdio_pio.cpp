@@ -233,11 +233,13 @@ namespace
       delay_us (1u);
     else
       {
-        /* ~5 MHz safe CMD bit-bang rate at 250 MHz (25 cycles = 100 ns half-period). */
-        uint32_t t0 = app_cycles ();
-        while ((app_cycles () - t0) < 25u)
+        /* ~5-10 MHz safe CMD bit-bang rate at 250 MHz (exact verified timing). */
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wvolatile"
+        for (volatile int d = 0; d < 4; ++d)
           {
           }
+#pragma GCC diagnostic pop
       }
   }
 

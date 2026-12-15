@@ -2861,6 +2861,11 @@ os_main (int argc, char* argv[])
   (void)argv;
 #if INTERACTIVE_SHELL
   tlb_uos_set_semihosting (false);
+  /* Let OpenOCD release the probe and host term.py/mux.py open /dev/ttyACM0
+   * before the fast (~6 s) 71-check boot log floods the XV-Link UART bridge
+   * (XV-Link's internal 512-byte CDC RX ring latches a 512 B lag if overflowed
+   * while /dev/ttyACM0 is closed). */
+  os::rtos::sysclock.sleep_for (2000u);
 #endif
 
   aprintf ("\n================================================================\n");

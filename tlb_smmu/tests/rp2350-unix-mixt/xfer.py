@@ -27,16 +27,20 @@ PROMPT = ":/# "
 def open_serial(dev: str) -> int:
     fd = os.open(dev, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
     fcntl.ioctl(fd, termios.TIOCEXCL)
-    a = termios.tcgetattr(fd)
-    a[0] = 0
-    a[1] = 0
-    a[2] = termios.CS8 | termios.CREAD | termios.CLOCAL
-    a[3] = 0
-    a[4] = termios.B115200
-    a[5] = termios.B115200
-    a[6][termios.VMIN] = 0
-    a[6][termios.VTIME] = 0
-    termios.tcsetattr(fd, termios.TCSANOW, a)
+    # Bounce baud 9600 -> 115200 to force CDC-ACM SET_LINE_CODING on XV-Link
+    # so any stale 1 KB ring-buffer lag is cleared before talking to the shell.
+    for baud in (termios.B9600, termios.B115200):
+        a = termios.tcgetattr(fd)
+        a[0] = 0
+        a[1] = 0
+        a[2] = termios.CS8 | termios.CREAD | termios.CLOCAL | baud
+        a[3] = 0
+        a[4] = baud
+        a[5] = baud
+        a[6][termios.VMIN] = 0
+        a[6][termios.VTIME] = 0
+        termios.tcsetattr(fd, termios.TCSANOW, a)
+        time.sleep(0.03)
     termios.tcflush(fd, termios.TCIOFLUSH)
     return fd
 

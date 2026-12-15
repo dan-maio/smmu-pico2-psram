@@ -13,7 +13,7 @@ XP        := $(UOS_BUILD)/xpacks/@micro-os-plus
 
 SYS_KHZ   ?= 250000
 SD_SPI_MHZ?= 42
-SD_PIO_SDIO ?= 1
+SD_PIO_SDIO ?= 0
 BUILD     ?= build-$(SYS_KHZ)
 
 CPUFLAGS   = -mcpu=cortex-m33 -mthumb -mfloat-abi=hard -mfpu=fpv5-sp-d16

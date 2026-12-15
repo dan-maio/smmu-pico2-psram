@@ -6,9 +6,9 @@
 #   --root riscv             Option 1C: 2x Hazard3 RISC-V SMP <-> Core0 Hazard3 + Core1 ARM M33
 #
 # Usage:
-#   ./shell.sh --root arm              # build, flash ARM Root (default: 7 MB PSRAM + PIO 4-bit SDIO 41.66 MHz)
-#   ./shell.sh --root riscv            # build, flash RISC-V Root (default: 7 MB PSRAM + PIO 4-bit SDIO 41.66 MHz)
-#   ./shell.sh --root arm --spi        # fallback to SPI1 mode (e.g. --spi --sd-mhz 42 or --spi --sd-mhz 25)
+#   ./shell.sh --root arm              # build, flash ARM Root (default: 7 MB PSRAM + SPI1 41.66 MHz)
+#   ./shell.sh --root riscv            # build, flash RISC-V Root (default: 7 MB PSRAM + SPI1 41.66 MHz)
+#   ./shell.sh --root arm --sdio       # opt-in PIO0 4-bit SDIO @ 41.66 MHz (needs 1 USB power-cycle after SPI)
 #   ./shell.sh --root riscv --mux      # RISC-V Root + dynamic split-screen TUI
 #   ./shell.sh --root arm --mux        # ARM Root + dynamic split-screen TUI
 #   ./shell.sh --root riscv --pty      # RISC-V Root + dynamic Linux PTYs
@@ -20,10 +20,14 @@
 set -e
 cd "$(dirname "$0")"
 
-DEV=${DEV:-/dev/ttyACM0}
+if [ -z "${DEV:-}" ]; then
+  DEV=$(ls /dev/serial/by-id/*XV-Link* /dev/serial/by-id/*CMSIS-DAP* 2>/dev/null | head -n 1 || true)
+  [ -n "$DEV" ] || DEV=$(ls /dev/ttyACM* 2>/dev/null | head -n 1 || true)
+  [ -n "$DEV" ] || DEV=/dev/ttyACM0
+fi
 SYS_KHZ=${SYS_KHZ:-250000}
 SD_SPI_MHZ=${SD_SPI_MHZ:-42}
-SD_PIO_SDIO=${SD_PIO_SDIO:-1}
+SD_PIO_SDIO=${SD_PIO_SDIO:-0}
 ROOT_ISA="arm"
 MODE="flash"
 EXTRA_ACTION=""
@@ -80,8 +84,15 @@ while [ $# -gt 0 ]; do
     --spi)
       SD_PIO_SDIO=0
       shift ;;
+    --dev)
+      shift
+      DEV="${1:-$DEV}"
+      shift ;;
+    --dev=*)
+      DEV="${1#--dev=}"
+      shift ;;
     -h|--help)
-      echo "Usage: $0 [--root arm|riscv] [--sdio|--spi] [--sd-mhz N] [--attach | --mux | --pty | --push <f> [R] | --pull <R> [l] | --cmd <c>]"
+      echo "Usage: $0 [--root arm|riscv] [--sdio|--spi] [--sd-mhz N] [--dev /dev/ttyACMx] [--attach | --mux | --pty | --push <f> [R] | --pull <R> [l] | --cmd <c>]"
       exit 0 ;;
     *)
       echo "Unknown option: $1 (try --help)"
@@ -159,7 +170,6 @@ if [ "$MODE" = "flash" ]; then
   fi
   rm -f "$OCD_LOG"
   echo "==> Board running (${ROOT_ISA} root)!"
-  sleep 1
 fi
 
 [ -e "$DEV" ] || { echo "ERROR: serial device $DEV not found"; exit 1; }
