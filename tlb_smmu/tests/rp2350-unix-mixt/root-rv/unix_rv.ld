@@ -1,0 +1,159 @@
+/*
+ * unix_rv.ld - RP2350B Hazard3 RISC-V Root Kernel linker script (Option 1C).
+ *
+ *   FLASH  0x10000000 (16M)  : RISC-V IMAGE_DEF + kernel text/rodata
+ *   RAM    0x20000000 (496K) : .psram_ram + hot libtlb_smmu_rv.a + .data +
+ *                              .bss + stacks + heap
+ *   RSVD   0x2007C000 (16K)  : ARM Cortex-M33 Core 1 guest supervisor (12 KB) +
+ *                              shared 0x2007F000 RPC mailbox (1 KB) + stack (3 KB)
+ *   VRAM   0x60000000 (256M) : .vram_data / .vram_bss (0 B SRAM at boot!)
+ */
+
+OUTPUT_ARCH(riscv)
+ENTRY(_start)
+
+MEMORY
+{
+  FLASH (rx)  : ORIGIN = 0x10000000, LENGTH = 16M
+  RAM   (rwx) : ORIGIN = 0x20000000, LENGTH = 496K
+  VRAM  (rw)  : ORIGIN = 0x60000000, LENGTH = 256M
+}
+
+__irq_stack_size  = 8K;
+__boot_stack_size = 8K;
+
+SECTIONS
+{
+  .text : ALIGN(4)
+  {
+    KEEP(*(.embedded_block))
+    . = ALIGN(64);
+    KEEP(*(.text.entry))
+    *(.text.trap)
+    *(.text.secondary)
+    *(EXCLUDE_FILE(*libtlb_smmu_rv.a:*) .text EXCLUDE_FILE(*libtlb_smmu_rv.a:*) .text.*)
+    *(.gnu.linkonce.t.*)
+  } > FLASH
+
+  .rodata : ALIGN(16)
+  {
+    *(.rodata .rodata.*)
+    *(.srodata .srodata.*)
+    *(.gnu.linkonce.r.*)
+  } > FLASH
+
+  .preinit_array : ALIGN(8)
+  {
+    PROVIDE_HIDDEN(__preinit_array_start = .);
+    KEEP(*(.preinit_array))
+    PROVIDE_HIDDEN(__preinit_array_end = .);
+  } > FLASH
+
+  .init_array : ALIGN(8)
+  {
+    PROVIDE_HIDDEN(__init_array_start = .);
+    KEEP(*(SORT_BY_INIT_PRIORITY(.init_array.*)))
+    KEEP(*(.init_array))
+    PROVIDE_HIDDEN(__init_array_end = .);
+  } > FLASH
+
+  .fini_array : ALIGN(8)
+  {
+    PROVIDE_HIDDEN(__fini_array_start = .);
+    KEEP(*(SORT_BY_INIT_PRIORITY(.fini_array.*)))
+    KEEP(*(.fini_array))
+    PROVIDE_HIDDEN(__fini_array_end = .);
+  } > FLASH
+
+  .eh_frame : ALIGN(8)
+  {
+    KEEP(*(.eh_frame))
+  } > FLASH
+
+  /* Copied to SRAM before .data by riscv_board_initialize_memory() (psram.cpp). */
+  .psram_ram : ALIGN(8)
+  {
+    __psram_ram_start = .;
+    KEEP(*(.psram_ram))
+    . = ALIGN(8);
+    *(.data.amo)
+    *(.bss.amo)
+    . = ALIGN(4);
+    __psram_ram_end = .;
+  } > RAM AT > FLASH
+  __psram_ram_load = LOADADDR(.psram_ram);
+
+  .noinit (NOLOAD) : ALIGN(4)
+  {
+    *(.noinit .noinit.*)
+    . = ALIGN(4);
+  } > RAM
+
+  /* Place libtlb_smmu_rv.a hot Soft-TLB/trap engine in zero-wait-state SRAM! */
+  .data : ALIGN(16)
+  {
+    __data_start = .;
+    *libtlb_smmu_rv.a:(.text .text.*)
+    . = ALIGN(4);
+    *(.data .data.*)
+    *(.gnu.linkonce.d.*)
+    . = ALIGN(8);
+    PROVIDE(__global_pointer$ = . + 0x800);
+    *(.sdata .sdata.*)
+    *(.gnu.linkonce.s.*)
+    . = ALIGN(8);
+    __data_end = .;
+  } > RAM AT > FLASH
+  __data_load = LOADADDR(.data);
+
+  .bss (NOLOAD) : ALIGN(16)
+  {
+    __bss_start = .;
+    *(.sbss .sbss.*)
+    *(.gnu.linkonce.sb.*)
+    *(.bss .bss.*)
+    *(.gnu.linkonce.b.*)
+    *(COMMON)
+    . = ALIGN(16);
+    __bss_end = .;
+  } > RAM
+
+  .irq_stack (NOLOAD) : ALIGN(16)
+  {
+    __irq_stack_bottom = .;
+    . += __irq_stack_size;
+    __irq_stack_top = .;
+  } > RAM
+
+  .boot_stack (NOLOAD) : ALIGN(16)
+  {
+    __stack_bottom = .;
+    . += __boot_stack_size;
+    __stack_top = .;
+  } > RAM
+
+  .heap (NOLOAD) : ALIGN(16)
+  {
+    _Heap_Begin = .;
+  } > RAM
+  _Heap_Limit = ORIGIN(RAM) + LENGTH(RAM);
+  end = _Heap_Begin;
+
+  /* Virtual memory sections in 256 MB trap window (auto-mapped by tlb_uos_smp_init). */
+  .vram_data : ALIGN(4096)
+  {
+    __vram_data_start__ = .;
+    *(.vram_data .vram_data.*)
+    . = ALIGN(4096);
+    __vram_data_end__ = .;
+  } > VRAM AT > FLASH
+  __vram_data_load__ = LOADADDR(.vram_data);
+
+  .vram_bss (NOLOAD) : ALIGN(4096)
+  {
+    __vram_bss_start__ = .;
+    *(.vram_bss .vram_bss.*)
+    . = ALIGN(4096);
+    __vram_bss_end__ = .;
+  } > VRAM
+}

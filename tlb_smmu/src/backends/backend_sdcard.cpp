@@ -11,8 +11,13 @@
 
 #include <tlb_smmu/backend.h>
 
+#if defined(__riscv)
+#include <led.hpp>
+#include <rp2350.hpp>
+#else
 #include <bsp/led.hpp>
 #include <bsp/rp2350.hpp>
+#endif
 
 #include <cstdint>
 #include <cstring>

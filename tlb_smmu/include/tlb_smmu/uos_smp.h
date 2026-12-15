@@ -62,6 +62,11 @@ void tlb_uos_smp_launch_core1 (void);
  * Core 1's MPU + DWT, and re-enables SIO FIFO IPIs. */
 void tlb_uos_smp_relaunch_core1_arm (void);
 
+/* Hot-switch Core 1 back to Hazard3 RISC-V SMP (after running ARM guest apps
+ * under RISC-V root): sets ARCHSEL=3, resets Core 1, relaunches
+ * port_smp_secondary_start, and reinstalls Core 1's locked PMP trap window. */
+void tlb_uos_smp_relaunch_core1_rv (void);
+
 /* Call once on Core 1 after Core 1 starts (enables DWT + installs Core 1 MPU). */
 int tlb_uos_smp_core1_init (void);
 

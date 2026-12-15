@@ -1,0 +1,76 @@
+# Makefile.rv - Builds native Hazard3 RISC-V static library libtlb_smmu_rv.a
+#               (2-level 256 MB page tables, 32-entry ASID Soft-TLB, POSIX SHM,
+#                1 GB microSD swap, and micro-os-plus-iii-riscv SMP port!)
+
+RV_TOOLCHAIN ?= /home/dan/.local/xPacks/@xpack-dev-tools/riscv-none-elf-gcc/15.2.0-1.1/.content/bin
+RV_CC         = $(RV_TOOLCHAIN)/riscv-none-elf-gcc
+RV_CXX        = $(RV_TOOLCHAIN)/riscv-none-elf-g++
+RV_AR         = $(RV_TOOLCHAIN)/riscv-none-elf-ar
+
+UOS_ROOT     ?= /home/dan/Desktop/micro-os-plu-iii-smp-pr-github/micro-os-plus-iii
+UOS_RV_ROOT  ?= /home/dan/Desktop/micro-os-plu-iii-smp-riscv-pr-github/micro-os-plus-iii-riscv
+
+SYS_KHZ      ?= 250000
+SD_SPI_MHZ   ?= 25
+BUILD        ?= build-rv-$(SYS_KHZ)
+
+RV_FLAGS      = -march=rv32ima_zicsr_zifencei_zba_zbb_zbs_zbkb_zca_zcb_zcmp \
+                -mabi=ilp32 -mcmodel=medany
+
+DEFS          = -DHW_BUILD -DTRACE -DOS_NCPU=2 -DOS_USE_OS_APP_CONFIG_H \
+                -DOS_USE_SMP_SCHEDULER=1 -D__ARM_EABI__ -DSEMIHOST_TRAP_CHOSEN \
+                -DPICO2_PSRAM_COPY -DPICO2_PSRAM_CS_PIN=47 \
+                -DPICO2_UART_TX_PIN=0 -DPICO2_UART_RX_PIN=1 -DPICO2_LED_PIN=5 \
+                -DPORT_GREETING=\"RP2350-PiZero-Hazard3-RV32\" \
+                -DPICO2_SYS_CLK_KHZ=$(SYS_KHZ) -DSD_SPI_MHZ=$(SD_SPI_MHZ) \
+                $(EXTRA_DEFS)
+
+INCS          = -Iinclude \
+                -I$(UOS_RV_ROOT)/test/pico2-rp2350b-psram/include \
+                -I$(UOS_RV_ROOT)/test/boards/pico2/include \
+                -I$(UOS_RV_ROOT)/include \
+                -I$(UOS_ROOT)/include \
+                -I$(UOS_ROOT)/include/cmsis-plus/legacy
+
+COMMON        = $(RV_FLAGS) $(DEFS) $(INCS) \
+                -include $(UOS_RV_ROOT)/include/riscv-eabi-compat.h \
+                -O2 -g3 -ffunction-sections -fdata-sections -Wall -Wextra
+CFLAGS        = $(COMMON) -std=gnu11 -Wno-unused-parameter
+CXXFLAGS      = $(COMMON) -std=gnu++20 -fno-exceptions -fno-rtti \
+                -fno-use-cxa-atexit -Wno-unused-parameter
+
+LIB_C = \
+  src/tlb_core.c \
+  src/tlb_vma.c \
+  src/tlb_shm.c \
+  src/tlb_pmp_rv.c \
+  src/tlb_emulate_rv.c \
+  src/backends/backend_memory.c
+
+LIB_CPP = \
+  src/backends/backend_sdcard.cpp \
+  src/ports/rp2350_uos_smp_rv.cpp
+
+OBJS = $(patsubst src/%.c,$(BUILD)/%.c.o,$(LIB_C)) \
+       $(patsubst src/%.cpp,$(BUILD)/%.cpp.o,$(LIB_CPP))
+
+LIB = $(BUILD)/libtlb_smmu_rv.a
+
+.PHONY: all clean
+all: $(LIB)
+
+$(BUILD)/backends $(BUILD)/ports:
+	@mkdir -p $@
+
+$(BUILD)/%.c.o: src/%.c include/tlb_smmu/tlb_smmu.h include/tlb_smmu/posix.h include/tlb_smmu/port.h src/tlb_internal.h | $(BUILD)/backends $(BUILD)/ports
+	$(RV_CC) $(CFLAGS) -c $< -o $@
+
+$(BUILD)/%.cpp.o: src/%.cpp include/tlb_smmu/tlb_smmu.h include/tlb_smmu/uos_smp.h include/tlb_smmu/backend.h src/tlb_internal.h | $(BUILD)/backends $(BUILD)/ports
+	$(RV_CXX) $(CXXFLAGS) -c $< -o $@
+
+$(LIB): $(OBJS)
+	$(RV_AR) rcs $@ $^
+	@echo "Built $@"
+
+clean:
+	rm -rf build-rv-*

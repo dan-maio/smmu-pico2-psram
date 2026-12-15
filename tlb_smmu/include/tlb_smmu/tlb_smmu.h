@@ -316,6 +316,10 @@ int tlb_space_access (tlb_space_t* sp, uint32_t va, unsigned size, bool write,
                       uint32_t* val);
 int tlb_space_amo (tlb_space_t* sp, uint32_t va, uint32_t funct5,
                    uint32_t operand, uint32_t* old_out);
+int tlb_space_lr (tlb_space_t* sp, unsigned cpu_tag, uint32_t va,
+                  uint32_t* val_out);
+int tlb_space_sc (tlb_space_t* sp, unsigned cpu_tag, uint32_t va, uint32_t val,
+                  uint32_t* status_out);
 
 /* Software TLB management & benchmarking controls. */
 void tlb_flush_all (void);

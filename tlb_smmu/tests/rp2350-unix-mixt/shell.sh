@@ -1,0 +1,129 @@
+#!/bin/sh
+# shell.sh - Dual-Root Heterogeneous RP2350-UnixMixt Launcher!
+#
+# Choose which ISA boots as Root Kernel (Core 0 + 2-core SMP default):
+#   --root arm     (default) Option 1B: 2x ARM Cortex-M33 SMP <-> Core0 ARM + Core1 Hazard3 RV32
+#   --root riscv             Option 1C: 2x Hazard3 RISC-V SMP <-> Core0 Hazard3 + Core1 ARM M33
+#
+# Usage:
+#   ./shell.sh --root arm              # build, flash ARM Root, open interactive shell
+#   ./shell.sh --root riscv            # build, flash RISC-V Root, open interactive shell
+#   ./shell.sh --root riscv --mux      # RISC-V Root + dynamic split-screen TUI
+#   ./shell.sh --root arm --mux        # ARM Root + dynamic split-screen TUI
+#   ./shell.sh --root riscv --pty      # RISC-V Root + dynamic Linux PTYs
+#   ./shell.sh --attach                # attach to already-running board (either root)
+#   ./shell.sh --mux                   # attach dynamic TUI to already-running board
+#   ./shell.sh --push <file> [REMOTE]  # upload binary/file over UART0 & stay in shell
+#   ./shell.sh --pull <REMOTE> [local] # download FAT32 file to host over UART0
+
+set -e
+cd "$(dirname "$0")"
+
+DEV=${DEV:-/dev/ttyACM0}
+SYS_KHZ=${SYS_KHZ:-250000}
+ROOT_ISA="arm"
+MODE="flash"
+EXTRA_ACTION=""
+PUSH_ARGS=""
+
+ARM_TOOLCHAIN=${ARM_TOOLCHAIN:-/home/dan/.local/xPacks/@xpack-dev-tools/arm-none-eabi-gcc/15.2.1-1.1.1/.content/bin}
+UOS_TESTS=${UOS_TESTS:-/home/dan/Desktop/micro-os-plu-iii-smp-pr-github/micro-os-plus-iii/tests}
+UOS_BUILD=${UOS_BUILD:-$UOS_TESTS/build/cortexm-pico2-pizero-cmake-gcc-debug}
+OPENOCD=${OPENOCD:-$UOS_BUILD/xpacks/.bin/openocd}
+LITE_DIR="../rp2350-unix-lite"
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --root)
+      shift
+      ROOT_ISA="${1:-arm}"
+      shift ;;
+    --root=*)
+      ROOT_ISA="${1#--root=}"
+      shift ;;
+    -a|--attach)
+      MODE="attach"
+      shift ;;
+    --mux)
+      EXTRA_ACTION="mux"
+      shift ;;
+    --pty)
+      EXTRA_ACTION="pty"
+      shift ;;
+    --push)
+      shift
+      "$LITE_DIR/xfer.py" push "$DEV" "$@"
+      MODE="attach"
+      break ;;
+    --pull)
+      shift
+      exec "$LITE_DIR/xfer.py" pull "$DEV" "$@" ;;
+    --cmd)
+      shift
+      exec "$LITE_DIR/xfer.py" cmd "$DEV" "$@" ;;
+    -h|--help)
+      echo "Usage: $0 [--root arm|riscv] [--attach | --mux | --pty | --push <f> [R] | --pull <R> [l] | --cmd <c>]"
+      exit 0 ;;
+    *)
+      echo "Unknown option: $1 (try --help)"
+      exit 1 ;;
+  esac
+done
+
+case "$ROOT_ISA" in
+  arm|ARM)       ROOT_ISA="arm" ;;
+  riscv|rv|RV32) ROOT_ISA="riscv" ;;
+  *) echo "ERROR: --root must be 'arm' or 'riscv' (got '$ROOT_ISA')"; exit 1 ;;
+esac
+
+if [ "$MODE" = "flash" ]; then
+  if [ "$ROOT_ISA" = "arm" ]; then
+    echo "==> Building ARM Root Kernel (Option 1B, ${SYS_KHZ} kHz)..."
+    BUILD_DIR="build-arm-interactive-${SYS_KHZ}"
+    PATH="${ARM_TOOLCHAIN}:$PATH" make -C root-arm -j4 SYS_KHZ="$SYS_KHZ" INTERACTIVE=1 BUILD="$(pwd)/root-arm/${BUILD_DIR}"
+    ELF="$(pwd)/root-arm/${BUILD_DIR}/rp2350-unix-lite.elf"
+  else
+    echo "==> Building Hazard3 RISC-V Root Kernel (Option 1C, ${SYS_KHZ} kHz)..."
+    BUILD_DIR="build-rv-interactive-${SYS_KHZ}"
+    make -C root-rv -j4 SYS_KHZ="$SYS_KHZ" INTERACTIVE=1 BUILD="${BUILD_DIR}"
+    ELF="$(pwd)/root-rv/${BUILD_DIR}/rp2350-unix-mixt-rv.elf"
+  fi
+
+  echo "==> Flashing ${ELF} (root=${ROOT_ISA}) to Waveshare RP2350-PiZero..."
+  # Step 1: Rescue reset brings RP2350 cleanly into ARM bootrom regardless of
+  #         whether the board was previously running ARM or Hazard3 RISC-V!
+  "$OPENOCD" \
+    -f interface/cmsis-dap.cfg -c "cmsis-dap vid_pid 0x0416 0x5951" \
+    -c "adapter speed 2000" -c "set FLASHSIZE 0x1000000" \
+    -c "set RESCUE 1" -c "gdb port disabled" -c "telnet port disabled" -c "tcl port disabled" \
+    -f target/rp2350.cfg -c "init; shutdown" >/dev/null 2>&1 || true
+
+  # Step 2: Program ELF via ARM DAP (RP2350 bootrom reads IMAGE_DEF on reset
+  #         and boots either ARM Cortex-M33 or Hazard3 RISC-V automatically!).
+  "$OPENOCD" \
+    -f interface/cmsis-dap.cfg -c "cmsis-dap vid_pid 0x0416 0x5951" \
+    -c "adapter speed 2000" -c "set FLASHSIZE 0x1000000" \
+    -c "set USE_CORE { cm0 cm1 }" -c "set USE_SMP 0" \
+    -c "gdb port disabled" -c "telnet port disabled" -c "tcl port disabled" \
+    -f target/rp2350.cfg \
+    -c "init" \
+    -c "targets rp2350.cm0; halt; mww 0x40120158 0; mww 0x40018004 0x01000000; mww 0x40018004 0; rp2350.cm1 arp_examine" \
+    -c "reset init" \
+    -c "program $ELF verify" \
+    -c "reset run" \
+    -c "shutdown" >/dev/null 2>&1
+  echo "==> Board running (${ROOT_ISA} root)!"
+  sleep 1
+fi
+
+[ -e "$DEV" ] || { echo "ERROR: serial device $DEV not found"; exit 1; }
+
+if [ "$EXTRA_ACTION" = "mux" ]; then
+  exec "$LITE_DIR/mux.py" "$DEV"
+fi
+if [ "$EXTRA_ACTION" = "pty" ]; then
+  exec "$LITE_DIR/mux.py" --pty "$DEV"
+fi
+
+echo "==> Connected to ${DEV} (115200 8N1, root=${ROOT_ISA}). Type 'exit' or Ctrl-] to quit."
+exec "$LITE_DIR/shell.sh" --attach

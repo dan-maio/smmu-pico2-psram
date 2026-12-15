@@ -767,6 +767,38 @@ tlb_space_amo (tlb_space_t* sp, uint32_t va, uint32_t funct5, uint32_t operand,
   return TLB_OK;
 }
 
+int
+tlb_space_lr (tlb_space_t* sp, unsigned cpu_tag, uint32_t va, uint32_t* val_out)
+{
+  if (!G.ready || !val_out || (va & 3u) != 0u)
+    return TLB_E_INVAL;
+  uint32_t s  = tlb_port_lock ();
+  int      rc = tlb_access_in_l (sp, va, 4u, false, val_out);
+  if (rc == TLB_OK)
+    tlb_excl_set_l (cpu_tag, va);
+  tlb_port_unlock (s);
+  return rc;
+}
+
+int
+tlb_space_sc (tlb_space_t* sp, unsigned cpu_tag, uint32_t va, uint32_t val,
+              uint32_t* status_out)
+{
+  if (!G.ready || !status_out || (va & 3u) != 0u)
+    return TLB_E_INVAL;
+  uint32_t s = tlb_port_lock ();
+  if (!tlb_excl_check_l (cpu_tag, va))
+    {
+      *status_out = 1u; /* reservation lost -> retry */
+      tlb_port_unlock (s);
+      return TLB_OK;
+    }
+  int rc = tlb_access_in_l (sp, va, 4u, true, &val);
+  *status_out = (rc == TLB_OK) ? 0u : 1u;
+  tlb_port_unlock (s);
+  return rc;
+}
+
 /* =========================================================================
  * Exclusive monitor emulation (LDREX/STREX coherent across both cores)
  * ========================================================================= */

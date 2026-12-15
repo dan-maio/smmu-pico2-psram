@@ -1,0 +1,902 @@
+/*
+ * arm_sup.c - Cortex-M33 Core 1 Guest Supervisor for RP2350-UnixMixt (Option 1C).
+ *
+ * Runs on Core 1 ONLY when Core 0 is booted as Hazard3 RISC-V Root and one or
+ * more ARM Cortex-M33 PIC apps (*.BIN, magic="UPIC") are launched.
+ *
+ * Provides:
+ *   1. Cortex-M33 dual-region MPU trap window blocking 0x60000000 - 0x6FFFFFFF
+ *      with full Thumb-16 / Thumb-32 / VFP (FPv5-SP-D16) / LDREX / STREX
+ *      emulation forwarding accesses via 0x2007F000 RPC to Core 0's
+ *      libtlb_smmu_rv.a (255 MB private ASIDs + 1 GB SD swap + 1 MB POSIX SHM!)
+ *   2. Cooperative round-robin scheduler for up to 4 concurrent ARM apps on Core 1
+ *   3. Native ARM unix_api_t syscall table (with hardware FPU enabled!)
+ */
+
+#include "../../rp2350-unix-lite/unix_abi.h"
+#include "../shared/guest_bridge.h"
+
+#include <stdbool.h>
+#include <stdint.h>
+
+extern void arm_ctx_switch (uint32_t** old_sp, uint32_t* new_sp);
+extern void arm_task_trampoline (void);
+
+#define REG32(a)        (*(volatile uint32_t*)(uintptr_t)(a))
+#define REG8(a)         (*(volatile uint8_t*)(uintptr_t)(a))
+#define SCB_SHCSR       0xE000ED24u
+#define SCB_CFSR        0xE000ED28u
+#define SCB_HFSR        0xE000ED2Cu
+#define SCB_MMFAR       0xE000ED34u
+#define MPU_CTRL        0xE000ED94u
+#define MPU_RNR         0xE000ED98u
+#define MPU_RBAR        0xE000ED9Cu
+#define MPU_RLAR        0xE000EDA0u
+#define MPU_MAIR0       0xE000EDC0u
+
+#define MMFSR_DACCVIOL  (1u << 1)
+#define MMFSR_MMARVALID (1u << 7)
+#define HFSR_FORCED     (1u << 30)
+
+typedef struct arm_exc
+{
+  uint32_t s[32];
+  uint32_t r4_r11[8];
+  uint32_t msp;
+  uint32_t psp;
+  uint32_t kind;
+  uint32_t exc_return;
+} arm_exc_t;
+
+static inline uint32_t
+timer_us (void)
+{
+  return REG32 (0x400B0028u); /* RP2350 TIMER0_TIMELR (1 MHz) */
+}
+
+static uint32_t* g_sched_sp = 0;
+static uint32_t* g_task_sp[RV_MAX_TASKS];
+static uint32_t  g_task_wake_us[RV_MAX_TASKS];
+static uint8_t   g_task_sleeping[RV_MAX_TASKS];
+static uint8_t   g_task_live[RV_MAX_TASKS];
+static uint32_t  g_cur_slot = 0u;
+
+/* Synchronous RPC call from Core 1 (ARM Cortex-M33) to Core 0 (RISC-V proxy). */
+static int32_t
+arm_rpc (uint32_t op, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3,
+         uint32_t* out_val)
+{
+  rv_bridge_t* b = GUEST_BRIDGE;
+  b->rpc_slot    = g_cur_slot;
+  b->rpc_op      = op;
+  b->rpc_a0      = a0;
+  b->rpc_a1      = a1;
+  b->rpc_a2      = a2;
+  b->rpc_a3      = a3;
+  __asm__ volatile ("dmb" ::: "memory");
+  uint32_t seq   = b->rpc_req_seq + 1u;
+  b->rpc_req_seq = seq;
+  while (b->rpc_ack_seq != seq)
+    {
+      if (b->sup_halt_req)
+        return -1;
+    }
+  __asm__ volatile ("dmb" ::: "memory");
+  if (out_val)
+    *out_val = b->rpc_out;
+  return b->rpc_ret;
+}
+
+static void
+arm_yield_to_sched (void)
+{
+  arm_ctx_switch (&g_task_sp[g_cur_slot], g_sched_sp);
+}
+
+/* Install PMSAv8 dual-region overlapping MPU trap window (0x60000000..0x6FFFFFFF). */
+static void
+arm_mpu_install (void)
+{
+  const uint32_t base  = 0x60000000u;
+  const uint32_t limit = (0x60000000u + (256u << 20) - 1u) & ~31u;
+  const uint32_t rbar  = base | (0u << 3) | (1u << 1) | 1u; /* RW, XN */
+  const uint32_t rlar  = limit | (0u << 1) | 1u;            /* attr 0, EN */
+
+  __asm__ volatile ("dmb" ::: "memory");
+  REG32 (MPU_CTRL) = 0u;
+  REG32 (MPU_MAIR0) = (REG32 (MPU_MAIR0) & ~0xFFu) | 0x44u;
+  REG32 (MPU_RNR)   = 6u;
+  REG32 (MPU_RBAR)  = rbar;
+  REG32 (MPU_RLAR)  = rlar;
+  REG32 (MPU_RNR)   = 7u;
+  REG32 (MPU_RBAR)  = rbar;
+  REG32 (MPU_RLAR)  = rlar;
+  REG32 (SCB_SHCSR) |= (1u << 16); /* MEMFAULTENA */
+  REG32 (MPU_CTRL)  = (1u << 2) | (1u << 0); /* PRIVDEFENA | ENABLE */
+  __asm__ volatile ("dsb sy\n\tisb" ::: "memory");
+}
+
+/* -------------------------------------------------------------------------
+ * Thumb-16 / Thumb-32 / VFP / LDREX / STREX RPC Emulator (0x60000000-0x6FFFFFFF)
+ * ------------------------------------------------------------------------- */
+
+typedef struct emu
+{
+  arm_exc_t* x;
+  uint32_t*  f;
+  uint32_t   sp_value;
+  bool       fp_ext;
+  bool       branched;
+  bool       failed;
+  uint32_t   fail_va;
+} emu_t;
+
+static uint32_t
+get_reg (emu_t* e, unsigned r)
+{
+  switch (r)
+    {
+    case 0:
+    case 1:
+    case 2:
+    case 3:
+      return e->f[r];
+    case 12:
+      return e->f[4];
+    case 13:
+      return e->sp_value;
+    case 14:
+      return e->f[5];
+    case 15:
+      return e->f[6] + 4u;
+    default:
+      return e->x->r4_r11[r - 4u];
+    }
+}
+
+static void
+set_reg (emu_t* e, unsigned r, uint32_t v)
+{
+  switch (r)
+    {
+    case 0:
+    case 1:
+    case 2:
+    case 3:
+      e->f[r] = v;
+      break;
+    case 12:
+      e->f[4] = v;
+      break;
+    case 13:
+      e->failed = true;
+      break;
+    case 14:
+      e->f[5] = v;
+      break;
+    case 15:
+      e->f[6]     = v & ~1u;
+      e->branched = true;
+      break;
+    default:
+      e->x->r4_r11[r - 4u] = v;
+      break;
+    }
+}
+
+static uint32_t
+get_s (emu_t* e, unsigned i)
+{
+  if (e->fp_ext && i < 16u)
+    return e->f[8u + i];
+  return e->x->s[i];
+}
+
+static void
+set_s (emu_t* e, unsigned i, uint32_t v)
+{
+  e->x->s[i] = v;
+  if (e->fp_ext && i < 16u)
+    e->f[8u + i] = v;
+}
+
+static uint32_t
+mem_op (emu_t* e, uint32_t va, unsigned size, bool write, uint32_t v)
+{
+  if (e->failed)
+    return 0u;
+  if ((va - 0x60000000u) >= 0x10000000u)
+    {
+      e->failed  = true;
+      e->fail_va = va;
+      return 0u;
+    }
+  uint32_t out = 0u;
+  int32_t  rc  = write ? arm_rpc (RV_RPC_VMEM_WRITE, va, size, v, 0u, 0)
+                       : arm_rpc (RV_RPC_VMEM_READ, va, size, 0u, 0u, &out);
+  if (rc != 0)
+    {
+      e->failed  = true;
+      e->fail_va = va;
+      return 0u;
+    }
+  return out;
+}
+
+static uint32_t
+mem_lr (emu_t* e, uint32_t va)
+{
+  if (e->failed)
+    return 0u;
+  uint32_t out = 0u;
+  if (arm_rpc (RV_RPC_VMEM_LR, va, 0u, 0u, 0u, &out) != 0)
+    {
+      e->failed  = true;
+      e->fail_va = va;
+      return 0u;
+    }
+  return out;
+}
+
+static uint32_t
+mem_sc (emu_t* e, uint32_t va, uint32_t v)
+{
+  if (e->failed)
+    return 1u;
+  uint32_t st = 1u;
+  if (arm_rpc (RV_RPC_VMEM_SC, va, v, 0u, 0u, &st) != 0)
+    {
+      e->failed  = true;
+      e->fail_va = va;
+      return 1u;
+    }
+  return st;
+}
+
+static uint32_t
+extend (uint32_t v, unsigned size, bool sign)
+{
+  if (!sign)
+    return v;
+  if (size == 1u)
+    return (uint32_t)(int32_t)(int8_t)v;
+  if (size == 2u)
+    return (uint32_t)(int32_t)(int16_t)v;
+  return v;
+}
+
+static void
+single (emu_t* e, bool load, unsigned size, bool sign, unsigned rt,
+        uint32_t addr)
+{
+  if (load)
+    set_reg (e, rt, extend (mem_op (e, addr, size, false, 0u), size, sign));
+  else
+    (void)mem_op (e, addr, size, true, get_reg (e, rt));
+}
+
+static void
+multiple (emu_t* e, bool load, unsigned rn, uint32_t list, bool db, bool wb)
+{
+  unsigned n    = (unsigned)__builtin_popcount (list);
+  uint32_t base = get_reg (e, rn);
+  uint32_t addr = db ? base - 4u * n : base;
+  for (unsigned r = 0u; r < 16u; ++r)
+    {
+      if ((list & (1u << r)) == 0u)
+        continue;
+      if (load)
+        set_reg (e, r, mem_op (e, addr, 4u, false, 0u));
+      else
+        (void)mem_op (e, addr, 4u, true, get_reg (e, r));
+      addr += 4u;
+    }
+  if (wb && !(load && (list & (1u << rn))))
+    set_reg (e, rn, db ? base - 4u * n : base + 4u * n);
+}
+
+static bool
+decode16 (emu_t* e, uint16_t hw1)
+{
+  unsigned top5 = hw1 >> 11;
+  unsigned rt   = hw1 & 7u;
+  unsigned rn   = (hw1 >> 3) & 7u;
+  unsigned imm5 = (hw1 >> 6) & 31u;
+
+  switch (top5)
+    {
+    case 0x0C:
+    case 0x0D:
+      single (e, (top5 & 1u) != 0u, 4u, false, rt, get_reg (e, rn) + imm5 * 4u);
+      return true;
+    case 0x0E:
+    case 0x0F:
+      single (e, (top5 & 1u) != 0u, 1u, false, rt, get_reg (e, rn) + imm5);
+      return true;
+    case 0x10:
+    case 0x11:
+      single (e, (top5 & 1u) != 0u, 2u, false, rt, get_reg (e, rn) + imm5 * 2u);
+      return true;
+    case 0x12:
+    case 0x13:
+      single (e, (top5 & 1u) != 0u, 4u, false, (hw1 >> 8) & 7u,
+              get_reg (e, 13u) + (hw1 & 0xFFu) * 4u);
+      return true;
+    case 0x18:
+    case 0x19:
+      multiple (e, (top5 & 1u) != 0u, (hw1 >> 8) & 7u, hw1 & 0xFFu, false, true);
+      return true;
+    default:
+      break;
+    }
+
+  if ((hw1 & 0xF000u) == 0x5000u)
+    {
+      static const uint8_t size[8] = { 4, 2, 1, 1, 4, 2, 1, 2 };
+      static const uint8_t load[8] = { 0, 0, 0, 1, 1, 1, 1, 1 };
+      static const uint8_t sign[8] = { 0, 0, 0, 1, 0, 0, 0, 1 };
+      unsigned             op      = (hw1 >> 9) & 7u;
+      unsigned             rm      = (hw1 >> 6) & 7u;
+      single (e, load[op] != 0u, size[op], sign[op] != 0u, rt,
+              get_reg (e, rn) + get_reg (e, rm));
+      return true;
+    }
+  return false;
+}
+
+static bool
+decode32 (emu_t* e, uint16_t hw1, uint16_t hw2)
+{
+  unsigned rn = hw1 & 15u;
+
+  if ((hw1 & 0xFE00u) == 0xF800u)
+    {
+      unsigned s  = (hw1 >> 8) & 1u;
+      unsigned a  = (hw1 >> 7) & 1u;
+      unsigned sz = (hw1 >> 5) & 3u;
+      unsigned l  = (hw1 >> 4) & 1u;
+      unsigned rt = hw2 >> 12;
+      if (sz == 3u || (s && (!l || sz == 2u)) || rn == 15u)
+        return false;
+      if (l && rt == 15u && sz < 2u)
+        return true;
+      unsigned size = 1u << sz;
+      uint32_t base = get_reg (e, rn);
+      if (a)
+        {
+          single (e, l != 0u, size, s != 0u, rt, base + (hw2 & 0x0FFFu));
+          return true;
+        }
+      if (hw2 & 0x0800u)
+        {
+          uint32_t imm = hw2 & 0xFFu;
+          bool     p   = (hw2 & 0x0400u) != 0u;
+          bool     u   = (hw2 & 0x0200u) != 0u;
+          bool     w   = (hw2 & 0x0100u) != 0u;
+          uint32_t oa  = u ? base + imm : base - imm;
+          single (e, l != 0u, size, s != 0u, rt, p ? oa : base);
+          if (w)
+            set_reg (e, rn, oa);
+          return true;
+        }
+      if ((hw2 & 0x0FC0u) == 0u)
+        {
+          uint32_t off = get_reg (e, hw2 & 15u) << ((hw2 >> 4) & 3u);
+          single (e, l != 0u, size, s != 0u, rt, base + off);
+          return true;
+        }
+      return false;
+    }
+
+  if ((hw1 & 0xFE40u) == 0xE840u)
+    {
+      unsigned p    = (hw1 >> 8) & 1u;
+      unsigned u    = (hw1 >> 7) & 1u;
+      unsigned w    = (hw1 >> 5) & 1u;
+      unsigned l    = (hw1 >> 4) & 1u;
+      unsigned rt   = hw2 >> 12;
+      uint32_t base = get_reg (e, rn);
+
+      if (p || w)
+        {
+          unsigned rt2  = (hw2 >> 8) & 15u;
+          uint32_t imm  = (hw2 & 0xFFu) * 4u;
+          uint32_t oa   = u ? base + imm : base - imm;
+          uint32_t addr = p ? oa : base;
+          if (l)
+            {
+              set_reg (e, rt, mem_op (e, addr, 4u, false, 0u));
+              set_reg (e, rt2, mem_op (e, addr + 4u, 4u, false, 0u));
+            }
+          else
+            {
+              (void)mem_op (e, addr, 4u, true, get_reg (e, rt));
+              (void)mem_op (e, addr + 4u, 4u, true, get_reg (e, rt2));
+            }
+          if (w)
+            set_reg (e, rn, oa);
+          return true;
+        }
+
+      if (!u) /* LDREX / STREX word */
+        {
+          uint32_t addr = base + (hw2 & 0xFFu) * 4u;
+          if (l)
+            set_reg (e, rt, mem_lr (e, addr));
+          else
+            set_reg (e, (hw2 >> 8) & 15u, mem_sc (e, addr, get_reg (e, rt)));
+          return true;
+        }
+
+      /* LDA / STL / LDAEX / STLEX */
+      unsigned op3  = (hw2 >> 4) & 15u;
+      unsigned size = 4u;
+      bool     excl = false;
+      switch (op3)
+        {
+        case 0x4: size = 1u; excl = true;  break;
+        case 0x5: size = 2u; excl = true;  break;
+        case 0x8: size = 1u; excl = false; break;
+        case 0x9: size = 2u; excl = false; break;
+        case 0xA: size = 4u; excl = false; break;
+        case 0xC: size = 1u; excl = true;  break;
+        case 0xD: size = 2u; excl = true;  break;
+        case 0xE: size = 4u; excl = true;  break;
+        default: return false;
+        }
+      if (l)
+        set_reg (e, rt, (excl && size == 4u) ? mem_lr (e, base)
+                                             : mem_op (e, base, size, false, 0u));
+      else if (!excl)
+        (void)mem_op (e, base, size, true, get_reg (e, rt));
+      else
+        {
+          unsigned rd = hw2 & 15u;
+          if (size == 4u)
+            set_reg (e, rd, mem_sc (e, base, get_reg (e, rt)));
+          else
+            {
+              (void)mem_op (e, base, size, true, get_reg (e, rt));
+              set_reg (e, rd, 0u);
+            }
+        }
+      return true;
+    }
+
+  if ((hw1 & 0xFE40u) == 0xE800u)
+    {
+      unsigned op = (hw1 >> 7) & 3u;
+      if (op != 1u && op != 2u)
+        return false;
+      multiple (e, ((hw1 >> 4) & 1u) != 0u, rn, hw2 & 0xDFFFu, op == 2u,
+                ((hw1 >> 5) & 1u) != 0u);
+      return true;
+    }
+
+  if ((hw1 & 0xFE00u) == 0xEC00u && (hw2 & 0x0E00u) == 0x0A00u)
+    {
+      unsigned p     = (hw1 >> 8) & 1u;
+      unsigned u     = (hw1 >> 7) & 1u;
+      unsigned d     = (hw1 >> 6) & 1u;
+      unsigned w     = (hw1 >> 5) & 1u;
+      unsigned l     = (hw1 >> 4) & 1u;
+      bool     dbl   = (hw2 & 0x0100u) != 0u;
+      unsigned vd    = (hw2 >> 12) & 15u;
+      unsigned first = dbl ? 2u * ((d << 4) | vd) : ((vd << 1) | d);
+      uint32_t imm8  = hw2 & 0xFFu;
+      uint32_t base  = rn == 15u ? (get_reg (e, 15u) & ~3u) : get_reg (e, rn);
+
+      if (p && !w)
+        {
+          uint32_t addr  = u ? base + imm8 * 4u : base - imm8 * 4u;
+          unsigned words = dbl ? 2u : 1u;
+          if (first + words > 32u)
+            return false;
+          for (unsigned i = 0u; i < words; ++i)
+            {
+              if (l)
+                set_s (e, first + i, mem_op (e, addr + 4u * i, 4u, false, 0u));
+              else
+                (void)mem_op (e, addr + 4u * i, 4u, true, get_s (e, first + i));
+            }
+          return true;
+        }
+      if ((!p && u) || (p && !u && w))
+        {
+          unsigned words = dbl ? (imm8 & ~1u) : imm8;
+          if (words == 0u || first + words > 32u)
+            return false;
+          uint32_t addr = p ? base - imm8 * 4u : base;
+          for (unsigned i = 0u; i < words; ++i)
+            {
+              if (l)
+                set_s (e, first + i, mem_op (e, addr + 4u * i, 4u, false, 0u));
+              else
+                (void)mem_op (e, addr + 4u * i, 4u, true, get_s (e, first + i));
+            }
+          if (w)
+            set_reg (e, rn, p ? base - imm8 * 4u : base + imm8 * 4u);
+          return true;
+        }
+    }
+
+  return false;
+}
+
+static void
+it_advance (uint32_t* xpsr)
+{
+  uint32_t it = ((*xpsr >> 25) & 3u) | ((*xpsr >> 8) & 0xFCu);
+  if (it == 0u)
+    return;
+  if ((it & 7u) == 0u)
+    it = 0u;
+  else
+    it = (it & 0xE0u) | ((it << 1) & 0x1Fu);
+  *xpsr = (*xpsr & ~(0x06000000u | 0x0000FC00u)) | ((it & 3u) << 25)
+          | ((it & 0xFCu) << 8);
+}
+
+void
+arm_fault_handler (arm_exc_t* x)
+{
+  uint8_t  mmfsr = REG8 (SCB_CFSR);
+  uint32_t hfsr  = REG32 (SCB_HFSR);
+  uint32_t mmfar = REG32 (SCB_MMFAR);
+
+  uint32_t* frame   = (uint32_t*)(uintptr_t)((x->exc_return & 4u) ? x->psp : x->msp);
+  bool      fp_ext  = ((x->exc_return & 0x10u) == 0u);
+  uint32_t  fwords  = fp_ext ? 26u : 8u;
+  uint32_t  sp_val  = (uint32_t)(uintptr_t)(frame + fwords)
+                      + ((frame[7] & (1u << 9)) ? 4u : 0u);
+
+  if ((mmfsr & (MMFSR_DACCVIOL | MMFSR_MMARVALID))
+          == (MMFSR_DACCVIOL | MMFSR_MMARVALID)
+      && (mmfar - 0x60000000u) < 0x10000000u)
+    {
+      REG8 (SCB_CFSR) = mmfsr;
+      if (x->kind == 1u && (hfsr & HFSR_FORCED))
+        REG32 (SCB_HFSR) = HFSR_FORCED;
+
+      emu_t e    = { 0 };
+      e.x        = x;
+      e.f        = frame;
+      e.sp_value = sp_val;
+      e.fp_ext   = fp_ext;
+
+      uint32_t pc   = frame[6];
+      uint16_t hw1  = *(const uint16_t*)(uintptr_t)pc;
+      uint16_t top5 = hw1 >> 11;
+      bool     is32 = (top5 == 0x1Du || top5 == 0x1Eu || top5 == 0x1Fu);
+      uint16_t hw2  = is32 ? *(const uint16_t*)(uintptr_t)(pc + 2u) : 0u;
+      bool     ok   = is32 ? decode32 (&e, hw1, hw2) : decode16 (&e, hw1);
+
+      if (ok && !e.failed)
+        {
+          if (!e.branched)
+            frame[6] = pc + (is32 ? 4u : 2u);
+          it_advance (&frame[7]);
+          GUEST_BRIDGE->fault_count++;
+          return;
+        }
+      GUEST_BRIDGE->bad_insn = is32 ? (((uint32_t)hw1 << 16) | hw2) : hw1;
+      GUEST_BRIDGE->bad_va   = e.fail_va ? e.fail_va : mmfar;
+    }
+  else
+    {
+      GUEST_BRIDGE->bad_va   = mmfar;
+      GUEST_BRIDGE->bad_insn = REG32 (SCB_CFSR);
+    }
+
+  GUEST_BRIDGE->bad_mcause = (x->kind << 16) | mmfsr | 0x8000u;
+  GUEST_BRIDGE->bad_mepc   = frame[6];
+  g_task_live[g_cur_slot]                 = 0u;
+  GUEST_BRIDGE->tasks[g_cur_slot].exit_code = -99;
+  __asm__ volatile ("dmb" ::: "memory");
+  GUEST_BRIDGE->tasks[g_cur_slot].state   = RV_TASK_DONE;
+  /* Redirect exception return back into scheduler loop cleanly via arm_sup_main?
+   * Park task cleanly: wait for Core 0 halt if unhandled fatal fault occurs. */
+  for (;;)
+    {
+      if (GUEST_BRIDGE->sup_halt_req)
+        {
+          GUEST_BRIDGE->sup_halted = 1u;
+          for (;;)
+            __asm__ volatile ("wfi");
+        }
+    }
+}
+
+/* -------------------------------------------------------------------------
+ * Native ARM unix_api_t Syscall Table (forwards over 0x2007F000 to RV32 Root)
+ * ------------------------------------------------------------------------- */
+
+static void
+arm_sys_puts (const char* s)
+{
+  (void)arm_rpc (RV_RPC_PUTS, (uint32_t)(uintptr_t)s, 0u, 0u, 0u, 0);
+}
+
+static void
+arm_sys_put_hex (const char* p, uint32_t v)
+{
+  (void)arm_rpc (RV_RPC_PUT_HEX, (uint32_t)(uintptr_t)p, v, 0u, 0u, 0);
+}
+
+static void
+arm_sys_put_dec (const char* p, uint32_t v)
+{
+  (void)arm_rpc (RV_RPC_PUT_DEC, (uint32_t)(uintptr_t)p, v, 0u, 0u, 0);
+}
+
+static void*
+arm_sys_mmap (void* addr, size_t len, uint32_t prot, uint32_t flags)
+{
+  uint32_t out = 0u;
+  (void)arm_rpc (RV_RPC_MMAP, (uint32_t)(uintptr_t)addr, (uint32_t)len, prot,
+                 flags, &out);
+  return (void*)(uintptr_t)out;
+}
+
+static int
+arm_sys_munmap (void* addr, size_t len)
+{
+  return (int)arm_rpc (RV_RPC_MUNMAP, (uint32_t)(uintptr_t)addr, (uint32_t)len,
+                       0u, 0u, 0);
+}
+
+static int
+arm_sys_mprotect (void* addr, size_t len, uint32_t prot)
+{
+  return (int)arm_rpc (RV_RPC_MPROTECT, (uint32_t)(uintptr_t)addr,
+                       (uint32_t)len, prot, 0u, 0);
+}
+
+static void*
+arm_sys_vmalloc (size_t bytes)
+{
+  uint32_t out = 0u;
+  (void)arm_rpc (RV_RPC_VMALLOC, (uint32_t)bytes, 0u, 0u, 0u, &out);
+  return (void*)(uintptr_t)out;
+}
+
+static void
+arm_sys_vfree (void* ptr)
+{
+  (void)arm_rpc (RV_RPC_VFREE, (uint32_t)(uintptr_t)ptr, 0u, 0u, 0u, 0);
+}
+
+static uint32_t
+arm_sys_getpid (void)
+{
+  uint32_t out = 0u;
+  (void)arm_rpc (RV_RPC_GETPID, 0u, 0u, 0u, 0u, &out);
+  return out;
+}
+
+static uint32_t
+arm_sys_getcpu (void)
+{
+  return 1u; /* ARM Cortex-M33 guest runs on Core 1! */
+}
+
+static uint32_t
+arm_sys_getasid (void)
+{
+  uint32_t out = 0u;
+  (void)arm_rpc (RV_RPC_GETASID, 0u, 0u, 0u, 0u, &out);
+  return out;
+}
+
+static uint32_t
+arm_sys_cycles (void)
+{
+  return REG32 (0xE0001004u); /* DWT->CYCCNT */
+}
+
+static int
+arm_sys_write_file (const char* name, const void* data, uint32_t len)
+{
+  return (int)arm_rpc (RV_RPC_WRITE_FILE, (uint32_t)(uintptr_t)name,
+                       (uint32_t)(uintptr_t)data, len, 0u, 0);
+}
+
+static int
+arm_sys_read_file (const char* name, void* dst, uint32_t max_len,
+                   uint32_t* out_len)
+{
+  uint32_t got = 0u;
+  int      r   = (int)arm_rpc (RV_RPC_READ_FILE, (uint32_t)(uintptr_t)name,
+                               (uint32_t)(uintptr_t)dst, max_len, 0u, &got);
+  if (out_len)
+    *out_len = got;
+  return r;
+}
+
+static void
+arm_sys_yield (void)
+{
+  arm_yield_to_sched ();
+}
+
+static int
+arm_sys_thread_create (upic_thread_fn fn, uint32_t arg)
+{
+  (void)fn;
+  (void)arg;
+  return -1; /* Core 1 ARM guest uses cooperative multi-process slots */
+}
+
+static int
+arm_sys_thread_join (int tid)
+{
+  (void)tid;
+  return -1;
+}
+
+static void
+arm_sys_sleep_ms (uint32_t ms)
+{
+  g_task_wake_us[g_cur_slot]  = timer_us () + ms * 1000u;
+  g_task_sleeping[g_cur_slot] = 1u;
+  arm_yield_to_sched ();
+}
+
+static int
+arm_sys_should_stop (void)
+{
+  return GUEST_BRIDGE->tasks[g_cur_slot].stop_req ? 1 : 0;
+}
+
+static void*
+arm_sys_shm_open (const char* name, size_t bytes, uint32_t flags)
+{
+  uint32_t out = 0u;
+  (void)arm_rpc (RV_RPC_SHM_OPEN, (uint32_t)(uintptr_t)name, (uint32_t)bytes,
+                 flags, 0u, &out);
+  return (void*)(uintptr_t)out;
+}
+
+static int
+arm_sys_shm_close (const char* name)
+{
+  return (int)arm_rpc (RV_RPC_SHM_CLOSE, (uint32_t)(uintptr_t)name, 0u, 0u, 0u,
+                       0);
+}
+
+static int
+arm_sys_shm_unlink (const char* name)
+{
+  return (int)arm_rpc (RV_RPC_SHM_UNLINK, (uint32_t)(uintptr_t)name, 0u, 0u, 0u,
+                       0);
+}
+
+static int
+arm_sys_getc_nonblock (void)
+{
+  return (int)arm_rpc (RV_RPC_GETC_NONBLOCK, 0u, 0u, 0u, 0u, 0);
+}
+
+static int
+arm_sys_getc (void)
+{
+  while (!GUEST_BRIDGE->tasks[g_cur_slot].stop_req)
+    {
+      int c = arm_sys_getc_nonblock ();
+      if (c >= 0)
+        return c;
+      arm_sys_sleep_ms (5u);
+    }
+  return -1;
+}
+
+static uint32_t
+arm_sys_atomic_add (volatile uint32_t* addr, uint32_t delta)
+{
+  uint32_t va = (uint32_t)(uintptr_t)addr;
+  if ((va - 0x60000000u) < 0x10000000u)
+    {
+      uint32_t old_v = 0u;
+      (void)arm_rpc (RV_RPC_VMEM_AMO, va, 0x00u, delta, 0u, &old_v);
+      return old_v;
+    }
+  return __atomic_fetch_add (addr, delta, __ATOMIC_SEQ_CST);
+}
+
+static const unix_api_t g_arm_api = {
+  arm_sys_puts,          arm_sys_put_hex,       arm_sys_put_dec,
+  arm_sys_mmap,          arm_sys_munmap,        arm_sys_mprotect,
+  arm_sys_vmalloc,       arm_sys_vfree,         arm_sys_getpid,
+  arm_sys_getcpu,        arm_sys_getasid,       arm_sys_cycles,
+  arm_sys_write_file,    arm_sys_read_file,     arm_sys_yield,
+  arm_sys_thread_create, arm_sys_thread_join,   arm_sys_sleep_ms,
+  arm_sys_should_stop,   arm_sys_shm_open,      arm_sys_shm_close,
+  arm_sys_shm_unlink,    arm_sys_getc,          arm_sys_getc_nonblock,
+  arm_sys_atomic_add
+};
+
+void
+arm_task_finish (uint32_t slot, int32_t rc)
+{
+  g_task_live[slot]                 = 0u;
+  g_task_sleeping[slot]             = 0u;
+  GUEST_BRIDGE->tasks[slot].exit_code = rc;
+  __asm__ volatile ("dmb" ::: "memory");
+  GUEST_BRIDGE->tasks[slot].state   = RV_TASK_DONE;
+  arm_ctx_switch (&g_task_sp[slot], g_sched_sp);
+}
+
+static void
+arm_prepare_task (uint32_t slot)
+{
+  rv_task_slot_t* t  = &GUEST_BRIDGE->tasks[slot];
+  uint32_t*       sp = (uint32_t*)(uintptr_t)(t->stack_top & ~7u);
+  /* Match arm_ctx_switch frame: 16 words s16-s31 (low) + 9 words r4-r11,pc (high) */
+  sp -= 25u;
+  for (unsigned i = 0u; i < 25u; ++i)
+    sp[i] = 0u;
+  sp[16] = (t->code_addr + t->entry_off) | 1u;              /* r4 = Thumb entry */
+  sp[17] = (uint32_t)(uintptr_t)&g_arm_api;                 /* r5 = &g_arm_api */
+  sp[18] = t->arg;                                          /* r6 = arg */
+  sp[19] = slot;                                            /* r7 = slot */
+  sp[24] = ((uint32_t)(uintptr_t)arm_task_trampoline) | 1u; /* pc */
+
+  g_task_sp[slot]       = sp;
+  g_task_sleeping[slot] = 0u;
+  g_task_live[slot]     = 1u;
+  t->state              = RV_TASK_RUNNING;
+  __asm__ volatile ("dsb sy\n\tisb" ::: "memory");
+  t->cmd                = 0u;
+}
+
+void
+arm_sup_main (void)
+{
+  arm_mpu_install ();
+
+  rv_bridge_t* b = GUEST_BRIDGE;
+  for (unsigned i = 0u; i < RV_MAX_TASKS; ++i)
+    {
+      g_task_live[i]     = 0u;
+      g_task_sleeping[i] = 0u;
+    }
+
+  __asm__ volatile ("dmb" ::: "memory");
+  b->sup_alive = ARM_SUP_ALIVE_MAGIC;
+
+  uint32_t rr = 0u;
+  for (;;)
+    {
+      if (b->sup_halt_req)
+        {
+          __asm__ volatile ("dmb" ::: "memory");
+          b->sup_halted = 1u;
+          for (;;)
+            __asm__ volatile ("wfi");
+        }
+
+      for (unsigned i = 0u; i < RV_MAX_TASKS; ++i)
+        if (b->tasks[i].cmd == 1u && !g_task_live[i])
+          arm_prepare_task (i);
+
+      uint32_t now = timer_us ();
+      for (unsigned step = 0u; step < RV_MAX_TASKS; ++step)
+        {
+          uint32_t idx = (rr + step) % RV_MAX_TASKS;
+          if (!g_task_live[idx])
+            continue;
+          if (g_task_sleeping[idx])
+            {
+              if (b->tasks[idx].stop_req
+                  || (int32_t)(now - g_task_wake_us[idx]) >= 0)
+                g_task_sleeping[idx] = 0u;
+              else
+                continue;
+            }
+          g_cur_slot = idx;
+          rr         = (idx + 1u) % RV_MAX_TASKS;
+          arm_ctx_switch (&g_sched_sp, g_task_sp[idx]);
+          break;
+        }
+    }
+}
