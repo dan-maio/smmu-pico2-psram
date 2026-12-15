@@ -194,6 +194,66 @@ Clock-LRU eviction, zero-IPI shootdown, and 3-tier swapping:
    - When `MAT-ARM.BIN` calls `sys->vread(0x60205000, stack_tile, 2500)`, this
      lookup runs **once** for the whole 2,500-byte tile instead of 625 traps.
 
+## 2.7 How the 1 GB microSD Swap Works
+
+When total swapped-out memory exceeds the 7 MB PSRAM fast tier (for example
+during `vtest` 16 MiB or `VMEM.BIN` 16 MB), `libtlb_smmu` seamlessly spills
+cold 4 KB pages onto a dedicated raw partition on the onboard microSD card:
+
+```text
+microSD Card (4 MiB-aligned 2-Partition MBR, e.g. 32 GB SDHC/SDXC)
++--------+-----------------------------------+--------------------------+
+| MBR    | Partition 1: FAT32 (type 0x0C)    | Partition 2: Raw Swap    |
+| LBA 0  | Starts at LBA 8192 (4 MiB)        | type 0x82, 1,024 MiB     |
+| 512 B  | Seeded .BIN apps, user files      | Auto-found at boot!      |
++--------+-----------------------------------+--------------------------+
+                                                         ^
+Unified 32 KB Swap Bitmap (262,144 bits = 1,024 MiB total):
+  Slots      0 ..   1,791  ->  7 MB PSRAM (0x15100000, DMA CH0, 125 MHz)
+  Slots  1,792 .. 262,143  ->  1,017 MB microSD Partition 2 (cold spill)
+                               soff = (slot - 1792) * 4096
+                               LBA  = part2_lba + (soff >> 9)  [8 secs]
+```
+
+**How it operates step by step:**
+
+1. **Zero-FS-corruption MBR discovery at boot (`backend_sdcard.cpp`):** the
+   driver reads Sector 0 (MBR), checks `0x55AA`, and scans the four primary
+   entries for Linux swap (`type == 0x82`, `>= 16 MiB`). It locks onto
+   `part2_lba` (capped at `1,024 MiB`), leaving Partition 1 (`FAT32`, mounted
+   by `fat32.cpp`) completely untouched by paging traffic.
+2. **32 KB unified swap bitmap (`g_swap_bitmap[8192]`):** tracks all
+   `262,144` × 4 KB slots (`1 bit/slot`). On every dirty eviction,
+   `swap_alloc_l()` always checks PSRAM slots `0..1,791` first via
+   `__builtin_ctz`. Only when all 7 MB of PSRAM are full does a **circular
+   rover** (`G.swap_hand`) allocate across SD slots `1,792..262,143`, spreading
+   writes evenly across the partition on top of the card's internal FTL.
+3. **One multi-block transfer per 4 KB page:** each 4 KB page equals exactly
+   **8 consecutive 512-byte sectors** (`LBA = part2_lba + (soff >> 9)`),
+   transferred in a single SD transaction:
+   - **Swap-in (read):** `CMD18` (Read Multiple Block) + `CMD12` (Stop) —
+     `~1.16 ms` (`3.44 MB/s`) on default 41.66 MHz SPI1, or `~0.81 ms`
+     (`4.93 MB/s`) on opt-in PIO0 4-bit SDIO.
+   - **Swap-out (write):** `CMD25` (Write Multiple Block) + `0xFD` stop token —
+     `~1.6–2.1 ms` (`~2.0–2.5 MB/s`) on SPI1, or `~1.5 ms` (`2.7 MB/s`) on
+     PIO0 4-bit SDIO.
+   - **Zero XIP stall & live LED:** the microSD slot sits on dedicated
+     Waveshare RP2350-PiZero pins (`GPIO 30=SCK`, `31=CMD/MOSI`, `40=D0/MISO`,
+     `41=D1`, `42=D2`, `43=D3/CS`) driven by hardware `SPI1` (`0x40088000`) —
+     completely independent of QSPI Flash/PSRAM. `GPIO 5` flickers at `~20 Hz`
+     strictly during SD transfers and stays dark whenever workloads fit inside
+     the 7 MB PSRAM tier.
+4. **Immediate reclamation, reboot reset & one-time card setup:** when an app
+   calls `munmap`/`vfree` or exits, `swap_free_l()` clears its bitmap bits in
+   both tiers (`free` returns to `0 KB` used). On every reboot, `tlb_init()`
+   zeroes the entire 32 KB swap bitmap (freeing all 1 GB instantly) and
+   `tlb_sd_clean_swap()` scrubs the first and last 64 KB of Partition 2
+   without touching Partition 1 (FAT32). To prepare a blank card once on Linux:
+
+```sh
+sudo ./tests/rp2350-pizero-sdswap/format-sdcard.sh /dev/sdX 1024
+```
+
 # 3. Dual-Root Heterogeneous SMP OS & POSIX-Style Shell
 
 ## 3.1 One Source File, Two Boots (`ARM Root` or `RISC-V Root`)
