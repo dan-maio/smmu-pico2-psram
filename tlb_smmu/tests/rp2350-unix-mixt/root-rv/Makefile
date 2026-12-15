@@ -17,8 +17,8 @@ UOS_ROOT      ?= /home/dan/Desktop/micro-os-plu-iii-smp-pr-github/micro-os-plus-
 UOS_RV_ROOT   ?= /home/dan/Desktop/micro-os-plu-iii-smp-riscv-pr-github/micro-os-plus-iii-riscv
 
 SYS_KHZ       ?= 250000
-SD_SPI_MHZ    ?= 25
-SD_PIO_SDIO   ?= 0
+SD_SPI_MHZ    ?= 42
+SD_PIO_SDIO   ?= 1
 FRAMES_KB     ?= 128
 INTERACTIVE   ?= 0
 

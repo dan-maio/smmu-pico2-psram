@@ -6,8 +6,9 @@
 #   --root riscv             Option 1C: 2x Hazard3 RISC-V SMP <-> Core0 Hazard3 + Core1 ARM M33
 #
 # Usage:
-#   ./shell.sh --root arm              # build, flash ARM Root, open interactive shell
-#   ./shell.sh --root riscv            # build, flash RISC-V Root, open interactive shell
+#   ./shell.sh --root arm              # build, flash ARM Root (default: 7 MB PSRAM + PIO 4-bit SDIO 41.66 MHz)
+#   ./shell.sh --root riscv            # build, flash RISC-V Root (default: 7 MB PSRAM + PIO 4-bit SDIO 41.66 MHz)
+#   ./shell.sh --root arm --spi        # fallback to SPI1 mode (e.g. --spi --sd-mhz 42 or --spi --sd-mhz 25)
 #   ./shell.sh --root riscv --mux      # RISC-V Root + dynamic split-screen TUI
 #   ./shell.sh --root arm --mux        # ARM Root + dynamic split-screen TUI
 #   ./shell.sh --root riscv --pty      # RISC-V Root + dynamic Linux PTYs
@@ -21,8 +22,8 @@ cd "$(dirname "$0")"
 
 DEV=${DEV:-/dev/ttyACM0}
 SYS_KHZ=${SYS_KHZ:-250000}
-SD_SPI_MHZ=${SD_SPI_MHZ:-25}
-SD_PIO_SDIO=${SD_PIO_SDIO:-0}
+SD_SPI_MHZ=${SD_SPI_MHZ:-42}
+SD_PIO_SDIO=${SD_PIO_SDIO:-1}
 ROOT_ISA="arm"
 MODE="flash"
 EXTRA_ACTION=""
@@ -68,7 +69,7 @@ while [ $# -gt 0 ]; do
       exec "$TOOLS_DIR/xfer.py" cmd "$DEV" "$@" ;;
     --sd-mhz)
       shift
-      SD_SPI_MHZ="${1:-25}"
+      SD_SPI_MHZ="${1:-42}"
       shift ;;
     --sd-mhz=*)
       SD_SPI_MHZ="${1#--sd-mhz=}"

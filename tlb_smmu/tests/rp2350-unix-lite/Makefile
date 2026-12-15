@@ -18,8 +18,8 @@ UOS_BUILD  ?= $(UOS_TESTS)/build/cortexm-pico2-pizero-cmake-gcc-debug
 XP         := $(UOS_BUILD)/xpacks/@micro-os-plus
 
 SYS_KHZ    ?= 250000
-SD_SPI_MHZ ?= 25
-SD_PIO_SDIO?= 0
+SD_SPI_MHZ ?= 42
+SD_PIO_SDIO?= 1
 FRAMES_KB  ?= 128
 INTERACTIVE?= 0
 

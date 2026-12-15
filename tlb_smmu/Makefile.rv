@@ -11,8 +11,8 @@ UOS_ROOT     ?= /home/dan/Desktop/micro-os-plu-iii-smp-pr-github/micro-os-plus-i
 UOS_RV_ROOT  ?= /home/dan/Desktop/micro-os-plu-iii-smp-riscv-pr-github/micro-os-plus-iii-riscv
 
 SYS_KHZ      ?= 250000
-SD_SPI_MHZ   ?= 25
-SD_PIO_SDIO  ?= 0
+SD_SPI_MHZ   ?= 42
+SD_PIO_SDIO  ?= 1
 BUILD        ?= build-rv-$(SYS_KHZ)
 
 RV_FLAGS      = -march=rv32ima_zicsr_zifencei_zba_zbb_zbs_zbkb_zca_zcb_zcmp \

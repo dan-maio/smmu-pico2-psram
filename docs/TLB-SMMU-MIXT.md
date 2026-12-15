@@ -242,13 +242,12 @@ next to `shell.sh`).
 ```sh
 cd tlb_smmu/tests/rp2350-unix-mixt
 
-./shell.sh --root arm            # build + flash the ARM root, open the shell
-./shell.sh --root riscv          # build + flash the RISC-V root, open the shell
+./shell.sh --root arm            # build + flash ARM root (default: 7 MB PSRAM + PIO 4-bit SDIO 41.66 MHz)
+./shell.sh --root riscv          # build + flash RISC-V root (default: 7 MB PSRAM + PIO 4-bit SDIO 41.66 MHz)
 ./shell.sh --root riscv --mux    # ... then the split-screen terminal (6.5)
 ./shell.sh --root arm --pty      # ... then real Linux pseudo-terminals (6.5)
-./shell.sh --root arm --sd-mhz 42          # SPI1 overclocked to 41.66 MHz (6.6)
-./shell.sh --root arm --sdio --sd-mhz 42   # native PIO 4-bit SDIO @ 41.66 MHz (6.6)
-./shell.sh --root riscv --sdio --sd-mhz 42 # same PIO 4-bit SDIO on RISC-V root
+./shell.sh --root arm --spi --sd-mhz 42    # optional SPI1 fallback @ 41.66 MHz (no power-cycle needed)
+./shell.sh --root arm --spi --sd-mhz 25    # optional stock SPI1 @ 25.00 MHz
 
 ./shell.sh --attach              # talk to the board that is already running
 ./shell.sh --mux                 # split-screen on the running board (no flash)
@@ -564,7 +563,7 @@ At `clk_sys = 250 MHz`, the Waveshare RP2350-PiZero memory buses run at:
    - At `clk_sys = 250 MHz`, RP2350 PL022 `SPI1` integer dividers produce exact
      clocks of **25.00 MHz** (`div=10`, default), **31.25 MHz** (`div=8`,
      `--sd-mhz 32`), and **41.66 MHz** (`div=6`, `--sd-mhz 42`).
-3. **Native RP2350 PIO0 4-bit SDIO (`--sdio`, `backend_sdio_pio.cpp`):**
+3. **Native RP2350 PIO0 4-bit SDIO (`--sdio --sd-mhz 42`, now the default, `backend_sdio_pio.cpp`):**
    - Uses RP2350's extended **`PIO0` `GPIOBASE = 16`** (`0x50200168`) to drive
      the Pi-Zero's 4-bit microSD wiring directly (`CLK = GP30` / PIO pin 14,
      `CMD = GP31` SIO, `DAT0..3 = GP40..43` / PIO pins 24..27) with a compact

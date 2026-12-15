@@ -2,8 +2,8 @@
 #            without modifying rp2350-unix-lite/.
 
 SYS_KHZ     ?= 250000
-SD_SPI_MHZ  ?= 25
-SD_PIO_SDIO ?= 0
+SD_SPI_MHZ  ?= 42
+SD_PIO_SDIO ?= 1
 INTERACTIVE ?= 0
 BUILD       ?= $(CURDIR)/build-arm-$(if $(filter 1,$(INTERACTIVE)),interactive-,)$(SYS_KHZ)
 
