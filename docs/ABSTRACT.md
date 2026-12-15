@@ -101,6 +101,99 @@ wear**.
   in the global ASID-0 window `0x6FF00000`–`0x6FFFFFFF` (1 MB) visible at the
   exact same virtual address to all Arm and RISC-V apps.
 
+## 2.6 Mechanics & Operation Diagram (With a Real Worked Example)
+
+Every virtual address inside `0x60000000`–`0x6FFFFFFF` splits cleanly into an
+8-bit L1 index, an 8-bit L2 index, and a 12-bit byte offset inside a 4 KB page:
+
+```text
+32-bit Virtual Address (example: va = 0x60205028)
++----------+------------+------------+------------------+
+| [31:28]  |  [27:20]   |  [19:12]   |      [11:0]      |
+|   0x6    |  L1 index  |  L2 index  |   Page offset    |
+| (window) |  0..255    |  0..255    |   0..4095 bytes  |
+|  256 MB  |  (1 MB ea) |  (4 KB ea) |  (inside 4 KB)   |
++----------+------------+------------+------------------+
+           \___________  ___________/
+                       \/
+     VPN = (va - 0x60000000) >> 12  (16 bits: 0..65535)
+       0x60000000..0x6FEFFFFF -> private process (ASID 1..65535)
+       0x6FF00000..0x6FFFFFFF -> global POSIX SHM (ASID 0)
+```
+
+End-to-end operation from hardware trap through Soft-TLB, 2-level walk,
+Clock-LRU eviction, zero-IPI shootdown, and 3-tier swapping:
+
+```text
+  CPU executes: vldr s0, [r1]   (r1 = 0x60205028)
+        |
+        v
+  [1. HARDWARE TRIPWIRE]  MPU (ARM) / locked PMP (RV32) traps fault
+        |                 (Core 1 guest forwards via 0x2007F000 RPC)
+        v
+  [2. DECODE & LOCK]  Extract va, size, op, ASID, cpu; take SIO lock 31
+        |
+        v
+  [3. PER-CORE SOFT-TLB (SRAM, 16 sets x 2 ways = 32 entries)]
+      set = (VPN ^ (VPN >> 4) ^ ASID) & 0xF
+      tag = (ASID << 16) | VPN
+        |
+        +---[ HIT ~2.12 us ]------------------------------------+
+        |                                                       |
+        v [ MISS ]                                              |
+  [4. 2-LEVEL PAGE WALK]                                        |
+      l2  = space->l1[L1]  (SRAM -> lazy 2 KB L2 in PSRAM)      |
+      pte = &l2->pte[L2]   (RESIDENT / ZERO / SWAPPED(slot S))  |
+        |                                                       |
+        +---[ RESIDENT in SRAM ]------------------------+       |
+        |                                               |       |
+        v [ ZERO or SWAPPED(S) ]                        |       |
+  [5. ALLOCATE / EVICT 1 OF 32 SRAM FRAMES (CLOCK-LRU)] |       |
+      a) Clear REF bits until victim frame V has REF=0  |       |
+      b) Zero-IPI shootdown: clear V in Core 0 & 1 TLBs |       |
+      c) If V dirty -> swap_alloc_l() picks slot D:     |       |
+         - D in 0..1791  -> 7 MB PSRAM DMA (~71 us)     |       |
+         - D >= 1792     -> 1 GB SD SPI1   (~2.1 ms)    |       |
+        |                                               |       |
+        v                                               |       |
+  [6. POPULATE FRAME F]                                 |       |
+      - Demand-zero: memset(F, 0, 4096)                 |       |
+      - Swap-in S < 1792:  PSRAM DMA 125 MHz (~89 us)   |       |
+      - Swap-in S >= 1792: microSD SPI1 42M  (~1.16 ms) |       |
+        |                                               |       |
+        +-----------------------------------------------+       |
+        v                                                       |
+      Insert (tag, frame_ptr, prot) into G.tlb[cpu][set]        |
+        |                                                       |
+        +-------------------------------------------------------+
+        v
+  [7. EMULATE & RESUME]  phys = frame_base + offset (real SRAM)
+      Do load/store/FPU/atomic, unlock SIO 31, PC += len, return!
+```
+
+**Real worked example (`MAT-ARM.BIN`, `ASID = 3`, Core 0, `va = 0x60205028`):**
+
+1. **Bit split:** `rel = 0x00205028` → `VPN = 0x0205` (page 517), `L1 = 2`,
+   `L2 = 5`, `offset = 0x028` (byte 40), `tag = 0x00030205`,
+   `set = (0x0205 ^ 0x0020 ^ 0x0003) & 0xF = 6`.
+2. **Fast path (TLB hit, `~2.12 µs`):** `G.tlb[0][6]` matches `0x00030205` →
+   SRAM frame #17 (`0x20021000`). The handler reads 4 bytes from
+   `0x20021028` into `s0`, advances `PC += 4`, and returns with zero PSRAM or
+   SD traffic.
+3. **Cold swap path (TLB miss + all 32 SRAM frames full):**
+   - Page walk reads `space->l1[2]` (SRAM) → L2 table at `0x11001800` (PSRAM)
+     → `pte[5]` = `SWAPPED(slot 412)` (`412 < 1792` → PSRAM `0x1529C000`).
+   - Clock-LRU picks dirty victim frame #17 (`0x20021000`, `VPN = 0x0014`),
+     shoots down `0x00030014` in both Core 0 and Core 1 TLBs, allocates free
+     fast-tier PSRAM slot #519 (`0x15307000`), and **DMA CH0** writes 4 KB at
+     125 MHz in **`71 µs`** (or spills to microSD Partition 2 slot `>= 1792`
+     if >7 MB is swapped out).
+   - **DMA CH0** reads slot #412 (`0x1529C000 → 0x20021000`) in **`89 µs`**,
+     marks `pte[5]` resident, inserts `0x00030205` into `G.tlb[0][6]`, loads
+     `s0` from `0x20021028`, and resumes (`~160 µs` total vs `~3.3 ms` on SD).
+   - When `MAT-ARM.BIN` calls `sys->vread(0x60205000, stack_tile, 2500)`, this
+     lookup runs **once** for the whole 2,500-byte tile instead of 625 traps.
+
 # 3. Dual-Root Heterogeneous SMP OS & POSIX-Style Shell
 
 ## 3.1 One Source File, Two Boots (`ARM Root` or `RISC-V Root`)
@@ -215,6 +308,42 @@ through the XV-Link CMSIS-DAP probe (`0416:5951`, SWD 2 MHz, `FLASHSIZE
    read non-intrusively over SWD via `mdw` on `s_fail`/`s_pass` (`0x0` /
    `0x47` = 71 pass), `ARCHSEL_STATUS` (`0x4012015C`), or `UART0` registers
    (`0x40070018..30`).
+
+## 5.3 Configuration & Building (Board Shell, Kernel & Userland Apps)
+
+Everything builds from a single `make` invocation (called automatically by
+`shell.sh`), driven by a small set of overrideable variables:
+
+| Knob | Default | Effect |
+|---|---|---|
+| `SYS_KHZ` | `250000` | RP2350 system clock (`250 MHz`); PSRAM QMI auto-tunes to `125 MHz` |
+| `SD_PIO_SDIO` | `0` (`--spi`) | `0` = hardware `SPI1` (default, zero power-cycle quirks); `1` = opt-in `PIO0` 4-bit SDIO (`--sdio`) |
+| `SD_SPI_MHZ` | `42` (`41.66 MHz`) | microSD bus clock (`25`, `32`, or `42` MHz); sets build-dir tag (`spi42`, `sdio42`, etc.) |
+| `INTERACTIVE` | `1` (in `shell.sh`) | `1` = run 71-check boot test then open interactive board shell; `0` = automated exit via `run.sh` |
+| `FRAMES_KB` | `128` | Resident SRAM frame pool (`32 × 4 KB` frames) |
+| `UNIX_SWAP_KIND` | `TLB_SWAP_TIERED` | 7 MB PSRAM fast swap + 1 GB microSD cold spill (can override to `TLB_SWAP_SDCARD` / `PSRAM`) |
+
+**What one root build (`root-arm/Makefile` or `root-rv/Makefile`) compiles in
+order:**
+
+1. **MMU library (`libtlb_smmu.a` or `libtlb_smmu_rv.a`):** compiled into a
+   configuration-tagged folder (`build-250000-spi42/`, `build-rv-250000-spi42/`,
+   etc.) so switching SD modes never mixes stale object files.
+2. **Opposite-ISA guest supervisor:** compiles `rv_sup.bin` (with
+   `riscv-none-elf-gcc`, for ARM root) or `arm_sup.bin` (with
+   `arm-none-eabi-gcc`, for RISC-V root) and embeds it as a C array.
+3. **All 16 userland apps (8 Arm + 8 RISC-V):** compiles every `.c` app in
+   `apps/`, `apps_rv/`, and `solver/` using `apps/app.ld` and `apps_rv/app_rv.ld`,
+   extracts raw `.BIN` binaries (`<= 8 KB`), and runs a short Python generator to
+   pack them into `seed_apps.h` so the board seeds FAT32 Partition 1 at boot.
+4. **Board OS & shell ELF:** compiles `main.cpp`, `fat32.cpp`, and the µOS++
+   IIIe SMP kernel sources, links against `libtlb_smmu`, and produces
+   `rp2350-unix-lite.elf` (ARM root) or `rp2350-unix-mixt-rv.elf` (RISC-V root).
+
+**Standalone app iteration without reflashing:** once the board shell is
+running, you only recompile your single app `.c` file (Section 6.3) and upload
+its `.BIN` live over UART0 with `./shell.sh --push MYAPP.BIN`, then run
+`exec MYAPP.BIN` immediately in the shell.
 
 # 6. Userland App Development (ARM & RISC-V PIC Binaries)
 
