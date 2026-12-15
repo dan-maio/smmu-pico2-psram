@@ -7,8 +7,8 @@
  * killed! (Under --root arm, runs single-threaded gracefully on Core 1 RV32.)
  */
 
-#include "../../rp2350-unix-lite/unix_abi.h"
-#include "../shared/guest_bridge.h"
+#include "../unix_abi.h"
+#include "../rv_sup/rv_bridge.h"
 
 int app_entry (const unix_api_t* sys, uint32_t arg);
 

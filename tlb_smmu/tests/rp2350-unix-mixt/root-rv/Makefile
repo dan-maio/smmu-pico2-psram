@@ -1,5 +1,7 @@
-# Makefile - Native 250 MHz Hazard3 RISC-V Root Kernel (Option 1C) for
-#            RP2350-UnixMixt: 2x Hazard3 RISC-V SMP <-> Core 0 RV32 + Core 1 ARM!
+# Makefile - RISC-V root of RP2350-UnixMixt: the same OS as the ARM root
+#            (../../rp2350-unix-lite/main.cpp), built for 2x Hazard3 µOS++ SMP
+#            (micro-os-plus-iii-riscv); ARM apps run on Core 1 switched to
+#            Cortex-M33 (arm_sup guest supervisor).
 
 ARM_TOOLCHAIN ?= /home/dan/.local/xPacks/@xpack-dev-tools/arm-none-eabi-gcc/15.2.1-1.1.1/.content/bin
 ARM_CC         = $(ARM_TOOLCHAIN)/arm-none-eabi-gcc
@@ -139,13 +141,16 @@ UOS_OBJS = $(patsubst $(UOS_ROOT)/%.cpp,$(BUILD)/uos/k_%.cpp.o,$(filter $(UOS_RO
 
 ELF = $(BUILD)/rp2350-unix-mixt-rv.elf
 
-.PHONY: all clean lib
-all: $(ELF)
+.PHONY: all clean lib elf
+# Build libtlb_smmu_rv.a first (its own make knows its sources), then link
+# against its real timestamp: a phony prerequisite never forced the relink.
+all: lib
+	$(MAKE) elf
+
+elf: $(ELF)
 
 lib:
 	$(MAKE) -C $(LIB_DIR) -f Makefile.rv BUILD=build-rv-$(SYS_KHZ) SYS_KHZ=$(SYS_KHZ) SD_SPI_MHZ=$(SD_SPI_MHZ)
-
-$(LIB): lib
 
 $(BUILD)/apps $(BUILD)/apps_rv:
 	@mkdir -p $@
@@ -165,18 +170,15 @@ $(BUILD)/apps/%.elf: $(LITE_DIR)/apps/%.c $(LITE_DIR)/unix_abi.h $(LITE_DIR)/app
 $(BUILD)/apps/%.bin: $(BUILD)/apps/%.elf
 	$(ARM_OBJCOPY) -O binary $< $@
 
-# Build Hazard3 RISC-V PIC userland apps (shared + new smpapp_rv.c!)
-$(BUILD)/apps_rv/smpapp_rv.elf: ../apps_rv/smpapp_rv.c $(LITE_DIR)/unix_abi.h ../shared/guest_bridge.h $(LITE_DIR)/apps_rv/app_rv.ld | $(BUILD)/apps_rv
-	$(RV_CC) $(RV_APP_CFLAGS) $< $(RV_APP_LDFLAGS) -o $@
-
+# Build Hazard3 RISC-V PIC userland apps (shared from rp2350-unix-lite/apps_rv/)
 $(BUILD)/apps_rv/%.elf: $(LITE_DIR)/apps_rv/%.c $(LITE_DIR)/unix_abi.h $(LITE_DIR)/rv_sup/rv_bridge.h $(LITE_DIR)/apps_rv/app_rv.ld | $(BUILD)/apps_rv
 	$(RV_CC) $(RV_APP_CFLAGS) $< $(RV_APP_LDFLAGS) -o $@
 
 $(BUILD)/apps_rv/%.bin: $(BUILD)/apps_rv/%.elf
 	$(RV_OBJCOPY) -O binary $< $@
 
-$(BUILD)/seed_apps_rv.h: $(BUILD)/apps/arm_sup.bin $(BUILD)/apps/hello.bin $(BUILD)/apps/vmem.bin $(BUILD)/apps/smpapp.bin $(BUILD)/apps/prod.bin $(BUILD)/apps/cons.bin $(BUILD)/apps/quiet.bin $(BUILD)/apps/case.bin $(BUILD)/apps_rv/hello_rv.bin $(BUILD)/apps_rv/cons_rv.bin $(BUILD)/apps_rv/prod_rv.bin $(BUILD)/apps_rv/case_rv.bin $(BUILD)/apps_rv/vmem_rv.bin $(BUILD)/apps_rv/smpapp_rv.bin
-	@python3 -c "import pathlib; out=['#pragma once','#include <stdint.h>']; [out.append(f'static const uint8_t g_seed_{n}_bin[{len(d)}] = {{ ' + ', '.join(f'0x{b:02x}' for b in d) + ' };') for n,p in [('arm_sup','$(BUILD)/apps/arm_sup.bin'),('hello','$(BUILD)/apps/hello.bin'),('vmem','$(BUILD)/apps/vmem.bin'),('smpapp','$(BUILD)/apps/smpapp.bin'),('prod','$(BUILD)/apps/prod.bin'),('cons','$(BUILD)/apps/cons.bin'),('quiet','$(BUILD)/apps/quiet.bin'),('case','$(BUILD)/apps/case.bin'),('hello_rv','$(BUILD)/apps_rv/hello_rv.bin'),('cons_rv','$(BUILD)/apps_rv/cons_rv.bin'),('prod_rv','$(BUILD)/apps_rv/prod_rv.bin'),('case_rv','$(BUILD)/apps_rv/case_rv.bin'),('vmem_rv','$(BUILD)/apps_rv/vmem_rv.bin'),('smpapp_rv','$(BUILD)/apps_rv/smpapp_rv.bin')] for d in [pathlib.Path(p).read_bytes()]]; pathlib.Path('$@').write_text('\n'.join(out)+'\n')"
+$(BUILD)/seed_apps_rv.h: $(BUILD)/apps/arm_sup.bin $(BUILD)/apps/hello.bin $(BUILD)/apps/vmem.bin $(BUILD)/apps/smpapp.bin $(BUILD)/apps/prod.bin $(BUILD)/apps/cons.bin $(BUILD)/apps/quiet.bin $(BUILD)/apps/case.bin $(BUILD)/apps_rv/hello_rv.bin $(BUILD)/apps_rv/cons_rv.bin $(BUILD)/apps_rv/prod_rv.bin $(BUILD)/apps_rv/case_rv.bin $(BUILD)/apps_rv/vmem_rv.bin $(BUILD)/apps_rv/smpapp_rv.bin $(BUILD)/apps_rv/quiet_rv.bin
+	@python3 -c "import pathlib; out=['#pragma once','#include <stdint.h>']; [out.append(f'static const uint8_t g_seed_{n}_bin[{len(d)}] = {{ ' + ', '.join(f'0x{b:02x}' for b in d) + ' };') for n,p in [('arm_sup','$(BUILD)/apps/arm_sup.bin'),('hello','$(BUILD)/apps/hello.bin'),('vmem','$(BUILD)/apps/vmem.bin'),('smpapp','$(BUILD)/apps/smpapp.bin'),('prod','$(BUILD)/apps/prod.bin'),('cons','$(BUILD)/apps/cons.bin'),('quiet','$(BUILD)/apps/quiet.bin'),('case','$(BUILD)/apps/case.bin'),('hello_rv','$(BUILD)/apps_rv/hello_rv.bin'),('cons_rv','$(BUILD)/apps_rv/cons_rv.bin'),('prod_rv','$(BUILD)/apps_rv/prod_rv.bin'),('case_rv','$(BUILD)/apps_rv/case_rv.bin'),('vmem_rv','$(BUILD)/apps_rv/vmem_rv.bin'),('smpapp_rv','$(BUILD)/apps_rv/smpapp_rv.bin'),('quiet_rv','$(BUILD)/apps_rv/quiet_rv.bin')] for d in [pathlib.Path(p).read_bytes()]]; pathlib.Path('$@').write_text('\n'.join(out)+'\n')"
 
 $(BUILD)/uos/k_src/diag/trace.cpp.o: $(UOS_ROOT)/src/diag/trace.cpp
 	@mkdir -p $(dir $@)
@@ -206,12 +208,13 @@ $(BUILD)/fat32.cpp.o: $(LITE_DIR)/fat32.cpp $(LITE_DIR)/fat32.h
 	@mkdir -p $(dir $@)
 	$(RV_CXX) $(CXXFLAGS) -c $< -o $@
 
-$(BUILD)/main_rv.cpp.o: main_rv.cpp $(LITE_DIR)/fat32.h $(LITE_DIR)/unix_abi.h ../shared/guest_bridge.h $(BUILD)/seed_apps_rv.h
+# The OS itself: the very same main.cpp as the ARM root.
+$(BUILD)/main.cpp.o: $(LITE_DIR)/main.cpp $(LITE_DIR)/fat32.h $(LITE_DIR)/unix_abi.h $(LITE_DIR)/rv_sup/rv_bridge.h $(BUILD)/seed_apps_rv.h
 	@mkdir -p $(dir $@)
 	$(RV_CXX) $(CXXFLAGS) -c $< -o $@
 
-$(ELF): $(UOS_OBJS) $(BUILD)/fat32.cpp.o $(BUILD)/main_rv.cpp.o $(LIB) unix_rv.ld
-	$(RV_CXX) $(UOS_OBJS) $(BUILD)/fat32.cpp.o $(BUILD)/main_rv.cpp.o \
+$(ELF): $(UOS_OBJS) $(BUILD)/fat32.cpp.o $(BUILD)/main.cpp.o $(LIB) unix_rv.ld
+	$(RV_CXX) $(UOS_OBJS) $(BUILD)/fat32.cpp.o $(BUILD)/main.cpp.o \
 	          -Wl,--whole-archive $(LIB) -Wl,--no-whole-archive \
 	          $(LDFLAGS) -o $@ -lm
 	$(RV_SIZE) -A $@ | grep -E "text|data|bss|stack|heap|vram|Total"

@@ -129,6 +129,16 @@ namespace
   os::estd::pmr::memory_resource* g_orig_sram_res    = nullptr;
   bool                            g_hybrid_installed = false;
 
+  /* Hazard3 resets mcountinhibit with the cycle and instret counters
+   * stopped (pico-sdk's crt0 clears it; µOS++ does not): mcycle stays 0, and
+   * every app_cycles() timeout (delay_us in the SD driver, the Core 1 PMP
+   * handshake) would wait forever. Start them on the calling hart. */
+  inline void
+  rv_counters_on (void)
+  {
+    __asm__ volatile ("csrw 0x320, zero" ::: "memory"); /* mcountinhibit */
+  }
+
   bool
   psram_verify_uncached (void)
   {
@@ -364,6 +374,7 @@ extern "C"
     if (!cfg || !cfg->frames || cfg->nframes == 0u)
       return TLB_E_INVAL;
 
+    rv_counters_on (); /* hart 0 */
     led::init ();
     led::off ();
     psram_bringup ();
@@ -498,6 +509,7 @@ extern "C"
   static void*
   secondary_idle_rv_func (void*)
   {
+    rv_counters_on (); /* hart 1, on every (re)launch */
     for (;;)
       {
         if ((g_core1_pmp_req || tlb_g.ready) && !g_core1_pmp_done)

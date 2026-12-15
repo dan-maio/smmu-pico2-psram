@@ -12,22 +12,152 @@
  *   - Standard C++ new[]/delete[] & C malloc()/free() >= 8 KB routed into
  *     256 MB VRAM + microSD swap + automatic guard pages
  *   - Interactive UART0 shell (`rp2350:/# `) + automated boot verification
+ *
+ * One source, two roots (rp2350-unix-mixt/shell.sh --root arm|riscv):
+ *   - ARM root   (arm-none-eabi):   2x Cortex-M33 µOS++ SMP; RISC-V (URV3) apps
+ *     run on Core 1 switched to Hazard3 (rv_sup guest supervisor).
+ *   - RISC-V root (riscv-none-elf): 2x Hazard3 µOS++ SMP; ARM (UPIC) apps run
+ *     on Core 1 switched to Cortex-M33 (arm_sup guest supervisor).
+ *   No thread is ever pinned: while Core 1 runs the guest ISA it is taken out
+ *   of scheduling (scheduler::cpu_online (1, false)); every thread keeps
+ *   AFF=0+1 and Core 0 runs them all until Core 1 comes back.
  */
 
+#if defined(__riscv)
+#define ROOT_RV 1
+#else
+#define ROOT_RV 0
+#endif
+
+#if !ROOT_RV
 #include <cmsis_device.h>
+#endif
 
 #include <cmsis-plus/rtos/os.h>
 
+#if ROOT_RV
+#include <multicore.hpp>
+#include <rp2350.hpp>
+#include <uart.hpp>
+#else
 #include <bsp/multicore.hpp>
 #include <bsp/rp2350.hpp>
 #include <bsp/uart.hpp>
+#endif
 
 #include <tlb_smmu/uos_smp.h>
 
 #include "fat32.h"
-#include "rv_sup/rv_bridge.h"
-#include "seed_apps.h"
+#include "rv_sup/rv_bridge.h" /* the same mailbox serves both guests */
 #include "unix_abi.h"
+#if ROOT_RV
+#include "seed_apps_rv.h"
+#else
+#include "seed_apps.h"
+#endif
+
+/* Native ISA = the root's; guest ISA = what Core 1 switches to on demand. */
+#if ROOT_RV
+#define NATIVE_ARCH      "RV32"
+#define GUEST_ARCH       "ARM"
+#define NATIVE_CPU       "Hazard3 RV32"
+#define GUEST_CPU        "ARM Cortex-M33"
+#define NATIVE_MAGIC     URV3_MAGIC
+#define GUEST_MAGIC      UPIC_MAGIC
+#define ENTRY_ISA_BIT    0u   /* RISC-V: plain address */
+#define ARCHSEL_NATIVE   0x3u /* both cores Hazard3 */
+#define ARCHSEL_GUEST    0x1u /* Core 0 Hazard3, Core 1 Cortex-M33 */
+#define GUEST_SUP_BIN    g_seed_arm_sup_bin
+#define GUEST_SUP_BASE   0x2007C000u /* arm_sup.ld */
+#define GUEST_SUP_MAGIC  0x41524D33u /* "ARM3" */
+#define relaunch_core1_native tlb_uos_smp_relaunch_core1_rv
+#else
+#define NATIVE_ARCH      "ARM"
+#define GUEST_ARCH       "RV32"
+#define NATIVE_CPU       "ARM Cortex-M33"
+#define GUEST_CPU        "Hazard3 RV32"
+#define NATIVE_MAGIC     UPIC_MAGIC
+#define GUEST_MAGIC      URV3_MAGIC
+#define ENTRY_ISA_BIT    1u   /* Thumb */
+#define ARCHSEL_NATIVE   0x0u /* both cores Cortex-M33 */
+#define ARCHSEL_GUEST    0x2u /* Core 0 Cortex-M33, Core 1 Hazard3 */
+#define GUEST_SUP_BIN    g_seed_rv_sup_bin
+#define GUEST_SUP_BASE   RV_SUP_BASE
+#define GUEST_SUP_MAGIC  RV_SUP_ALIVE_MAGIC
+#define relaunch_core1_native tlb_uos_smp_relaunch_core1_arm
+#endif
+#define GUEST_BRIDGE RV_BRIDGE
+
+/* The same FAT32 app set on both roots; the tests name apps by role:
+ * N_* run natively on the root's ISA, G_* on the Core 1 guest. */
+#define A_HELLO "HELLO.BIN"
+#define A_HELLO_LOG "HELLO.LOG"
+#define A_QUIET "QUIET.BIN"
+#define A_CASE "CASE.BIN"
+#define A_SMP "SMPAPP.BIN"
+#define A_PROD "PROD.BIN"
+#define A_CONS "CONS.BIN"
+#define A_VMEM "VMEM.BIN"
+#define R_HELLO "H-RV.BIN"
+#define R_HELLO_LOG "HELLORV.LOG"
+#define R_QUIET "QUIET-RV.BIN"
+#define R_CASE "CASE-RV.BIN"
+#define R_SMP "SMP-RV.BIN"
+#define R_PROD "PROD-RV.BIN"
+#define R_CONS "CONS-RV.BIN"
+#define R_VMEM "VMEM-RV.BIN"
+#if ROOT_RV
+#define N_HELLO R_HELLO
+#define N_HELLO_LOG R_HELLO_LOG
+#define N_QUIET R_QUIET
+#define N_CASE R_CASE
+#define N_SMP R_SMP
+#define N_PROD R_PROD
+#define N_CONS R_CONS
+#define N_VMEM R_VMEM
+#define G_HELLO A_HELLO
+#define G_HELLO_LOG A_HELLO_LOG
+#define G_CASE A_CASE
+#define G_PROD A_PROD
+#define G_CONS A_CONS
+#define G_VMEM A_VMEM
+#else
+#define N_HELLO A_HELLO
+#define N_HELLO_LOG A_HELLO_LOG
+#define N_QUIET A_QUIET
+#define N_CASE A_CASE
+#define N_SMP A_SMP
+#define N_PROD A_PROD
+#define N_CONS A_CONS
+#define N_VMEM A_VMEM
+#define G_HELLO R_HELLO
+#define G_HELLO_LOG R_HELLO_LOG
+#define G_CASE R_CASE
+#define G_PROD R_PROD
+#define G_CONS R_CONS
+#define G_VMEM R_VMEM
+#endif
+
+/* Memory barriers: data (mb) and before running freshly loaded code (sync_i). */
+static inline void
+cpu_mb (void)
+{
+#if ROOT_RV
+  __asm__ volatile ("fence rw, rw" ::: "memory");
+#else
+  __asm__ volatile ("dmb" ::: "memory");
+#endif
+}
+
+static inline void
+cpu_sync_i (void)
+{
+#if ROOT_RV
+  __asm__ volatile ("fence rw, rw\n\tfence.i" ::: "memory");
+#else
+  __asm__ volatile ("dsb sy\n\tisb" ::: "memory");
+#endif
+}
 
 namespace os
 {
@@ -62,7 +192,11 @@ extern "C"
   void     app_exit (int code);
   uint32_t app_cycles (void);
   uint32_t app_cpu_hz (void);
+#if ROOT_RV
+  unsigned port_cpu_id (void);
+#else
   uint32_t port_cpu_id (void);
+#endif
   void     port_smp_ipi (unsigned cpu);
 }
 
@@ -186,7 +320,7 @@ struct proc_slot_t
   uint32_t       arg;
   unsigned       slot_idx;
   uint8_t        tty_ch; /* 0 = headless (no terminal yet), 1..8 = dynamic PTY */
-  bool           is_riscv; /* false = ARM Cortex-M33, true = Hazard3 RV32 */
+  bool           is_guest; /* true = guest-ISA app on Core 1 (not a µOS++ thread) */
   uint32_t       code_len;
   uint32_t       entry_off;
   volatile bool  ready;
@@ -212,9 +346,9 @@ struct proc_slot_t
 static proc_slot_t      s_procs[kMaxProcs];
 static uint32_t         s_next_pid          = 1u;
 static thread*          g_shell_thread      = nullptr;
-static thread*          g_rv_proxy_thread   = nullptr;
-static uint8_t          s_rv_proxy_stack[4096] __attribute__ ((aligned (8)));
-static volatile bool    g_core1_is_riscv    = false;
+static thread*          g_guest_proxy_thread   = nullptr;
+static uint8_t          s_guest_proxy_stack[4096] __attribute__ ((aligned (8)));
+static volatile bool    g_core1_is_guest    = false;
 
 /* No thread is ever pinned (µOS++ SMP style: every thread keeps AFF=0+1).
  * While Core 1 runs another ISA it is taken out of scheduling with
@@ -227,8 +361,8 @@ kick_other_cpu (void)
   if (os::rtos::scheduler::cpu_online (other))
     port_smp_ipi (other);
 }
-static unsigned         g_rv_active_count   = 0u;
-static uint32_t         g_rv_total_switches = 0u;
+static unsigned         g_guest_active_count   = 0u;
+static uint32_t         g_guest_switches = 0u;
 
 /* Look up calling process slot by µOS++ thread pointer (CPU-independent!). */
 static proc_slot_t*
@@ -652,12 +786,12 @@ worker_trampoline (void* arg)
     this_thread::yield ();
 
   p->seen_cpu[port_cpu_id () & 1u] = 1u;
-  __asm__ volatile ("dsb sy\n\tisb" ::: "memory");
+  cpu_sync_i ();
 
   int rc                           = p->worker_fn (&g_unix_api, p->worker_arg);
   p->seen_cpu[port_cpu_id () & 1u] = 1u;
   p->worker_rc                     = rc;
-  __asm__ volatile ("dmb" ::: "memory");
+  cpu_mb ();
   p->worker_done = true;
   return nullptr;
 }
@@ -681,7 +815,7 @@ sys_thread_create (upic_thread_fn fn, uint32_t arg)
   attr.th_stack_size_bytes = sizeof (p->stack[1]);
   p->th[1]                 = new thread ("upic-w", worker_trampoline, p, attr);
   tlb_uos_bind_thread (p->th[1], &p->space);
-  __asm__ volatile ("dmb" ::: "memory");
+  cpu_mb ();
   p->worker_ready = true;
   kick_other_cpu ();
   return 1;
@@ -718,32 +852,91 @@ proc_trampoline (void* arg)
   p->seen_cpu[port_cpu_id () & 1u] = 1u;
 
   /* Synchronize instruction stream before jumping into dynamically loaded SRAM code! */
-  __asm__ volatile ("dsb sy\n\tisb" ::: "memory");
+  cpu_sync_i ();
 
   uintptr_t     entry_addr = reinterpret_cast<uintptr_t> (p->code) + p->entry_off;
-  upic_entry_fn entry      = reinterpret_cast<upic_entry_fn> (entry_addr | 1u);
+  upic_entry_fn entry      = reinterpret_cast<upic_entry_fn> (entry_addr | ENTRY_ISA_BIT);
 
   int rc                           = entry (&g_unix_api, p->arg);
   p->seen_cpu[port_cpu_id () & 1u] = 1u;
   p->exit_code                     = rc;
-  __asm__ volatile ("dmb" ::: "memory");
+  cpu_mb ();
   p->done = true;
   return nullptr;
 }
 
 /* -------------------------------------------------------------------------
- * Dynamic Heterogeneous Core 1 Auto-Switcher (ARM Cortex-M33 <-> Hazard3 RV32)
+ * Dynamic Heterogeneous Core 1 Auto-Switcher (native ISA <-> guest ISA)
  *
- *   - Default: ARCHSEL = 0x0 -> Core 0 ARM + Core 1 ARM (µOS++ IIIe SMP)
- *   - On exec/spawn of a URV3 binary (*-RV.BIN):
- *       1. Pin ARM threads to Core 0 and wait until Core 1 is idle.
- *       2. Copy Hazard3 supervisor into 0x2007E000, set ARCHSEL = 0x2.
- *       3. Pulse PSM_FRCE_OFF.PROC1 & launch Core 1 via bootrom FIFO.
- *   - When the last RISC-V app exits or is killed:
- *       1. Halt Hazard3 supervisor, call tlb_uos_smp_relaunch_core1_arm().
- *       2. Unpin ARM threads back to Core 0 + Core 1 (full 2xARM SMP!).
+ *   - Default: both cores run the root's ISA as µOS++ SMP (ARCHSEL_NATIVE).
+ *   - On exec/spawn of a guest-ISA app (URV3 on the ARM root, UPIC on the
+ *     RISC-V root):
+ *       1. Take Core 1 out of scheduling (cpu_online (1, false)); no thread
+ *          is pinned, Core 0 runs them all from the shared ready list.
+ *       2. Copy the guest supervisor (rv_sup / arm_sup), set ARCHSEL_GUEST.
+ *       3. Pulse PSM_FRCE_OFF.PROC1 & launch Core 1 via the bootrom FIFO.
+ *   - When the last guest app exits or is killed:
+ *       1. Halt the guest supervisor, relaunch Core 1 as a native µOS++ CPU.
+ *       2. cpu_online (1, true): Core 1 schedules threads again.
  * ------------------------------------------------------------------------- */
 
+#if ROOT_RV
+/* Reset Core 1 and run the bootrom launch handshake from a Hazard3 Core 0
+ * (raw SIO FIFO; h3_unblock() wakes a core parked in the bootrom). */
+static void
+launch_core1_raw (uint32_t vec_or_mtvec, uint32_t sp, uint32_t entry)
+{
+  constexpr uint32_t kPsmFrceOff      = rp2350::PSM_BASE + 0x04u;
+  constexpr uint32_t kPsmFrceOffProc1 = 1u << 24;
+
+  rp2350::reg (kPsmFrceOff) |= kPsmFrceOffProc1;
+  while ((rp2350::reg (kPsmFrceOff) & kPsmFrceOffProc1) == 0u)
+    {
+    }
+  rp2350::reg (kPsmFrceOff) &= ~kPsmFrceOffProc1;
+
+  while (rp2350::reg (rp2350::SIO_FIFO_ST) & rp2350::FIFO_ST_VLD)
+    {
+      volatile uint32_t sink = rp2350::reg (rp2350::SIO_FIFO_RD);
+      (void)sink;
+    }
+  for (uint32_t guard = 0u; guard < 2000000u; ++guard)
+    {
+      if (rp2350::reg (rp2350::SIO_FIFO_ST) & rp2350::FIFO_ST_VLD)
+        {
+          volatile uint32_t sink = rp2350::reg (rp2350::SIO_FIFO_RD);
+          (void)sink;
+          break;
+        }
+    }
+
+  const uint32_t seq[6] = { 0u, 0u, 1u, vec_or_mtvec, sp, entry };
+  unsigned       i      = 0u;
+  while (i < 6u)
+    {
+      uint32_t cmd = seq[i];
+      if (cmd == 0u)
+        {
+          while (rp2350::reg (rp2350::SIO_FIFO_ST) & rp2350::FIFO_ST_VLD)
+            {
+              volatile uint32_t sink = rp2350::reg (rp2350::SIO_FIFO_RD);
+              (void)sink;
+            }
+          rp2350::h3_unblock ();
+        }
+      while ((rp2350::reg (rp2350::SIO_FIFO_ST) & rp2350::FIFO_ST_RDY) == 0u)
+        {
+        }
+      rp2350::reg (rp2350::SIO_FIFO_WR) = cmd;
+      rp2350::h3_unblock ();
+      while ((rp2350::reg (rp2350::SIO_FIFO_ST) & rp2350::FIFO_ST_VLD) == 0u)
+        {
+        }
+      uint32_t rsp = rp2350::reg (rp2350::SIO_FIFO_RD);
+      i            = (rsp == cmd) ? (i + 1u) : 0u;
+    }
+}
+#else
 static void
 launch_core1_raw (uint32_t vec_or_mtvec, uint32_t sp, uint32_t entry)
 {
@@ -797,16 +990,17 @@ launch_core1_raw (uint32_t vec_or_mtvec, uint32_t sp, uint32_t entry)
     }
   while (seq < 6u);
 }
+#endif
 
 static int
-core1_ensure_riscv (void)
+core1_enter_guest (void)
 {
-  if (g_core1_is_riscv)
+  if (g_core1_is_guest)
     return 0;
 
   /* 1. Take Core 1 out of scheduling (no thread is pinned: all keep
    *    AFF=0+1). Its current thread goes back to the shared ready list and
-   *    Core 0 runs everything until Core 1 is ARM again. */
+   *    Core 0 runs everything until Core 1 is native again. */
   os::rtos::scheduler::cpu_online (1u, false);
 
   /* We may be the thread Core 1 is running: yielding there hands us over. */
@@ -832,117 +1026,126 @@ core1_ensure_riscv (void)
       return -1;
     }
 
-  /* 2. Disable Core 0 SIO FIFO IRQ while using SIO FIFO for bootrom launch. */
+#if !ROOT_RV
+  /* 2. Disable Core 0 SIO FIFO IRQ (the ARM port's IPI) while the SIO FIFO
+   *    runs the bootrom launch. The RISC-V port's IPI is the CLINT msip. */
   NVIC_DisableIRQ (SIO_IRQ_FIFO_IRQn);
+#endif
 
-  /* 3. Install Hazard3 RISC-V supervisor at 0x2007E000 & clear mailbox. */
-  std::memcpy (reinterpret_cast<void*> (RV_SUP_BASE), g_seed_rv_sup_bin,
-               sizeof (g_seed_rv_sup_bin));
-  std::memset (RV_BRIDGE, 0, sizeof (rv_bridge_t));
+  /* 3. Install the guest supervisor & clear the mailbox. */
+  std::memcpy (reinterpret_cast<void*> (GUEST_SUP_BASE), GUEST_SUP_BIN,
+               sizeof (GUEST_SUP_BIN));
+  std::memset (GUEST_BRIDGE, 0, sizeof (rv_bridge_t));
 
-  /* 4. Select Core 0 = ARM (0), Core 1 = Hazard3 RISC-V (1) in OTP ARCHSEL. */
+  /* 4. ARCHSEL: Core 0 stays native, Core 1 becomes the guest ISA. */
   constexpr uint32_t kOtpArchsel = 0x40120158u;
-  rp2350::reg (kOtpArchsel)      = 0x2u;
-  __asm__ volatile ("dsb sy\n\tisb" ::: "memory");
+  rp2350::reg (kOtpArchsel)      = ARCHSEL_GUEST;
+  cpu_sync_i ();
 
-  /* 5. Reset Core 1 and launch Hazard3 RISC-V supervisor! */
+  /* 5. Reset Core 1 and launch the guest supervisor. */
+#if ROOT_RV
+  uint32_t arm_entry = 0u; /* arm_sup vector table: [0]=SP, [1]=Reset|1 */
+  std::memcpy (&arm_entry, GUEST_SUP_BIN + 4u, 4u);
+  launch_core1_raw (GUEST_SUP_BASE, RV_SUP_STACK_TOP, arm_entry);
+#else
   launch_core1_raw (RV_SUP_BASE, RV_SUP_STACK_TOP, RV_SUP_ENTRY);
+#endif
 
   for (unsigned ms = 0u; ms < 50u; ++ms)
     {
-      if (RV_BRIDGE->sup_alive == RV_SUP_ALIVE_MAGIC)
+      if (GUEST_BRIDGE->sup_alive == GUEST_SUP_MAGIC)
         break;
       sysclock.sleep_for (1);
     }
 
-  if (RV_BRIDGE->sup_alive != RV_SUP_ALIVE_MAGIC)
+  if (GUEST_BRIDGE->sup_alive != GUEST_SUP_MAGIC)
     {
-      shprintf ("  [hetero] ERROR: Core 1 Hazard3 RISC-V supervisor did not boot!\n");
-      tlb_uos_smp_relaunch_core1_arm ();
+      shprintf ("  [hetero] ERROR: Core 1 " GUEST_CPU " supervisor did not boot!\n");
+      relaunch_core1_native ();
       os::rtos::scheduler::cpu_online (1u, true);
       port_smp_ipi (1u);
       return -1;
     }
 
-  g_core1_is_riscv = true;
-  g_rv_total_switches++;
-  shprintf ("  [hetero] Core 1 switched: ARM Cortex-M33 -> Hazard3 RISC-V (ARCHSEL=0x%lx)\n",
+  g_core1_is_guest = true;
+  g_guest_switches++;
+  shprintf ("  [hetero] Core 1 switched: " NATIVE_CPU " -> " GUEST_CPU " (ARCHSEL=0x%lx)\n",
             static_cast<unsigned long> (rp2350::reg (0x4012015Cu) & 3u));
   return 0;
 }
 
 static void
-core1_restore_arm (void)
+core1_leave_guest (void)
 {
-  if (!g_core1_is_riscv)
+  if (!g_core1_is_guest)
     return;
 
-  uint32_t rv_faults = RV_BRIDGE->fault_count;
-  uint32_t bad_mc    = RV_BRIDGE->bad_mcause;
+  uint32_t guest_faults = GUEST_BRIDGE->fault_count;
+  uint32_t bad_mc       = GUEST_BRIDGE->bad_mcause;
   if (bad_mc != 0u)
-    shprintf ("  [hetero] WARNING: RV32 unhandled fault mcause=%lu mepc=0x%08lx "
+    shprintf ("  [hetero] WARNING: " GUEST_ARCH " guest unhandled fault cause=0x%lx pc=0x%08lx "
               "va=0x%08lx insn=0x%08lx\n",
               static_cast<unsigned long> (bad_mc),
-              static_cast<unsigned long> (RV_BRIDGE->bad_mepc),
-              static_cast<unsigned long> (RV_BRIDGE->bad_va),
-              static_cast<unsigned long> (RV_BRIDGE->bad_insn));
+              static_cast<unsigned long> (GUEST_BRIDGE->bad_mepc),
+              static_cast<unsigned long> (GUEST_BRIDGE->bad_va),
+              static_cast<unsigned long> (GUEST_BRIDGE->bad_insn));
 
-  RV_BRIDGE->sup_halt_req = 1u;
-  __asm__ volatile ("dmb" ::: "memory");
+  GUEST_BRIDGE->sup_halt_req = 1u;
+  cpu_mb ();
   for (unsigned ms = 0u; ms < 30u; ++ms)
     {
-      if (RV_BRIDGE->sup_halted != 0u)
+      if (GUEST_BRIDGE->sup_halted != 0u)
         break;
       sysclock.sleep_for (1);
     }
 
-  g_core1_is_riscv = false;
-  tlb_uos_smp_relaunch_core1_arm ();
+  g_core1_is_guest = false;
+  relaunch_core1_native ();
 
-  /* Core 1 is a Cortex-M33 µOS++ CPU again: back into scheduling. */
+  /* Core 1 is a native µOS++ CPU again: back into scheduling. */
   os::rtos::scheduler::cpu_online (1u, true);
   port_smp_ipi (1u);
 
-  g_rv_total_switches++;
-  shprintf ("  [hetero] Core 1 restored: Hazard3 RISC-V -> ARM Cortex-M33 SMP "
-            "(ARCHSEL=0x%lx, rv_traps=%lu)\n",
+  g_guest_switches++;
+  shprintf ("  [hetero] Core 1 restored: " GUEST_CPU " -> " NATIVE_CPU " SMP "
+            "(ARCHSEL=0x%lx, guest_traps=%lu)\n",
             static_cast<unsigned long> (rp2350::reg (0x4012015Cu) & 3u),
-            static_cast<unsigned long> (rv_faults));
+            static_cast<unsigned long> (guest_faults));
 }
 
-/* Core 0 RPC proxy thread servicing Hazard3 RISC-V Core 1 syscalls & VRAM traps. */
+/* Core 0 RPC proxy thread servicing the Core 1 guest's syscalls & VRAM traps. */
 static void*
-rv_proxy_func (void*)
+guest_proxy_func (void*)
 {
   for (;;)
     {
-      if (!g_core1_is_riscv)
+      if (!g_core1_is_guest)
         {
           sysclock.sleep_for (10);
           continue;
         }
 
-      rv_bridge_t* b = RV_BRIDGE;
+      rv_bridge_t* b = GUEST_BRIDGE;
 
       /* Harvest completed RISC-V tasks so wait()/kill()/reap see p->done! */
       for (unsigned i = 0u; i < kMaxProcs; ++i)
         {
-          if (s_procs[i].active && s_procs[i].is_riscv && !s_procs[i].done
+          if (s_procs[i].active && s_procs[i].is_guest && !s_procs[i].done
               && b->tasks[i].state == RV_TASK_DONE)
             {
               s_procs[i].exit_code = b->tasks[i].exit_code;
-              __asm__ volatile ("dmb" ::: "memory");
+              cpu_mb ();
               s_procs[i].done = true;
             }
         }
 
       /* Service up to 16 RPCs per burst, then yield so Core 0 ARM apps share CPU! */
-      for (unsigned burst = 0u; burst < 16u && g_core1_is_riscv; ++burst)
+      for (unsigned burst = 0u; burst < 16u && g_core1_is_guest; ++burst)
         {
           uint32_t req = b->rpc_req_seq;
           if (req == b->rpc_ack_seq)
             break;
-          __asm__ volatile ("dmb" ::: "memory");
+          cpu_mb ();
 
           unsigned     slot = b->rpc_slot;
           proc_slot_t* p    = (slot < kMaxProcs && s_procs[slot].active)
@@ -1125,6 +1328,20 @@ rv_proxy_func (void*)
                     out = old_v;
                     break;
                   }
+                case RV_RPC_VMEM_LR: /* ARM guest LDREX on the VRAM window */
+                  {
+                    uint32_t val = 0u;
+                    ret = tlb_space_lr (&p->space, 1u, b->rpc_a0, &val);
+                    out = val;
+                    break;
+                  }
+                case RV_RPC_VMEM_SC: /* ARM guest STREX on the VRAM window */
+                  {
+                    uint32_t st = 1u;
+                    ret = tlb_space_sc (&p->space, 1u, b->rpc_a0, b->rpc_a1, &st);
+                    out = st;
+                    break;
+                  }
                 default:
                   ret = -1;
                   break;
@@ -1133,7 +1350,7 @@ rv_proxy_func (void*)
 
           b->rpc_ret = ret;
           b->rpc_out = out;
-          __asm__ volatile ("dmb" ::: "memory");
+          cpu_mb ();
           b->rpc_ack_seq = req;
         }
 
@@ -1162,8 +1379,8 @@ proc_spawn (unsigned slot, const char* filename, uint32_t arg)
     }
 
   const upic_header_t* hdr = reinterpret_cast<const upic_header_t*> (p->code);
-  bool is_rv = (hdr->magic == URV3_MAGIC);
-  if ((hdr->magic != UPIC_MAGIC && !is_rv) || hdr->entry_offset >= flen)
+  bool is_guest_app = (hdr->magic == GUEST_MAGIC);
+  if ((hdr->magic != NATIVE_MAGIC && !is_guest_app) || hdr->entry_offset >= flen)
     {
       shprintf ("exec: '%s' invalid header (magic=0x%08lx; expect UPIC or URV3)\n",
                 filename, static_cast<unsigned long> (hdr->magic));
@@ -1175,7 +1392,7 @@ proc_spawn (unsigned slot, const char* filename, uint32_t arg)
   p->arg           = arg;
   p->slot_idx      = slot;
   p->tty_ch        = 0u; /* headless until the app actually writes to a terminal! */
-  p->is_riscv      = is_rv;
+  p->is_guest      = is_guest_app;
   p->code_len      = flen;
   p->entry_off     = hdr->entry_offset;
   p->th[0]         = nullptr;
@@ -1193,7 +1410,7 @@ proc_spawn (unsigned slot, const char* filename, uint32_t arg)
   p->worker_rc     = 0;
   p->worker_active = false;
   p->seen_cpu[0]   = 0u;
-  p->seen_cpu[1]   = is_rv ? 1u : 0u;
+  p->seen_cpu[1]   = is_guest_app ? 1u : 0u;
   p->active        = true;
 
   if (tlb_space_init (&p->space, p->name) != TLB_OK)
@@ -1202,16 +1419,16 @@ proc_spawn (unsigned slot, const char* filename, uint32_t arg)
       return -4;
     }
 
-  if (is_rv)
+  if (is_guest_app)
     {
-      if (core1_ensure_riscv () != 0)
+      if (core1_enter_guest () != 0)
         {
           tlb_space_destroy (&p->space);
           p->active = false;
           return -5;
         }
-      g_rv_active_count++;
-      rv_task_slot_t* rt = &RV_BRIDGE->tasks[slot];
+      g_guest_active_count++;
+      rv_task_slot_t* rt = &GUEST_BRIDGE->tasks[slot];
       rt->code_addr = static_cast<uint32_t> (reinterpret_cast<uintptr_t> (p->code));
       rt->entry_off = p->entry_off;
       rt->arg       = p->arg;
@@ -1220,7 +1437,7 @@ proc_spawn (unsigned slot, const char* filename, uint32_t arg)
       rt->stop_req  = 0u;
       rt->exit_code = 0;
       rt->state     = RV_TASK_IDLE;
-      __asm__ volatile ("dsb sy" ::: "memory");
+      cpu_mb ();
       rt->cmd = 1u;
       return 0;
     }
@@ -1230,7 +1447,7 @@ proc_spawn (unsigned slot, const char* filename, uint32_t arg)
   attr.th_stack_size_bytes = sizeof (p->stack[0]);
   p->th[0]                 = new thread (p->name, proc_trampoline, p, attr);
   tlb_uos_bind_thread (p->th[0], &p->space);
-  __asm__ volatile ("dmb" ::: "memory");
+  cpu_mb ();
   p->ready = true;
   kick_other_cpu ();
   return 0;
@@ -1242,21 +1459,21 @@ proc_reap_slot (unsigned slot, uint8_t* out_cpu_mask = nullptr,
                 bool killed = false)
 {
   proc_slot_t* p = &s_procs[slot];
-  if (p->is_riscv)
+  if (p->is_guest)
     {
       if (out_cpu_mask)
-        *out_cpu_mask = 2u; /* Core 1 (Hazard3 RISC-V) */
+        *out_cpu_mask = 2u; /* Core 1 (the guest ISA) */
       int rc = p->exit_code;
       proc_release_tty (p, rc, killed);
       tlb_space_destroy (&p->space);
-      RV_BRIDGE->tasks[slot].state    = RV_TASK_IDLE;
-      RV_BRIDGE->tasks[slot].stop_req = 0u;
+      GUEST_BRIDGE->tasks[slot].state    = RV_TASK_IDLE;
+      GUEST_BRIDGE->tasks[slot].stop_req = 0u;
       p->active                       = false;
-      p->is_riscv                     = false;
-      if (g_rv_active_count > 0u)
-        g_rv_active_count--;
-      if (g_rv_active_count == 0u)
-        core1_restore_arm ();
+      p->is_guest                     = false;
+      if (g_guest_active_count > 0u)
+        g_guest_active_count--;
+      if (g_guest_active_count == 0u)
+        core1_leave_guest ();
       return rc;
     }
 
@@ -1439,10 +1656,10 @@ cmd_kill (int argc, char* argv[])
     if (target[i])
       {
         s_procs[i].stop_req = true;
-        if (s_procs[i].is_riscv)
-          RV_BRIDGE->tasks[i].stop_req = 1u;
+        if (s_procs[i].is_guest)
+          GUEST_BRIDGE->tasks[i].stop_req = 1u;
       }
-  __asm__ volatile ("dmb" ::: "memory");
+  cpu_mb ();
 
   for (;;)
     {
@@ -1515,10 +1732,10 @@ cmd_wait (void)
             if (s_procs[i].active)
               {
                 s_procs[i].stop_req = true;
-                if (s_procs[i].is_riscv)
-                  RV_BRIDGE->tasks[i].stop_req = 1u;
+                if (s_procs[i].is_guest)
+                  GUEST_BRIDGE->tasks[i].stop_req = 1u;
               }
-          __asm__ volatile ("dmb" ::: "memory");
+          cpu_mb ();
         }
       sysclock.sleep_for (5);
     }
@@ -1629,7 +1846,7 @@ cmd_ps (void)
 {
   proc_reap_finished ();
   shprintf ("  PID  ARCH  TTY    TH  AFF  ASID  STATE   CMD\n");
-  shprintf ("    0  ARM   root    1  %-3s     0  RUN     kernel/shell\n",
+  shprintf ("    0  %-4s  root    1  %-3s     0  RUN     kernel/shell\n", NATIVE_ARCH,
             aff_str (g_shell_thread));
   for (unsigned i = 0u; i < kMaxProcs; ++i)
     if (s_procs[i].active)
@@ -1640,10 +1857,10 @@ cmd_ps (void)
                          static_cast<unsigned> (s_procs[i].tty_ch));
         else
           std::snprintf (tty_s, sizeof (tty_s), "none");
-        const char* arch_s = s_procs[i].is_riscv ? "RV32" : "ARM";
-        /* RV32 apps run on the Hazard3 guest (Core 1), outside µOS++. */
+        const char* arch_s = s_procs[i].is_guest ? GUEST_ARCH : NATIVE_ARCH;
+        /* Guest-ISA apps run on Core 1 under the guest supervisor. */
         const char* aff_s
-            = s_procs[i].is_riscv ? "1" : aff_str (s_procs[i].th[0]);
+            = s_procs[i].is_guest ? "1" : aff_str (s_procs[i].th[0]);
         shprintf ("  %3lu  %-4s  %-5s   %u  %-3s  %4u  %-6s  %s\n",
                   static_cast<unsigned long> (s_procs[i].pid), arch_s, tty_s,
                   s_procs[i].worker_active ? 2u : 1u, aff_s,
@@ -1660,16 +1877,16 @@ cmd_arch (void)
             static_cast<unsigned long> (st),
             (st & 1u) ? "Hazard3 RV32" : "ARM Cortex-M33",
             (st & 2u) ? "Hazard3 RV32" : "ARM Cortex-M33");
-  shprintf ("  Hetero Mode    : %s | RV32 active=%u | hot-switches=%lu | RV32 vmem traps=%lu\n",
-            g_core1_is_riscv ? "ARM+RISC-V (Core0=ARM, Core1=Hazard3)"
-                             : "ARM+ARM SMP (2x Cortex-M33)",
-            g_rv_active_count, static_cast<unsigned long> (g_rv_total_switches),
-            g_core1_is_riscv ? static_cast<unsigned long> (RV_BRIDGE->fault_count)
+  shprintf ("  Hetero Mode    : %s | " GUEST_ARCH " active=%u | hot-switches=%lu | " GUEST_ARCH " vmem traps=%lu\n",
+            g_core1_is_guest ? NATIVE_ARCH " root + " GUEST_ARCH " guest (Core0=" NATIVE_CPU ", Core1=" GUEST_CPU ")"
+                             : NATIVE_ARCH " root, 2x " NATIVE_CPU " SMP",
+            g_guest_active_count, static_cast<unsigned long> (g_guest_switches),
+            g_core1_is_guest ? static_cast<unsigned long> (GUEST_BRIDGE->fault_count)
                              : 0ul);
   shprintf ("  Scheduler      : µOS++ SMP, CPUs online %s, no thread pinned\n",
             os::rtos::scheduler::cpu_online (1u)
                 ? "0+1"
-                : "0 (Core 1 is the Hazard3 guest)");
+                : "0 (Core 1 is the " GUEST_CPU " guest)");
 }
 
 /* -------------------------------------------------------------------------
@@ -1990,7 +2207,11 @@ run_shell_cmd (const char* line, bool echo_prompt = true)
     {
       shprintf ("  RP2350-UnixLite 0.3.0 %s %uMHz "
                 "(µOS++ IIIe + libtlb_smmu.a + FAT32 + PTY-Mux + Auto ARM/RV32)\n",
-                g_core1_is_riscv ? "cortex-m33+hazard3-rv32" : "cortex-m33 2-core SMP",
+#if ROOT_RV
+                g_core1_is_guest ? "hazard3-rv32+cortex-m33" : "hazard3-rv32 2-core SMP",
+#else
+                g_core1_is_guest ? "cortex-m33+hazard3-rv32" : "cortex-m33 2-core SMP",
+#endif
                 static_cast<unsigned> (app_cpu_hz () / 1000000u));
       return 0;
     }
@@ -2066,7 +2287,7 @@ run_shell_cmd (const char* line, bool echo_prompt = true)
         return -1;
       shprintf ("  started [pid=%lu arch=%s asid=%u] '%s' (running in background; 'kill %lu' to stop)\n",
                 static_cast<unsigned long> (s_procs[slot].pid),
-                s_procs[slot].is_riscv ? "RV32" : "ARM",
+                s_procs[slot].is_guest ? GUEST_ARCH : NATIVE_ARCH,
                 static_cast<unsigned> (s_procs[slot].space.asid), argv[1],
                 static_cast<unsigned long> (s_procs[slot].pid));
       return 0;
@@ -2091,7 +2312,7 @@ run_shell_cmd (const char* line, bool echo_prompt = true)
             return -1;
           shprintf ("  started [pid=%lu arch=%s asid=%u] '%s'\n",
                     static_cast<unsigned long> (s_procs[slot].pid),
-                    s_procs[slot].is_riscv ? "RV32" : "ARM",
+                    s_procs[slot].is_guest ? GUEST_ARCH : NATIVE_ARCH,
                     static_cast<unsigned> (s_procs[slot].space.asid),
                     argv[1u + i]);
           launched++;
@@ -2409,23 +2630,13 @@ os_main (int argc, char* argv[])
 #endif
 
   aprintf ("\n================================================================\n");
-  aprintf ("  RP2350-UnixLite: Native 250 MHz Heterogeneous ARM + RISC-V OS\n");
-  aprintf ("  µOS++ IIIe SMP + libtlb_smmu.a + FAT32 + Auto ARM<->Hazard3\n");
+  aprintf ("  RP2350-UnixLite: " NATIVE_ARCH " root, 250 MHz, apps: " NATIVE_ARCH
+           " native + " GUEST_ARCH " on Core 1\n");
+  aprintf ("  µOS++ IIIe SMP (2x " NATIVE_CPU ") + libtlb_smmu + FAT32 + guest "
+           GUEST_CPU "\n");
   aprintf ("================================================================\n");
 
   g_shell_thread = os::rtos::scheduler::current_thread_[port_cpu_id ()];
-  tlb_uos_smp_launch_core1 ();
-  /* µOS++ creates main() pinned to Core 0 (os-main.cpp); with Core 1 up the
-   * shell is an ordinary SMP thread like every other one. */
-  g_shell_thread->cpu_affinity (0x3u);
-
-  /* Start Core 0 RPC proxy thread for Hazard3 RISC-V Core 1 apps (idle until RV32!). */
-  {
-    thread::attributes attr  = thread::initializer;
-    attr.th_stack_address    = s_rv_proxy_stack;
-    attr.th_stack_size_bytes = sizeof (s_rv_proxy_stack);
-    g_rv_proxy_thread        = new thread ("rv-proxy", rv_proxy_func, nullptr, attr);
-  }
 
   tlb_uos_cfg_t cfg;
   std::memset (&cfg, 0, sizeof (cfg));
@@ -2434,15 +2645,38 @@ os_main (int argc, char* argv[])
   cfg.swap_kind             = TLB_SWAP_SDCARD;
   cfg.clean_sd_swap         = true;  /* always clean microSD swap at boot! */
   cfg.malloc_vram_threshold = 8192u; /* malloc/new >= 8 KB -> 256 MB VRAM */
-
   tlb_sd_info_t sd;
-  int           rc = tlb_uos_smp_init (&cfg, &sd);
+  int           rc;
+
+#if ROOT_RV
+  /* The RISC-V root runs its code from XIP flash: bring up PSRAM (QMI direct
+   * mode) and the SD swap before Core 1 starts fetching from flash. */
+  rc = tlb_uos_smp_init (&cfg, &sd);
+  tlb_uos_smp_launch_core1 ();
+#else
+  /* The ARM root runs from SRAM: Core 1 first, then PSRAM + SD swap. */
+  tlb_uos_smp_launch_core1 ();
+  rc = tlb_uos_smp_init (&cfg, &sd);
+#endif
+  /* µOS++ creates main() pinned to Core 0 (os-main.cpp); with Core 1 up the
+   * shell is an ordinary SMP thread like every other one. */
+  g_shell_thread->cpu_affinity (0x3u);
+
   check (rc == TLB_OK, "tlb_uos_smp_init (256 MB VRAM + 1 GB SD swap cleaned)");
   if (rc != TLB_OK)
     {
       aprintf ("FATAL: tlb_uos_smp_init failed (%d)\nRESULT: FAIL\n", rc);
       app_exit (1);
     }
+
+  /* Core 0 RPC proxy thread for the Core 1 guest (idle until a guest app). */
+  {
+    thread::attributes attr  = thread::initializer;
+    attr.th_stack_address    = s_guest_proxy_stack;
+    attr.th_stack_size_bytes = sizeof (s_guest_proxy_stack);
+    g_guest_proxy_thread
+        = new thread ("guest-proxy", guest_proxy_func, nullptr, attr);
+  }
 
   rc = fat32_mount (&g_fs);
   check (rc == 0, "mount FAT32 Partition 1");
@@ -2458,7 +2692,7 @@ os_main (int argc, char* argv[])
 
   /* Install factory PIC apps & README onto real FAT32 Partition 1. */
   const char* readme
-      = "RP2350-UnixLite on Waveshare RP2350-PiZero (2x Cortex-M33 SMP + libtlb_smmu.a)\n";
+      = "RP2350-UnixLite on Waveshare RP2350-PiZero (2x " NATIVE_CPU " SMP + libtlb_smmu)\n";
   check (fat32_write_file (&g_fs, "README.TXT", readme,
                            static_cast<uint32_t> (std::strlen (readme)))
              == 0,
@@ -2511,6 +2745,14 @@ os_main (int argc, char* argv[])
                            sizeof (g_seed_vmem_rv_bin))
              == 0,
          "install /VMEM-RV.BIN Hazard3 RISC-V 16 MB VRAM swap app onto FAT32");
+  check (fat32_write_file (&g_fs, "SMP-RV.BIN", g_seed_smpapp_rv_bin,
+                           sizeof (g_seed_smpapp_rv_bin))
+             == 0,
+         "install /SMP-RV.BIN Hazard3 RISC-V multi-threaded app onto FAT32");
+  check (fat32_write_file (&g_fs, "QUIET-RV.BIN", g_seed_quiet_rv_bin,
+                           sizeof (g_seed_quiet_rv_bin))
+             == 0,
+         "install /QUIET-RV.BIN Hazard3 RISC-V headless app onto FAT32");
   aprintf ("Installed ARM apps : HELLO (%u B), VMEM (%u B), SMPAPP (%u B), "
            "PROD (%u B), CONS (%u B), QUIET (%u B), CASE (%u B)\n",
            static_cast<unsigned> (sizeof (g_seed_hello_bin)),
@@ -2521,13 +2763,13 @@ os_main (int argc, char* argv[])
            static_cast<unsigned> (sizeof (g_seed_quiet_bin)),
            static_cast<unsigned> (sizeof (g_seed_case_bin)));
   aprintf ("Installed RV32 apps: H-RV (%u B), PROD-RV (%u B), CONS-RV (%u B), "
-           "CASE-RV (%u B), VMEM-RV (%u B) | rv_sup (%u B)\n\n",
+           "CASE-RV (%u B), VMEM-RV (%u B), SMP-RV, QUIET-RV | guest sup (%u B)\n\n",
            static_cast<unsigned> (sizeof (g_seed_hello_rv_bin)),
            static_cast<unsigned> (sizeof (g_seed_prod_rv_bin)),
            static_cast<unsigned> (sizeof (g_seed_cons_rv_bin)),
            static_cast<unsigned> (sizeof (g_seed_case_rv_bin)),
            static_cast<unsigned> (sizeof (g_seed_vmem_rv_bin)),
-           static_cast<unsigned> (sizeof (g_seed_rv_sup_bin)));
+           static_cast<unsigned> (sizeof (GUEST_SUP_BIN)));
 
   /* Run automated Unix-Lite OS verification session. */
   check (run_shell_cmd ("uname") == 0, "cmd: uname");
@@ -2537,105 +2779,105 @@ os_main (int argc, char* argv[])
          "cmd: write NOTE.TXT");
   check (run_shell_cmd ("cat NOTE.TXT") == 0, "cmd: cat NOTE.TXT");
   check (run_shell_cmd ("rm NOTE.TXT") == 0, "cmd: rm NOTE.TXT");
-  check (run_shell_cmd ("exec HELLO.BIN") == 0,
-         "cmd: exec /HELLO.BIN (non-blocking background launch)");
+  check (run_shell_cmd ("exec " N_HELLO) == 0,
+         "cmd: exec /" N_HELLO " (non-blocking background launch)");
   check (run_shell_cmd ("wait") == 0,
-         "cmd: wait (HELLO.BIN completes & auto-reaps)");
-  check (run_shell_cmd ("cat HELLO.LOG") == 0,
-         "cmd: cat /HELLO.LOG (written by userland PIC app!)");
-  check (run_shell_cmd ("exec QUIET.BIN") == 0,
-         "cmd: exec /QUIET.BIN (headless no-terminal app -> writes /XXX.TXT)");
-  check (run_shell_cmd ("wait") == 0, "cmd: wait (QUIET.BIN completes cleanly)");
+         "cmd: wait (" N_HELLO " completes & auto-reaps)");
+  check (run_shell_cmd ("cat " N_HELLO_LOG) == 0,
+         "cmd: cat /" N_HELLO_LOG " (written by userland PIC app!)");
+  check (run_shell_cmd ("exec " N_QUIET) == 0,
+         "cmd: exec /" N_QUIET " (headless no-terminal app -> writes /XXX.TXT)");
+  check (run_shell_cmd ("wait") == 0, "cmd: wait (" N_QUIET " completes cleanly)");
   check (run_shell_cmd ("cat XXX.TXT") == 0,
          "cmd: cat /XXX.TXT (contains 'done!' from headless app)");
-  check (run_shell_cmd ("exec CASE.BIN") == 0,
-         "cmd: exec /CASE.BIN (interactive swap-case keyboard app)");
+  check (run_shell_cmd ("exec " N_CASE) == 0,
+         "cmd: exec /" N_CASE " (interactive swap-case keyboard app)");
   sysclock.sleep_for (40);
-  proc_inject_rx_str ("CASE.BIN", "Hello RP2350!\r");
+  proc_inject_rx_str (N_CASE, "Hello RP2350!\r");
   sysclock.sleep_for (80);
-  check (run_shell_cmd ("kill CASE.BIN") == 0,
-         "cmd: kill CASE.BIN (cleanly exits interactive keyboard app)");
-  check (run_shell_cmd ("exec SMPAPP.BIN") == 0,
-         "cmd: exec /SMPAPP.BIN (background dual-core app, prompt returns!)");
+  check (run_shell_cmd ("kill " N_CASE) == 0,
+         "cmd: kill " N_CASE " (cleanly exits interactive keyboard app)");
+  check (run_shell_cmd ("exec " N_SMP) == 0,
+         "cmd: exec /" N_SMP " (background dual-core app, prompt returns!)");
   sysclock.sleep_for (350);
-  check (run_shell_cmd ("ps") == 0, "cmd: ps (SMPAPP.BIN running live)");
-  check (run_shell_cmd ("kill SMPAPP.BIN") == 0,
-         "cmd: kill SMPAPP.BIN (clean stop by app name)");
-  check (run_shell_cmd ("spawn PROD.BIN CONS.BIN") == 0,
-         "cmd: spawn PROD.BIN CONS.BIN (background POSIX SHM IPC)");
+  check (run_shell_cmd ("ps") == 0, "cmd: ps (" N_SMP " running live)");
+  check (run_shell_cmd ("kill " N_SMP) == 0,
+         "cmd: kill " N_SMP " (clean stop by app name)");
+  check (run_shell_cmd ("spawn " N_PROD " " N_CONS) == 0,
+         "cmd: spawn " N_PROD " " N_CONS " (background POSIX SHM IPC)");
   sysclock.sleep_for (350);
   check (run_shell_cmd ("shm") == 0, "cmd: shm (ipc0 live @ 0x6FF00000, REFS=2)");
-  check (run_shell_cmd ("kill PROD.BIN CONS.BIN") == 0,
-         "cmd: kill PROD.BIN CONS.BIN (multi-app kill!)");
+  check (run_shell_cmd ("kill " N_PROD " " N_CONS) == 0,
+         "cmd: kill " N_PROD " " N_CONS " (multi-app kill!)");
   check (run_shell_cmd ("shm rm ipc0") == 0, "cmd: shm rm ipc0 (unlink & reclaim frames)");
-  check (run_shell_cmd ("spawn HELLO.BIN VMEM.BIN SMPAPP.BIN") == 0,
+  check (run_shell_cmd ("spawn " N_HELLO " " N_VMEM " " N_SMP) == 0,
          "cmd: 3-app concurrent background SMP spawn (4 threads on 2 cores)");
   sysclock.sleep_for (350);
   check (run_shell_cmd ("ps") == 0, "cmd: ps (concurrent apps running live)");
   check (run_shell_cmd ("kill all") == 0,
          "cmd: kill all (stops & reaps all running apps)");
 
-  /* --- Heterogeneous Auto-Switching ARM Cortex-M33 <-> Hazard3 RISC-V Tests --- */
-  check (run_shell_cmd ("exec H-RV.BIN") == 0,
-         "hetero: exec H-RV.BIN (auto ARM->RV32 hot-switch + 4 MB VRAM)");
+  /* --- Heterogeneous tests: guest-ISA apps on Core 1, native apps unpinned --- */
+  check (run_shell_cmd ("exec " G_HELLO) == 0,
+         "hetero: exec " G_HELLO " (auto " NATIVE_ARCH "->" GUEST_ARCH " hot-switch + 4 MB VRAM)");
   check (run_shell_cmd ("wait") == 0,
-         "hetero: wait (H-RV.BIN exits & auto-restores Core 1 -> ARM SMP!)");
-  check (run_shell_cmd ("cat HELLORV.LOG") == 0,
-         "hetero: cat /HELLORV.LOG (written on FAT32 by Hazard3 RISC-V!)");
+         "hetero: wait (" G_HELLO " exits & auto-restores Core 1 -> " NATIVE_ARCH " SMP!)");
+  check (run_shell_cmd ("cat " G_HELLO_LOG) == 0,
+         "hetero: cat /" G_HELLO_LOG " (written on FAT32 by " GUEST_CPU "!)");
 
-  /* Cross-ISA POSIX SHM IPC: ARM PROD.BIN -> 0x6FF00000 -> Hazard3 CONS-RV.BIN! */
-  check (run_shell_cmd ("spawn PROD.BIN CONS-RV.BIN") == 0,
-         "hetero: spawn ARM PROD.BIN + RV32 CONS-RV.BIN (cross-ISA SHM IPC)");
+  /* Cross-ISA POSIX SHM IPC: native producer -> 0x6FF00000 -> guest consumer. */
+  check (run_shell_cmd ("spawn " N_PROD " " G_CONS) == 0,
+         "hetero: spawn " NATIVE_ARCH " " N_PROD " + " GUEST_ARCH " " G_CONS " (cross-ISA SHM IPC)");
   sysclock.sleep_for (450);
-  check (run_shell_cmd ("arch") == 0, "hetero: arch (Core 0=ARM, Core 1=RV32)");
-  check (run_shell_cmd ("shm") == 0, "hetero: shm (ipc0 shared ARM<->RV32)");
-  check (run_shell_cmd ("kill PROD.BIN CONS-RV.BIN") == 0,
-         "hetero: kill ARM PROD + RV32 CONS-RV (auto-restores Core 1 -> ARM!)");
+  check (run_shell_cmd ("arch") == 0, "hetero: arch (Core 0=" NATIVE_ARCH ", Core 1=" GUEST_ARCH ")");
+  check (run_shell_cmd ("shm") == 0, "hetero: shm (ipc0 shared " NATIVE_ARCH "<->" GUEST_ARCH ")");
+  check (run_shell_cmd ("kill " N_PROD " " G_CONS) == 0,
+         "hetero: kill " N_PROD " + " G_CONS " (auto-restores Core 1 -> " NATIVE_ARCH "!)");
   check (run_shell_cmd ("shm rm ipc0") == 0, "hetero: shm rm ipc0");
 
-  /* Reverse cross-ISA IPC: Hazard3 PROD-RV.BIN -> 0x6FF00000 -> ARM CONS.BIN! */
-  check (run_shell_cmd ("spawn PROD-RV.BIN CONS.BIN CASE-RV.BIN") == 0,
-         "hetero: spawn RV32 PROD-RV + ARM CONS + RV32 CASE-RV (reverse IPC!)");
+  /* Reverse cross-ISA IPC: guest producer -> 0x6FF00000 -> native consumer. */
+  check (run_shell_cmd ("spawn " G_PROD " " N_CONS " " G_CASE) == 0,
+         "hetero: spawn " G_PROD " + " N_CONS " + " G_CASE " (reverse cross-ISA IPC!)");
   sysclock.sleep_for (350);
-  proc_inject_rx_str ("CASE-RV.BIN", "RiscV_250MHz!\r");
+  proc_inject_rx_str (G_CASE, "RiscV_250MHz!\r");
   sysclock.sleep_for (100);
   check (run_shell_cmd ("kill all") == 0,
-         "hetero: kill RV32 PROD-RV + ARM CONS + RV32 CASE-RV");
+         "hetero: kill " G_PROD " + " N_CONS " + " G_CASE);
   check (run_shell_cmd ("shm rm ipc0") == 0, "hetero: shm rm ipc0 (reverse IPC)");
 
-  /* 4-app mixed heterogeneous: 2x ARM (Core 0) + 2x Hazard3 RISC-V (Core 1)! */
-  check (run_shell_cmd ("spawn PROD.BIN CONS-RV.BIN CASE.BIN VMEM-RV.BIN") == 0,
-         "hetero: 4-app mixed spawn (2x ARM on Core 0 + 2x RV32 on Core 1!)");
+  /* 4-app mix: 2 native apps (Core 0) + 2 guest apps (Core 1). */
+  check (run_shell_cmd ("spawn " N_PROD " " G_CONS " " N_CASE " " G_VMEM) == 0,
+         "hetero: 4-app mixed spawn (2x " NATIVE_ARCH " on Core 0 + 2x " GUEST_ARCH " on Core 1!)");
   sysclock.sleep_for (500);
-  proc_inject_rx_str ("CASE.BIN", "Arm+RiscV!\r");
+  proc_inject_rx_str (N_CASE, "Arm+RiscV!\r");
   sysclock.sleep_for (100);
-  check (run_shell_cmd ("ps") == 0, "hetero: ps (2x ARM + 2x RV32 live!)");
+  check (run_shell_cmd ("ps") == 0, "hetero: ps (2x " NATIVE_ARCH " + 2x " GUEST_ARCH " live!)");
   {
-    /* µOS++ SMP style: Core 1 is offline (Hazard3 guest), yet no ARM thread
-     * is pinned -- the shell and the ARM apps all keep AFF=0+1. */
+    /* µOS++ SMP style: Core 1 is offline (the guest ISA), yet no native
+     * thread is pinned -- the shell and the native apps all keep AFF=0+1. */
     bool unpinned = (g_shell_thread->cpu_affinity () & 3u) == 3u
-                    && (g_rv_proxy_thread->cpu_affinity () & 3u) == 3u;
+                    && (g_guest_proxy_thread->cpu_affinity () & 3u) == 3u;
     for (unsigned i = 0u; i < kMaxProcs; ++i)
-      if (s_procs[i].active && !s_procs[i].is_riscv)
+      if (s_procs[i].active && !s_procs[i].is_guest)
         for (unsigned t = 0u; t < kMaxThreadsPerProc; ++t)
           if (s_procs[i].th[t])
             unpinned = unpinned && (s_procs[i].th[t]->cpu_affinity () & 3u) == 3u;
-    check (g_core1_is_riscv && !os::rtos::scheduler::cpu_online (1u) && unpinned,
-           "hetero: Core 1 offline (Hazard3 guest), every ARM thread unpinned (AFF=0+1)");
+    check (g_core1_is_guest && !os::rtos::scheduler::cpu_online (1u) && unpinned,
+           "hetero: Core 1 offline (" GUEST_CPU " guest), every " NATIVE_ARCH " thread unpinned (AFF=0+1)");
   }
   check (run_shell_cmd ("kill all") == 0,
-         "hetero: kill all (cleanly stops 2x ARM + 2x RV32 & restores ARM SMP!)");
+         "hetero: kill all (cleanly stops 2x " NATIVE_ARCH " + 2x " GUEST_ARCH " & restores " NATIVE_ARCH " SMP!)");
   check (run_shell_cmd ("shm rm ipc0") == 0, "hetero: shm rm ipc0 after 4-app");
-  check (run_shell_cmd ("arch") == 0, "hetero: arch (back to 2x ARM Cortex-M33 SMP!)");
+  check (run_shell_cmd ("arch") == 0, "hetero: arch (back to 2x " NATIVE_CPU " SMP!)");
 
-  /* Prove Core 1 is 100% back in full 2-core ARM Cortex-M33 SMP mode! */
-  check (run_shell_cmd ("exec SMPAPP.BIN") == 0,
-         "hetero: post-switchback exec SMPAPP.BIN (proves Core 1 back on ARM SMP!)");
+  /* Prove Core 1 is back as a native µOS++ SMP CPU. */
+  check (run_shell_cmd ("exec " N_SMP) == 0,
+         "hetero: post-switchback exec " N_SMP " (proves Core 1 back on " NATIVE_ARCH " SMP!)");
   sysclock.sleep_for (350);
-  check (run_shell_cmd ("kill SMPAPP.BIN") == 0,
-         "hetero: kill SMPAPP.BIN after ARM SMP switchback");
-  check (g_rv_total_switches >= 8u && !g_core1_is_riscv,
-         "hetero: 8+ live ARM<->Hazard3 hot-switches completed cleanly");
+  check (run_shell_cmd ("kill " N_SMP) == 0,
+         "hetero: kill " N_SMP " after " NATIVE_ARCH " SMP switchback");
+  check (g_guest_switches >= 8u && !g_core1_is_guest,
+         "hetero: 8+ live " NATIVE_ARCH "<->" GUEST_ARCH " hot-switches completed cleanly");
   check (os::rtos::scheduler::cpu_online (1u)
              && (g_shell_thread->cpu_affinity () & 3u) == 3u,
          "hetero: Core 1 back online in µOS++ SMP, shell AFF=0+1");

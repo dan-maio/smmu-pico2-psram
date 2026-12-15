@@ -43,7 +43,9 @@ enum
   /* Virtual memory fault emulation (0x60000000 - 0x6FFFFFFF via libtlb_smmu.a) */
   RV_RPC_VMEM_READ     = 20u, /* a0=va, a1=size(1/2/4) -> rpc_out=val */
   RV_RPC_VMEM_WRITE    = 21u, /* a0=va, a1=size(1/2/4), a2=val */
-  RV_RPC_VMEM_AMO      = 22u  /* a0=va, a1=funct5, a2=operand -> rpc_out=old */
+  RV_RPC_VMEM_AMO      = 22u, /* a0=va, a1=funct5, a2=operand -> rpc_out=old */
+  RV_RPC_VMEM_LR       = 23u, /* a0=va -> rpc_out=val (sets Core 1 excl) */
+  RV_RPC_VMEM_SC       = 24u  /* a0=va, a1=val -> rpc_out=status (0=ok,1=fail) */
 };
 
 enum
