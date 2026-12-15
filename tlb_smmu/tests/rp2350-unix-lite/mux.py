@@ -308,8 +308,8 @@ def run_test(dev: str) -> int:
             "kill SMPAPP.BIN stopped dual-core app cleanly (`cpus=0+1`, `exit 0x4xx`)", repr(r1k[0][0]))
         chk(len(op1) == 1 and op1[0][0] == 1 and "SMPAPP.BIN" in op1[0][1],
             "dynamically opened ONLY tty1 for SMPAPP.BIN", repr(op1))
-        chk(len(cl1) == 1 and cl1[0][0] == 1 and "0x4" in cl1[0][1],
-            "dynamically closed tty1 on `kill SMPAPP.BIN`", repr(cl1))
+        chk(len(cl1) == 1 and cl1[0][0] == 1 and "K:0x4" in cl1[0][1],
+            "dynamically closed & dismissed tty1 window on `kill SMPAPP.BIN`", repr(cl1))
         chk("iter=0" in r1.get(1, "") and "iter=1" in r1.get(1, "")
             and "[SMPAPP] t0+t1 8MB OK" in r1.get(1, ""),
             "tty1 captured live infinite-loop iterations (iter=0, iter=1) + 8MB OK", repr(r1.get(1, "")))
@@ -342,6 +342,18 @@ def run_test(dev: str) -> int:
         write_slow(fd, "shm rm ipc0\r")
         r_rm, _, _ = read_mux_until(fd, parser, PROMPT, timeout=4.0, end_only=True)
         chk("unlinked 'ipc0'" in r_rm[0], "shm rm ipc0 unlinked cleanly", repr(r_rm[0]))
+
+        # Test 2b: Headless QUIET.BIN opens ZERO app PTYs while writing /XXX.TXT ("done!")!
+        write_slow(fd, "exec QUIET.BIN\r")
+        rq1 = read_mux_until(fd, parser, PROMPT, timeout=4.0, end_only=True)
+        write_slow(fd, "wait\r")
+        rq2 = read_mux_until(fd, parser, PROMPT, timeout=4.0, end_only=True)
+        write_slow(fd, "cat XXX.TXT\r")
+        rq3 = read_mux_until(fd, parser, PROMPT, timeout=4.0, end_only=True)
+        rq, op_q, cl_q = merge_mux(rq1, rq2, rq3)
+        chk(len(op_q) == 0 and len(cl_q) == 0 and "done!" in rq3[0][0],
+            "headless QUIET.BIN opened ZERO windows/PTYs and wrote 'done!' to /XXX.TXT",
+            f"open={op_q} cat={rq3[0][0]!r}")
 
         # Test 3: 3 simultaneous apps -> 3 dynamic PTYs -> `kill all`!
         write_slow(fd, "spawn HELLO.BIN VMEM.BIN SMPAPP.BIN\r")
@@ -470,14 +482,29 @@ def run_pty(dev: str, pre_slots: int = 0) -> int:
                             except OSError:
                                 pass
                         elif kind == "close" and ch > 0:
+                            info_s = str(payload)
+                            killed = info_s.startswith("K:")
+                            code_s = info_s[2:] if killed else info_s
                             m = masters.get(ch)
-                            print(f"[PTY] closed /tmp/rp2350-tty{ch} (exit {payload})")
+                            print(
+                                f"[PTY] {'killed & closed' if killed else 'closed'} /tmp/rp2350-tty{ch} (exit {code_s})"
+                            )
                             sys.stdout.flush()
                             if m is not None:
                                 try:
-                                    os.write(m, f"--- [EXIT {payload}] ---\r\n".encode("utf-8"))
+                                    os.write(m, f"--- [EXIT {code_s}] ---\r\n".encode("utf-8"))
                                 except OSError:
                                     pass
+                            if killed and ch > pre_slots and ch in masters:
+                                os.close(masters.pop(ch))
+                                os.close(slaves.pop(ch))
+                                link = f"/tmp/rp2350-tty{ch}"
+                                try:
+                                    os.unlink(link)
+                                except OSError:
+                                    pass
+                                if link in created_links:
+                                    created_links.remove(link)
                         elif kind == "data":
                             m = masters[0] if ch == 0 else ensure_app_pty(ch)
                             try:
@@ -693,11 +720,18 @@ def run_tui(dev: str) -> int:
                             app_panes[ch] = PaneBuf(title)
                             dirty = True
                         elif kind == "close" and ch > 0:
-                            pb = app_panes.get(ch)
-                            if pb is not None:
-                                pb.alive = False
-                                pb.title = pb.title.replace("[RUN]", f"[EXIT {payload}]")
-                                dirty = True
+                            info_s = str(payload)
+                            if info_s.startswith("K:"):
+                                # Killed app -> close its window immediately!
+                                if ch in app_panes:
+                                    del app_panes[ch]
+                                    dirty = True
+                            else:
+                                pb = app_panes.get(ch)
+                                if pb is not None:
+                                    pb.alive = False
+                                    pb.title = pb.title.replace("[RUN]", f"[EXIT {info_s}]")
+                                    dirty = True
                         elif kind == "data":
                             txt = bytes(payload).decode("utf-8", errors="replace")
                             if ch == 0:

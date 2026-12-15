@@ -242,7 +242,7 @@ current_proc_channel (void)
 }
 
 static void
-proc_release_tty (proc_slot_t* p, int exit_code)
+proc_release_tty (proc_slot_t* p, int exit_code, bool killed = false)
 {
   if (!p || p->tty_ch == 0u)
     return;
@@ -250,8 +250,8 @@ proc_release_tty (proc_slot_t* p, int exit_code)
   unsigned ch = p->tty_ch;
   if (ch >= 1u && ch <= kMaxAppTtys)
     {
-      char info[24];
-      std::snprintf (info, sizeof (info), "0x%x",
+      char info[28];
+      std::snprintf (info, sizeof (info), "%s0x%x", killed ? "K:" : "",
                      static_cast<unsigned> (exit_code));
       mux_ctrl ('C', ch, info);
       s_tty_mask &= ~(1u << (ch - 1u));
@@ -577,7 +577,8 @@ proc_spawn (unsigned slot, const char* filename, uint32_t arg)
 
 /* Reap a single finished process slot (caller ensures p->done == true). */
 static int
-proc_reap_slot (unsigned slot, uint8_t* out_cpu_mask = nullptr)
+proc_reap_slot (unsigned slot, uint8_t* out_cpu_mask = nullptr,
+                bool killed = false)
 {
   proc_slot_t* p = &s_procs[slot];
   if (p->worker_active && p->th[1])
@@ -601,7 +602,7 @@ proc_reap_slot (unsigned slot, uint8_t* out_cpu_mask = nullptr)
                                           | (p->seen_cpu[1] ? 2u : 0u));
 
   int rc = p->exit_code;
-  proc_release_tty (p, rc);
+  proc_release_tty (p, rc, killed);
   tlb_uos_unbind_thread (p->th[0]);
   tlb_space_destroy (&p->space);
   delete p->th[0];
@@ -782,7 +783,7 @@ cmd_kill (int argc, char* argv[])
       char     nm[16];
       std::snprintf (nm, sizeof (nm), "%s", s_procs[i].name);
       uint8_t cmask = 0u;
-      int     rc    = proc_reap_slot (i, &cmask);
+      int     rc    = proc_reap_slot (i, &cmask, true);
       if (rc < 0)
         all_ok = false;
       shprintf ("  killed [pid=%lu cpus=%-3s asid=%u] %-10s (exit 0x%x)\n",
@@ -1726,13 +1727,18 @@ os_main (int argc, char* argv[])
                            sizeof (g_seed_cons_bin))
              == 0,
          "install /CONS.BIN POSIX SHM consumer onto FAT32");
-  aprintf ("Installed PIC apps: HELLO.BIN (%u B), VMEM.BIN (%u B), SMPAPP.BIN (%u B), "
-           "PROD.BIN (%u B), CONS.BIN (%u B)\n\n",
+  check (fat32_write_file (&g_fs, "QUIET.BIN", g_seed_quiet_bin,
+                           sizeof (g_seed_quiet_bin))
+             == 0,
+         "install /QUIET.BIN headless (no-terminal) PIC app onto FAT32");
+  aprintf ("Installed PIC apps: HELLO (%u B), VMEM (%u B), SMPAPP (%u B), "
+           "PROD (%u B), CONS (%u B), QUIET (%u B)\n\n",
            static_cast<unsigned> (sizeof (g_seed_hello_bin)),
            static_cast<unsigned> (sizeof (g_seed_vmem_bin)),
            static_cast<unsigned> (sizeof (g_seed_smpapp_bin)),
            static_cast<unsigned> (sizeof (g_seed_prod_bin)),
-           static_cast<unsigned> (sizeof (g_seed_cons_bin)));
+           static_cast<unsigned> (sizeof (g_seed_cons_bin)),
+           static_cast<unsigned> (sizeof (g_seed_quiet_bin)));
 
   /* Run automated Unix-Lite OS verification session. */
   check (run_shell_cmd ("uname") == 0, "cmd: uname");
@@ -1748,6 +1754,11 @@ os_main (int argc, char* argv[])
          "cmd: wait (HELLO.BIN completes & auto-reaps)");
   check (run_shell_cmd ("cat HELLO.LOG") == 0,
          "cmd: cat /HELLO.LOG (written by userland PIC app!)");
+  check (run_shell_cmd ("exec QUIET.BIN") == 0,
+         "cmd: exec /QUIET.BIN (headless no-terminal app -> writes /XXX.TXT)");
+  check (run_shell_cmd ("wait") == 0, "cmd: wait (QUIET.BIN completes cleanly)");
+  check (run_shell_cmd ("cat XXX.TXT") == 0,
+         "cmd: cat /XXX.TXT (contains 'done!' from headless app)");
   check (run_shell_cmd ("exec SMPAPP.BIN") == 0,
          "cmd: exec /SMPAPP.BIN (background dual-core app, prompt returns!)");
   sysclock.sleep_for (350);
