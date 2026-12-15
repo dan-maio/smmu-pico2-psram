@@ -108,6 +108,11 @@ if [ "$MODE" = "flash" ]; then
 
   # Step 2: Program ELF via ARM DAP (RP2350 bootrom reads IMAGE_DEF on reset
   #         and boots either ARM Cortex-M33 or Hazard3 RISC-V automatically!).
+  # Success is "Verified OK", not OpenOCD's exit code: after "reset run" a
+  # RISC-V image takes the Cortex-M33 debug ports away, OpenOCD then reports
+  # "[rp2350.cm1] DP initialisation failed" and exits 1 although the board
+  # was flashed and is running.
+  OCD_LOG="${TMPDIR:-/tmp}/rp2350-flash.$$.log"
   "$OPENOCD" \
     -f interface/cmsis-dap.cfg -c "cmsis-dap vid_pid 0x0416 0x5951" \
     -c "adapter speed 2000" -c "set FLASHSIZE 0x1000000" \
@@ -119,7 +124,14 @@ if [ "$MODE" = "flash" ]; then
     -c "reset init" \
     -c "program $ELF verify" \
     -c "reset run" \
-    -c "shutdown" >/dev/null 2>&1
+    -c "shutdown" >"$OCD_LOG" 2>&1 || true
+  if ! grep -q "Verified OK" "$OCD_LOG"; then
+    echo "ERROR: flashing failed (OpenOCD log follows)"
+    cat "$OCD_LOG"
+    rm -f "$OCD_LOG"
+    exit 1
+  fi
+  rm -f "$OCD_LOG"
   echo "==> Board running (${ROOT_ISA} root)!"
   sleep 1
 fi
