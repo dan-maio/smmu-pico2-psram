@@ -17,6 +17,9 @@
  *
  * Runs on Core 1 (Hazard3) on the ARM root and natively on the RISC-V root.
  * Prints its progress, so it gets its own mux window.
+ * It calls sys->yield() after every row: guest apps share Core 1
+ * cooperatively, so this lets other guest apps (e.g. a second MAT-RV.BIN)
+ * run at the same time.
  */
 
 #include "mat_common.h"
@@ -94,6 +97,7 @@ app_entry (const unix_api_t* sys, uint32_t arg)
       b += row[i] * mat_xtrue (i);
       row[MAT_N] = b;
       sys->vwrite (base + i * PG, row, sizeof (row));
+      sys->yield ();
       if ((i % 250u) == 249u)
         say (sys, "build rows ", i + 1u, " / 1000", 0.0f, 0);
       if (sys->should_stop ())
@@ -119,6 +123,7 @@ app_entry (const unix_api_t* sys, uint32_t arg)
           d = mat_fabs (d);
           if (d > dmax)
             dmax = d;
+          sys->yield ();
         }
       sweep++;
       say (sys, "sweep ", sweep, "  max|dx|=", dmax, "");

@@ -15,6 +15,9 @@
  *
  * Runs natively on the ARM root and on Core 1 (Cortex-M33) on the RISC-V
  * root. Prints its progress, so it gets its own mux window.
+ * It calls sys->yield() after every tile: guest apps share Core 1
+ * cooperatively, so this lets other guest apps (e.g. a second MAT-ARM.BIN)
+ * run at the same time.
  */
 
 #include "mat_common.h"
@@ -241,6 +244,7 @@ app_entry (const unix_api_t* sys, uint32_t arg)
                 bi[r] += v * mat_xtrue (bc * TB + c);
               }
           sys->vwrite (TILE (br, bc), C, sizeof (tile_t));
+          sys->yield ();
         }
       for (uint32_t r = 0u; r < TB; ++r)
         for (uint32_t c = 0u; c < TB; ++c)
@@ -283,6 +287,7 @@ app_entry (const unix_api_t* sys, uint32_t arg)
               sys->vread (TILE (i, j), C, sizeof (tile_t));
               mat_mul_sub (C, M, K);
               sys->vwrite (TILE (i, j), C, sizeof (tile_t));
+              sys->yield ();
             }
           if (sys->should_stop ())
             goto out;
@@ -307,6 +312,7 @@ app_entry (const unix_api_t* sys, uint32_t arg)
       sys->vread (TILE (bi_, bi_), C, sizeof (tile_t));
       lu_solve_vec (C, rhs, bi);
       sys->vwrite (vx + bi_ * TB, bi, sizeof (bi));
+      sys->yield ();
     }
 
   /* ---- check ---- */

@@ -843,7 +843,12 @@ the same time**, one Arm and one RISC-V, each in its own window:
 
 On the ARM root, `MAT-ARM` is native and `MAT-RV` runs on Core 1 as a
 guest; on the RISC-V root it is the other way round. `kill <pid>` stops
-either one cleanly (both check `should_stop()`).
+either one cleanly (both check `should_stop()`). Both call `sys->yield()`
+after every tile or row: guest apps share Core 1 **cooperatively**, so
+without it a guest solver would keep Core 1 to itself and a second guest app
+(for example `spawn MAT-RV.BIN MAT-RV.BIN` on the ARM root) would only start
+when the first one ends. Native apps do not need it (µOS++ switches them on
+its own), but the same binary is a guest on the other root.
 
 **The system.** Both apps build the same matrix, the one used by the
 300x300 solver of `tests/rp2350-smp-demo` (Stage 6), scaled to 1000x1000:
@@ -857,7 +862,7 @@ either one cleanly (both check `should_stop()`).
 - `b = A x_true`, so at the end each app compares its `x` with `x_true` and
   prints the largest difference. **PASS** means it is below `1e-3`.
 
-**`MAT-ARM.BIN`: block LU, hardware FPU** (`solver/mat_arm.c`, 3,164 B)
+**`MAT-ARM.BIN`: block LU, hardware FPU** (`solver/mat_arm.c`, 3,172 B)
 
 - The matrix is cut into 40 x 40 **tiles** of 25 x 25 floats (2,500 B). Each
   tile sits in its own 4 KB virtual page: 1,600 pages = 6.4 MB, plus one page
@@ -877,7 +882,7 @@ either one cleanly (both check `should_stop()`).
   the FPU.
 
 **`MAT-RV.BIN`: iterative SOR with under-relaxation, software float**
-(`solver/mat_rv.c`, 7,500 B, of which about 4 KB is libgcc's float code)
+(`solver/mat_rv.c`, 7,508 B, of which about 4 KB is libgcc's float code)
 
 - Each matrix row is in its own 4 KB virtual page: 1,000 floats, then
   `b(i)`. 1,000 pages = 4 MB.
