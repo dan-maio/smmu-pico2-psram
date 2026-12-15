@@ -414,7 +414,40 @@ case-swap), `SMPAPP`/`SMP-RV` (2-thread 8 MB SMP verifier), `PROD`+`CONS` /
 on Cortex-M33 FPU, **23.6 s**) + `MAT-RV.BIN` (4.0 MB SOR on Hazard3 soft-float,
 **13.4 s**).
 
-# 7. Further Reading in `docs/`
+# 7. Performance Optimizations & Measured Impact
+
+Every major bottleneck between the initial single-tier prototype and the final
+`hetero-mixt` build was measured on the Waveshare RP2350-PiZero (250 MHz) and
+optimized step by step:
+
+| Optimization | Before → Final Measured | Impact |
+|---|---|---|
+| **32-entry ASID Soft-TLB + PSRAM L2 pool + zero-IPI shootdown** | `4.52 µs` (1-entry), 64 KB SRAM flat PT → **`2.12 µs` hit**, `0 B` SRAM for L2 | **2.13×** faster hit; full 256 MB window |
+| **Unpinned µOS++ SMP wake placement** (`AFF=0+1`) | `5/25` steps on Core 1 → **`23/25` steps** on Core 1 | True dual-core utilization |
+| **Bulk VRAM copy (`vread`/`vwrite`) + Arm hw FPU** | 1 fault trap per `float` → 1 page lookup per 4 KB tile/row | Orders of magnitude fewer traps |
+| **2-tier swap (`TLB_SWAP_TIERED`: 7 MB PSRAM + 1 GB SD)** | ~40 s boot, minutes/solver → **~6 s boot**, `0` SD wear `<= 7 MB` | **6.5×** faster boot |
+| **Auto-tuned 125 MHz QMI PSRAM + 32-bit DMA CH0** | ARM `199/258 µs` → **`71/89 µs` (`56.3 / 44.9 MB/s`)**; RV32 `271/358 µs` → **`74/92 µs` (`54.1 / 43.5 MB/s`)** | **2.8–2.9×** ARM / **3.7–3.9×** RV32 (**36×** vs 25 MHz SD) |
+| **1000×1000 float solvers (`MAT-ARM` / `MAT-RV`)** | `33.7 s` / `15.2 s` (@ 62.5 MHz) → **`23.63 s` / `13.44 s`** (@ 125 MHz DMA) | **-30%** (`MAT-ARM`), `0` SD wear |
+| **microSD `SPI1` 41.66 MHz (default) & opt-in `PIO0` 4-bit SDIO** | `2.23 MB/s` rd (@ 25 MHz SPI1) → **`3.44 MB/s`** SPI1 / **`4.93 MB/s`** PIO-SDIO | **1.54×** default / **2.21×** opt-in SDIO |
+| **XV-Link `9600 → 115200` baud bounce + 2 s pause + auto-detect** | 1 KB CDC ring lag on fast 6 s boots → **0-byte lag** on `--mux` / `--pty` / plain | Reliable every flash & attach |
+
+**Engineering notes from hardware testing:**
+
+- **Why `SPI1` 41.66 MHz is default (with `--sdio` opt-in):** for any workload
+  `<= 7 MB` (boot, `MAT-ARM`, `MAT-RV`, normal apps), 100% of swap stays in the
+  **56 MB/s** PSRAM tier so SD speed makes no difference; for `> 7 MB` cold
+  spill, 41.66 MHz SPI1 delivers `3.44 MB/s` reads with zero power-cycle
+  quirks, while `--sdio` remains available whenever `4.93 MB/s` cold SD reads
+  are wanted.
+- **Why SPI1 DMA was not kept:** we benchmarked RP2350 DMA on `SPI1` 41.66 MHz
+  and measured `1,163 µs` vs `1,164 µs` read — the hand-tuned pipelined PL022
+  FIFO loop already saturates the SPI bus without RX-DREQ overrun risk.
+- **What remains if pushing even further later:** adding DMA + table-driven
+  4-lane CRC-16 to `backend_sdio_pio.cpp` (expected `~9–11 MB/s` cold SDIO
+  reads) and background LRU cold-demotion from PSRAM to SD for `> 7 MB` working
+  sets.
+
+# 8. Further Reading in `docs/`
 
 | Document | Focus |
 |---|---|
@@ -423,7 +456,7 @@ on Cortex-M33 FPU, **23.6 s**) + `MAT-RV.BIN` (4.0 MB SOR on Hazard3 soft-float,
 | `docs/TLB-SMMU-MIXT.md` | Complete plain-English handbook for `RP2350-UnixMixt`: ARM/RISC-V roots, `mux.py`, XV-Link probe notes, storage benchmarks, OpenOCD scripts, and writing apps |
 | `docs/RP2350-PIZERO-SDSWAP.md` | microSD MBR Partition 1 (FAT32) + Partition 2 (1 GB swap) formatting and hardware wiring |
 
-# 8. Glossary
+# 9. Glossary
 
 - **`ARCHSEL`:** RP2350 register (`0x40120158`) that chooses whether each of the two CPU sockets boots as Arm Cortex-M33 (`0`) or Hazard3 RISC-V (`1`) at its next reset; live state is read from `ARCHSEL_STATUS` (`0x4012015C`).
 - **ASID (Address Space ID):** A 16-bit tag identifying a process's private virtual address space (`0` = global kernel/SHM, `1..65535` = private app). Lets both cores keep cached TLB entries across context switches without flushing.
