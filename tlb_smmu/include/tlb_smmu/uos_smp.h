@@ -57,6 +57,11 @@ void tlb_uos_enable_vram_heap (size_t threshold_bytes);
  * into the µOS++ IIIe SMP scheduler, and enables inter-core IPIs. */
 void tlb_uos_smp_launch_core1 (void);
 
+/* Hot-switch Core 1 back to ARM Cortex-M33 SMP (after running Hazard3 RISC-V):
+ * sets ARCHSEL=0, resets Core 1, relaunches port_smp_secondary_start, reinstalls
+ * Core 1's MPU + DWT, and re-enables SIO FIFO IPIs. */
+void tlb_uos_smp_relaunch_core1_arm (void);
+
 /* Call once on Core 1 after Core 1 starts (enables DWT + installs Core 1 MPU). */
 int tlb_uos_smp_core1_init (void);
 

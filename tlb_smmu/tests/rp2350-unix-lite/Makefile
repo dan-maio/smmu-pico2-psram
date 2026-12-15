@@ -8,6 +8,10 @@ CXX         = $(CROSS)g++
 OBJCOPY     = $(CROSS)objcopy
 SIZE        = $(CROSS)size
 
+RV_TOOLCHAIN ?= /home/dan/.local/xPacks/@xpack-dev-tools/riscv-none-elf-gcc/15.2.0-1.1/.content/bin
+RV_CC         = $(RV_TOOLCHAIN)/riscv-none-elf-gcc
+RV_OBJCOPY    = $(RV_TOOLCHAIN)/riscv-none-elf-objcopy
+
 UOS_ROOT   ?= /home/dan/Desktop/micro-os-plu-iii-smp-pr-github/micro-os-plus-iii
 UOS_TESTS  ?= $(UOS_ROOT)/tests
 UOS_BUILD  ?= $(UOS_TESTS)/build/cortexm-pico2-pizero-cmake-gcc-debug
@@ -51,9 +55,15 @@ LDFLAGS     = $(CPUFLAGS) -nostartfiles -Wl,--gc-sections \
               --specs=nano.specs -Wl,--no-warn-rwx-segments
 
 # Standalone PIC userland app compiler flags (zero libc, pure Thumb-2 PIC!)
-APP_CFLAGS  = -mcpu=cortex-m33 -mthumb -mfloat-abi=hard -mfpu=fpv5-sp-d16 \
-              -fPIC -Os -ffreestanding -nostdlib -Wall -Wextra -std=gnu11
-APP_LDFLAGS = -Tapps/app.ld -nostdlib -Wl,--build-id=none
+APP_CFLAGS    = -mcpu=cortex-m33 -mthumb -mfloat-abi=hard -mfpu=fpv5-sp-d16 \
+                -fPIC -Os -ffreestanding -nostdlib -Wall -Wextra -std=gnu11
+APP_LDFLAGS   = -Tapps/app.ld -nostdlib -Wl,--build-id=none
+
+# Hazard3 RISC-V (RV32IMAC + Zba/Zbb/Zbs) supervisor & PIC userland flags!
+RV_ARCH       = -march=rv32imac_zicsr_zifencei_zba_zbb_zbs -mabi=ilp32
+RV_SUP_CFLAGS = $(RV_ARCH) -Os -ffreestanding -nostdlib -Wall -Wextra
+RV_APP_CFLAGS = $(RV_ARCH) -fPIC -Os -ffreestanding -nostdlib -Wall -Wextra -std=gnu11
+RV_APP_LDFLAGS= -Tapps_rv/app_rv.ld -nostdlib -Wl,--build-id=none -Wl,--no-warn-rwx-segments
 
 UOS_CPP = \
   $(UOS_ROOT)/src/diag/trace.cpp \
@@ -124,10 +134,10 @@ lib:
 
 $(LIB): lib
 
-$(BUILD)/uos $(BUILD)/apps:
+$(BUILD)/uos $(BUILD)/apps $(BUILD)/apps_rv:
 	@mkdir -p $@
 
-# Build standalone Cortex-M33 PIC userland apps & generate seed byte headers
+# Build standalone Cortex-M33 PIC userland apps
 $(BUILD)/apps/%.elf: apps/%.c unix_abi.h apps/app.ld | $(BUILD)/apps
 	$(CC) $(APP_CFLAGS) $< $(APP_LDFLAGS) -o $@
 
@@ -135,8 +145,23 @@ $(BUILD)/apps/%.bin: $(BUILD)/apps/%.elf
 	$(OBJCOPY) -O binary $< $@
 	@ls -l $@
 
-$(BUILD)/seed_apps.h: $(BUILD)/apps/hello.bin $(BUILD)/apps/vmem.bin $(BUILD)/apps/smpapp.bin $(BUILD)/apps/prod.bin $(BUILD)/apps/cons.bin $(BUILD)/apps/quiet.bin $(BUILD)/apps/case.bin
-	@python3 -c "import pathlib; out=['#pragma once','#include <stdint.h>']; [out.append(f'static const uint8_t g_seed_{n}_bin[{len(d)}] = {{ ' + ', '.join(f'0x{b:02x}' for b in d) + ' };') for n,p in [('hello','$(BUILD)/apps/hello.bin'),('vmem','$(BUILD)/apps/vmem.bin'),('smpapp','$(BUILD)/apps/smpapp.bin'),('prod','$(BUILD)/apps/prod.bin'),('cons','$(BUILD)/apps/cons.bin'),('quiet','$(BUILD)/apps/quiet.bin'),('case','$(BUILD)/apps/case.bin')] for d in [pathlib.Path(p).read_bytes()]]; pathlib.Path('$@').write_text('\n'.join(out)+'\n')"
+# Build Hazard3 RISC-V Core 1 supervisor + RV32IMAC PIC userland apps!
+$(BUILD)/apps_rv/rv_sup.elf: rv_sup/rv_entry.S rv_sup/rv_sup.c rv_sup/rv_bridge.h unix_abi.h rv_sup/rv_sup.ld | $(BUILD)/apps_rv
+	$(RV_CC) $(RV_SUP_CFLAGS) -Trv_sup/rv_sup.ld -Wl,--no-warn-rwx-segments rv_sup/rv_entry.S rv_sup/rv_sup.c -o $@ -lgcc
+
+$(BUILD)/apps_rv/rv_sup.bin: $(BUILD)/apps_rv/rv_sup.elf
+	$(RV_OBJCOPY) -O binary $< $@
+	@ls -l $@
+
+$(BUILD)/apps_rv/%.elf: apps_rv/%.c unix_abi.h rv_sup/rv_bridge.h apps_rv/app_rv.ld | $(BUILD)/apps_rv
+	$(RV_CC) $(RV_APP_CFLAGS) $< $(RV_APP_LDFLAGS) -o $@
+
+$(BUILD)/apps_rv/%.bin: $(BUILD)/apps_rv/%.elf
+	$(RV_OBJCOPY) -O binary $< $@
+	@ls -l $@
+
+$(BUILD)/seed_apps.h: $(BUILD)/apps/hello.bin $(BUILD)/apps/vmem.bin $(BUILD)/apps/smpapp.bin $(BUILD)/apps/prod.bin $(BUILD)/apps/cons.bin $(BUILD)/apps/quiet.bin $(BUILD)/apps/case.bin $(BUILD)/apps_rv/rv_sup.bin $(BUILD)/apps_rv/hello_rv.bin $(BUILD)/apps_rv/cons_rv.bin $(BUILD)/apps_rv/prod_rv.bin $(BUILD)/apps_rv/case_rv.bin $(BUILD)/apps_rv/vmem_rv.bin
+	@python3 -c "import pathlib; out=['#pragma once','#include <stdint.h>']; [out.append(f'static const uint8_t g_seed_{n}_bin[{len(d)}] = {{ ' + ', '.join(f'0x{b:02x}' for b in d) + ' };') for n,p in [('hello','$(BUILD)/apps/hello.bin'),('vmem','$(BUILD)/apps/vmem.bin'),('smpapp','$(BUILD)/apps/smpapp.bin'),('prod','$(BUILD)/apps/prod.bin'),('cons','$(BUILD)/apps/cons.bin'),('quiet','$(BUILD)/apps/quiet.bin'),('case','$(BUILD)/apps/case.bin'),('rv_sup','$(BUILD)/apps_rv/rv_sup.bin'),('hello_rv','$(BUILD)/apps_rv/hello_rv.bin'),('cons_rv','$(BUILD)/apps_rv/cons_rv.bin'),('prod_rv','$(BUILD)/apps_rv/prod_rv.bin'),('case_rv','$(BUILD)/apps_rv/case_rv.bin'),('vmem_rv','$(BUILD)/apps_rv/vmem_rv.bin')] for d in [pathlib.Path(p).read_bytes()]]; pathlib.Path('$@').write_text('\n'.join(out)+'\n')"
 
 define GEN_UOS_CPP
 $(BUILD)/uos/$(notdir $(1:.cpp=.cpp.o)): $(1) | $(BUILD)/uos
@@ -158,7 +183,7 @@ $(foreach f,$(UOS_S),$(eval $(call GEN_UOS_S,$(f))))
 $(BUILD)/fat32.cpp.o: fat32.cpp fat32.h | $(BUILD)/uos
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
-$(BUILD)/main.cpp.o: main.cpp fat32.h unix_abi.h $(BUILD)/seed_apps.h | $(BUILD)/uos
+$(BUILD)/main.cpp.o: main.cpp fat32.h unix_abi.h rv_sup/rv_bridge.h $(BUILD)/seed_apps.h | $(BUILD)/uos
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
 $(ELF): $(UOS_OBJS) $(BUILD)/fat32.cpp.o $(BUILD)/main.cpp.o $(LIB) unix.ld

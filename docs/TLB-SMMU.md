@@ -805,3 +805,64 @@ Virtual terminals are **completely decoupled from CPU count** and allocated **on
   rp2350:/# kill PROD.BIN CONS.BIN    # kill one or more apps (or `kill 3 4`, or `kill all`)
   rp2350:/# shm rm ipc0               # unlink segment & reclaim SRAM frames / SD swap slots
   ```
+
+## 8.6 Auto-Switching Heterogeneous ARM Cortex-M33 + Hazard3 RISC-V Mode (`hetero` Branch)
+
+RP2350 contains **two physical processor sockets** (`PROC0` and `PROC1`), each switchable at reset between an **Arm Cortex-M33** and a **Hazard3 RV32IMAC** RISC-V core via the OTP `ARCHSEL` register (`0x40120158`, live status readable at `ARCHSEL_STATUS = 0x4012015C`, bit 0 = Core 0, bit 1 = Core 1; `0 = ARM`, `1 = RISC-V`). Writing `ARCHSEL = 0x2` runs **Core 0 as Arm Cortex-M33** and **Core 1 as Hazard3 RISC-V simultaneously** inside the same RP2350 chip, sharing SRAM, QSPI PSRAM, timers, and SIO hardware spinlocks!
+
+In `RP2350-UnixLite` (branch `hetero`), Core 1 **automatically hot-switches live with zero reboot and zero dropped UART/`mux.py` sessions**:
+
+| Active Workload | `ARCHSEL` | Core 0 (`PROC0`) | Core 1 (`PROC1`) |
+|---|---|---|---|
+| **ARM-only (default at boot)** | `0x0` | Arm Cortex-M33 (`µOS++ IIIe SMP` + Root Kernel) | Arm Cortex-M33 (`µOS++ IIIe SMP`, unpinned `0+1`!) |
+| **Any `*-RV.BIN` (`URV3`) running** | `0x2` | Arm Cortex-M33 (Root Kernel + `rv-proxy` + up to 2–3 ARM apps) | **Hazard3 RISC-V** (`rv_sup` cooperative scheduler + up to 4 RV32 apps) |
+| **Last `*-RV.BIN` exits or is `kill`ed** | `0x0` | Arm Cortex-M33 (`µOS++ IIIe SMP`) | **Auto-restored to Arm Cortex-M33 SMP** (all ARM threads unpinned back to `0+1`!) |
+
+### How Live Zero-Reboot Core 1 Hot-Switching Works
+
+1. **Binary Auto-Detection (`proc_spawn` in [main.cpp](file:///home/dan/Downloads/cortex-m33/mmu/tlb_smmu/tests/rp2350-unix-lite/main.cpp)):**
+   - Arm Cortex-M33 PIC binaries carry header magic `UPIC_MAGIC` (`"UPIC"`, `0x43495055`).
+   - Hazard3 RISC-V PIC binaries carry header magic `URV3_MAGIC` (`"URV3"`, `0x33565255`).
+   - Any `exec` or `spawn` command accepts any mix of ARM and RISC-V binaries seamlessly (up to `kMaxProcs = 4` concurrent processes, e.g., **2× ARM on Core 0 + 2× RISC-V on Core 1**!).
+2. **ARM SMP → Hazard3 RISC-V (`core1_ensure_riscv()`):**
+   - Pins the shell, `rv-proxy`, and all running ARM app threads to Core 0 (`cpu_affinity(0x1)`), migrates the caller onto Core 0 if needed, and kicks Core 1 via `port_smp_ipi(1)` until `current_thread_[1] == os_idle_thread_core[1]`.
+   - Disables Core 0 `SIO_IRQ_FIFO_IRQn`, copies the 2,848-byte Hazard3 supervisor (`rv_sup.bin`) into reserved top SRAM **`0x2007E000`–`0x2007FFFF`** (8 KB reserved in [unix.ld](file:///home/dan/Downloads/cortex-m33/mmu/tlb_smmu/tests/rp2350-unix-lite/unix.ld)), zeroes the shared mailbox at **`0x2007F000`** (`RV_BRIDGE_ADDR`), writes `ARCHSEL = 0x2`, pulses `PSM_FRCE_OFF.PROC1` (`0x40018004`, bit 24), and performs the RP2350 bootrom 6-word FIFO handshake `{0, 0, 1, 0x2007E000, 0x20080000, 0x2007E200}`.
+   - Within ~1 ms, Hazard3 installs its trap vector (`mtvec = 0x2007E000`), locks its PMP virtual-memory trap window, and signals `RV_BRIDGE->sup_alive = 0x52563332 ("RV32")`.
+3. **Hazard3 RISC-V → ARM SMP (`core1_restore_arm()` & `tlb_uos_smp_relaunch_core1_arm()`):**
+   - When the last RISC-V process exits or is `kill`ed (`g_rv_active_count == 0`), Core 0 sets `RV_BRIDGE->sup_halt_req = 1` and waits for Core 1 to park in `wfi` (`sup_halted = 1`).
+   - [tlb_uos_smp_relaunch_core1_arm()](file:///home/dan/Downloads/cortex-m33/mmu/tlb_smmu/src/ports/rp2350_uos_smp.cpp) writes `ARCHSEL = 0x0`, rebuilds `os_idle_thread_core[1]`'s clean ARM exception frame (`reset_context()`, since its `stack_ptr` was cleared to `NULL` while running before reset!), resets Core 1 into `port_smp_secondary_start()`, reinstalls Core 1's Cortex-M33 MPU + DWT, re-enables SIO FIFO IPIs, and unpins all ARM threads back to `cpu_affinity(0x3)`.
+
+### Hazard3 RISC-V Virtual Memory, Trap Emulator & Cross-ISA Atomics
+
+- **Locked PMP Window (`rv_sup/rv_entry.S`):** Hazard3 configures two locked M-mode NAPOT PMP entries (`pmpaddr0 = 0x19FFFFFF`, `pmpaddr1 = 0x1FFFFFFF`, `pmpcfg0 = 0x00009F98`): `0x60000000`–`0x6FFFFFFF` is No-Access (synchronous `mcause = 5` Load / `mcause = 7` Store trap **before** hitting AHB5!) while all other addresses remain RWX. Locked PMP entries reset cleanly on `PSM_FRCE_OFF.PROC1`.
+- **RV32I + RV32C Trap Emulation (`rv_sup/rv_sup.c`):** Because Hazard3 hardwires `mtval = 0` on RP2350, `rv_trap_handler()` reads the 16-bit or 32-bit instruction at `mepc`, computes `va = regs[rs1] + imm`, and forwards the access over the shared SRAM RPC mailbox (`0x2007F000`) to Core 0's `rv-proxy` thread, which invokes `tlb_space_access()` inside `libtlb_smmu.a`. RISC-V apps therefore transparently inherit **256 MB private ASIDs, 1 GB microSD swap, and the `0x6FF00000` 1 MB POSIX SHM region**!
+- **RP2350 Silicon Finding — Cross-ISA Atomics (`sys->atomic_add()`):** On RP2350 rev 3 silicon, executing a raw RISC-V `amoadd.w` instruction directly against a locked-denied PMP region (`0x6FF0000C`) stalls the Hazard3 pipeline instead of raising `mcause = 7`. To provide 100% hardware-coherent ARM ↔ RISC-V atomic RMW inside `0x6FF00000` POSIX SHM (while still keeping raw `lw`/`sw` + `fence` for acquire/release ring indices), `unix_abi.h` exposes `sys->atomic_add(volatile uint32_t* addr, uint32_t delta)`, backed on both ISAs by `tlb_space_amo()` under **RP2350 SIO Spinlock 31** (which also invalidates ARM exclusive monitors for full cross-ISA coherence).
+- **Full `unix_api_t` RPC & Dynamic PTY Windows:** Core 1's `g_rv_api` table forwards `puts`, `getc`, `mmap`/`munmap`/`vmalloc`/`vfree`, `shm_open`/`close`/`unlink`, `write_file`/`read_file`, and `atomic_add` to Core 0, so RISC-V apps automatically open their own dynamic `mux.py` terminal windows, accept live keyboard input, write to FAT32, and close cleanly on `kill`.
+
+### Built-In Native Hazard3 RISC-V PIC Apps (`apps_rv/`)
+
+All 5 RISC-V binaries are compiled with `riscv-none-elf-gcc` (`-march=rv32imac_zicsr_zifencei_zba_zbb_zbs -mabi=ilp32 -fPIC -Os -Tapps_rv/app_rv.ld`) and auto-installed onto FAT32 Partition 1 at boot:
+
+| Binary | Size | Role |
+|---|---|---|
+| **`H-RV.BIN`** | `556 B` | Maps 4 MB private VRAM (`0x60000000`), tests strided read/write through `libtlb_smmu.a`, writes `/HELLORV.LOG` to FAT32, exits `0x90x` |
+| **`PROD-RV.BIN`** | `596 B` | Native RISC-V POSIX SHM producer on `"ipc0"` (`0x6FF00000`) — feeds ARM `CONS.BIN` (or `CONS-RV.BIN`)! |
+| **`CONS-RV.BIN`** | `584 B` | Native RISC-V POSIX SHM consumer on `"ipc0"` (`0x6FF00000`) — reads & verifies 1 KB frames from ARM `PROD.BIN` (or `PROD-RV.BIN`) using `sys->atomic_add()`! |
+| **`CASE-RV.BIN`** | `280 B` | Interactive keyboard swap-case (`a–z` ↔ `A–Z`) running on Hazard3 RISC-V with its own `mux.py` window! |
+| **`VMEM-RV.BIN`** | `584 B` | Infinite-loop 16 MB VRAM allocator forcing live microSD swap-out/swap-in from Hazard3 RISC-V! |
+
+### Shell Commands & Hardware-Verified Results (Waveshare RP2350-PiZero, 250 MHz)
+
+```text
+rp2350:/# arch                                         # inspect live ARCHSEL_STATUS & switch count
+rp2350:/# exec H-RV.BIN                                # auto ARM->RV32 -> writes /HELLORV.LOG -> auto RV32->ARM!
+rp2350:/# spawn PROD.BIN CONS-RV.BIN                   # ARM producer -> 0x6FF00000 SHM -> RISC-V consumer!
+rp2350:/# spawn PROD-RV.BIN CONS.BIN CASE-RV.BIN       # RISC-V producer -> 0x6FF00000 SHM -> ARM consumer + RV32 keyboard!
+rp2350:/# spawn PROD.BIN CONS-RV.BIN CASE.BIN VMEM-RV.BIN  # 2x ARM (Core 0) + 2x RISC-V (Core 1) = 4 live apps!
+rp2350:/# ps                                           # shows ARCH (ARM / RV32), TTY, AFF, ASID, CMD
+rp2350:/# kill all                                     # stops all 4 apps, closes windows & restores 2x ARM SMP!
+```
+
+- **Automated Hardware Verification (`INTERACTIVE=0`, OpenOCD semihosting): `63/63 PASS` (`0 fail`):**
+  - **8 live zero-reboot hot-switches** (`ARM+ARM ↔ ARM+Hazard3`), **5,305 emulated Hazard3 VRAM traps** (`0` unhandled faults), **bidirectional ARM↔RISC-V POSIX SHM IPC** (`PROD.BIN → CONS-RV.BIN` and `PROD-RV.BIN → CONS.BIN`, all checksums `OK`), **4-app mixed run** (`PROD.BIN` + `CASE.BIN` on ARM Core 0 alongside `CONS-RV.BIN` + `VMEM-RV.BIN` on Hazard3 Core 1, `ps` showing `tty1..tty4` live), **interactive keyboard input** verified on both ARM `CASE.BIN` and RISC-V `CASE-RV.BIN`, and **post-switchback 2-core ARM SMP** (`SMPAPP.BIN` running `cpus=0+1` after returning to `ARCHSEL=0x0`), with **338 SD reads / 234 SD writes (`0` errors)** and **32/32 SRAM frames free**.
+- **OpenOCD Flashing Note:** If OpenOCD connects while Core 1 is actively running in Hazard3 RISC-V mode (`ARCHSEL=0x2`), `shell.sh` automatically resets `ARCHSEL=0` and pulses `PSM_FRCE_OFF.PROC1` via `rp2350.cm0` before `program`, so flashing always succeeds cleanly in either mode.

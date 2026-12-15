@@ -1,0 +1,96 @@
+/*
+ * rv_bridge.h - Shared SRAM mailbox between Core 0 (Arm Cortex-M33 kernel) and
+ *               Core 1 (Hazard3 RISC-V supervisor) at fixed address 0x2007F000.
+ *
+ * Included by BOTH arm-none-eabi-g++ (Core 0) and riscv-none-elf-gcc (Core 1)!
+ * Both CPUs are 32-bit Little-Endian (ILP32), so struct layout is identical.
+ */
+
+#ifndef RP2350_RV_BRIDGE_H_
+#define RP2350_RV_BRIDGE_H_
+
+#include <stdint.h>
+
+#define URV3_MAGIC         0x33565255u /* "URV3" - Hazard3 RV32IMAC PIC app */
+#define RV_SUP_BASE        0x2007E000u /* 4 KB supervisor text/data/bss */
+#define RV_SUP_ENTRY       0x2007E200u /* fixed rv_start entry point */
+#define RV_BRIDGE_ADDR     0x2007F000u /* 1 KB shared ARM<->RV32 mailbox */
+#define RV_SUP_STACK_TOP   0x20080000u /* 3 KB supervisor stack (top of 512K) */
+#define RV_SUP_ALIVE_MAGIC 0x52563332u /* "RV32" */
+
+#define RV_MAX_TASKS 4u
+
+/* RPC operation codes (Core 1 Hazard3 -> Core 0 ARM proxy thread). */
+enum
+{
+  RV_RPC_NONE          = 0u,
+  RV_RPC_PUTS          = 1u,
+  RV_RPC_PUT_HEX       = 2u,
+  RV_RPC_PUT_DEC       = 3u,
+  RV_RPC_MMAP          = 4u,
+  RV_RPC_MUNMAP        = 5u,
+  RV_RPC_MPROTECT      = 6u,
+  RV_RPC_VMALLOC       = 7u,
+  RV_RPC_VFREE         = 8u,
+  RV_RPC_GETPID        = 9u,
+  RV_RPC_GETASID       = 10u,
+  RV_RPC_WRITE_FILE    = 11u,
+  RV_RPC_READ_FILE     = 12u,
+  RV_RPC_SHM_OPEN      = 13u,
+  RV_RPC_SHM_CLOSE     = 14u,
+  RV_RPC_SHM_UNLINK    = 15u,
+  RV_RPC_GETC_NONBLOCK = 16u,
+  /* Virtual memory fault emulation (0x60000000 - 0x6FFFFFFF via libtlb_smmu.a) */
+  RV_RPC_VMEM_READ     = 20u, /* a0=va, a1=size(1/2/4) -> rpc_out=val */
+  RV_RPC_VMEM_WRITE    = 21u, /* a0=va, a1=size(1/2/4), a2=val */
+  RV_RPC_VMEM_AMO      = 22u  /* a0=va, a1=funct5, a2=operand -> rpc_out=old */
+};
+
+enum
+{
+  RV_TASK_IDLE    = 0u,
+  RV_TASK_RUNNING = 1u,
+  RV_TASK_DONE    = 2u
+};
+
+typedef struct rv_task_slot
+{
+  uint32_t          code_addr;
+  uint32_t          entry_off;
+  uint32_t          arg;
+  uint32_t          stack_top;
+  volatile uint32_t cmd;       /* Core 0 writes 1 to start, Core 1 clears to 0 */
+  volatile uint32_t state;     /* RV_TASK_IDLE / RUNNING / DONE */
+  volatile int32_t  exit_code; /* set by Core 1 before state = DONE */
+  volatile uint32_t stop_req;  /* Core 0 writes 1 to kill/stop */
+} rv_task_slot_t;
+
+typedef struct rv_bridge
+{
+  volatile uint32_t sup_alive;    /* Core 1 sets RV_SUP_ALIVE_MAGIC on ready */
+  volatile uint32_t sup_halt_req; /* Core 0 sets 1 before switching Core 1 back */
+  volatile uint32_t sup_halted;   /* Core 1 sets 1 when parked in wfi */
+  volatile uint32_t fault_count;  /* emulated 0x60xxxxxx trap count on Core 1 */
+  volatile uint32_t bad_mcause;   /* non-zero if unhandled RV32 fault occurred */
+  volatile uint32_t bad_mepc;
+  volatile uint32_t bad_va;
+  volatile uint32_t bad_insn;
+
+  rv_task_slot_t    tasks[RV_MAX_TASKS];
+
+  /* Single-outstanding RPC mailbox (Core 1 bumps req_seq, Core 0 bumps ack_seq). */
+  volatile uint32_t rpc_req_seq;
+  volatile uint32_t rpc_ack_seq;
+  uint32_t          rpc_slot;
+  uint32_t          rpc_op;
+  uint32_t          rpc_a0;
+  uint32_t          rpc_a1;
+  uint32_t          rpc_a2;
+  uint32_t          rpc_a3;
+  int32_t           rpc_ret;
+  uint32_t          rpc_out;
+} rv_bridge_t;
+
+#define RV_BRIDGE ((rv_bridge_t*)(uintptr_t)RV_BRIDGE_ADDR)
+
+#endif /* RP2350_RV_BRIDGE_H_ */

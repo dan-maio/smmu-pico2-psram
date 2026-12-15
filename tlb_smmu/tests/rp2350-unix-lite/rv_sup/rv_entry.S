@@ -1,0 +1,173 @@
+/*
+ * rv_entry.S - Hazard3 RISC-V Core 1 trap handler, startup, and cooperative
+ *              multi-task context switcher (for 2-4 simultaneous RV32 apps!).
+ */
+
+.option norvc
+
+.section .rv_trap, "ax"
+.align 2
+.globl rv_trap_entry
+rv_trap_entry:
+    addi sp, sp, -144
+    sw   x1,    4(sp)
+    sw   x3,   12(sp)
+    sw   x4,   16(sp)
+    sw   x5,   20(sp)
+    sw   x6,   24(sp)
+    sw   x7,   28(sp)
+    sw   x8,   32(sp)
+    sw   x9,   36(sp)
+    sw   x10,  40(sp)
+    sw   x11,  44(sp)
+    sw   x12,  48(sp)
+    sw   x13,  52(sp)
+    sw   x14,  56(sp)
+    sw   x15,  60(sp)
+    sw   x16,  64(sp)
+    sw   x17,  68(sp)
+    sw   x18,  72(sp)
+    sw   x19,  76(sp)
+    sw   x20,  80(sp)
+    sw   x21,  84(sp)
+    sw   x22,  88(sp)
+    sw   x23,  92(sp)
+    sw   x24,  96(sp)
+    sw   x25, 100(sp)
+    sw   x26, 104(sp)
+    sw   x27, 108(sp)
+    sw   x28, 112(sp)
+    sw   x29, 116(sp)
+    sw   x30, 120(sp)
+    sw   x31, 124(sp)
+
+    sw   zero,  0(sp)         /* regs[0] = 0 */
+    addi t0, sp, 144
+    sw   t0,    8(sp)         /* regs[2] = original sp */
+    csrr t0, mepc
+    sw   t0,  128(sp)         /* regs[32] = mepc */
+    csrr t0, mcause
+    sw   t0,  132(sp)         /* regs[33] = mcause */
+
+    mv   a0, sp
+    call rv_trap_handler
+
+    lw   t0,  128(sp)
+    csrw mepc, t0
+    lw   x1,    4(sp)
+    lw   x3,   12(sp)
+    lw   x4,   16(sp)
+    lw   x5,   20(sp)
+    lw   x6,   24(sp)
+    lw   x7,   28(sp)
+    lw   x8,   32(sp)
+    lw   x9,   36(sp)
+    lw   x10,  40(sp)
+    lw   x11,  44(sp)
+    lw   x12,  48(sp)
+    lw   x13,  52(sp)
+    lw   x14,  56(sp)
+    lw   x15,  60(sp)
+    lw   x16,  64(sp)
+    lw   x17,  68(sp)
+    lw   x18,  72(sp)
+    lw   x19,  76(sp)
+    lw   x20,  80(sp)
+    lw   x21,  84(sp)
+    lw   x22,  88(sp)
+    lw   x23,  92(sp)
+    lw   x24,  96(sp)
+    lw   x25, 100(sp)
+    lw   x26, 104(sp)
+    lw   x27, 108(sp)
+    lw   x28, 112(sp)
+    lw   x29, 116(sp)
+    lw   x30, 120(sp)
+    lw   x31, 124(sp)
+    addi sp, sp, 144
+    mret
+
+.section .rv_start, "ax"
+.globl rv_start
+rv_start:
+    /* Disable machine interrupts, install direct trap vector at 0x2007E000. */
+    csrci mstatus, 8
+    la    t0, rv_trap_entry
+    csrw  mtvec, t0
+
+    /* Install Hazard3 Locked PMP window blocking 0x60000000 - 0x6FFFFFFF (256 MB)
+     * in M-mode so every load/store/AMO traps synchronously BEFORE the AHB5 bus!
+     *   pmpaddr0 = 0x19FFFFFF (NAPOT 0x60000000..0x6FFFFFFF), cfg0 = 0x98 (L|NAPOT|---)
+     *   pmpaddr1 = 0x1FFFFFFF (NAPOT 0x00000000..0xFFFFFFFF), cfg1 = 0x9F (L|NAPOT|RWX)
+     */
+    li    t0, 0x19FFFFFF
+    csrw  pmpaddr0, t0
+    li    t0, 0x1FFFFFFF
+    csrw  pmpaddr1, t0
+    li    t0, 0x00009F98
+    csrw  pmpcfg0, t0
+    fence.i
+
+    /* Clear supervisor .bss */
+    la    t0, __rv_bss_start
+    la    t1, __rv_bss_end
+1:
+    bgeu  t0, t1, 2f
+    sw    zero, 0(t0)
+    addi  t0, t0, 4
+    j     1b
+2:
+    call  rv_sup_main
+3:
+    wfi
+    j     3b
+
+.text
+/* void rv_ctx_switch (uint32_t** old_sp, uint32_t* new_sp) */
+.globl rv_ctx_switch
+rv_ctx_switch:
+    addi sp, sp, -56
+    sw   ra,   0(sp)
+    sw   s0,   4(sp)
+    sw   s1,   8(sp)
+    sw   s2,  12(sp)
+    sw   s3,  16(sp)
+    sw   s4,  20(sp)
+    sw   s5,  24(sp)
+    sw   s6,  28(sp)
+    sw   s7,  32(sp)
+    sw   s8,  36(sp)
+    sw   s9,  40(sp)
+    sw   s10, 44(sp)
+    sw   s11, 48(sp)
+    sw   sp,   0(a0)
+
+    mv   sp, a1
+    lw   ra,   0(sp)
+    lw   s0,   4(sp)
+    lw   s1,   8(sp)
+    lw   s2,  12(sp)
+    lw   s3,  16(sp)
+    lw   s4,  20(sp)
+    lw   s5,  24(sp)
+    lw   s6,  28(sp)
+    lw   s7,  32(sp)
+    lw   s8,  36(sp)
+    lw   s9,  40(sp)
+    lw   s10, 44(sp)
+    lw   s11, 48(sp)
+    addi sp, sp, 56
+    ret
+
+/* Initial entry trampoline for each newly launched RV32 PIC app:
+ * s0 = entry_fn, s1 = &g_rv_api, s2 = arg, s3 = slot */
+.globl rv_task_trampoline
+rv_task_trampoline:
+    mv   a0, s1
+    mv   a1, s2
+    jalr ra, s0, 0
+    mv   a1, a0
+    mv   a0, s3
+    call rv_task_finish
+    /* never returns */
+1:  j    1b

@@ -14,16 +14,31 @@
  *   - Interactive UART0 shell (`rp2350:/# `) + automated boot verification
  */
 
+#include <cmsis_device.h>
+
 #include <cmsis-plus/rtos/os.h>
 
+#include <bsp/multicore.hpp>
 #include <bsp/rp2350.hpp>
 #include <bsp/uart.hpp>
 
 #include <tlb_smmu/uos_smp.h>
 
 #include "fat32.h"
+#include "rv_sup/rv_bridge.h"
 #include "seed_apps.h"
 #include "unix_abi.h"
+
+namespace os
+{
+  namespace rtos
+  {
+    namespace scheduler
+    {
+      extern thread* os_idle_thread_core[OS_NCPU];
+    }
+  }
+}
 
 #include <cstdarg>
 #include <cstdint>
@@ -171,6 +186,7 @@ struct proc_slot_t
   uint32_t       arg;
   unsigned       slot_idx;
   uint8_t        tty_ch; /* 0 = headless (no terminal yet), 1..8 = dynamic PTY */
+  bool           is_riscv; /* false = ARM Cortex-M33, true = Hazard3 RV32 */
   uint32_t       code_len;
   uint32_t       entry_off;
   volatile bool  ready;
@@ -193,8 +209,14 @@ struct proc_slot_t
   volatile uint8_t seen_cpu[2];
 };
 
-static proc_slot_t s_procs[kMaxProcs];
-static uint32_t    s_next_pid = 1u;
+static proc_slot_t      s_procs[kMaxProcs];
+static uint32_t         s_next_pid          = 1u;
+static thread*          g_shell_thread      = nullptr;
+static thread*          g_rv_proxy_thread   = nullptr;
+static uint8_t          s_rv_proxy_stack[4096] __attribute__ ((aligned (8)));
+static volatile bool    g_core1_is_riscv    = false;
+static unsigned         g_rv_active_count   = 0u;
+static uint32_t         g_rv_total_switches = 0u;
 
 /* Look up calling process slot by µOS++ thread pointer (CPU-independent!). */
 static proc_slot_t*
@@ -213,11 +235,10 @@ current_proc (void)
 }
 
 /* Dynamically allocate a PTY channel (1..kMaxAppTtys) the first time an app
- * writes to its terminal. Headless apps never allocate a channel! */
+ * writes to or reads from its terminal. Headless apps never allocate one! */
 static unsigned
-current_proc_channel (void)
+proc_ensure_tty_for (proc_slot_t* p)
 {
-  proc_slot_t* p = current_proc ();
   if (!p)
     return 0u;
   if (p->tty_ch != 0u)
@@ -244,6 +265,12 @@ current_proc_channel (void)
   unsigned ch = p->tty_ch;
   s_tty_mtx.unlock ();
   return ch;
+}
+
+static unsigned
+current_proc_channel (void)
+{
+  return proc_ensure_tty_for (current_proc ());
 }
 
 static void
@@ -535,12 +562,11 @@ sys_shm_unlink (const char* name)
 }
 
 static int
-sys_getc_nonblock (void)
+proc_rx_pop_for (proc_slot_t* p)
 {
-  proc_slot_t* p = current_proc ();
   if (!p)
     return -1;
-  (void)current_proc_channel (); /* ensure dynamic PTY is open for input! */
+  (void)proc_ensure_tty_for (p); /* ensure dynamic PTY is open for input! */
   s_rx_mtx.lock ();
   uart0_rx_pump_l ();
   int ret = -1;
@@ -551,6 +577,12 @@ sys_getc_nonblock (void)
     }
   s_rx_mtx.unlock ();
   return ret;
+}
+
+static int
+sys_getc_nonblock (void)
+{
+  return proc_rx_pop_for (current_proc ());
 }
 
 static int
@@ -570,6 +602,19 @@ sys_getc (void)
   return -1;
 }
 
+static uint32_t
+sys_atomic_add (volatile uint32_t* addr, uint32_t delta)
+{
+  uint32_t va = static_cast<uint32_t> (reinterpret_cast<uintptr_t> (addr));
+  if ((va - 0x60000000u) < 0x10000000u)
+    {
+      uint32_t old_v = 0u;
+      (void)tlb_space_amo (tlb_current_space (), va, 0x00u, delta, &old_v);
+      return old_v;
+    }
+  return __atomic_fetch_add (addr, delta, __ATOMIC_SEQ_CST);
+}
+
 static int sys_thread_create (upic_thread_fn fn, uint32_t arg);
 static int sys_thread_join (int tid);
 
@@ -579,7 +624,8 @@ static const unix_api_t g_unix_api = {
   sys_getpid,        sys_getcpu,     sys_getasid,    sys_cycles,
   sys_write_file,    sys_read_file,  sys_yield,      sys_thread_create,
   sys_thread_join,   sys_sleep_ms,   sys_should_stop, sys_shm_open,
-  sys_shm_close,     sys_shm_unlink, sys_getc,       sys_getc_nonblock
+  sys_shm_close,     sys_shm_unlink, sys_getc,       sys_getc_nonblock,
+  sys_atomic_add
 };
 
 /* -------------------------------------------------------------------------
@@ -623,10 +669,11 @@ sys_thread_create (upic_thread_fn fn, uint32_t arg)
   attr.th_stack_size_bytes = sizeof (p->stack[1]);
   p->th[1]                 = new thread ("upic-w", worker_trampoline, p, attr);
   tlb_uos_bind_thread (p->th[1], &p->space);
-  p->th[1]->cpu_affinity (0x3u); /* unpinned: free to run on Core 0 OR Core 1 */
+  p->th[1]->cpu_affinity (g_core1_is_riscv ? 0x1u : 0x3u);
   __asm__ volatile ("dmb" ::: "memory");
   p->worker_ready = true;
-  port_smp_ipi (1u ^ (port_cpu_id () & 1u));
+  if (!g_core1_is_riscv)
+    port_smp_ipi (1u ^ (port_cpu_id () & 1u));
   return 1;
 }
 
@@ -674,6 +721,419 @@ proc_trampoline (void* arg)
   return nullptr;
 }
 
+/* -------------------------------------------------------------------------
+ * Dynamic Heterogeneous Core 1 Auto-Switcher (ARM Cortex-M33 <-> Hazard3 RV32)
+ *
+ *   - Default: ARCHSEL = 0x0 -> Core 0 ARM + Core 1 ARM (µOS++ IIIe SMP)
+ *   - On exec/spawn of a URV3 binary (*-RV.BIN):
+ *       1. Pin ARM threads to Core 0 and wait until Core 1 is idle.
+ *       2. Copy Hazard3 supervisor into 0x2007E000, set ARCHSEL = 0x2.
+ *       3. Pulse PSM_FRCE_OFF.PROC1 & launch Core 1 via bootrom FIFO.
+ *   - When the last RISC-V app exits or is killed:
+ *       1. Halt Hazard3 supervisor, call tlb_uos_smp_relaunch_core1_arm().
+ *       2. Unpin ARM threads back to Core 0 + Core 1 (full 2xARM SMP!).
+ * ------------------------------------------------------------------------- */
+
+static void
+launch_core1_raw (uint32_t vec_or_mtvec, uint32_t sp, uint32_t entry)
+{
+  constexpr uint32_t kPsmFrceOff      = rp2350::PSM_BASE + 0x04u;
+  constexpr uint32_t kPsmFrceOffProc1 = 1u << 24;
+
+  const uint32_t cmd_seq[6] = { 0u, 0u, 1u, vec_or_mtvec, sp, entry };
+
+  rp2350::reg (kPsmFrceOff) |= kPsmFrceOffProc1;
+  while ((rp2350::reg (kPsmFrceOff) & kPsmFrceOffProc1) == 0u)
+    {
+    }
+  rp2350::reg (kPsmFrceOff) &= ~kPsmFrceOffProc1;
+
+  while (multicore::fifo_read_valid ())
+    {
+      volatile uint32_t sink = rp2350::reg (rp2350::SIO_FIFO_RD);
+      (void)sink;
+    }
+
+  volatile uint32_t guard = 0u;
+  while (!multicore::fifo_read_valid ())
+    {
+      uint32_t g = guard + 1u;
+      guard      = g;
+      if (g > 2000000u)
+        break;
+    }
+  if (multicore::fifo_read_valid ())
+    {
+      volatile uint32_t sink = rp2350::reg (rp2350::SIO_FIFO_RD);
+      (void)sink;
+    }
+
+  unsigned seq = 0u;
+  do
+    {
+      uint32_t cmd = cmd_seq[seq];
+      if (cmd == 0u)
+        {
+          while (multicore::fifo_read_valid ())
+            {
+              volatile uint32_t sink = rp2350::reg (rp2350::SIO_FIFO_RD);
+              (void)sink;
+            }
+          __asm__ volatile ("sev");
+        }
+      multicore::fifo_push (cmd);
+      uint32_t resp = multicore::fifo_pop ();
+      seq           = (cmd == resp) ? (seq + 1u) : 0u;
+    }
+  while (seq < 6u);
+}
+
+static int
+core1_ensure_riscv (void)
+{
+  if (g_core1_is_riscv)
+    return 0;
+
+  /* 1. Pin shell + all active ARM threads to Core 0 (affinity mask 0x1). */
+  if (g_shell_thread)
+    g_shell_thread->cpu_affinity (0x1u);
+  if (g_rv_proxy_thread)
+    g_rv_proxy_thread->cpu_affinity (0x1u);
+  for (unsigned i = 0u; i < kMaxProcs; ++i)
+    if (s_procs[i].active && !s_procs[i].is_riscv)
+      for (unsigned t = 0u; t < kMaxThreadsPerProc; ++t)
+        if (s_procs[i].th[t])
+          s_procs[i].th[t]->cpu_affinity (0x1u);
+
+  /* Migrate ourselves onto Core 0 if we happened to be scheduled on Core 1. */
+  while (port_cpu_id () != 0u)
+    this_thread::yield ();
+
+  /* Kick Core 1 so any ARM thread still on Core 1 reschedules onto Core 0. */
+  port_smp_ipi (1u);
+  for (unsigned ms = 0u; ms < 40u; ++ms)
+    {
+      if (os::rtos::scheduler::current_thread_[1]
+          == os::rtos::scheduler::os_idle_thread_core[1])
+        break;
+      port_smp_ipi (1u);
+      sysclock.sleep_for (1);
+    }
+
+  /* 2. Disable Core 0 SIO FIFO IRQ while using SIO FIFO for bootrom launch. */
+  NVIC_DisableIRQ (SIO_IRQ_FIFO_IRQn);
+
+  /* 3. Install Hazard3 RISC-V supervisor at 0x2007E000 & clear mailbox. */
+  std::memcpy (reinterpret_cast<void*> (RV_SUP_BASE), g_seed_rv_sup_bin,
+               sizeof (g_seed_rv_sup_bin));
+  std::memset (RV_BRIDGE, 0, sizeof (rv_bridge_t));
+
+  /* 4. Select Core 0 = ARM (0), Core 1 = Hazard3 RISC-V (1) in OTP ARCHSEL. */
+  constexpr uint32_t kOtpArchsel = 0x40120158u;
+  rp2350::reg (kOtpArchsel)      = 0x2u;
+  __asm__ volatile ("dsb sy\n\tisb" ::: "memory");
+
+  /* 5. Reset Core 1 and launch Hazard3 RISC-V supervisor! */
+  launch_core1_raw (RV_SUP_BASE, RV_SUP_STACK_TOP, RV_SUP_ENTRY);
+
+  for (unsigned ms = 0u; ms < 50u; ++ms)
+    {
+      if (RV_BRIDGE->sup_alive == RV_SUP_ALIVE_MAGIC)
+        break;
+      sysclock.sleep_for (1);
+    }
+
+  if (RV_BRIDGE->sup_alive != RV_SUP_ALIVE_MAGIC)
+    {
+      shprintf ("  [hetero] ERROR: Core 1 Hazard3 RISC-V supervisor did not boot!\n");
+      tlb_uos_smp_relaunch_core1_arm ();
+      return -1;
+    }
+
+  g_core1_is_riscv = true;
+  g_rv_total_switches++;
+  shprintf ("  [hetero] Core 1 switched: ARM Cortex-M33 -> Hazard3 RISC-V (ARCHSEL=0x%lx)\n",
+            static_cast<unsigned long> (rp2350::reg (0x4012015Cu) & 3u));
+  return 0;
+}
+
+static void
+core1_restore_arm (void)
+{
+  if (!g_core1_is_riscv)
+    return;
+
+  uint32_t rv_faults = RV_BRIDGE->fault_count;
+  uint32_t bad_mc    = RV_BRIDGE->bad_mcause;
+  if (bad_mc != 0u)
+    shprintf ("  [hetero] WARNING: RV32 unhandled fault mcause=%lu mepc=0x%08lx "
+              "va=0x%08lx insn=0x%08lx\n",
+              static_cast<unsigned long> (bad_mc),
+              static_cast<unsigned long> (RV_BRIDGE->bad_mepc),
+              static_cast<unsigned long> (RV_BRIDGE->bad_va),
+              static_cast<unsigned long> (RV_BRIDGE->bad_insn));
+
+  RV_BRIDGE->sup_halt_req = 1u;
+  __asm__ volatile ("dmb" ::: "memory");
+  for (unsigned ms = 0u; ms < 30u; ++ms)
+    {
+      if (RV_BRIDGE->sup_halted != 0u)
+        break;
+      sysclock.sleep_for (1);
+    }
+
+  g_core1_is_riscv = false;
+  tlb_uos_smp_relaunch_core1_arm ();
+
+  /* Unpin shell + all active ARM threads back to Core 0 + Core 1! */
+  if (g_shell_thread)
+    g_shell_thread->cpu_affinity (0x3u);
+  for (unsigned i = 0u; i < kMaxProcs; ++i)
+    if (s_procs[i].active && !s_procs[i].is_riscv)
+      for (unsigned t = 0u; t < kMaxThreadsPerProc; ++t)
+        if (s_procs[i].th[t])
+          s_procs[i].th[t]->cpu_affinity (0x3u);
+  port_smp_ipi (1u);
+
+  g_rv_total_switches++;
+  shprintf ("  [hetero] Core 1 restored: Hazard3 RISC-V -> ARM Cortex-M33 SMP "
+            "(ARCHSEL=0x%lx, rv_traps=%lu)\n",
+            static_cast<unsigned long> (rp2350::reg (0x4012015Cu) & 3u),
+            static_cast<unsigned long> (rv_faults));
+}
+
+/* Core 0 RPC proxy thread servicing Hazard3 RISC-V Core 1 syscalls & VRAM traps. */
+static void*
+rv_proxy_func (void*)
+{
+  for (;;)
+    {
+      if (!g_core1_is_riscv)
+        {
+          sysclock.sleep_for (10);
+          continue;
+        }
+
+      rv_bridge_t* b = RV_BRIDGE;
+
+      /* Harvest completed RISC-V tasks so wait()/kill()/reap see p->done! */
+      for (unsigned i = 0u; i < kMaxProcs; ++i)
+        {
+          if (s_procs[i].active && s_procs[i].is_riscv && !s_procs[i].done
+              && b->tasks[i].state == RV_TASK_DONE)
+            {
+              s_procs[i].exit_code = b->tasks[i].exit_code;
+              __asm__ volatile ("dmb" ::: "memory");
+              s_procs[i].done = true;
+            }
+        }
+
+      /* Service up to 16 RPCs per burst, then yield so Core 0 ARM apps share CPU! */
+      for (unsigned burst = 0u; burst < 16u && g_core1_is_riscv; ++burst)
+        {
+          uint32_t req = b->rpc_req_seq;
+          if (req == b->rpc_ack_seq)
+            break;
+          __asm__ volatile ("dmb" ::: "memory");
+
+          unsigned     slot = b->rpc_slot;
+          proc_slot_t* p    = (slot < kMaxProcs && s_procs[slot].active)
+                                  ? &s_procs[slot]
+                                  : nullptr;
+          int32_t      ret  = -1;
+          uint32_t     out  = 0u;
+
+          if (p)
+            {
+              switch (b->rpc_op)
+                {
+                case RV_RPC_PUTS:
+                  {
+                    const char* s = reinterpret_cast<const char*> (
+                        static_cast<uintptr_t> (b->rpc_a0));
+                    mux_emit (proc_ensure_tty_for (p), s ? s : "");
+                    ret = 0;
+                    break;
+                  }
+                case RV_RPC_PUT_HEX:
+                  {
+                    const char* pfx = reinterpret_cast<const char*> (
+                        static_cast<uintptr_t> (b->rpc_a0));
+                    char buf[128];
+                    std::snprintf (buf, sizeof (buf), "%s0x%08lx\n",
+                                   pfx ? pfx : "",
+                                   static_cast<unsigned long> (b->rpc_a1));
+                    mux_emit (proc_ensure_tty_for (p), buf);
+                    ret = 0;
+                    break;
+                  }
+                case RV_RPC_PUT_DEC:
+                  {
+                    const char* pfx = reinterpret_cast<const char*> (
+                        static_cast<uintptr_t> (b->rpc_a0));
+                    char buf[128];
+                    std::snprintf (buf, sizeof (buf), "%s%lu\n",
+                                   pfx ? pfx : "",
+                                   static_cast<unsigned long> (b->rpc_a1));
+                    mux_emit (proc_ensure_tty_for (p), buf);
+                    ret = 0;
+                    break;
+                  }
+                case RV_RPC_MMAP:
+                  {
+                    void* r = tlb_mmap_in (
+                        &p->space,
+                        reinterpret_cast<void*> (
+                            static_cast<uintptr_t> (b->rpc_a0)),
+                        static_cast<size_t> (b->rpc_a1), b->rpc_a2, b->rpc_a3,
+                        nullptr, 0u);
+                    out = static_cast<uint32_t> (reinterpret_cast<uintptr_t> (r));
+                    ret = (r == TLB_MAP_FAILED) ? -1 : 0;
+                    break;
+                  }
+                case RV_RPC_MUNMAP:
+                  ret = tlb_munmap_in (
+                      &p->space,
+                      reinterpret_cast<void*> (
+                          static_cast<uintptr_t> (b->rpc_a0)),
+                      static_cast<size_t> (b->rpc_a1));
+                  break;
+                case RV_RPC_MPROTECT:
+                  ret = tlb_protect_range (&p->space, b->rpc_a0, b->rpc_a1,
+                                           b->rpc_a2);
+                  break;
+                case RV_RPC_VMALLOC:
+                  {
+                    void* r = tlb_mmap_in (&p->space, nullptr,
+                                           static_cast<size_t> (b->rpc_a0),
+                                           TLB_PROT_RW,
+                                           TLB_MAP_ANON | TLB_MAP_GUARD,
+                                           nullptr, 0u);
+                    if (r == TLB_MAP_FAILED)
+                      {
+                        out = 0u;
+                        ret = -1;
+                      }
+                    else
+                      {
+                        out = static_cast<uint32_t> (
+                            reinterpret_cast<uintptr_t> (r));
+                        ret = 0;
+                      }
+                    break;
+                  }
+                case RV_RPC_VFREE:
+                  {
+                    uint32_t va = b->rpc_a0;
+                    ret         = 0;
+                    for (unsigned v = 0u; v < TLB_MAX_VMAS; ++v)
+                      {
+                        if (p->space.vmas[v].in_use
+                            && p->space.vmas[v].start == va)
+                          {
+                            ret = tlb_munmap_in (
+                                &p->space,
+                                reinterpret_cast<void*> (
+                                    static_cast<uintptr_t> (va)),
+                                p->space.vmas[v].end - p->space.vmas[v].start);
+                            break;
+                          }
+                      }
+                    break;
+                  }
+                case RV_RPC_GETPID:
+                  out = p->pid;
+                  ret = 0;
+                  break;
+                case RV_RPC_GETASID:
+                  out = p->space.asid;
+                  ret = 0;
+                  break;
+                case RV_RPC_WRITE_FILE:
+                  {
+                    const char* nm = reinterpret_cast<const char*> (
+                        static_cast<uintptr_t> (b->rpc_a0));
+                    const void* dt = reinterpret_cast<const void*> (
+                        static_cast<uintptr_t> (b->rpc_a1));
+                    s_fs_mtx.lock ();
+                    ret = fat32_write_file (&g_fs, nm, dt, b->rpc_a2);
+                    s_fs_mtx.unlock ();
+                    break;
+                  }
+                case RV_RPC_READ_FILE:
+                  {
+                    const char* nm = reinterpret_cast<const char*> (
+                        static_cast<uintptr_t> (b->rpc_a0));
+                    void* dst = reinterpret_cast<void*> (
+                        static_cast<uintptr_t> (b->rpc_a1));
+                    uint32_t got = 0u;
+                    s_fs_mtx.lock ();
+                    ret = fat32_read_file (&g_fs, nm, dst, b->rpc_a2, &got);
+                    s_fs_mtx.unlock ();
+                    out = got;
+                    break;
+                  }
+                case RV_RPC_SHM_OPEN:
+                  {
+                    const char* nm = reinterpret_cast<const char*> (
+                        static_cast<uintptr_t> (b->rpc_a0));
+                    void* r = tlb_shm_open (nm, static_cast<size_t> (b->rpc_a1),
+                                            b->rpc_a2);
+                    out = static_cast<uint32_t> (reinterpret_cast<uintptr_t> (r));
+                    ret = r ? 0 : -1;
+                    break;
+                  }
+                case RV_RPC_SHM_CLOSE:
+                  ret = tlb_shm_close (reinterpret_cast<const char*> (
+                      static_cast<uintptr_t> (b->rpc_a0)));
+                  break;
+                case RV_RPC_SHM_UNLINK:
+                  ret = tlb_shm_unlink (reinterpret_cast<const char*> (
+                      static_cast<uintptr_t> (b->rpc_a0)));
+                  break;
+                case RV_RPC_GETC_NONBLOCK:
+                  ret = proc_rx_pop_for (p);
+                  break;
+                case RV_RPC_VMEM_READ:
+                  {
+                    uint32_t val = 0u;
+                    ret = tlb_space_access (&p->space, b->rpc_a0, b->rpc_a1,
+                                            false, &val);
+                    out = val;
+                    break;
+                  }
+                case RV_RPC_VMEM_WRITE:
+                  {
+                    uint32_t val = b->rpc_a2;
+                    ret = tlb_space_access (&p->space, b->rpc_a0, b->rpc_a1,
+                                            true, &val);
+                    break;
+                  }
+                case RV_RPC_VMEM_AMO:
+                  {
+                    uint32_t old_v = 0u;
+                    ret = tlb_space_amo (&p->space, b->rpc_a0, b->rpc_a1,
+                                         b->rpc_a2, &old_v);
+                    out = old_v;
+                    break;
+                  }
+                default:
+                  ret = -1;
+                  break;
+                }
+            }
+
+          b->rpc_ret = ret;
+          b->rpc_out = out;
+          __asm__ volatile ("dmb" ::: "memory");
+          b->rpc_ack_seq = req;
+        }
+
+      this_thread::yield ();
+    }
+  return nullptr;
+}
+
 static int
 proc_spawn (unsigned slot, const char* filename, uint32_t arg)
 {
@@ -694,10 +1154,11 @@ proc_spawn (unsigned slot, const char* filename, uint32_t arg)
     }
 
   const upic_header_t* hdr = reinterpret_cast<const upic_header_t*> (p->code);
-  if (hdr->magic != UPIC_MAGIC || hdr->entry_offset >= flen)
+  bool is_rv = (hdr->magic == URV3_MAGIC);
+  if ((hdr->magic != UPIC_MAGIC && !is_rv) || hdr->entry_offset >= flen)
     {
-      shprintf ("exec: '%s' invalid UPIC header (magic=0x%08lx)\n", filename,
-                static_cast<unsigned long> (hdr->magic));
+      shprintf ("exec: '%s' invalid header (magic=0x%08lx; expect UPIC or URV3)\n",
+                filename, static_cast<unsigned long> (hdr->magic));
       return -3;
     }
 
@@ -706,6 +1167,7 @@ proc_spawn (unsigned slot, const char* filename, uint32_t arg)
   p->arg           = arg;
   p->slot_idx      = slot;
   p->tty_ch        = 0u; /* headless until the app actually writes to a terminal! */
+  p->is_riscv      = is_rv;
   p->code_len      = flen;
   p->entry_off     = hdr->entry_offset;
   p->th[0]         = nullptr;
@@ -723,7 +1185,7 @@ proc_spawn (unsigned slot, const char* filename, uint32_t arg)
   p->worker_rc     = 0;
   p->worker_active = false;
   p->seen_cpu[0]   = 0u;
-  p->seen_cpu[1]   = 0u;
+  p->seen_cpu[1]   = is_rv ? 1u : 0u;
   p->active        = true;
 
   if (tlb_space_init (&p->space, p->name) != TLB_OK)
@@ -732,15 +1194,39 @@ proc_spawn (unsigned slot, const char* filename, uint32_t arg)
       return -4;
     }
 
+  if (is_rv)
+    {
+      if (core1_ensure_riscv () != 0)
+        {
+          tlb_space_destroy (&p->space);
+          p->active = false;
+          return -5;
+        }
+      g_rv_active_count++;
+      rv_task_slot_t* rt = &RV_BRIDGE->tasks[slot];
+      rt->code_addr = static_cast<uint32_t> (reinterpret_cast<uintptr_t> (p->code));
+      rt->entry_off = p->entry_off;
+      rt->arg       = p->arg;
+      rt->stack_top = static_cast<uint32_t> (
+          reinterpret_cast<uintptr_t> (p->stack[0] + sizeof (p->stack[0])));
+      rt->stop_req  = 0u;
+      rt->exit_code = 0;
+      rt->state     = RV_TASK_IDLE;
+      __asm__ volatile ("dsb sy" ::: "memory");
+      rt->cmd = 1u;
+      return 0;
+    }
+
   thread::attributes attr = thread::initializer;
   attr.th_stack_address    = p->stack[0];
   attr.th_stack_size_bytes = sizeof (p->stack[0]);
   p->th[0]                 = new thread (p->name, proc_trampoline, p, attr);
   tlb_uos_bind_thread (p->th[0], &p->space);
-  p->th[0]->cpu_affinity (0x3u); /* unpinned: free to run on Core 0 OR Core 1 */
+  p->th[0]->cpu_affinity (g_core1_is_riscv ? 0x1u : 0x3u);
   __asm__ volatile ("dmb" ::: "memory");
   p->ready = true;
-  port_smp_ipi (1u ^ (port_cpu_id () & 1u));
+  if (!g_core1_is_riscv)
+    port_smp_ipi (1u ^ (port_cpu_id () & 1u));
   return 0;
 }
 
@@ -750,6 +1236,24 @@ proc_reap_slot (unsigned slot, uint8_t* out_cpu_mask = nullptr,
                 bool killed = false)
 {
   proc_slot_t* p = &s_procs[slot];
+  if (p->is_riscv)
+    {
+      if (out_cpu_mask)
+        *out_cpu_mask = 2u; /* Core 1 (Hazard3 RISC-V) */
+      int rc = p->exit_code;
+      proc_release_tty (p, rc, killed);
+      tlb_space_destroy (&p->space);
+      RV_BRIDGE->tasks[slot].state    = RV_TASK_IDLE;
+      RV_BRIDGE->tasks[slot].stop_req = 0u;
+      p->active                       = false;
+      p->is_riscv                     = false;
+      if (g_rv_active_count > 0u)
+        g_rv_active_count--;
+      if (g_rv_active_count == 0u)
+        core1_restore_arm ();
+      return rc;
+    }
+
   if (p->worker_active && p->th[1])
     {
       while (!p->worker_done)
@@ -927,7 +1431,11 @@ cmd_kill (int argc, char* argv[])
   /* Signal all matched processes simultaneously so they stop in parallel! */
   for (unsigned i = 0u; i < kMaxProcs; ++i)
     if (target[i])
-      s_procs[i].stop_req = true;
+      {
+        s_procs[i].stop_req = true;
+        if (s_procs[i].is_riscv)
+          RV_BRIDGE->tasks[i].stop_req = 1u;
+      }
   __asm__ volatile ("dmb" ::: "memory");
 
   for (;;)
@@ -999,7 +1507,11 @@ cmd_wait (void)
           shprintf ("^C (stopping waited apps...)\n");
           for (unsigned i = 0u; i < kMaxProcs; ++i)
             if (s_procs[i].active)
-              s_procs[i].stop_req = true;
+              {
+                s_procs[i].stop_req = true;
+                if (s_procs[i].is_riscv)
+                  RV_BRIDGE->tasks[i].stop_req = 1u;
+              }
           __asm__ volatile ("dmb" ::: "memory");
         }
       sysclock.sleep_for (5);
@@ -1102,8 +1614,9 @@ static void
 cmd_ps (void)
 {
   proc_reap_finished ();
-  shprintf ("  PID  TTY    TH  AFF  ASID  STATE   CMD\n");
-  shprintf ("    0  root    1  0+1     0  RUN     kernel/shell\n");
+  shprintf ("  PID  ARCH  TTY    TH  AFF  ASID  STATE   CMD\n");
+  shprintf ("    0  ARM   root    1  %-3s     0  RUN     kernel/shell\n",
+            g_core1_is_riscv ? "0" : "0+1");
   for (unsigned i = 0u; i < kMaxProcs; ++i)
     if (s_procs[i].active)
       {
@@ -1113,12 +1626,31 @@ cmd_ps (void)
                          static_cast<unsigned> (s_procs[i].tty_ch));
         else
           std::snprintf (tty_s, sizeof (tty_s), "none");
-        shprintf ("  %3lu  %-5s   %u  0+1  %4u  %-6s  %s\n",
-                  static_cast<unsigned long> (s_procs[i].pid), tty_s,
-                  s_procs[i].worker_active ? 2u : 1u,
+        const char* arch_s = s_procs[i].is_riscv ? "RV32" : "ARM";
+        const char* aff_s
+            = s_procs[i].is_riscv ? "1" : (g_core1_is_riscv ? "0" : "0+1");
+        shprintf ("  %3lu  %-4s  %-5s   %u  %-3s  %4u  %-6s  %s\n",
+                  static_cast<unsigned long> (s_procs[i].pid), arch_s, tty_s,
+                  s_procs[i].worker_active ? 2u : 1u, aff_s,
                   static_cast<unsigned> (s_procs[i].space.asid),
                   s_procs[i].done ? "ZOMBIE" : "RUN", s_procs[i].name);
       }
+}
+
+static void
+cmd_arch (void)
+{
+  uint32_t st = rp2350::reg (0x4012015Cu) & 3u;
+  shprintf ("  ARCHSEL_STATUS : 0x%lx  (Core 0: %s | Core 1: %s)\n",
+            static_cast<unsigned long> (st),
+            (st & 1u) ? "Hazard3 RV32" : "ARM Cortex-M33",
+            (st & 2u) ? "Hazard3 RV32" : "ARM Cortex-M33");
+  shprintf ("  Hetero Mode    : %s | RV32 active=%u | hot-switches=%lu | RV32 vmem traps=%lu\n",
+            g_core1_is_riscv ? "ARM+RISC-V (Core0=ARM, Core1=Hazard3)"
+                             : "ARM+ARM SMP (2x Cortex-M33)",
+            g_rv_active_count, static_cast<unsigned long> (g_rv_total_switches),
+            g_core1_is_riscv ? static_cast<unsigned long> (RV_BRIDGE->fault_count)
+                             : 0ul);
 }
 
 /* -------------------------------------------------------------------------
@@ -1395,10 +1927,15 @@ run_shell_cmd (const char* line, bool echo_prompt = true)
 
   if (std::strcmp (argv[0], "help") == 0)
     {
-      shprintf ("  Commands: uname, ls, cat <f>, write <f> <txt>, rm <f>, echo <txt>,\n"
+      shprintf ("  Commands: uname, arch, ls, cat <f>, write <f> <txt>, rm <f>, echo <txt>,\n"
                 "            rx <f> <sz>, tx <f>, free, ps, shm [rm <n>|clear],\n"
                 "            exec <bin>, spawn <b1> [b2..b4], kill <pid|name|all> [...],\n"
                 "            wait, mux [on|off], vtest, exit\n");
+      return 0;
+    }
+  if (std::strcmp (argv[0], "arch") == 0)
+    {
+      cmd_arch ();
       return 0;
     }
   if (std::strcmp (argv[0], "shm") == 0)
@@ -1432,8 +1969,9 @@ run_shell_cmd (const char* line, bool echo_prompt = true)
     }
   if (std::strcmp (argv[0], "uname") == 0)
     {
-      shprintf ("  RP2350-UnixLite 0.2.0 cortex-m33 2-core SMP %uMHz "
-                "(µOS++ IIIe + libtlb_smmu.a + FAT32 + PTY-Mux)\n",
+      shprintf ("  RP2350-UnixLite 0.3.0 %s %uMHz "
+                "(µOS++ IIIe + libtlb_smmu.a + FAT32 + PTY-Mux + Auto ARM/RV32)\n",
+                g_core1_is_riscv ? "cortex-m33+hazard3-rv32" : "cortex-m33 2-core SMP",
                 static_cast<unsigned> (app_cpu_hz () / 1000000u));
       return 0;
     }
@@ -1507,15 +2045,16 @@ run_shell_cmd (const char* line, bool echo_prompt = true)
         }
       if (proc_spawn (static_cast<unsigned> (slot), argv[1], 0x42u) != 0)
         return -1;
-      shprintf ("  started [pid=%lu asid=%u] '%s' (running in background; 'kill %lu' to stop)\n",
+      shprintf ("  started [pid=%lu arch=%s asid=%u] '%s' (running in background; 'kill %lu' to stop)\n",
                 static_cast<unsigned long> (s_procs[slot].pid),
+                s_procs[slot].is_riscv ? "RV32" : "ARM",
                 static_cast<unsigned> (s_procs[slot].space.asid), argv[1],
                 static_cast<unsigned long> (s_procs[slot].pid));
       return 0;
     }
   if (std::strcmp (argv[0], "spawn") == 0 && argc >= 2)
     {
-      /* Launch 1..4 unpinned SMP PIC processes into free slots and return prompt! */
+      /* Launch 1..4 ARM and/or RISC-V PIC processes into free slots! */
       unsigned n        = static_cast<unsigned> (argc - 1);
       unsigned launched = 0u;
       for (unsigned i = 0u; i < n; ++i)
@@ -1531,8 +2070,9 @@ run_shell_cmd (const char* line, bool echo_prompt = true)
                           0x101u * (i + 1u))
               != 0)
             return -1;
-          shprintf ("  started [pid=%lu asid=%u] '%s'\n",
+          shprintf ("  started [pid=%lu arch=%s asid=%u] '%s'\n",
                     static_cast<unsigned long> (s_procs[slot].pid),
+                    s_procs[slot].is_riscv ? "RV32" : "ARM",
                     static_cast<unsigned> (s_procs[slot].space.asid),
                     argv[1u + i]);
           launched++;
@@ -1850,11 +2390,21 @@ os_main (int argc, char* argv[])
 #endif
 
   aprintf ("\n================================================================\n");
-  aprintf ("  RP2350-UnixLite: Native 250 MHz Dual-Core POSIX/Unix-Lite OS\n");
-  aprintf ("  µOS++ IIIe SMP + libtlb_smmu.a + FAT32 + PIC Dynamic Loader\n");
+  aprintf ("  RP2350-UnixLite: Native 250 MHz Heterogeneous ARM + RISC-V OS\n");
+  aprintf ("  µOS++ IIIe SMP + libtlb_smmu.a + FAT32 + Auto ARM<->Hazard3\n");
   aprintf ("================================================================\n");
 
+  g_shell_thread = os::rtos::scheduler::current_thread_[port_cpu_id ()];
   tlb_uos_smp_launch_core1 ();
+
+  /* Start Core 0 RPC proxy thread for Hazard3 RISC-V Core 1 apps (idle until RV32!). */
+  {
+    thread::attributes attr  = thread::initializer;
+    attr.th_stack_address    = s_rv_proxy_stack;
+    attr.th_stack_size_bytes = sizeof (s_rv_proxy_stack);
+    g_rv_proxy_thread        = new thread ("rv-proxy", rv_proxy_func, nullptr, attr);
+    g_rv_proxy_thread->cpu_affinity (0x1u);
+  }
 
   tlb_uos_cfg_t cfg;
   std::memset (&cfg, 0, sizeof (cfg));
@@ -1920,8 +2470,28 @@ os_main (int argc, char* argv[])
                            sizeof (g_seed_case_bin))
              == 0,
          "install /CASE.BIN interactive swap-case keyboard app onto FAT32");
-  aprintf ("Installed PIC apps: HELLO (%u B), VMEM (%u B), SMPAPP (%u B), "
-           "PROD (%u B), CONS (%u B), QUIET (%u B), CASE (%u B)\n\n",
+  check (fat32_write_file (&g_fs, "H-RV.BIN", g_seed_hello_rv_bin,
+                           sizeof (g_seed_hello_rv_bin))
+             == 0,
+         "install /H-RV.BIN Hazard3 RISC-V PIC app onto FAT32");
+  check (fat32_write_file (&g_fs, "PROD-RV.BIN", g_seed_prod_rv_bin,
+                           sizeof (g_seed_prod_rv_bin))
+             == 0,
+         "install /PROD-RV.BIN Hazard3 RISC-V POSIX SHM producer onto FAT32");
+  check (fat32_write_file (&g_fs, "CONS-RV.BIN", g_seed_cons_rv_bin,
+                           sizeof (g_seed_cons_rv_bin))
+             == 0,
+         "install /CONS-RV.BIN Hazard3 RISC-V POSIX SHM consumer onto FAT32");
+  check (fat32_write_file (&g_fs, "CASE-RV.BIN", g_seed_case_rv_bin,
+                           sizeof (g_seed_case_rv_bin))
+             == 0,
+         "install /CASE-RV.BIN Hazard3 RISC-V keyboard swap-case app onto FAT32");
+  check (fat32_write_file (&g_fs, "VMEM-RV.BIN", g_seed_vmem_rv_bin,
+                           sizeof (g_seed_vmem_rv_bin))
+             == 0,
+         "install /VMEM-RV.BIN Hazard3 RISC-V 16 MB VRAM swap app onto FAT32");
+  aprintf ("Installed ARM apps : HELLO (%u B), VMEM (%u B), SMPAPP (%u B), "
+           "PROD (%u B), CONS (%u B), QUIET (%u B), CASE (%u B)\n",
            static_cast<unsigned> (sizeof (g_seed_hello_bin)),
            static_cast<unsigned> (sizeof (g_seed_vmem_bin)),
            static_cast<unsigned> (sizeof (g_seed_smpapp_bin)),
@@ -1929,6 +2499,14 @@ os_main (int argc, char* argv[])
            static_cast<unsigned> (sizeof (g_seed_cons_bin)),
            static_cast<unsigned> (sizeof (g_seed_quiet_bin)),
            static_cast<unsigned> (sizeof (g_seed_case_bin)));
+  aprintf ("Installed RV32 apps: H-RV (%u B), PROD-RV (%u B), CONS-RV (%u B), "
+           "CASE-RV (%u B), VMEM-RV (%u B) | rv_sup (%u B)\n\n",
+           static_cast<unsigned> (sizeof (g_seed_hello_rv_bin)),
+           static_cast<unsigned> (sizeof (g_seed_prod_rv_bin)),
+           static_cast<unsigned> (sizeof (g_seed_cons_rv_bin)),
+           static_cast<unsigned> (sizeof (g_seed_case_rv_bin)),
+           static_cast<unsigned> (sizeof (g_seed_vmem_rv_bin)),
+           static_cast<unsigned> (sizeof (g_seed_rv_sup_bin)));
 
   /* Run automated Unix-Lite OS verification session. */
   check (run_shell_cmd ("uname") == 0, "cmd: uname");
@@ -1975,6 +2553,56 @@ os_main (int argc, char* argv[])
   check (run_shell_cmd ("ps") == 0, "cmd: ps (concurrent apps running live)");
   check (run_shell_cmd ("kill all") == 0,
          "cmd: kill all (stops & reaps all running apps)");
+
+  /* --- Heterogeneous Auto-Switching ARM Cortex-M33 <-> Hazard3 RISC-V Tests --- */
+  check (run_shell_cmd ("exec H-RV.BIN") == 0,
+         "hetero: exec H-RV.BIN (auto ARM->RV32 hot-switch + 4 MB VRAM)");
+  check (run_shell_cmd ("wait") == 0,
+         "hetero: wait (H-RV.BIN exits & auto-restores Core 1 -> ARM SMP!)");
+  check (run_shell_cmd ("cat HELLORV.LOG") == 0,
+         "hetero: cat /HELLORV.LOG (written on FAT32 by Hazard3 RISC-V!)");
+
+  /* Cross-ISA POSIX SHM IPC: ARM PROD.BIN -> 0x6FF00000 -> Hazard3 CONS-RV.BIN! */
+  check (run_shell_cmd ("spawn PROD.BIN CONS-RV.BIN") == 0,
+         "hetero: spawn ARM PROD.BIN + RV32 CONS-RV.BIN (cross-ISA SHM IPC)");
+  sysclock.sleep_for (450);
+  check (run_shell_cmd ("arch") == 0, "hetero: arch (Core 0=ARM, Core 1=RV32)");
+  check (run_shell_cmd ("shm") == 0, "hetero: shm (ipc0 shared ARM<->RV32)");
+  check (run_shell_cmd ("kill PROD.BIN CONS-RV.BIN") == 0,
+         "hetero: kill ARM PROD + RV32 CONS-RV (auto-restores Core 1 -> ARM!)");
+  check (run_shell_cmd ("shm rm ipc0") == 0, "hetero: shm rm ipc0");
+
+  /* Reverse cross-ISA IPC: Hazard3 PROD-RV.BIN -> 0x6FF00000 -> ARM CONS.BIN! */
+  check (run_shell_cmd ("spawn PROD-RV.BIN CONS.BIN CASE-RV.BIN") == 0,
+         "hetero: spawn RV32 PROD-RV + ARM CONS + RV32 CASE-RV (reverse IPC!)");
+  sysclock.sleep_for (350);
+  proc_inject_rx_str ("CASE-RV.BIN", "RiscV_250MHz!\r");
+  sysclock.sleep_for (100);
+  check (run_shell_cmd ("kill all") == 0,
+         "hetero: kill RV32 PROD-RV + ARM CONS + RV32 CASE-RV");
+  check (run_shell_cmd ("shm rm ipc0") == 0, "hetero: shm rm ipc0 (reverse IPC)");
+
+  /* 4-app mixed heterogeneous: 2x ARM (Core 0) + 2x Hazard3 RISC-V (Core 1)! */
+  check (run_shell_cmd ("spawn PROD.BIN CONS-RV.BIN CASE.BIN VMEM-RV.BIN") == 0,
+         "hetero: 4-app mixed spawn (2x ARM on Core 0 + 2x RV32 on Core 1!)");
+  sysclock.sleep_for (500);
+  proc_inject_rx_str ("CASE.BIN", "Arm+RiscV!\r");
+  sysclock.sleep_for (100);
+  check (run_shell_cmd ("ps") == 0, "hetero: ps (2x ARM + 2x RV32 live!)");
+  check (run_shell_cmd ("kill all") == 0,
+         "hetero: kill all (cleanly stops 2x ARM + 2x RV32 & restores ARM SMP!)");
+  check (run_shell_cmd ("shm rm ipc0") == 0, "hetero: shm rm ipc0 after 4-app");
+  check (run_shell_cmd ("arch") == 0, "hetero: arch (back to 2x ARM Cortex-M33 SMP!)");
+
+  /* Prove Core 1 is 100% back in full 2-core ARM Cortex-M33 SMP mode! */
+  check (run_shell_cmd ("exec SMPAPP.BIN") == 0,
+         "hetero: post-switchback exec SMPAPP.BIN (proves Core 1 back on ARM SMP!)");
+  sysclock.sleep_for (350);
+  check (run_shell_cmd ("kill SMPAPP.BIN") == 0,
+         "hetero: kill SMPAPP.BIN after ARM SMP switchback");
+  check (g_rv_total_switches >= 8u && !g_core1_is_riscv,
+         "hetero: 8+ live ARM<->Hazard3 hot-switches completed cleanly");
+
   check (run_shell_cmd ("vtest") == 0,
          "cmd: vtest (16 MiB C++ new[]/delete[] + 16 MiB .vram_bss)");
   check (run_shell_cmd ("free") == 0, "cmd: free");

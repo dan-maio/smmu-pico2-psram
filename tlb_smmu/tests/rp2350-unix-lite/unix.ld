@@ -7,7 +7,7 @@ ENTRY(_entry_point)
 
 MEMORY {
     FLASH (rx)  : ORIGIN = 0x10000000, LENGTH = 16M
-    RAM   (rwx) : ORIGIN = 0x20000000, LENGTH = 520K
+    RAM   (rwx) : ORIGIN = 0x20000000, LENGTH = 504K /* top 16K reserved for RV32 Core 1 supervisor @ 0x2007E000 */
     VRAM  (rw)  : ORIGIN = 0x60000000, LENGTH = 256M
 }
 

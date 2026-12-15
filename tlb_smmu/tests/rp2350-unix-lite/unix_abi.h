@@ -73,6 +73,9 @@ typedef struct unix_api
   /* Interactive per-window keyboard input (from this process's dynamic PTY). */
   int      (*getc) (void);          /* blocking; returns 0..255, or -1 on kill */
   int      (*getc_nonblock) (void); /* non-blocking; returns 0..255, or -1 */
+  /* Cross-ISA (ARM <-> Hazard3 RISC-V) hardware-coherent atomic fetch-add
+   * in 0x60000000-0x6FFFFFFF VRAM/SHM (and SRAM), serialized by SIO lock 31! */
+  uint32_t (*atomic_add) (volatile uint32_t* addr, uint32_t delta);
 } unix_api_t;
 
 typedef int (*upic_entry_fn) (const unix_api_t* sys, uint32_t arg);

@@ -310,6 +310,13 @@ int tlb_unpin (tlb_space_t* sp, uint32_t va);
 int tlb_read (tlb_space_t* sp, uint32_t va, void* dst, uint32_t len);
 int tlb_write (tlb_space_t* sp, uint32_t va, const void* src, uint32_t len);
 
+/* Explicit-space single load/store & RISC-V RV32A atomic (AMO) helpers
+ * (used by heterogeneous Hazard3 RISC-V Core 1 trap RPC!). */
+int tlb_space_access (tlb_space_t* sp, uint32_t va, unsigned size, bool write,
+                      uint32_t* val);
+int tlb_space_amo (tlb_space_t* sp, uint32_t va, uint32_t funct5,
+                   uint32_t operand, uint32_t* old_out);
+
 /* Software TLB management & benchmarking controls. */
 void tlb_flush_all (void);
 void tlb_flush_asid (uint16_t asid);

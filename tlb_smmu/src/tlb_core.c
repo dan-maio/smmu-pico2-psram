@@ -635,13 +635,14 @@ tlb_touch_l (tlb_space_t* sp_hint, uint32_t va, bool write,
  * Multi-byte emulated access (handles page-crossing unaligned accesses)
  * ========================================================================= */
 
-int
-tlb_access_l (uint32_t va, unsigned size, bool write, uint32_t* val)
+static int
+tlb_access_in_l (tlb_space_t* sp, uint32_t va, unsigned size, bool write,
+                 uint32_t* val)
 {
   uint8_t* p;
   if ((va & TLB_PAGE_MASK) + size <= TLB_PAGE_SIZE)
     {
-      int rc = tlb_touch_l (NULL, va, write, &p, NULL, NULL);
+      int rc = tlb_touch_l (sp, va, write, &p, NULL, NULL);
       if (rc != TLB_OK)
         return rc;
       if (write)
@@ -681,7 +682,7 @@ tlb_access_l (uint32_t va, unsigned size, bool write, uint32_t* val)
   uint32_t v = write ? *val : 0u;
   for (unsigned i = 0u; i < size; ++i)
     {
-      int rc = tlb_touch_l (NULL, va + i, write, &p, NULL, NULL);
+      int rc = tlb_touch_l (sp, va + i, write, &p, NULL, NULL);
       if (rc != TLB_OK)
         return rc;
       if (write)
@@ -699,6 +700,70 @@ tlb_access_l (uint32_t va, unsigned size, bool write, uint32_t* val)
       *val = v;
       G.st.reads++;
     }
+  return TLB_OK;
+}
+
+int
+tlb_access_l (uint32_t va, unsigned size, bool write, uint32_t* val)
+{
+  return tlb_access_in_l (NULL, va, size, write, val);
+}
+
+int
+tlb_space_access (tlb_space_t* sp, uint32_t va, unsigned size, bool write,
+                  uint32_t* val)
+{
+  if (!G.ready || !val || (size != 1u && size != 2u && size != 4u))
+    return TLB_E_INVAL;
+  uint32_t s  = tlb_port_lock ();
+  int      rc = tlb_access_in_l (sp, va, size, write, val);
+  tlb_port_unlock (s);
+  return rc;
+}
+
+int
+tlb_space_amo (tlb_space_t* sp, uint32_t va, uint32_t funct5, uint32_t operand,
+               uint32_t* old_out)
+{
+  if (!G.ready || (va & 3u) != 0u)
+    return TLB_E_INVAL;
+  uint32_t s = tlb_port_lock ();
+  uint8_t* p;
+  int      rc = tlb_touch_l (sp, va, true, &p, NULL, NULL);
+  if (rc != TLB_OK)
+    {
+      tlb_port_unlock (s);
+      return rc;
+    }
+  uint32_t old_v = 0u;
+  memcpy (&old_v, p, 4u);
+  uint32_t new_v = old_v;
+  switch (funct5 & 0x1Fu)
+    {
+    case 0x01u: new_v = operand; break;                         /* AMOSWAP */
+    case 0x00u: new_v = old_v + operand; break;                 /* AMOADD  */
+    case 0x04u: new_v = old_v ^ operand; break;                 /* AMOXOR  */
+    case 0x0Cu: new_v = old_v & operand; break;                 /* AMOAND  */
+    case 0x08u: new_v = old_v | operand; break;                 /* AMOOR   */
+    case 0x10u:                                                 /* AMOMIN  */
+      new_v = ((int32_t)old_v < (int32_t)operand) ? old_v : operand;
+      break;
+    case 0x14u:                                                 /* AMOMAX  */
+      new_v = ((int32_t)old_v > (int32_t)operand) ? old_v : operand;
+      break;
+    case 0x18u: new_v = (old_v < operand) ? old_v : operand; break; /* AMOMINU */
+    case 0x1Cu: new_v = (old_v > operand) ? old_v : operand; break; /* AMOMAXU */
+    default:
+      tlb_port_unlock (s);
+      return TLB_E_INVAL;
+    }
+  memcpy (p, &new_v, 4u);
+  tlb_excl_invalidate_l (va, 4u);
+  G.st.reads++;
+  G.st.writes++;
+  if (old_out)
+    *old_out = old_v;
+  tlb_port_unlock (s);
   return TLB_OK;
 }
 

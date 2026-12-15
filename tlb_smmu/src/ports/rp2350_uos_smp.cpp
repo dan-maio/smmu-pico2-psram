@@ -546,6 +546,24 @@ extern "C"
     return nullptr;
   }
 
+  struct idle1_thread_t : public os::rtos::thread
+  {
+    idle1_thread_t (const char* name, func_t fn, func_args_t args,
+                    const attributes& attr)
+        : thread (name, fn, args, attr)
+    {
+    }
+    void
+    reset_context (func_t fn)
+    {
+      os::rtos::port::context::create (&context_,
+                                       reinterpret_cast<void*> (fn), nullptr);
+      state_ = state::ready;
+    }
+  };
+
+  static idle1_thread_t* s_idle1_obj = nullptr;
+
   void
   tlb_uos_smp_launch_core1 (void)
   {
@@ -555,11 +573,36 @@ extern "C"
     thread::attributes attr = thread::initializer;
     attr.th_stack_address    = s_idle1_stack;
     attr.th_stack_size_bytes = sizeof (s_idle1_stack);
-    scheduler::os_idle_thread_core[1]
-        = new thread ("idle1", secondary_idle_func, nullptr, attr);
+    s_idle1_obj              = new idle1_thread_t ("idle1", secondary_idle_func,
+                                                   nullptr, attr);
+    scheduler::os_idle_thread_core[1] = s_idle1_obj;
     multicore::launch_core1 (port_smp_secondary_start, port_core1_stack_top ());
     port_smp_core0_ipi_enable ();
     g_core1_launched = true;
+  }
+
+  void
+  tlb_uos_smp_relaunch_core1_arm (void)
+  {
+    constexpr uint32_t kOtpArchsel = 0x40120158u;
+    NVIC_DisableIRQ (SIO_IRQ_FIFO_IRQn);
+    reg (kOtpArchsel) = 0u; /* Core 0 = ARM, Core 1 = ARM */
+    __asm__ volatile ("dsb sy" ::: "memory");
+
+    /* Rebuild Core 1's idle thread ARM context (its stack_ptr was NULL while
+     * running before Core 1 was reset into Hazard3 RISC-V!). */
+    if (s_idle1_obj)
+      s_idle1_obj->reset_context (secondary_idle_func);
+
+    g_core1_mpu_done = false;
+    g_core1_mpu_req  = true;
+    multicore::launch_core1 (port_smp_secondary_start, port_core1_stack_top ());
+    port_smp_core0_ipi_enable ();
+
+    uint32_t t0  = app_cycles ();
+    uint32_t lim = app_cpu_hz () / 10u; /* 100 ms safety timeout */
+    while (!g_core1_mpu_done && (app_cycles () - t0) < lim)
+      __asm__ volatile ("sev" ::: "memory");
   }
 
   int
