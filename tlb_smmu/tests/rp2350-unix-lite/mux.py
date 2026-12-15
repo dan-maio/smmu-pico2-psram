@@ -211,24 +211,53 @@ def read_mux_until(
     return ch_text, opened, closed
 
 
+def wait_for_idle_prompt(fd: int, parser: MuxParser, timeout: float = 120.0,
+                         quiet_s: float = 1.0) -> bool:
+    """Wait until the board sits at the shell prompt.
+
+    Right after a flash the kernel runs its boot self-test (~40 s), which
+    itself prints "rp2350:/# <cmd>" lines; a USB packet can end right after
+    "rp2350:/# ", so a prompt at the end of a read is not enough. The real
+    prompt is followed by silence (the shell waits for input): accept it only
+    after quiet_s of no output. Press Enter only after quiet_s of silence, so
+    nothing is queued into the shell while the self-test runs.
+    """
+    deadline = time.monotonic() + timeout
+    tail = ""
+    last_rx = time.monotonic()
+    while time.monotonic() < deadline:
+        r, _, _ = select.select([fd], [], [], 0.1)
+        if r:
+            try:
+                raw = os.read(fd, 4096)
+            except BlockingIOError:
+                raw = b""
+            if raw:
+                last_rx = time.monotonic()
+                for kind, ch, payload in parser.feed(raw):
+                    if kind == "data" and ch == 0:
+                        txt = bytes(payload).decode("utf-8", errors="replace")
+                        tail = (tail + txt.replace("\r", ""))[-256:]
+                continue
+        if time.monotonic() - last_rx >= quiet_s:
+            if tail.endswith(PROMPT):
+                return True
+            os.write(fd, b"\r")
+            last_rx = time.monotonic()
+    return False
+
+
 def enter_mux_mode(fd: int, parser: MuxParser) -> bool:
-    # Right after a flash the kernel is still booting: PSRAM, SD swap clean,
-    # FAT32 app install and the whole boot self-test (65 checks, 8 Core 1
-    # ISA switches) run before the shell prompt. Keep pressing Enter.
     sys.stderr.write("==> Waiting for the rp2350:/# prompt (boot self-test runs first)...\n")
     drain_serial(fd)
-    deadline = time.monotonic() + 120.0
-    res = [""]
-    while time.monotonic() < deadline:
-        os.write(fd, b"\r")
-        res, _, _ = read_mux_until(fd, parser, PROMPT, timeout=2.0, end_only=True)
-        if res[0].endswith(PROMPT):
-            break
-    if not res[0].endswith(PROMPT):
+    if not wait_for_idle_prompt(fd, parser):
         return False
     write_slow(fd, "mux on\r")
-    res, _, _ = read_mux_until(fd, parser, PROMPT, timeout=4.0, end_only=True)
-    return "mux: ON" in res[0]
+    res, _, _ = read_mux_until(fd, parser, "mux: ON", timeout=4.0)
+    if "mux: ON" not in res[0]:
+        return False
+    read_mux_until(fd, parser, PROMPT, timeout=2.0, end_only=True)
+    return True
 
 
 def leave_mux_mode(fd: int) -> None:
