@@ -58,6 +58,7 @@
 
 /* Native ISA = the root's; guest ISA = what Core 1 switches to on demand. */
 #if ROOT_RV
+#define ROOT_NAME        "RISC-V"
 #define NATIVE_ARCH      "RV32"
 #define GUEST_ARCH       "ARM"
 #define NATIVE_CPU       "Hazard3 RV32"
@@ -72,6 +73,7 @@
 #define GUEST_SUP_MAGIC  0x41524D33u /* "ARM3" */
 #define relaunch_core1_native tlb_uos_smp_relaunch_core1_rv
 #else
+#define ROOT_NAME        "ARM"
 #define NATIVE_ARCH      "ARM"
 #define GUEST_ARCH       "RV32"
 #define NATIVE_CPU       "ARM Cortex-M33"
@@ -2630,10 +2632,10 @@ os_main (int argc, char* argv[])
 #endif
 
   aprintf ("\n================================================================\n");
-  aprintf ("  RP2350-UnixLite: " NATIVE_ARCH " root, 250 MHz, apps: " NATIVE_ARCH
-           " native + " GUEST_ARCH " on Core 1\n");
-  aprintf ("  µOS++ IIIe SMP (2x " NATIVE_CPU ") + libtlb_smmu + FAT32 + guest "
-           GUEST_CPU "\n");
+  aprintf ("  RP2350-UnixLite -- " ROOT_NAME " ROOT (2x " NATIVE_CPU ", 250 MHz)\n");
+  aprintf ("  apps: " NATIVE_ARCH " native (SMP, any core) + " GUEST_ARCH
+           " (Core 1 switched to " GUEST_CPU ")\n");
+  aprintf ("  µOS++ IIIe SMP + libtlb_smmu + FAT32\n");
   aprintf ("================================================================\n");
 
   g_shell_thread = os::rtos::scheduler::current_thread_[port_cpu_id ()];
