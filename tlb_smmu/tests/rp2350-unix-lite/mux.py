@@ -212,12 +212,18 @@ def read_mux_until(
 
 
 def enter_mux_mode(fd: int, parser: MuxParser) -> bool:
+    # Right after a flash the kernel is still booting: PSRAM, SD swap clean,
+    # FAT32 app install and the whole boot self-test (65 checks, 8 Core 1
+    # ISA switches) run before the shell prompt. Keep pressing Enter.
+    sys.stderr.write("==> Waiting for the rp2350:/# prompt (boot self-test runs first)...\n")
     drain_serial(fd)
-    os.write(fd, b"\r")
-    res, _, _ = read_mux_until(fd, parser, PROMPT, timeout=3.0, end_only=True)
-    if not res[0].endswith(PROMPT):
+    deadline = time.monotonic() + 120.0
+    res = [""]
+    while time.monotonic() < deadline:
         os.write(fd, b"\r")
-        res, _, _ = read_mux_until(fd, parser, PROMPT, timeout=3.0, end_only=True)
+        res, _, _ = read_mux_until(fd, parser, PROMPT, timeout=2.0, end_only=True)
+        if res[0].endswith(PROMPT):
+            break
     if not res[0].endswith(PROMPT):
         return False
     write_slow(fd, "mux on\r")

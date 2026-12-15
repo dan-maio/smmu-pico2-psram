@@ -24,22 +24,25 @@ SYS_KHZ=${SYS_KHZ:-250000}
 ROOT_ISA="arm"
 MODE="flash"
 EXTRA_ACTION=""
+ROOT_GIVEN=0
 PUSH_ARGS=""
 
 ARM_TOOLCHAIN=${ARM_TOOLCHAIN:-/home/dan/.local/xPacks/@xpack-dev-tools/arm-none-eabi-gcc/15.2.1-1.1.1/.content/bin}
 UOS_TESTS=${UOS_TESTS:-/home/dan/Desktop/micro-os-plu-iii-smp-pr-github/micro-os-plus-iii/tests}
 UOS_BUILD=${UOS_BUILD:-$UOS_TESTS/build/cortexm-pico2-pizero-cmake-gcc-debug}
 OPENOCD=${OPENOCD:-$UOS_BUILD/xpacks/.bin/openocd}
-LITE_DIR="../rp2350-unix-lite"
+TOOLS_DIR="."   # mux.py, xfer.py, term.py, test-shell.py live here
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --root)
       shift
       ROOT_ISA="${1:-arm}"
+      ROOT_GIVEN=1
       shift ;;
     --root=*)
       ROOT_ISA="${1#--root=}"
+      ROOT_GIVEN=1
       shift ;;
     -a|--attach)
       MODE="attach"
@@ -52,15 +55,15 @@ while [ $# -gt 0 ]; do
       shift ;;
     --push)
       shift
-      "$LITE_DIR/xfer.py" push "$DEV" "$@"
+      "$TOOLS_DIR/xfer.py" push "$DEV" "$@"
       MODE="attach"
       break ;;
     --pull)
       shift
-      exec "$LITE_DIR/xfer.py" pull "$DEV" "$@" ;;
+      exec "$TOOLS_DIR/xfer.py" pull "$DEV" "$@" ;;
     --cmd)
       shift
-      exec "$LITE_DIR/xfer.py" cmd "$DEV" "$@" ;;
+      exec "$TOOLS_DIR/xfer.py" cmd "$DEV" "$@" ;;
     -h|--help)
       echo "Usage: $0 [--root arm|riscv] [--attach | --mux | --pty | --push <f> [R] | --pull <R> [l] | --cmd <c>]"
       exit 0 ;;
@@ -69,6 +72,11 @@ while [ $# -gt 0 ]; do
       exit 1 ;;
   esac
 done
+
+# --mux / --pty without --root: attach to the running board (no rebuild).
+if [ -n "$EXTRA_ACTION" ] && [ "$ROOT_GIVEN" = 0 ]; then
+  MODE="attach"
+fi
 
 case "$ROOT_ISA" in
   arm|ARM)       ROOT_ISA="arm" ;;
@@ -119,11 +127,11 @@ fi
 [ -e "$DEV" ] || { echo "ERROR: serial device $DEV not found"; exit 1; }
 
 if [ "$EXTRA_ACTION" = "mux" ]; then
-  exec "$LITE_DIR/mux.py" "$DEV"
+  exec "$TOOLS_DIR/mux.py" "$DEV"
 fi
 if [ "$EXTRA_ACTION" = "pty" ]; then
-  exec "$LITE_DIR/mux.py" --pty "$DEV"
+  exec "$TOOLS_DIR/mux.py" --pty "$DEV"
 fi
 
 echo "==> Connected to ${DEV} (115200 8N1, root=${ROOT_ISA}). Type 'exit' or Ctrl-] to quit."
-exec "$LITE_DIR/shell.sh" --attach
+exec "$TOOLS_DIR/term.py" "$DEV"
