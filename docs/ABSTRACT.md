@@ -293,3 +293,37 @@ on Cortex-M33 FPU, **23.6 s**) + `MAT-RV.BIN` (4.0 MB SOR on Hazard3 soft-float,
 | `docs/TLB-SMMU.md` | Full `libtlb_smmu` architecture: 2-level tables, 32-entry ASID Soft-TLB, POSIX VM/SHM API, SMP shootdown, and branch roadmap |
 | `docs/TLB-SMMU-MIXT.md` | Complete plain-English handbook for `RP2350-UnixMixt`: ARM/RISC-V roots, `mux.py`, XV-Link probe notes, storage benchmarks, OpenOCD scripts, and writing apps |
 | `docs/RP2350-PIZERO-SDSWAP.md` | microSD MBR Partition 1 (FAT32) + Partition 2 (1 GB swap) formatting and hardware wiring |
+
+# 8. Glossary
+
+| Term | Plain-English Meaning |
+|---|---|
+| **`ARCHSEL`** | RP2350 register (`0x40120158`) that chooses whether each of the two CPU sockets boots as Arm Cortex-M33 (`0`) or Hazard3 RISC-V (`1`) at its next reset; live state is read from `ARCHSEL_STATUS` (`0x4012015C`). |
+| **ASID (Address Space ID)** | A 16-bit tag identifying a process's private virtual address space (`0` = global kernel/SHM, `1..65535` = private app). Lets both cores keep cached TLB entries across context switches without flushing. |
+| **Clock-LRU** | The page-replacement algorithm that picks which of the 32 SRAM frames to evict to swap when all frames are full, scanning frames in a ring and giving recently accessed pages a "second chance." |
+| **CMSIS-DAP / XV-Link** | The USB debug probe (`0416:5951`) providing both SWD flashing/debugging and a USB-to-UART serial bridge (`/dev/ttyACMx`). |
+| **DMA (Direct Memory Access)** | RP2350 hardware engine (`0x50000000`) that copies blocks of memory without CPU loops. Channel 0 copies 4 KB swap pages between SRAM and 125 MHz PSRAM at up to 56 MB/s. |
+| **FAT32 (Partition 1)** | Standard file-system partition on the microSD card storing the 16 seeded `.BIN` apps, user files, and logs (`ls`, `cat`, `write`, `rm`, `--push`, `--pull`). |
+| **Guest Supervisor** | A tiny (~3–4 KB) resident monitor (`rv_sup.bin` or `arm_sup.bin`) loaded into top SRAM when Core 1 switches to the opposite ISA; it runs guest apps cooperatively and forwards their syscalls and VRAM traps through the shared `0x2007F000` mailbox. |
+| **L1 / L2 Page Tables** | Two-level virtual-to-physical translation hierarchy: a 1 KB L1 directory per space points to 2 KB L2 tables (allocated lazily on first touch in PSRAM, `0 B` SRAM overhead), each mapping 1 MB (256 × 4 KB pages). |
+| **MMU / SMMU** | Memory Management Unit / Software MMU. Because RP2350 lacks a hardware MMU, `libtlb_smmu` emulates one in software by trapping accesses to `0x60000000`–`0x6FFFFFFF` and translating them in software. |
+| **MPU / PMP** | Hardware memory-protection units on Arm Cortex-M33 (MPU) and Hazard3 RISC-V (locked M-mode PMP), used here as an invisible "tripwire" that traps every access inside the 256 MB virtual window. |
+| **`mux` / `RS` & `US`** | Framed serial multiplexing mode (`mux on`) wrapping per-app terminal traffic in ASCII Record Separator (`0x1E`) and Unit Separator (`0x1F`) bytes so up to 8 app windows plus the root shell share one 115200 UART line cleanly. |
+| **`NOLOAD` / `.vram_bss`** | Linker-script section attribute placing multi-megabyte zero-initialized globals in the `0x60000000` virtual window without writing megabytes of zeroes into Flash or SRAM. |
+| **OpenOCD & `RESCUE`** | Host flashing/debugging tool talking SWD through the probe. Passing `set RESCUE 1` triggers RP2350's hardware rescue reset so Arm debug ports are reachable even after running a RISC-V image. |
+| **PIC (Position-Independent Code)** | Machine code (`-fPIC`) that addresses functions and constants relative to `PC` with zero relocations, allowing the OS to copy any `.BIN` app into any process slot and execute it directly. |
+| **PIO 4-bit SDIO** | Opt-in RP2350 `PIO0` (`GPIOBASE=16`) driver (`--sdio`) driving all 4 microSD data lines (`DAT0..3`) in parallel at up to 41.66 MHz (`4.93 MB/s` read); requires one board power cycle when switching from SPI mode. |
+| **POSIX `mmap` / `shm`** | Unix-style virtual-memory API (`tlb_mmap`, `tlb_vmalloc`, `tlb_shm_open`) giving processes isolated 255 MB mappings plus a 1 MB named shared-memory region at `0x6FF00000` coherent across Arm and RISC-V. |
+| **PSRAM & QMI** | External 8 MB Quad-SPI pseudo-static RAM (APS6404 on GP47) driven by RP2350's QMI controller (`M1`), auto-tuned at boot to 125 MHz for L2 page tables (512 KB) and the 7 MB fast swap tier. |
+| **PTE (Page Table Entry)** | An 8-byte record inside an L2 page table storing a 4 KB page's permissions, state (unmapped, resident in SRAM frame, or paged out to a swap slot), and backing location. |
+| **PTY (Pseudo-Terminal)** | A virtual Linux terminal device (`/tmp/rp2350-root`, `/tmp/rp2350-tty1..N`) created by `mux.py --pty` so standard Linux terminal programs (`screen`, `tio`, `cat`) can attach to individual RP2350 apps. |
+| **`SET_LINE_CODING`** | USB CDC-ACM control request sent when serial baud/framing changes. Bouncing `9600 → 115200` on open forces Linux `cdc_acm` to send it, resetting XV-Link's internal 1 KB UART-RX ring buffer to 0-byte lag. |
+| **SIO Spinlock** | RP2350 hardware atomic lock (`0xD0000100 + 4*n`) shared by both cores across both ISAs: lock 0 = µOS++ scheduler, lock 1 = UART0 console, lock 31 = `libtlb_smmu` page tables & cross-ISA atomics. |
+| **SMP & Unpinned Threads** | Symmetric Multi-Processing (µOS++ IIIe SMP): one shared ready list served by both cores. Every thread has affinity `0+1` (unpinned) and migrates freely; wake placement dispatches woken threads to idle peer cores via IPI. |
+| **Soft-TLB & Shootdown** | Per-core 32-entry 2-way SRAM translation cache (`~2.12 µs` hit). On unmap/evict/mprotect, the mutating core clears stale entries directly in both cores' SRAM TLBs under SIO spinlock 31 (**zero-IPI shootdown**). |
+| **SPI1** | RP2350 PL022 hardware SPI controller driving the microSD card in 1-bit SPI mode at 41.66 MHz (default: `3.44 MB/s` read, zero power-cycle quirks across resets). |
+| **SWD (Serial Wire Debug)** | Two-wire Arm debug interface (`SWCLK`/`SWDIO`) used by OpenOCD for flashing, semihosting (`run.sh`), and non-intrusive live memory inspection (`mdw`). |
+| **`UPIC` / `URV3`** | 4-byte header magic numbers identifying Arm Cortex-M33 (`"UPIC"`) vs Hazard3 RISC-V (`"URV3"`) flat `.BIN` userland apps. |
+| **VPN (Virtual Page Number)** | Upper bits of a virtual address (`(va - 0x60000000) >> 12`), identifying one 4 KB page inside the 256 MB virtual window (`0..65535`). |
+| **`vread` / `vwrite`** | Bulk virtual-memory syscalls copying a full block (e.g. a 4 KB matrix row or tile) between VRAM and a stack buffer in one kernel call, avoiding per-element fault-trap overhead. |
+| **XIP (Execute-In-Place)** | Executing instructions directly from external QSPI Flash (`0x10000000`, cached by RP2350's XIP cache), used by the RISC-V root kernel so SRAM remains free for frames and apps. |
