@@ -247,13 +247,20 @@ app_entry (const unix_api_t* sys, uint32_t arg)
           sys->yield ();
         }
       for (uint32_t r = 0u; r < TB; ++r)
-        for (uint32_t c = 0u; c < TB; ++c)
-          {
-            float v = (r == c) ? rsum[r] + 5.0f
-                               : mat_offdiag (br * TB + r, br * TB + c);
-            C[r][c] = v;
-            bi[r] += v * mat_xtrue (br * TB + c);
-          }
+        {
+          for (uint32_t c = 0u; c < TB; ++c)
+            {
+              if (r == c)
+                continue;
+              float v = mat_offdiag (br * TB + r, br * TB + c);
+              C[r][c] = v;
+              rsum[r] += mat_fabs (v);
+              bi[r] += v * mat_xtrue (br * TB + c);
+            }
+          float d = rsum[r] + 5.0f;
+          C[r][r] = d;
+          bi[r] += d * mat_xtrue (br * TB + r);
+        }
       sys->vwrite (TILE (br, br), C, sizeof (tile_t));
       sys->vwrite (vb + br * TB, bi, sizeof (bi));
       if ((br % 10u) == 9u)
@@ -313,6 +320,8 @@ app_entry (const unix_api_t* sys, uint32_t arg)
       lu_solve_vec (C, rhs, bi);
       sys->vwrite (vx + bi_ * TB, bi, sizeof (bi));
       sys->yield ();
+      if (sys->should_stop ())
+        goto out;
     }
 
   /* ---- check ---- */

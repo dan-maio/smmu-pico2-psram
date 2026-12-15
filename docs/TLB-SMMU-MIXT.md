@@ -101,17 +101,17 @@ releases the probe after flashing, so your terminal works with it.
 | Banner line | `RP2350-UnixLite -- ARM ROOT (2x ARM Cortex-M33, 250 MHz)` | `RP2350-UnixLite -- RISC-V ROOT (2x Hazard3 RV32, 250 MHz)` |
 | Build directory | `rp2350-unix-mixt/root-arm/` (calls `rp2350-unix-lite/Makefile`) | `rp2350-unix-mixt/root-rv/` |
 | ELF | `rp2350-unix-lite.elf` | `rp2350-unix-mixt-rv.elf` |
-| Boot self-test (board, 250 MHz) | 71 checks (69/69 PASS measured before the two solver apps were added) | 71 checks (69/69 PASS measured before the two solver apps were added) |
+| Boot self-test (board, 250 MHz) | **71/71 PASS** (`0` SD err, `32/32` frames free) | **71/71 PASS** (`0` SD err, `32/32` frames free) |
 
 Both roots share the guest mailbox at `0x2007F000` (1 KB) and the guest
 stack top at `0x20080000`.
 
-**SRAM use.** ARM root: ≈371 KB of its 504 KB (up to the stack top at
-`0x2005CEC0`), plus the top 8 KB for the RISC-V guest. RISC-V root: `.data`
-21.1 KB + `.bss` 336.8 KB of its 496 KB (the kernel code, 48.7 KB, stays in
-flash), plus 12 KB at `0x2007C000` for the Arm guest. The four app slots take
-122 KB of this (each: 8 KB code, 16 KB main stack, 4 KB second-thread
-stack).
+**SRAM use.** ARM root: ≈369 KB of its 504 KB (`367.2 KB` automated / `369.1 KB`
+interactive, stack top `0x2005D750`), plus the top 8 KB for the RISC-V guest.
+RISC-V root: `.data` 21.1 KB + `.bss` 336.8 KB (+ 16 KB stacks) of its 496 KB
+(the kernel code, 48.8 KB, stays in flash), plus 12 KB at `0x2007C000` for the
+Arm guest. The four app slots take 112 KB of this (each: 8 KB code, 16 KB main
+stack, 4 KB second-thread stack).
 
 # 4. One Source File, Two Builds: What Actually Differs
 
@@ -862,7 +862,7 @@ its own), but the same binary is a guest on the other root.
 - `b = A x_true`, so at the end each app compares its `x` with `x_true` and
   prints the largest difference. **PASS** means it is below `1e-3`.
 
-**`MAT-ARM.BIN`: block LU, hardware FPU** (`solver/mat_arm.c`, 3,172 B)
+**`MAT-ARM.BIN`: block LU, hardware FPU** (`solver/mat_arm.c`, 3,264 B)
 
 - The matrix is cut into 40 x 40 **tiles** of 25 x 25 floats (2,500 B). Each
   tile sits in its own 4 KB virtual page: 1,600 pages = 6.4 MB, plus one page

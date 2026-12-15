@@ -318,9 +318,9 @@ struct proc_slot_t
   /* Up to 8 KB of PIC code (the RISC-V solver carries libgcc soft-float). */
   uint8_t        code[8192] __attribute__ ((aligned (32)));
   /* Main thread 16 KB (also the guest task stack: block buffers live here),
-   * worker thread 4 KB. */
-  uint8_t        stack0[16384] __attribute__ ((aligned (8)));
-  uint8_t        stack1[4096] __attribute__ ((aligned (8)));
+   * worker thread 4 KB. 16-byte aligned for RV32 ILP32 ABI compliance. */
+  uint8_t        stack0[16384] __attribute__ ((aligned (16)));
+  uint8_t        stack1[4096] __attribute__ ((aligned (16)));
   tlb_space_t    space;
   thread*        th[kMaxThreadsPerProc];
   char           name[16];
@@ -817,6 +817,19 @@ sys_atomic_add (volatile uint32_t* addr, uint32_t delta)
   return __atomic_fetch_add (addr, delta, __ATOMIC_SEQ_CST);
 }
 
+/* Guard against passing a VRAM window pointer as the local SRAM buffer of
+ * vread/vwrite (which would re-enter a page fault while holding SIO lock 31). */
+static inline bool
+buf_overlaps_vram (uint32_t addr, uint32_t len)
+{
+  if (len == 0u)
+    return false;
+  uint32_t end = addr + len - 1u;
+  if (end < addr)
+    return true;
+  return (addr <= 0x6FFFFFFFu) && (end >= 0x60000000u);
+}
+
 /* Bulk VRAM <-> local buffer copies in the caller's own address space. */
 static int
 sys_vread (const void* va, void* dst, uint32_t len)
@@ -824,6 +837,9 @@ sys_vread (const void* va, void* dst, uint32_t len)
   proc_slot_t* p = current_proc ();
   if (!p || !dst)
     return -1;
+  if (buf_overlaps_vram (
+          static_cast<uint32_t> (reinterpret_cast<uintptr_t> (dst)), len))
+    return -2;
   return tlb_read (&p->space,
                    static_cast<uint32_t> (reinterpret_cast<uintptr_t> (va)),
                    dst, len);
@@ -835,6 +851,9 @@ sys_vwrite (void* va, const void* src, uint32_t len)
   proc_slot_t* p = current_proc ();
   if (!p || !src)
     return -1;
+  if (buf_overlaps_vram (
+          static_cast<uint32_t> (reinterpret_cast<uintptr_t> (src)), len))
+    return -2;
   return tlb_write (&p->space,
                     static_cast<uint32_t> (reinterpret_cast<uintptr_t> (va)),
                     src, len);
@@ -1415,16 +1434,22 @@ guest_proxy_func (void*)
                     break;
                   }
                 case RV_RPC_VREAD: /* guest bulk copy VRAM -> its SRAM buffer */
-                  ret = tlb_read (&p->space, b->rpc_a0,
-                                  reinterpret_cast<void*> (
-                                      static_cast<uintptr_t> (b->rpc_a1)),
-                                  b->rpc_a2);
+                  if (b->rpc_a1 == 0u || buf_overlaps_vram (b->rpc_a1, b->rpc_a2))
+                    ret = -2;
+                  else
+                    ret = tlb_read (&p->space, b->rpc_a0,
+                                    reinterpret_cast<void*> (
+                                        static_cast<uintptr_t> (b->rpc_a1)),
+                                    b->rpc_a2);
                   break;
                 case RV_RPC_VWRITE: /* guest bulk copy its SRAM buffer -> VRAM */
-                  ret = tlb_write (&p->space, b->rpc_a0,
-                                   reinterpret_cast<const void*> (
-                                       static_cast<uintptr_t> (b->rpc_a1)),
-                                   b->rpc_a2);
+                  if (b->rpc_a1 == 0u || buf_overlaps_vram (b->rpc_a1, b->rpc_a2))
+                    ret = -2;
+                  else
+                    ret = tlb_write (&p->space, b->rpc_a0,
+                                     reinterpret_cast<const void*> (
+                                         static_cast<uintptr_t> (b->rpc_a1)),
+                                     b->rpc_a2);
                   break;
                 case RV_RPC_VMEM_SC: /* ARM guest STREX on the VRAM window */
                   {
@@ -2856,21 +2881,26 @@ os_main (int argc, char* argv[])
              == 0,
          "install /MAT-RV.BIN 1000x1000 float SOR solver (RISC-V) onto FAT32");
   aprintf ("Installed ARM apps : HELLO (%u B), VMEM (%u B), SMPAPP (%u B), "
-           "PROD (%u B), CONS (%u B), QUIET (%u B), CASE (%u B)\n",
+           "PROD (%u B), CONS (%u B), QUIET (%u B), CASE (%u B), MAT-ARM (%u B)\n",
            static_cast<unsigned> (sizeof (g_seed_hello_bin)),
            static_cast<unsigned> (sizeof (g_seed_vmem_bin)),
            static_cast<unsigned> (sizeof (g_seed_smpapp_bin)),
            static_cast<unsigned> (sizeof (g_seed_prod_bin)),
            static_cast<unsigned> (sizeof (g_seed_cons_bin)),
            static_cast<unsigned> (sizeof (g_seed_quiet_bin)),
-           static_cast<unsigned> (sizeof (g_seed_case_bin)));
+           static_cast<unsigned> (sizeof (g_seed_case_bin)),
+           static_cast<unsigned> (sizeof (g_seed_mat_arm_bin)));
   aprintf ("Installed RV32 apps: H-RV (%u B), PROD-RV (%u B), CONS-RV (%u B), "
-           "CASE-RV (%u B), VMEM-RV (%u B), SMP-RV, QUIET-RV | guest sup (%u B)\n\n",
+           "CASE-RV (%u B), VMEM-RV (%u B), SMP-RV (%u B), QUIET-RV (%u B), "
+           "MAT-RV (%u B) | guest sup (%u B)\n\n",
            static_cast<unsigned> (sizeof (g_seed_hello_rv_bin)),
            static_cast<unsigned> (sizeof (g_seed_prod_rv_bin)),
            static_cast<unsigned> (sizeof (g_seed_cons_rv_bin)),
            static_cast<unsigned> (sizeof (g_seed_case_rv_bin)),
            static_cast<unsigned> (sizeof (g_seed_vmem_rv_bin)),
+           static_cast<unsigned> (sizeof (g_seed_smpapp_rv_bin)),
+           static_cast<unsigned> (sizeof (g_seed_quiet_rv_bin)),
+           static_cast<unsigned> (sizeof (g_seed_mat_rv_bin)),
            static_cast<unsigned> (sizeof (GUEST_SUP_BIN)));
 
   /* µOS++ SMP: unpinned threads use both CPUs. */
