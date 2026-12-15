@@ -76,6 +76,10 @@ typedef struct unix_api
   /* Cross-ISA (ARM <-> Hazard3 RISC-V) hardware-coherent atomic fetch-add
    * in 0x60000000-0x6FFFFFFF VRAM/SHM (and SRAM), serialized by SIO lock 31! */
   uint32_t (*atomic_add) (volatile uint32_t* addr, uint32_t delta);
+  /* Bulk copy between the VRAM window and a local (stack/SRAM) buffer:
+   * one call per block instead of one trap per element. 0 = OK. */
+  int      (*vread) (const void* va, void* dst, uint32_t len);
+  int      (*vwrite) (void* va, const void* src, uint32_t len);
 } unix_api_t;
 
 typedef int (*upic_entry_fn) (const unix_api_t* sys, uint32_t arg);

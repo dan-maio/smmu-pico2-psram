@@ -585,7 +585,7 @@ cd tlb_smmu/tests/rp2350-unix-lite
 # Automated 69-check heterogeneous boot verification via OpenOCD:
 make SYS_KHZ=250000 && ./run.sh build-250000/rp2350-unix-lite.elf
 
-# Build, flash, and open plain interactive `rp2350:/# ` shell ('exit' or Ctrl-] quits):
+# Build, flash, and open plain interactive `rp2350-arm:/# ` shell ('exit' or Ctrl-] quits):
 ./shell.sh
 
 # Attach without re-flashing, open split-screen TUI or Linux PTYs, or run live UART0 tests:
@@ -717,7 +717,7 @@ There are **three ways** to install your new app onto the microSD card:
   cd tlb_smmu/tests/rp2350-unix-lite
   make app-calc                      # compiles apps/calc.c -> CALC.BIN (408 B)
   ./shell.sh --push CALC.BIN         # uploads over /dev/ttyACM0 (0.19 s, CRC32) & stays in shell!
-  # Right inside the rp2350:/# prompt:
+  # Right inside the rp2350-arm:/# prompt:
   #   exec CALC.BIN                  # runs uploaded CALC.BIN in background (auto-reaps on exit)
   #   wait                           # wait for finite CALC.BIN to finish
   #   cat CALC.LOG                   # -> CALC PID=.. CPU=.. ASID=.. SUM=340 OK
@@ -734,9 +734,9 @@ There are **three ways** to install your new app onto the microSD card:
   3. Re-insert the microSD card into the Pi-Zero, attach (`./shell.sh --attach`),
      and run it immediately:
      ```text
-     rp2350:/# ls
-     rp2350:/# exec MYAPP.BIN
-     rp2350:/# spawn MYAPP.BIN VMEM.BIN
+     rp2350-arm:/# ls
+     rp2350-arm:/# exec MYAPP.BIN
+     rp2350-arm:/# spawn MYAPP.BIN VMEM.BIN
      ```
 - **Option C — Auto-seed on boot via `Makefile`:**
   1. Add `$(BUILD)/apps/myapp.bin` to the `$(BUILD)/seed_apps.h` target in
@@ -806,7 +806,7 @@ Virtual terminals are **completely decoupled from CPU count** and allocated **on
 
 | Channel | Owner | Allocation |
 |---|---|---|
-| **`ch 0` (`root`)** | Root Kernel / Shell | Always open (`rp2350:/# ` prompt, `ls`, `ps`, `free`, `cat`, `exec`/`spawn`) |
+| **`ch 0` (`root`)** | Root Kernel / Shell | Always open (`rp2350-arm:/# ` prompt, `ls`, `ps`, `free`, `cat`, `exec`/`spawn`) |
 | **`ch 1..8` (`tty1..tty8`)** | Apps that call `puts`/`put_*`/`getc` | Allocated lazily on the **first** terminal write or read from any thread of that app (ARM or RISC-V), and closed automatically on process exit |
 | **`none`** | Headless apps | Apps that never write to or read from a terminal open **zero** PTY channels and **zero** UI panes! |
 
@@ -852,7 +852,7 @@ Virtual terminals are **completely decoupled from CPU count** and allocated **on
   - `int tlb_shm_unlink (const char* name);` — unmaps all pages, frees SRAM frames + microSD swap slots, and shoots down ASID-0 TLB entries on both cores.
   - `tlb_shm_stat()`, `tlb_shm_list()`, `tlb_shm_region_info()` — exposed via the shell command **`shm`**, **`shm rm <name>`**, and **`shm clear`**.
 - **Non-Blocking Multitasking Shell & `kill` Command:**
-  - `exec <bin>` and `spawn <b1> [b2..b4]` launch apps into free process slots (`kMaxProcs = 4`) and **return the `rp2350:/# ` prompt immediately** so you can inspect `ps`, `free`, `shm`, launch additional apps, or manage files while background apps stream live into their dynamic PTY panes.
+  - `exec <bin>` and `spawn <b1> [b2..b4]` launch apps into free process slots (`kMaxProcs = 4`) and **return the `rp2350-arm:/# ` prompt immediately** so you can inspect `ps`, `free`, `shm`, launch additional apps, or manage files while background apps stream live into their dynamic PTY panes.
   - Finite apps (like `HELLO.BIN`) are **auto-reaped** within 2 ms of exit (freeing their ASID, SRAM frames, and closing their dynamic PTY).
   - **`kill <pid|name|all> [pid2|name2 ...]`** stops and reaps one or more running apps simultaneously — by PID (`kill 3 4`), by case-insensitive app name (`kill PROD.BIN CONS.BIN` or `kill prod cons`), or all at once (`kill all`) — and **immediately closes their terminal window(s) / dynamic PTY(s)** in `mux.py` (sending `\x1eC<ch>K:0x...\x1f`; when the last window closes, Root Shell expands back to full screen!). **`wait`** blocks until finite background apps finish.
 - **Headless (No-Window) App (`QUIET.BIN`, 200 B):**
@@ -863,11 +863,11 @@ Virtual terminals are **completely decoupled from CPU count** and allocated **on
   - `PROD.BIN` (`488 B`) and `CONS.BIN` (`496 B`) both open the 64 KB POSIX SHM segment `"ipc0"` at `0x6FF00000`, streaming 1 KB checksummed frames across a 32-slot lock-free atomic ring buffer (`apps/ipc_ring.h`) in separate private ASIDs across Core 0 + Core 1 until killed.
   - Hardware-verified on Waveshare RP2350-PiZero: `spawn PROD.BIN CONS.BIN` returns the prompt immediately, `shm` displays `ipc0 @ 0x6ff00000 (64 KB, REFS=2)` live, `kill PROD.BIN CONS.BIN` stops both cleanly (`cpus=0+1`), `shm rm ipc0` reclaims all frames, and `kill all` stops concurrent multi-app runs with **32/32 SRAM frames free** and **0 SD errors**.
   ```text
-  rp2350:/# spawn PROD.BIN CONS.BIN   # prompt returns immediately; PROD & CONS stream live in mux panes!
-  rp2350:/# ps                        # inspect running PIDs, dynamic ttys, threads, ASIDs
-  rp2350:/# shm                       # inspect live POSIX SHM segments (REFS=2 while running!)
-  rp2350:/# kill PROD.BIN CONS.BIN    # kill one or more apps (or `kill 3 4`, or `kill all`)
-  rp2350:/# shm rm ipc0               # unlink segment & reclaim SRAM frames / SD swap slots
+  rp2350-arm:/# spawn PROD.BIN CONS.BIN   # prompt returns immediately; PROD & CONS stream live in mux panes!
+  rp2350-arm:/# ps                        # inspect running PIDs, dynamic ttys, threads, ASIDs
+  rp2350-arm:/# shm                       # inspect live POSIX SHM segments (REFS=2 while running!)
+  rp2350-arm:/# kill PROD.BIN CONS.BIN    # kill one or more apps (or `kill 3 4`, or `kill all`)
+  rp2350-arm:/# shm rm ipc0               # unlink segment & reclaim SRAM frames / SD swap slots
   ```
 
 ## 8.6 Auto-Switching Heterogeneous ARM Cortex-M33 + Hazard3 RISC-V Mode (`hetero` Branch)
@@ -923,13 +923,13 @@ All 7 RISC-V binaries are compiled with `riscv-none-elf-gcc` (`-march=rv32imac_z
 ### Shell Commands & Hardware-Verified Results (Waveshare RP2350-PiZero, 250 MHz)
 
 ```text
-rp2350:/# arch                                         # inspect live ARCHSEL_STATUS & switch count
-rp2350:/# exec H-RV.BIN                                # auto ARM->RV32 -> writes /HELLORV.LOG -> auto RV32->ARM!
-rp2350:/# spawn PROD.BIN CONS-RV.BIN                   # ARM producer -> 0x6FF00000 SHM -> RISC-V consumer!
-rp2350:/# spawn PROD-RV.BIN CONS.BIN CASE-RV.BIN       # RISC-V producer -> 0x6FF00000 SHM -> ARM consumer + RV32 keyboard!
-rp2350:/# spawn PROD.BIN CONS-RV.BIN CASE.BIN VMEM-RV.BIN  # 2x ARM (Core 0) + 2x RISC-V (Core 1) = 4 live apps!
-rp2350:/# ps                                           # shows ARCH (ARM / RV32), TTY, AFF, ASID, CMD
-rp2350:/# kill all                                     # stops all 4 apps, closes windows & restores 2x ARM SMP!
+rp2350-arm:/# arch                                         # inspect live ARCHSEL_STATUS & switch count
+rp2350-arm:/# exec H-RV.BIN                                # auto ARM->RV32 -> writes /HELLORV.LOG -> auto RV32->ARM!
+rp2350-arm:/# spawn PROD.BIN CONS-RV.BIN                   # ARM producer -> 0x6FF00000 SHM -> RISC-V consumer!
+rp2350-arm:/# spawn PROD-RV.BIN CONS.BIN CASE-RV.BIN       # RISC-V producer -> 0x6FF00000 SHM -> ARM consumer + RV32 keyboard!
+rp2350-arm:/# spawn PROD.BIN CONS-RV.BIN CASE.BIN VMEM-RV.BIN  # 2x ARM (Core 0) + 2x RISC-V (Core 1) = 4 live apps!
+rp2350-arm:/# ps                                           # shows ARCH (ARM / RV32), TTY, AFF, ASID, CMD
+rp2350-arm:/# kill all                                     # stops all 4 apps, closes windows & restores 2x ARM SMP!
 ```
 
 - **Automated Hardware Verification (`INTERACTIVE=0`): `69/69 PASS` (`0 fail`):**
@@ -977,7 +977,7 @@ $RV_CC -march=rv32imac_zicsr_zifencei_zba_zbb_zbs -mabi=ilp32 -fPIC -Os \
   -Wl,--no-warn-rwx-segments -o myrv.elf
 $RV_OBJCOPY -O binary myrv.elf MYRV-RV.BIN
 ./shell.sh --push MYRV-RV.BIN     # uploads to FAT32 over UART0 & stays in shell!
-# rp2350:/# exec MYRV-RV.BIN      # auto-switches Core 1 ARM -> Hazard3 -> ARM!
+# rp2350-arm:/# exec MYRV-RV.BIN      # auto-switches Core 1 ARM -> Hazard3 -> ARM!
 ```
 
 **RV32 PIC rules:** Keep binary `<= 4,096 B`; use `sys->atomic_add()` for cross-ISA atomic RMW inside `0x60000000`–`0x6FFFFFFF`; yield cooperatively in loops (`sys->sleep_ms()` / `sys->yield()` / `sys->getc()`) so multiple RV32 apps share Core 1 smoothly.
@@ -987,8 +987,8 @@ $RV_OBJCOPY -O binary myrv.elf MYRV-RV.BIN
 Branch `hetero-mixt` adds the mirror image of §8.6: **2× Hazard3 RV32 µOS++
 SMP as the root**, running RISC-V apps natively and ARM apps by switching
 Core 1 to Cortex-M33. It is **the same OS**, not a port: the RISC-V root
-compiles the very same `rp2350-unix-lite/main.cpp` (same shell, prompt
-`rp2350:/# `, commands, FAT32 app set, `mux.py` protocol and 69-check boot
+compiles the very same `rp2350-unix-lite/main.cpp` (same shell and
+commands, prompt `rp2350-riscv:/# ` instead of `rp2350-arm:/# `, FAT32 app set, `mux.py` protocol and 69-check boot
 self-test), against the same µOS++ IIIe SMP kernel sources plus the
 `micro-os-plus-iii-riscv` port and `libtlb_smmu_rv.a`. No thread is pinned
 on either root.

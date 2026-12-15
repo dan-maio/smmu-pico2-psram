@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""term.py - plain interactive terminal on the RP2350 UART (rp2350:/# shell).
+"""term.py - plain interactive terminal on the RP2350 UART (rp2350-arm:/# or rp2350-riscv:/# shell).
 
 Usage: ./term.py [/dev/ttyACM0]     Ctrl-] or 'exit' quits.
 Opens the port exclusively (TIOCEXCL): fails if another terminal has it.

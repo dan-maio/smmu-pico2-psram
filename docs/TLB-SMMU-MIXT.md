@@ -27,8 +27,9 @@ feature fully. It runs on the **Waveshare RP2350-PiZero** board (RP2350B,
 
 It is **the same OS** in both cases: the same source file
 (`tlb_smmu/tests/rp2350-unix-lite/main.cpp`), the same shell (prompt
-`rp2350:/# `), the same commands, the same 14 apps on the SD card, the same
-split-screen terminal tool, and the same 69-check boot self-test. Only a
+`rp2350-arm:/# ` on the ARM root, `rp2350-riscv:/# ` on the RISC-V root, so
+you always see which root you are talking to), the same commands, the same 16 apps on the SD card, the same
+split-screen terminal tool, and the same 71-check boot self-test. Only a
 handful of lines differ, selected automatically by the compiler (Section 4).
 
 You pick the root when you start it:
@@ -49,7 +50,7 @@ running:
   apps of the other ISA;
 - files on the **FAT32** partition of the SD card;
 - its own **terminal window** when it prints, and keyboard input;
-- a 25-entry **system-call table** (`unix_abi.h`), identical on both ISAs.
+- a 27-entry **system-call table** (`unix_abi.h`), identical on both ISAs.
 
 # 2. The Hardware and the Words Used Here
 
@@ -94,20 +95,23 @@ releases the probe after flashing, so your terminal works with it.
 | `ARCHSEL` with a guest app running | `0x2` (Core 1 = RISC-V) | `0x1` (Core 1 = Arm) |
 | Native apps (header magic) | `UPIC` (`"UPIC"`, `0x43495055`) | `URV3` (`"URV3"`, `0x33565255`) |
 | Guest apps | `URV3` (`*-RV.BIN`) | `UPIC` (`*.BIN`) |
-| Guest supervisor | `rv_sup.bin`, 2,848 B, at `0x2007E000` | `arm_sup.bin`, 3,988 B, at `0x2007C000` |
+| Guest supervisor | `rv_sup.bin`, 2,884 B, at `0x2007E000` | `arm_sup.bin`, 4,044 B, at `0x2007C000` |
 | Wake-up between cores (IPI) | SIO FIFO interrupt | CLINT `msip` software interrupt |
+| Shell prompt | `rp2350-arm:/# ` | `rp2350-riscv:/# ` |
 | Banner line | `RP2350-UnixLite -- ARM ROOT (2x ARM Cortex-M33, 250 MHz)` | `RP2350-UnixLite -- RISC-V ROOT (2x Hazard3 RV32, 250 MHz)` |
 | Build directory | `rp2350-unix-mixt/root-arm/` (calls `rp2350-unix-lite/Makefile`) | `rp2350-unix-mixt/root-rv/` |
 | ELF | `rp2350-unix-lite.elf` | `rp2350-unix-mixt-rv.elf` |
-| Boot self-test (board, 250 MHz) | **69/69 PASS** | **69/69 PASS** |
+| Boot self-test (board, 250 MHz) | 71 checks (69/69 PASS measured before the two solver apps were added) | 71 checks (69/69 PASS measured before the two solver apps were added) |
 
 Both roots share the guest mailbox at `0x2007F000` (1 KB) and the guest
 stack top at `0x20080000`.
 
-**SRAM use.** ARM root: ≈300 KB of its 504 KB, plus the top 8 KB for the
-RISC-V guest. RISC-V root: `.data` 20.8 KB + `.bss` 268.8 KB of its 496 KB
-(the kernel code, 46.9 KB, stays in flash), plus 12 KB at `0x2007C000` for
-the Arm guest.
+**SRAM use.** ARM root: ≈371 KB of its 504 KB (up to the stack top at
+`0x2005CEC0`), plus the top 8 KB for the RISC-V guest. RISC-V root: `.data`
+21.1 KB + `.bss` 336.8 KB of its 496 KB (the kernel code, 48.7 KB, stays in
+flash), plus 12 KB at `0x2007C000` for the Arm guest. The four app slots take
+122 KB of this (each: 8 KB code, 16 KB main stack, 4 KB second-thread
+stack).
 
 # 4. One Source File, Two Builds: What Actually Differs
 
@@ -142,7 +146,7 @@ Beyond that, only three places have a real `#if ROOT_RV`:
 The boot self-test names apps by **role**, not by file name: `N_HELLO`,
 `N_SMP`, `N_PROD` ... are the native apps; `G_HELLO`, `G_PROD`, `G_CASE` ...
 are the guest apps. On the ARM root `N_HELLO` is `HELLO.BIN` and `G_HELLO` is
-`H-RV.BIN`; on the RISC-V root it is the other way round. So the same 69
+`H-RV.BIN`; on the RISC-V root it is the other way round. So the same 71
 checks test native apps natively and guest apps through the Core 1 switch on
 both roots.
 
@@ -283,16 +287,16 @@ in `build-250000/run.log`. Two things to know:
   Core 1's lines are not copied to semihosting (only to the UART), so the log
   may end without a `RESULT:` line although everything passed. The final
   verdict is in SRAM; read it over SWD (Section 7.4): `s_fail` must be `0` and
-  `s_pass` must be `69` (`0x45`).
+  `s_pass` must be `71` (`0x47`).
 
 The RISC-V root has no `run.sh`: the xPack OpenOCD cannot debug the Hazard3
 cores over the Arm debug port. Use `./shell.sh --root riscv` and read the
-self-test result on the UART (the last lines are `Totals: checks 69 pass /
+self-test result on the UART (the last lines are `Totals: checks 71 pass /
 0 fail ...` and `RESULT: PASS`).
 
 ## 6.4 The shell
 
-Prompt `rp2350:/# `, full line editing (arrows, Home/End, Delete,
+Prompt `rp2350-arm:/# ` (ARM root) or `rp2350-riscv:/# ` (RISC-V root), full line editing (arrows, Home/End, Delete,
 16-entry history, `Ctrl-C`, `Ctrl-L`). Commands:
 
 | Command | What it does |
@@ -313,7 +317,7 @@ Prompt `rp2350:/# `, full line editing (arrows, Home/End, Delete,
 | `mux on`, `mux off` | framed multi-terminal mode (used by `mux.py`) |
 | `exit` | leave the shell (the board keeps running; `--attach` again later) |
 
-The 14 apps installed on the SD card at every boot (both roots):
+The 16 apps installed on the SD card at every boot (both roots):
 
 | Arm (`UPIC`) | RISC-V (`URV3`) | What it shows |
 |---|---|---|
@@ -324,28 +328,202 @@ The 14 apps installed on the SD card at every boot (both roots):
 | `PROD.BIN` | `PROD-RV.BIN` | shared-memory producer on segment `ipc0` |
 | `CONS.BIN` | `CONS-RV.BIN` | shared-memory consumer on `ipc0` |
 | `VMEM.BIN` | `VMEM-RV.BIN` | 16 MB VRAM loop that forces SD swap traffic |
+| `MAT-ARM.BIN` | `MAT-RV.BIN` | 1000x1000 float linear solvers: block LU on the Arm FPU / SOR in software float (Section 8.9) |
 
-Example session on either root:
+Example session on either root (shown with the ARM root's prompt):
 
 ```text
-rp2350:/# arch
-rp2350:/# exec H-RV.BIN                      # native on the RISC-V root, guest on the ARM root
-rp2350:/# spawn PROD.BIN CONS-RV.BIN         # Arm producer -> shared memory -> RISC-V consumer
-rp2350:/# ps
-rp2350:/# kill all
-rp2350:/# shm rm ipc0
+rp2350-arm:/# arch
+rp2350-arm:/# exec H-RV.BIN                      # native on the RISC-V root, guest on the ARM root
+rp2350-arm:/# spawn PROD.BIN CONS-RV.BIN         # Arm producer -> shared memory -> RISC-V consumer
+rp2350-arm:/# ps
+rp2350-arm:/# kill all
+rp2350-arm:/# shm rm ipc0
+rp2350-arm:/# spawn MAT-ARM.BIN MAT-RV.BIN       # the two solvers together, one window each
 ```
 
-## 6.5 Terminals per app: `mux.py`
+## 6.5 Terminals per app: the serial line, multiplexing and `mux.py`
 
-An app gets a terminal the first time it prints or reads the keyboard.
+### 6.5.1 One serial line, many terminals
 
-- `--mux`: a split-screen text UI in the same window. `Ctrl-W`, `F2` or a
-  mouse click moves the keyboard focus between windows; `Ctrl-K` closes the
-  windows of finished apps; `Ctrl-]` quits.
-- `--pty`: real Linux pseudo-terminals: `/tmp/rp2350-root` for the shell and
-  `/tmp/rp2350-tty1`, `tty2` ... created on demand per app; open them with
-  any serial program in other windows.
+The board has exactly **one** text connection to the PC:
+
+- **On the board:** UART0 (pins GPIO0 = TX, GPIO1 = RX), 115200 baud, 8 data
+  bits, no parity, 1 stop bit.
+- **In between:** the debug probe (XV-Link, CMSIS-DAP) has a built-in
+  USB-to-serial bridge wired to those two pins.
+- **On the PC:** that bridge appears as **`/dev/ttyACM0`**.
+
+The shell, every app, and the boot self-test all share this one line. Up to
+4 apps can run at once and each may print and read the keyboard, so the
+output must be kept apart and every key must reach the right program.
+**Multiplexing** ("muxing") does that: each piece of text that crosses the
+line carries a small label that says which terminal it belongs to.
+
+There are two modes, switched by a shell command:
+
+| Mode | Shell command | What travels on the line | Host tool |
+|---|---|---|---|
+| **plain** (default after boot) | `mux off` | ordinary text; everything (shell and apps) is mixed into one stream | `term.py` (`./shell.sh`), any serial terminal, `xfer.py` |
+| **multiplexed** | `mux on` | every piece of text wrapped in a small frame with a channel number | `mux.py` (`./shell.sh --mux` or `--pty`) |
+
+You never type `mux on` yourself: `mux.py` does it when it connects, and it
+sends `mux off` when it quits, so the board is back in plain mode for the
+next tool.
+
+### 6.5.2 Channels
+
+| Channel | Belongs to | When it exists |
+|---|---|---|
+| `0` | the root shell (`rp2350-arm:/# ` / `rp2350-riscv:/# `) and all kernel messages | always |
+| `1` ... `8` | one app each | handed out **on demand**, see below |
+
+An app starts **without** a terminal. The kernel gives it the lowest free
+channel the **first time** the app prints (`puts`, `put_hex`, `put_dec`) or
+reads the keyboard (`getc`, `getc_nonblock`). An app that never does either
+(for example `QUIET.BIN`) never gets a channel and never opens a window. All
+threads of an app share its channel, on whichever core they run. A guest app
+gets its channel the same way: its `puts` goes through the mailbox to
+`guest-proxy` on Core 0, which writes it to the line.
+
+When the app ends (it returns, or `kill` stops it) the kernel releases the
+channel and the next app can reuse the number.
+
+### 6.5.3 The frames on the wire
+
+Two ASCII control characters mark a frame: **RS** (`0x1E`, "record
+separator") starts it, **US** (`0x1F`, "unit separator") ends it. They never
+occur in normal text: the kernel removes them from anything an app prints,
+and `mux.py` removes them from anything you type.
+
+**Board to PC:**
+
+| Frame | Meaning | Example (shown with `<RS>`/`<US>`) |
+|---|---|---|
+| `RS` *ch* *text* `US` | output *text* for channel *ch* (`0`..`8`) | `<RS>0rp2350-arm:/# <US>` |
+| `RS` `O` *ch* *pid*`:`*name* `US` | **open**: channel *ch* now belongs to app *name* with process id *pid* | `<RS>O13:MAT-ARM.BIN<US>` |
+| `RS` `C` *ch* *code* `US` | **close**: the app on channel *ch* ended with exit code *code* (hex) | `<RS>C10x0<US>` |
+| `RS` `C` *ch* `K:`*code* `US` | **close, killed**: it was stopped by `kill` | `<RS>C2K:0x...<US>` |
+
+Long output is cut into frames of up to about 300 bytes. Every frame is
+written to the UART in one piece while holding the UART lock, so two apps
+printing at the same moment on Core 0 and Core 1 can never mix their bytes
+inside a frame; frames of different channels simply follow each other.
+
+**PC to board:**
+
+| Bytes | Meaning |
+|---|---|
+| plain bytes (outside any frame) | keyboard input for the **shell** (channel 0) |
+| `RS` `I` *ch* *bytes* `US` | keyboard **input** for the app on channel *ch* (`1`..`8`) |
+
+On the board, a small state machine reads the UART receive FIFO and sorts
+the bytes: shell bytes go into the shell's 64-byte input buffer, app bytes
+into the 64-byte input buffer of the process that owns that channel (bytes
+for a channel nobody owns are dropped). It runs whenever the shell waits for
+a key and whenever an app asks for one, so no interrupt is needed.
+
+### 6.5.4 How an app uses its terminal
+
+Output:
+
+```c
+sys->puts ("hello\n");              /* first call opens the window */
+sys->put_dec ("step=", 7u);          /* prints "step=7" */
+sys->put_hex ("val=0x", 0xBEEFu);
+```
+
+Input:
+
+```c
+int c = sys->getc ();               /* waits for a key typed in the app's window;
+                                       returns -1 if the app is being killed */
+int k = sys->getc_nonblock ();      /* a key, or -1 if none is waiting */
+```
+
+There is no line editing or echo for apps: `getc` returns every byte as it
+is typed (`Enter` arrives as `\r`). If the app wants the user to see what
+was typed, it prints it back itself; `CASE.BIN` is the example (it echoes
+each key with its case swapped).
+
+In plain mode (`mux off`) the same calls still work: output goes straight to
+the UART mixed with everything else, and keys typed are all delivered to the
+shell, so apps that wait for input see nothing. Use `--mux` or `--pty` for
+interactive apps.
+
+### 6.5.5 Using `mux.py`: split screen (`--mux`)
+
+```sh
+./shell.sh --root arm --mux      # build, flash, boot, then split screen
+./shell.sh --mux                 # board already running: only attach
+```
+
+`mux.py` opens `/dev/ttyACM0` in exclusive mode (after that, no other
+program can open it and steal bytes), waits until the board shows an idle shell prompt (the
+boot self-test runs first, up to 120 s), sends `mux on`, and draws:
+
+- the **shell** window on the left (about half of the width, full height);
+- one window per app on the right, stacked, **appearing automatically**
+  when the app opens its channel. Its title shows the channel, process id
+  and name; when the app ends it shows the exit code (`[EXIT ...]`) and
+  stays visible so you can read the last lines.
+
+| Key | Action |
+|---|---|
+| typing | goes to the **focused** window (highlighted border): to the shell, or to that app's `getc` |
+| `Ctrl-W` or `F2`, or a mouse click on a window | move the focus to the next / clicked window |
+| `Ctrl-K` | remove the windows of apps that have ended |
+| `Ctrl-]` | quit: `mux off` is sent, the board keeps running |
+
+Example with the two solvers:
+
+```text
+rp2350-arm:/# spawn MAT-ARM.BIN MAT-RV.BIN
+```
+
+Two windows open on the right, `MAT-ARM.BIN` and `MAT-RV.BIN`, each showing
+only its own progress lines, while the shell on the left stays usable (`ps`,
+`kill`, `ls` ...).
+
+### 6.5.6 Using `mux.py`: real Linux terminals (`--pty`)
+
+```sh
+./shell.sh --root riscv --pty    # or ./shell.sh --pty to attach
+```
+
+Instead of drawing windows, `mux.py` creates Linux **pseudo-terminals**
+(PTYs) and keeps running as a bridge between them and the board:
+
+- `/tmp/rp2350-root` (alias `/tmp/rp2350-shell`): the shell, channel 0;
+- `/tmp/rp2350-tty1`, `/tmp/rp2350-tty2`, ...: one per app channel, created
+  when the board sends the open frame (`--slots N` creates `tty1`..`ttyN` in
+  advance, so you can open them before starting the apps).
+
+Open each one in its own terminal window with any serial program, for example
+`screen /tmp/rp2350-root` and `screen /tmp/rp2350-tty1`, or just
+`cat /tmp/rp2350-tty1` to watch output. What you type in a PTY is sent to the
+board as input for that channel. A line `--- [EXIT code] ---` is written
+when the app ends. `Ctrl-C` in the window running `mux.py` stops the bridge,
+sends `mux off` and removes the `/tmp/rp2350-*` links.
+
+### 6.5.7 Other tools on the same line
+
+- **`term.py`** (`./shell.sh` and `./shell.sh --attach`): a plain terminal for
+  plain mode. `Ctrl-]` or `exit` quits.
+- **`xfer.py`** (`./shell.sh --push FILE [NAME]`, `--pull NAME [file]`,
+  `--cmd "command"`): copies files to and from the SD card's FAT32 with a
+  CRC32 check, through shell commands. It needs plain mode.
+- **`mux.py --test`**: an automated check of the multiplexer itself (windows
+  open and close, keyboard routing, shared memory, `kill`).
+
+Only **one** program should have `/dev/ttyACM0` open. `term.py`, `mux.py`
+and `xfer.py` open it in exclusive mode, so once one of them has it, the
+others (and `screen`, `minicom`...) cannot open it. The other way round is
+not protected: if your own serial terminal already has the port open, the
+tools still open it but the two programs split the incoming bytes between
+them (with `mux.py` this shows as `ERROR: board did not respond`, see
+Section 9). Close your terminal first. While `run.sh` or a flash is using the
+probe, the serial line is silent.
 
 On the wire, framed mode uses `\x1e<ch>text\x1f` for output,
 `\x1eO<ch>pid:name\x1f` to open a window, `\x1eC<ch>...\x1f` to close it and
@@ -418,7 +596,7 @@ arm-none-eabi-nm build-250000/rp2350-unix-lite.elf | grep -E "s_pass|s_fail|g_gu
 #   2003e4d0 b _ZL6s_fail      2003e4d4 b _ZL6s_pass   (addresses change per build)
 $OCD $COMMON -c "set USE_CORE { cm0 }" -c "set USE_SMP 0" -f target/rp2350.cfg \
   -c "init" -c "mdw 0x2003e4d0 2" -c "shutdown"
-#   0x2003e4d0: 00000000 00000045      -> 0 fail, 69 pass
+#   0x2003e4d0: 00000000 00000047      -> 0 fail, 71 pass
 ```
 
 Other useful reads:
@@ -448,7 +626,7 @@ cores, as the `micro-os-plus-iii-riscv` board tests do.
 ## 8.1 What an app is
 
 An app is a **flat binary file** (`.BIN`) on the FAT32 partition, at most
-**4,096 bytes**, built **position-independent** (it runs wherever the OS
+**8,192 bytes**, built **position-independent** (it runs wherever the OS
 copies it) and **without any C library**. It starts with a 16-byte header:
 
 ```c
@@ -478,8 +656,13 @@ to know.
   `sys->mmap()` / `sys->vmalloc()`. Constant tables (`const`) are fine.
 - **No C library.** No `printf`, `strlen`, `memcpy` from libc; write small
   helpers yourself (see `hello.c`), or let GCC inline them.
-- **Size limit 4 KB** for the whole file, header included.
-- **Stack:** 4 KB per thread. Large buffers go to VRAM, not the stack.
+- **Size limit 8 KB** for the whole file, header included.
+- **Stack:** 16 KB for the app's main thread (on a guest too), 4 KB for the
+  second thread of a native app. Bigger data goes to VRAM, not the stack.
+- **Float:** Arm apps have the hardware FPU (single precision,
+  `-mfloat-abi=hard -mfpu=fpv5-sp-d16`). **Hazard3 has no FPU**: a RISC-V app
+  that uses `float` must be linked with `-lgcc`, which adds the software
+  float routines (about 4 KB) to the app.
 - **File names** for `write_file`/`read_file` are FAT 8.3 names written as 11
   characters with spaces, without the dot: `"HELLO   LOG"` is `HELLO.LOG`.
 - **Long loops must check `sys->should_stop()`** so `kill` and `Ctrl-C` can
@@ -494,6 +677,7 @@ to know.
 | Virtual memory | `mmap(addr, len, prot, flags)`, `munmap`, `mprotect`, `vmalloc(bytes)`, `vfree` | private space `0x60000000`–`0x6FEFFFFF`; flags `U_MAP_ANON` plus `U_MAP_FIXED` with an address, or address `NULL` to let the OS choose |
 | Shared memory | `shm_open(name, bytes, U_SHM_CREAT)`, `shm_close`, `shm_unlink` | global window `0x6FF00000`–`0x6FFFFFFF` (1 MB), same address in every app |
 | Atomics | `atomic_add(addr, delta)` | correct between Arm and RISC-V apps; use it for counters in shared memory |
+| Block copy | `vread(va, dst, len)`, `vwrite(va, src, len)` | copy a whole block between VRAM and a stack buffer in **one** call; returns 0 on success (Section 8.4) |
 | Files | `write_file(name83, data, len)`, `read_file(name83, dst, max, &got)` | FAT32 partition 1 |
 | Identity | `getpid`, `getcpu`, `getasid`, `cycles` | `getcpu` tells which core runs you now |
 | Threads | `thread_create(fn, arg)` (returns 1), `thread_join(1)` | one extra thread per app, **native apps only**; a guest app gets `-1` |
@@ -520,6 +704,13 @@ Each such access costs about **2.1 µs** when the page is resident, and about
 **2.3 ms** when it must come back from the SD card (measured, `TLB-SMMU.md`
 §1.1). So VRAM is for **big data**, not for hot loop variables (keep those in
 registers or on the stack).
+
+For big data that is worked on in blocks (matrices, images), use
+**`sys->vread()` / `sys->vwrite()`**: one call copies a whole block (for
+example 4 KB) between VRAM and a buffer on your stack, at the cost of a
+single page lookup per page instead of one trap per value. Then compute on
+the stack buffer at full CPU speed and write it back. The two solver apps in
+Section 8.9 work this way.
 
 Native apps are trapped by the root's own MMU library on whichever core they
 run. Guest apps are trapped by the guest supervisor on Core 1, which sends the
@@ -582,7 +773,8 @@ riscv-none-elf-gcc -march=rv32imac_zicsr_zifencei_zba_zbb_zbs -mabi=ilp32 \
   -Wl,--no-warn-rwx-segments -o mytest_rv.elf
 riscv-none-elf-objcopy -O binary mytest_rv.elf MYTEST-RV.BIN
 
-ls -l MYTEST.BIN MYTEST-RV.BIN          # must be <= 4096 bytes each
+ls -l MYTEST.BIN MYTEST-RV.BIN          # must be <= 8192 bytes each
+# (a RISC-V app that uses float: add -lgcc at the end of its link line)
 ```
 
 Install and run (either root):
@@ -591,9 +783,9 @@ Install and run (either root):
 cd ../rp2350-unix-mixt
 ./shell.sh --push ../rp2350-unix-lite/MYTEST.BIN
 ./shell.sh --push ../rp2350-unix-lite/MYTEST-RV.BIN
-# rp2350:/# exec MYTEST.BIN
-# rp2350:/# exec MYTEST-RV.BIN
-# rp2350:/# spawn MYTEST.BIN MYTEST-RV.BIN     # one native, one guest
+# rp2350-arm:/# exec MYTEST.BIN
+# rp2350-arm:/# exec MYTEST-RV.BIN
+# rp2350-arm:/# spawn MYTEST.BIN MYTEST-RV.BIN     # one native, one guest
 ```
 
 Check the result with `objdump` if something goes wrong: the first 16 bytes
@@ -636,6 +828,99 @@ volatile uint32_t* shm = (volatile uint32_t*)sys->shm_open ("ipc0", 4096u, U_SHM
 Use `atomic_add` for anything both sides update. Plain loads and stores are
 fine for data that only one side writes.
 
+## 8.9 Example: two 1000x1000 float solvers running together
+
+`MAT-ARM.BIN` and `MAT-RV.BIN` are two real number-crunching apps. Each one
+solves a system of **1000 linear equations in 1000 unknowns**, single
+precision `float`, with the matrix in the app's virtual memory (far bigger
+than the chip's SRAM, so it pages to the SD card). They are meant to run **at
+the same time**, one Arm and one RISC-V, each in its own window:
+
+```sh
+./shell.sh --root arm --mux        # or: --root riscv --mux
+# rp2350-arm:/# spawn MAT-ARM.BIN MAT-RV.BIN
+```
+
+On the ARM root, `MAT-ARM` is native and `MAT-RV` runs on Core 1 as a
+guest; on the RISC-V root it is the other way round. `kill <pid>` stops
+either one cleanly (both check `should_stop()`).
+
+**The system.** Both apps build the same matrix, the one used by the
+300x300 solver of `tests/rp2350-smp-demo` (Stage 6), scaled to 1000x1000:
+
+- off-diagonal value `a(r,c)`: a pseudo-random number in [-5, +5],
+  computed from a hash of `r` and `c` (no table needed);
+- diagonal value `a(r,r)`: the sum of `|a(r,c)|` over the rest of row `r`,
+  plus 5. This makes the matrix strongly diagonally dominant, so both
+  methods below are numerically safe;
+- the answer is known in advance: `x_true(i) = 1 + 0.01 * ((i mod 200) - 100)`;
+- `b = A x_true`, so at the end each app compares its `x` with `x_true` and
+  prints the largest difference. **PASS** means it is below `1e-3`.
+
+**`MAT-ARM.BIN`: block LU, hardware FPU** (`solver/mat_arm.c`, 3,164 B)
+
+- The matrix is cut into 40 x 40 **tiles** of 25 x 25 floats (2,500 B). Each
+  tile sits in its own 4 KB virtual page: 1,600 pages = 6.4 MB, plus one page
+  for `b` and one for `x`.
+- Four tiles at a time live on the app's 16 KB stack. Every tile is fetched
+  with one `vread`, computed at full FPU speed, and stored back with one
+  `vwrite`.
+- Step `k` (39 steps): factor the diagonal tile `A(k,k)` (LU with partial
+  pivoting); for every tile below it compute `M = A(i,k) A(k,k)^-1`; then
+  update the rest of the row, `A(i,j) -= M A(k,j)`, and `b(i) -= M b(k)`.
+- Then block back-substitution gives `x`.
+- Window output: a header, `build rows 250 ... 1000 / 1000`,
+  `eliminate step 1 ... 39 / 39`, then
+  `done: x[0]=... max|x-x_true|=...  PASS`.
+- Expected time: several minutes. About 60,000 tile reads and writes go
+  through the 32 SRAM frames to the SD card; the SD card sets the pace, not
+  the FPU.
+
+**`MAT-RV.BIN`: iterative SOR with under-relaxation, software float**
+(`solver/mat_rv.c`, 7,500 B, of which about 4 KB is libgcc's float code)
+
+- Each matrix row is in its own 4 KB virtual page: 1,000 floats, then
+  `b(i)`. 1,000 pages = 4 MB.
+- The solution `x` (4 KB) and one row (4 KB) live on the stack.
+- One **sweep** goes through all 1,000 rows. Each row is fetched with one
+  `vread`, then
+
+  `x(i) = x(i) + 0.8 * (b(i) - sum_j a(i,j) x(j)) / a(i,i)`
+
+  using the newest `x` values (successive over-relaxation with `omega = 0.8`,
+  that is under-relaxation).
+- It stops when no `x(i)` changes by more than `1e-5` in a sweep, or after at
+  most **500 sweeps**. For this matrix a few dozen at most are expected.
+- Window output: a header, `build rows ... / 1000`, one
+  `sweep N  max|dx|=...` line per sweep, then
+  `done: sweeps=N x[0]=... max|x-x_true|=...  PASS`.
+
+**Where they are built, and how they get onto the SD card.**
+
+1. The sources are in `tlb_smmu/tests/rp2350-unix-mixt/solver/`
+   (`mat_arm.c`, `mat_rv.c` and the shared `mat_common.h`: matrix
+   generator, `fabs`, number printing).
+2. Building a root (`shell.sh` does it) compiles them into `mat_arm.bin`
+   and `mat_rv.bin`:
+   - ARM root: `root-arm/build-arm-interactive-250000/apps/mat_arm.bin` and
+     `.../apps_rv/mat_rv.bin`;
+   - RISC-V root: `root-rv/build-rv-interactive-250000/apps/mat_arm.bin` and
+     `.../apps_rv/mat_rv.bin` (byte-for-byte the same files).
+3. A line of Python in the Makefile turns every app `.bin` into a C byte
+   array in `seed_apps.h` (`seed_apps_rv.h` for the RISC-V root):
+   `g_seed_mat_arm_bin[]`, `g_seed_mat_rv_bin[]`.
+4. `main.cpp` includes that header, so the apps become part of the firmware
+   image, and `shell.sh` writes that image into the RP2350's **QSPI flash**
+   with OpenOCD.
+5. At every boot, `main.cpp` copies them from flash onto the **FAT32
+   partition of the SD card** as `/MAT-ARM.BIN` and `/MAT-RV.BIN` (two of the
+   71 self-test checks). `spawn` and `exec` load apps from the SD card into
+   RAM, never from flash.
+
+A new app can be added the same way (a build rule plus an entry in the
+`seed_apps` list and a `fat32_write_file` line in `main.cpp`), or simply be
+copied to a running board with `./shell.sh --push FILE.BIN`.
+
 # 9. Troubleshooting
 
 | Symptom | Likely cause | What to do |
@@ -658,6 +943,7 @@ fine for data that only one side writes.
 | `tlb_smmu/tests/rp2350-unix-lite/main.cpp` | **the OS** (both roots) |
 | `tlb_smmu/tests/rp2350-unix-lite/unix_abi.h` | the app ABI |
 | `tlb_smmu/tests/rp2350-unix-lite/apps/`, `apps_rv/` | Arm and RISC-V apps + linker scripts |
+| `tlb_smmu/tests/rp2350-unix-mixt/solver/` | the two 1000x1000 float solver apps (`MAT-ARM.BIN`, `MAT-RV.BIN`) |
 | `tlb_smmu/tests/rp2350-unix-lite/rv_sup/` | RISC-V guest supervisor (`rv_bridge.h` = mailbox) |
 | `tlb_smmu/tests/rp2350-unix-mixt/arm_sup/` | Arm guest supervisor |
 | `tlb_smmu/tests/rp2350-unix-mixt/shared/guest_bridge.h` | mailbox layout used by `arm_sup` |

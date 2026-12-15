@@ -19,7 +19,9 @@ import termios
 import time
 import zlib
 
-PROMPT = "rp2350:/# "
+# The shell prompt is "rp2350-arm:/# " on the ARM root and "rp2350-riscv:/# "
+# on the RISC-V root: match on the end they share.
+PROMPT = ":/# "
 
 
 def open_serial(dev: str) -> int:
@@ -78,7 +80,7 @@ def read_until_prompt(fd: int, timeout: float = 8.0) -> str:
 
 
 def wake_prompt(fd: int) -> None:
-    # Drain any stale output, then press CR to ensure live 'rp2350:/# ' prompt
+    # Drain any stale output, then press CR to ensure a live shell prompt
     t0 = time.monotonic()
     while time.monotonic() - t0 < 2.0:
         r, _, _ = select.select([fd], [], [], 0.15)
@@ -218,7 +220,7 @@ def do_cmd(fd: int, cmd: str) -> int:
     wake_prompt(fd)
     write_paced(fd, cmd + "\r")
     out = read_until_prompt(fd, timeout=10.0)
-    body = out[:-len(PROMPT)] if out.endswith(PROMPT) else out
+    body = out[: out.rfind("\n") + 1] if out.endswith(PROMPT) else out
     print(body.strip())
     return 0
 

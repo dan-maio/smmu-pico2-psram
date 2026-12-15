@@ -4,7 +4,7 @@ mux.py - Dynamic On-Demand Per-App Virtual Terminal Multiplexer for
          RP2350-UnixLite over UART0.
 
 Completely decoupled from CPU count:
-  - ch 0 (`tty0`)  -> Root Kernel / Shell (`rp2350:/# `) — always present
+  - ch 0 (`tty0`)  -> Root Kernel / Shell (`rp2350-arm:/# ` / `rp2350-riscv:/# `) — always present
   - ch 1..8        -> Dynamically allocated ONLY to apps that actually open a
                       terminal (call sys->puts/put_hex/put_dec), regardless of
                       how many threads or CPUs they run on!
@@ -38,7 +38,10 @@ import time
 
 RS = 0x1E
 US = 0x1F
-PROMPT = "rp2350:/# "
+# The shell prompt is "rp2350-arm:/# " on the ARM root and "rp2350-riscv:/# "
+# on the RISC-V root: match on the end they share.
+PROMPT = ":/# "
+SHELL_PROMPT = "rp2350:/# "  # replaced by the prompt the board really shows
 CSI_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 
 
@@ -216,8 +219,8 @@ def wait_for_idle_prompt(fd: int, parser: MuxParser, timeout: float = 120.0,
     """Wait until the board sits at the shell prompt.
 
     Right after a flash the kernel runs its boot self-test (~40 s), which
-    itself prints "rp2350:/# <cmd>" lines; a USB packet can end right after
-    "rp2350:/# ", so a prompt at the end of a read is not enough. The real
+    itself prints "rp2350-arm:/# <cmd>" lines; a USB packet can end right after
+    the prompt, so a prompt at the end of a read is not enough. The real
     prompt is followed by silence (the shell waits for input): accept it only
     after quiet_s of no output. Press Enter only after quiet_s of silence, so
     nothing is queued into the shell while the self-test runs.
@@ -241,6 +244,10 @@ def wait_for_idle_prompt(fd: int, parser: MuxParser, timeout: float = 120.0,
                 continue
         if time.monotonic() - last_rx >= quiet_s:
             if tail.endswith(PROMPT):
+                global SHELL_PROMPT
+                last = CSI_RE.sub("", tail.rsplit("\n", 1)[-1])
+                if last.startswith("rp2350"):
+                    SHELL_PROMPT = last  # the board's real prompt, e.g. "rp2350-arm:/# "
                 return True
             os.write(fd, b"\r")
             last_rx = time.monotonic()
@@ -248,7 +255,7 @@ def wait_for_idle_prompt(fd: int, parser: MuxParser, timeout: float = 120.0,
 
 
 def enter_mux_mode(fd: int, parser: MuxParser) -> bool:
-    sys.stderr.write("==> Waiting for the rp2350:/# prompt (boot self-test runs first)...\n")
+    sys.stderr.write("==> Waiting for the rp2350 shell prompt (boot self-test runs first)...\n")
     drain_serial(fd)
     if not wait_for_idle_prompt(fd, parser):
         return False
@@ -527,7 +534,7 @@ def run_pty(dev: str, pre_slots: int = 0) -> int:
         print("==> Press Ctrl-C here to cleanly disable mux mode and exit.\n")
         sys.stdout.flush()
 
-        os.write(masters[0], PROMPT.encode("ascii"))
+        os.write(masters[0], SHELL_PROMPT.encode("ascii"))
 
         while not stop:
             watch = [fd] + list(masters.values())
@@ -719,14 +726,14 @@ def run_tui(dev: str) -> int:
 
     if not enter_mux_mode(fd, parser):
         os.close(fd)
-        sys.stderr.write("ERROR: board did not respond with 'rp2350:/# ' / mux: ON\n")
+        sys.stderr.write("ERROR: board did not respond with its shell prompt / mux: ON\n")
         return 1
 
     root_pane = PaneBuf("Root Shell (tty0) | Ctrl-W/click focus | Ctrl-K clear | Ctrl-] quit")
     root_pane.feed("RP2350-UnixLite Interactive Multi-Window Shell + Dynamic App PTYs\n")
     root_pane.feed("Try: exec CASE.BIN  (then Ctrl-W or click its window & type!)\n")
     root_pane.feed("     spawn PROD.BIN CONS.BIN  |  exec QUIET.BIN  |  kill all\n")
-    root_pane.feed(PROMPT)
+    root_pane.feed(SHELL_PROMPT)
 
     # Dynamic map of active/recent app PTY panes: ch -> PaneBuf (created on \x1eO!)
     app_panes: dict[int, PaneBuf] = {}

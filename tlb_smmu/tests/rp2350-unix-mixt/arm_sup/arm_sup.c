@@ -803,6 +803,20 @@ arm_sys_atomic_add (volatile uint32_t* addr, uint32_t delta)
   return __atomic_fetch_add (addr, delta, __ATOMIC_SEQ_CST);
 }
 
+static int
+arm_sys_vread (const void* va, void* dst, uint32_t len)
+{
+  return (int)arm_rpc (RV_RPC_VREAD, (uint32_t)(uintptr_t)va,
+                       (uint32_t)(uintptr_t)dst, len, 0u, 0);
+}
+
+static int
+arm_sys_vwrite (void* va, const void* src, uint32_t len)
+{
+  return (int)arm_rpc (RV_RPC_VWRITE, (uint32_t)(uintptr_t)va,
+                       (uint32_t)(uintptr_t)src, len, 0u, 0);
+}
+
 static const unix_api_t g_arm_api = {
   arm_sys_puts,          arm_sys_put_hex,       arm_sys_put_dec,
   arm_sys_mmap,          arm_sys_munmap,        arm_sys_mprotect,
@@ -812,7 +826,7 @@ static const unix_api_t g_arm_api = {
   arm_sys_thread_create, arm_sys_thread_join,   arm_sys_sleep_ms,
   arm_sys_should_stop,   arm_sys_shm_open,      arm_sys_shm_close,
   arm_sys_shm_unlink,    arm_sys_getc,          arm_sys_getc_nonblock,
-  arm_sys_atomic_add
+  arm_sys_atomic_add,    arm_sys_vread,         arm_sys_vwrite
 };
 
 void

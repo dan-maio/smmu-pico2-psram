@@ -11,7 +11,7 @@
  *     bound to µOS++ IIIe SMP threads across Core 0 and Core 1
  *   - Standard C++ new[]/delete[] & C malloc()/free() >= 8 KB routed into
  *     256 MB VRAM + microSD swap + automatic guard pages
- *   - Interactive UART0 shell (`rp2350:/# `) + automated boot verification
+ *   - Interactive UART0 shell (`rp2350-arm:/# ` or `rp2350-riscv:/# `) + automated boot verification
  *
  * One source, two roots (rp2350-unix-mixt/shell.sh --root arm|riscv):
  *   - ARM root   (arm-none-eabi):   2x Cortex-M33 µOS++ SMP; RISC-V (URV3) apps
@@ -59,6 +59,7 @@
 /* Native ISA = the root's; guest ISA = what Core 1 switches to on demand. */
 #if ROOT_RV
 #define ROOT_NAME        "RISC-V"
+#define SHELL_PROMPT     "rp2350-riscv:/# "
 #define NATIVE_ARCH      "RV32"
 #define GUEST_ARCH       "ARM"
 #define NATIVE_CPU       "Hazard3 RV32"
@@ -74,6 +75,7 @@
 #define relaunch_core1_native tlb_uos_smp_relaunch_core1_rv
 #else
 #define ROOT_NAME        "ARM"
+#define SHELL_PROMPT     "rp2350-arm:/# "
 #define NATIVE_ARCH      "ARM"
 #define GUEST_ARCH       "RV32"
 #define NATIVE_CPU       "ARM Cortex-M33"
@@ -206,7 +208,7 @@ extern "C"
  * Dynamic On-Demand Per-App Virtual Terminal Multiplexer (UART0)
  *
  * Completely decoupled from CPU count!
- *   - Channel '0' is always the Root Kernel/Shell (`rp2350:/# `).
+ *   - Channel '0' is always the Root Kernel/Shell (`rp2350-arm:/# ` / `rp2350-riscv:/# `).
  *   - Apps start with NO terminal (`tty_ch = 0`). The first time an app calls
  *     sys->puts()/put_hex()/put_dec(), the kernel dynamically allocates a free
  *     channel '1'..'8' and emits an open control frame:
@@ -313,8 +315,12 @@ constexpr unsigned kRxRingSize        = 64u;
 
 struct proc_slot_t
 {
-  uint8_t        code[4096] __attribute__ ((aligned (32)));
-  uint8_t        stack[kMaxThreadsPerProc][4096] __attribute__ ((aligned (8)));
+  /* Up to 8 KB of PIC code (the RISC-V solver carries libgcc soft-float). */
+  uint8_t        code[8192] __attribute__ ((aligned (32)));
+  /* Main thread 16 KB (also the guest task stack: block buffers live here),
+   * worker thread 4 KB. */
+  uint8_t        stack0[16384] __attribute__ ((aligned (8)));
+  uint8_t        stack1[4096] __attribute__ ((aligned (8)));
   tlb_space_t    space;
   thread*        th[kMaxThreadsPerProc];
   char           name[16];
@@ -811,6 +817,29 @@ sys_atomic_add (volatile uint32_t* addr, uint32_t delta)
   return __atomic_fetch_add (addr, delta, __ATOMIC_SEQ_CST);
 }
 
+/* Bulk VRAM <-> local buffer copies in the caller's own address space. */
+static int
+sys_vread (const void* va, void* dst, uint32_t len)
+{
+  proc_slot_t* p = current_proc ();
+  if (!p || !dst)
+    return -1;
+  return tlb_read (&p->space,
+                   static_cast<uint32_t> (reinterpret_cast<uintptr_t> (va)),
+                   dst, len);
+}
+
+static int
+sys_vwrite (void* va, const void* src, uint32_t len)
+{
+  proc_slot_t* p = current_proc ();
+  if (!p || !src)
+    return -1;
+  return tlb_write (&p->space,
+                    static_cast<uint32_t> (reinterpret_cast<uintptr_t> (va)),
+                    src, len);
+}
+
 static int sys_thread_create (upic_thread_fn fn, uint32_t arg);
 static int sys_thread_join (int tid);
 
@@ -821,7 +850,7 @@ static const unix_api_t g_unix_api = {
   sys_write_file,    sys_read_file,  sys_yield,      sys_thread_create,
   sys_thread_join,   sys_sleep_ms,   sys_should_stop, sys_shm_open,
   sys_shm_close,     sys_shm_unlink, sys_getc,       sys_getc_nonblock,
-  sys_atomic_add
+  sys_atomic_add,     sys_vread,      sys_vwrite
 };
 
 /* -------------------------------------------------------------------------
@@ -861,8 +890,8 @@ sys_thread_create (upic_thread_fn fn, uint32_t arg)
   p->worker_active = true;
 
   thread::attributes attr = thread::initializer;
-  attr.th_stack_address    = p->stack[1];
-  attr.th_stack_size_bytes = sizeof (p->stack[1]);
+  attr.th_stack_address    = p->stack1;
+  attr.th_stack_size_bytes = sizeof (p->stack1);
   p->th[1]                 = new thread ("upic-w", worker_trampoline, p, attr);
   tlb_uos_bind_thread (p->th[1], &p->space);
   cpu_mb ();
@@ -1385,6 +1414,18 @@ guest_proxy_func (void*)
                     out = val;
                     break;
                   }
+                case RV_RPC_VREAD: /* guest bulk copy VRAM -> its SRAM buffer */
+                  ret = tlb_read (&p->space, b->rpc_a0,
+                                  reinterpret_cast<void*> (
+                                      static_cast<uintptr_t> (b->rpc_a1)),
+                                  b->rpc_a2);
+                  break;
+                case RV_RPC_VWRITE: /* guest bulk copy its SRAM buffer -> VRAM */
+                  ret = tlb_write (&p->space, b->rpc_a0,
+                                   reinterpret_cast<const void*> (
+                                       static_cast<uintptr_t> (b->rpc_a1)),
+                                   b->rpc_a2);
+                  break;
                 case RV_RPC_VMEM_SC: /* ARM guest STREX on the VRAM window */
                   {
                     uint32_t st = 1u;
@@ -1485,7 +1526,7 @@ proc_spawn (unsigned slot, const char* filename, uint32_t arg)
       rt->entry_off = p->entry_off;
       rt->arg       = p->arg;
       rt->stack_top = static_cast<uint32_t> (
-          reinterpret_cast<uintptr_t> (p->stack[0] + sizeof (p->stack[0])));
+          reinterpret_cast<uintptr_t> (p->stack0 + sizeof (p->stack0)));
       rt->stop_req  = 0u;
       rt->exit_code = 0;
       rt->state     = RV_TASK_IDLE;
@@ -1495,8 +1536,8 @@ proc_spawn (unsigned slot, const char* filename, uint32_t arg)
     }
 
   thread::attributes attr = thread::initializer;
-  attr.th_stack_address    = p->stack[0];
-  attr.th_stack_size_bytes = sizeof (p->stack[0]);
+  attr.th_stack_address    = p->stack0;
+  attr.th_stack_size_bytes = sizeof (p->stack0);
   p->th[0]                 = new thread (p->name, proc_trampoline, p, attr);
   tlb_uos_bind_thread (p->th[0], &p->space);
   cpu_mb ();
@@ -2197,7 +2238,7 @@ static int
 run_shell_cmd (const char* line, bool echo_prompt = true)
 {
   if (echo_prompt)
-    shprintf ("rp2350:/# %s\n", line);
+    shprintf (SHELL_PROMPT "%s\n", line);
 
   char buf[128];
   std::snprintf (buf, sizeof (buf), "%s", line);
@@ -2417,7 +2458,7 @@ redraw_line (const char* line, unsigned len, unsigned cursor)
 {
   char     buf[160];
   unsigned pos = static_cast<unsigned> (
-      std::snprintf (buf, sizeof (buf), "\r\x1b[Krp2350:/# "));
+      std::snprintf (buf, sizeof (buf), "\r\x1b[K" SHELL_PROMPT));
   for (unsigned i = 0u; i < len && pos + 16u < sizeof (buf); ++i)
     buf[pos++] = line[i];
   if (cursor < len && pos + 16u < sizeof (buf))
@@ -2455,7 +2496,7 @@ interactive_uart_loop (void)
       unsigned cursor   = 0u;
       int      hist_pos = static_cast<int> (hist_count);
       line[0]           = '\0';
-      shprintf ("rp2350:/# ");
+      shprintf (SHELL_PROMPT);
 
       for (;;)
         {
@@ -2805,6 +2846,15 @@ os_main (int argc, char* argv[])
                            sizeof (g_seed_quiet_rv_bin))
              == 0,
          "install /QUIET-RV.BIN Hazard3 RISC-V headless app onto FAT32");
+  /* The 1000x1000 float solvers: spawn MAT-ARM.BIN MAT-RV.BIN */
+  check (fat32_write_file (&g_fs, "MAT-ARM.BIN", g_seed_mat_arm_bin,
+                           sizeof (g_seed_mat_arm_bin))
+             == 0,
+         "install /MAT-ARM.BIN 1000x1000 float block-LU solver (ARM) onto FAT32");
+  check (fat32_write_file (&g_fs, "MAT-RV.BIN", g_seed_mat_rv_bin,
+                           sizeof (g_seed_mat_rv_bin))
+             == 0,
+         "install /MAT-RV.BIN 1000x1000 float SOR solver (RISC-V) onto FAT32");
   aprintf ("Installed ARM apps : HELLO (%u B), VMEM (%u B), SMPAPP (%u B), "
            "PROD (%u B), CONS (%u B), QUIET (%u B), CASE (%u B)\n",
            static_cast<unsigned> (sizeof (g_seed_hello_bin)),

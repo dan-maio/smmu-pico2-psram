@@ -145,6 +145,15 @@ $(BUILD)/apps/%.bin: $(BUILD)/apps/%.elf
 	$(OBJCOPY) -O binary $< $@
 	@ls -l $@
 
+# The two 1000x1000 float solver apps (sources in ../rp2350-unix-mixt/solver).
+SOLVER_DIR    = ../rp2350-unix-mixt/solver
+$(BUILD)/apps/mat_arm.elf: $(SOLVER_DIR)/mat_arm.c $(SOLVER_DIR)/mat_common.h unix_abi.h apps/app.ld | $(BUILD)/apps
+	$(CC) $(APP_CFLAGS) $< $(APP_LDFLAGS) -o $@
+
+# Hazard3 has no FPU: link the libgcc soft-float routines into the app.
+$(BUILD)/apps_rv/mat_rv.elf: $(SOLVER_DIR)/mat_rv.c $(SOLVER_DIR)/mat_common.h unix_abi.h rv_sup/rv_bridge.h apps_rv/app_rv.ld | $(BUILD)/apps_rv
+	$(RV_CC) $(RV_APP_CFLAGS) $< $(RV_APP_LDFLAGS) -lgcc -o $@
+
 # Build Hazard3 RISC-V Core 1 supervisor + RV32IMAC PIC userland apps!
 $(BUILD)/apps_rv/rv_sup.elf: rv_sup/rv_entry.S rv_sup/rv_sup.c rv_sup/rv_bridge.h unix_abi.h rv_sup/rv_sup.ld | $(BUILD)/apps_rv
 	$(RV_CC) $(RV_SUP_CFLAGS) -Trv_sup/rv_sup.ld -Wl,--no-warn-rwx-segments rv_sup/rv_entry.S rv_sup/rv_sup.c -o $@ -lgcc
@@ -160,8 +169,8 @@ $(BUILD)/apps_rv/%.bin: $(BUILD)/apps_rv/%.elf
 	$(RV_OBJCOPY) -O binary $< $@
 	@ls -l $@
 
-$(BUILD)/seed_apps.h: $(BUILD)/apps/hello.bin $(BUILD)/apps/vmem.bin $(BUILD)/apps/smpapp.bin $(BUILD)/apps/prod.bin $(BUILD)/apps/cons.bin $(BUILD)/apps/quiet.bin $(BUILD)/apps/case.bin $(BUILD)/apps_rv/rv_sup.bin $(BUILD)/apps_rv/hello_rv.bin $(BUILD)/apps_rv/cons_rv.bin $(BUILD)/apps_rv/prod_rv.bin $(BUILD)/apps_rv/case_rv.bin $(BUILD)/apps_rv/vmem_rv.bin $(BUILD)/apps_rv/smpapp_rv.bin $(BUILD)/apps_rv/quiet_rv.bin
-	@python3 -c "import pathlib; out=['#pragma once','#include <stdint.h>']; [out.append(f'static const uint8_t g_seed_{n}_bin[{len(d)}] = {{ ' + ', '.join(f'0x{b:02x}' for b in d) + ' };') for n,p in [('hello','$(BUILD)/apps/hello.bin'),('vmem','$(BUILD)/apps/vmem.bin'),('smpapp','$(BUILD)/apps/smpapp.bin'),('prod','$(BUILD)/apps/prod.bin'),('cons','$(BUILD)/apps/cons.bin'),('quiet','$(BUILD)/apps/quiet.bin'),('case','$(BUILD)/apps/case.bin'),('rv_sup','$(BUILD)/apps_rv/rv_sup.bin'),('hello_rv','$(BUILD)/apps_rv/hello_rv.bin'),('cons_rv','$(BUILD)/apps_rv/cons_rv.bin'),('prod_rv','$(BUILD)/apps_rv/prod_rv.bin'),('case_rv','$(BUILD)/apps_rv/case_rv.bin'),('vmem_rv','$(BUILD)/apps_rv/vmem_rv.bin'),('smpapp_rv','$(BUILD)/apps_rv/smpapp_rv.bin'),('quiet_rv','$(BUILD)/apps_rv/quiet_rv.bin')] for d in [pathlib.Path(p).read_bytes()]]; pathlib.Path('$@').write_text('\n'.join(out)+'\n')"
+$(BUILD)/seed_apps.h: $(BUILD)/apps/hello.bin $(BUILD)/apps/vmem.bin $(BUILD)/apps/smpapp.bin $(BUILD)/apps/prod.bin $(BUILD)/apps/cons.bin $(BUILD)/apps/quiet.bin $(BUILD)/apps/case.bin $(BUILD)/apps_rv/rv_sup.bin $(BUILD)/apps_rv/hello_rv.bin $(BUILD)/apps_rv/cons_rv.bin $(BUILD)/apps_rv/prod_rv.bin $(BUILD)/apps_rv/case_rv.bin $(BUILD)/apps_rv/vmem_rv.bin $(BUILD)/apps_rv/smpapp_rv.bin $(BUILD)/apps_rv/quiet_rv.bin $(BUILD)/apps/mat_arm.bin $(BUILD)/apps_rv/mat_rv.bin
+	@python3 -c "import pathlib; out=['#pragma once','#include <stdint.h>']; [out.append(f'static const uint8_t g_seed_{n}_bin[{len(d)}] = {{ ' + ', '.join(f'0x{b:02x}' for b in d) + ' };') for n,p in [('hello','$(BUILD)/apps/hello.bin'),('vmem','$(BUILD)/apps/vmem.bin'),('smpapp','$(BUILD)/apps/smpapp.bin'),('prod','$(BUILD)/apps/prod.bin'),('cons','$(BUILD)/apps/cons.bin'),('quiet','$(BUILD)/apps/quiet.bin'),('case','$(BUILD)/apps/case.bin'),('rv_sup','$(BUILD)/apps_rv/rv_sup.bin'),('hello_rv','$(BUILD)/apps_rv/hello_rv.bin'),('cons_rv','$(BUILD)/apps_rv/cons_rv.bin'),('prod_rv','$(BUILD)/apps_rv/prod_rv.bin'),('case_rv','$(BUILD)/apps_rv/case_rv.bin'),('vmem_rv','$(BUILD)/apps_rv/vmem_rv.bin'),('smpapp_rv','$(BUILD)/apps_rv/smpapp_rv.bin'),('quiet_rv','$(BUILD)/apps_rv/quiet_rv.bin'),('mat_arm','$(BUILD)/apps/mat_arm.bin'),('mat_rv','$(BUILD)/apps_rv/mat_rv.bin')] for d in [pathlib.Path(p).read_bytes()]]; pathlib.Path('$@').write_text('\n'.join(out)+'\n')"
 
 define GEN_UOS_CPP
 $(BUILD)/uos/$(notdir $(1:.cpp=.cpp.o)): $(1) | $(BUILD)/uos

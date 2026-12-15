@@ -1,6 +1,6 @@
 #!/bin/sh
 # shell.sh - Build, flash, and open the live interactive RP2350-UnixLite shell
-#            (`rp2350:/# `) right in your terminal!
+#            (`rp2350-arm:/# `) right in your terminal!
 #
 # Usage:
 #   ./shell.sh                           # build, flash, and open interactive shell

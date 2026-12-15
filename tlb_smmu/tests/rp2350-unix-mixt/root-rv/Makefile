@@ -170,6 +170,15 @@ $(BUILD)/apps/%.elf: $(LITE_DIR)/apps/%.c $(LITE_DIR)/unix_abi.h $(LITE_DIR)/app
 $(BUILD)/apps/%.bin: $(BUILD)/apps/%.elf
 	$(ARM_OBJCOPY) -O binary $< $@
 
+# The two 1000x1000 float solver apps (sources in ../solver).
+SOLVER_DIR     = ../solver
+$(BUILD)/apps/mat_arm.elf: $(SOLVER_DIR)/mat_arm.c $(SOLVER_DIR)/mat_common.h $(LITE_DIR)/unix_abi.h $(LITE_DIR)/apps/app.ld | $(BUILD)/apps
+	$(ARM_CC) $(ARM_APP_CFLAGS) $< $(ARM_APP_LDFLAGS) -o $@
+
+# Hazard3 has no FPU: link the libgcc soft-float routines into the app.
+$(BUILD)/apps_rv/mat_rv.elf: $(SOLVER_DIR)/mat_rv.c $(SOLVER_DIR)/mat_common.h $(LITE_DIR)/unix_abi.h $(LITE_DIR)/rv_sup/rv_bridge.h $(LITE_DIR)/apps_rv/app_rv.ld | $(BUILD)/apps_rv
+	$(RV_CC) $(RV_APP_CFLAGS) $< $(RV_APP_LDFLAGS) -lgcc -o $@
+
 # Build Hazard3 RISC-V PIC userland apps (shared from rp2350-unix-lite/apps_rv/)
 $(BUILD)/apps_rv/%.elf: $(LITE_DIR)/apps_rv/%.c $(LITE_DIR)/unix_abi.h $(LITE_DIR)/rv_sup/rv_bridge.h $(LITE_DIR)/apps_rv/app_rv.ld | $(BUILD)/apps_rv
 	$(RV_CC) $(RV_APP_CFLAGS) $< $(RV_APP_LDFLAGS) -o $@
@@ -177,8 +186,8 @@ $(BUILD)/apps_rv/%.elf: $(LITE_DIR)/apps_rv/%.c $(LITE_DIR)/unix_abi.h $(LITE_DI
 $(BUILD)/apps_rv/%.bin: $(BUILD)/apps_rv/%.elf
 	$(RV_OBJCOPY) -O binary $< $@
 
-$(BUILD)/seed_apps_rv.h: $(BUILD)/apps/arm_sup.bin $(BUILD)/apps/hello.bin $(BUILD)/apps/vmem.bin $(BUILD)/apps/smpapp.bin $(BUILD)/apps/prod.bin $(BUILD)/apps/cons.bin $(BUILD)/apps/quiet.bin $(BUILD)/apps/case.bin $(BUILD)/apps_rv/hello_rv.bin $(BUILD)/apps_rv/cons_rv.bin $(BUILD)/apps_rv/prod_rv.bin $(BUILD)/apps_rv/case_rv.bin $(BUILD)/apps_rv/vmem_rv.bin $(BUILD)/apps_rv/smpapp_rv.bin $(BUILD)/apps_rv/quiet_rv.bin
-	@python3 -c "import pathlib; out=['#pragma once','#include <stdint.h>']; [out.append(f'static const uint8_t g_seed_{n}_bin[{len(d)}] = {{ ' + ', '.join(f'0x{b:02x}' for b in d) + ' };') for n,p in [('arm_sup','$(BUILD)/apps/arm_sup.bin'),('hello','$(BUILD)/apps/hello.bin'),('vmem','$(BUILD)/apps/vmem.bin'),('smpapp','$(BUILD)/apps/smpapp.bin'),('prod','$(BUILD)/apps/prod.bin'),('cons','$(BUILD)/apps/cons.bin'),('quiet','$(BUILD)/apps/quiet.bin'),('case','$(BUILD)/apps/case.bin'),('hello_rv','$(BUILD)/apps_rv/hello_rv.bin'),('cons_rv','$(BUILD)/apps_rv/cons_rv.bin'),('prod_rv','$(BUILD)/apps_rv/prod_rv.bin'),('case_rv','$(BUILD)/apps_rv/case_rv.bin'),('vmem_rv','$(BUILD)/apps_rv/vmem_rv.bin'),('smpapp_rv','$(BUILD)/apps_rv/smpapp_rv.bin'),('quiet_rv','$(BUILD)/apps_rv/quiet_rv.bin')] for d in [pathlib.Path(p).read_bytes()]]; pathlib.Path('$@').write_text('\n'.join(out)+'\n')"
+$(BUILD)/seed_apps_rv.h: $(BUILD)/apps/arm_sup.bin $(BUILD)/apps/hello.bin $(BUILD)/apps/vmem.bin $(BUILD)/apps/smpapp.bin $(BUILD)/apps/prod.bin $(BUILD)/apps/cons.bin $(BUILD)/apps/quiet.bin $(BUILD)/apps/case.bin $(BUILD)/apps_rv/hello_rv.bin $(BUILD)/apps_rv/cons_rv.bin $(BUILD)/apps_rv/prod_rv.bin $(BUILD)/apps_rv/case_rv.bin $(BUILD)/apps_rv/vmem_rv.bin $(BUILD)/apps_rv/smpapp_rv.bin $(BUILD)/apps_rv/quiet_rv.bin $(BUILD)/apps/mat_arm.bin $(BUILD)/apps_rv/mat_rv.bin
+	@python3 -c "import pathlib; out=['#pragma once','#include <stdint.h>']; [out.append(f'static const uint8_t g_seed_{n}_bin[{len(d)}] = {{ ' + ', '.join(f'0x{b:02x}' for b in d) + ' };') for n,p in [('arm_sup','$(BUILD)/apps/arm_sup.bin'),('hello','$(BUILD)/apps/hello.bin'),('vmem','$(BUILD)/apps/vmem.bin'),('smpapp','$(BUILD)/apps/smpapp.bin'),('prod','$(BUILD)/apps/prod.bin'),('cons','$(BUILD)/apps/cons.bin'),('quiet','$(BUILD)/apps/quiet.bin'),('case','$(BUILD)/apps/case.bin'),('hello_rv','$(BUILD)/apps_rv/hello_rv.bin'),('cons_rv','$(BUILD)/apps_rv/cons_rv.bin'),('prod_rv','$(BUILD)/apps_rv/prod_rv.bin'),('case_rv','$(BUILD)/apps_rv/case_rv.bin'),('vmem_rv','$(BUILD)/apps_rv/vmem_rv.bin'),('smpapp_rv','$(BUILD)/apps_rv/smpapp_rv.bin'),('quiet_rv','$(BUILD)/apps_rv/quiet_rv.bin'),('mat_arm','$(BUILD)/apps/mat_arm.bin'),('mat_rv','$(BUILD)/apps_rv/mat_rv.bin')] for d in [pathlib.Path(p).read_bytes()]]; pathlib.Path('$@').write_text('\n'.join(out)+'\n')"
 
 $(BUILD)/uos/k_src/diag/trace.cpp.o: $(UOS_ROOT)/src/diag/trace.cpp
 	@mkdir -p $(dir $@)

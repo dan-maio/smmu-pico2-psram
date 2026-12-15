@@ -497,6 +497,20 @@ rv_sys_atomic_add (volatile uint32_t* addr, uint32_t delta)
   return __atomic_fetch_add (addr, delta, __ATOMIC_SEQ_CST);
 }
 
+static int
+rv_sys_vread (const void* va, void* dst, uint32_t len)
+{
+  return (int)rv_rpc (RV_RPC_VREAD, (uint32_t)(uintptr_t)va,
+                      (uint32_t)(uintptr_t)dst, len, 0u, 0);
+}
+
+static int
+rv_sys_vwrite (void* va, const void* src, uint32_t len)
+{
+  return (int)rv_rpc (RV_RPC_VWRITE, (uint32_t)(uintptr_t)va,
+                      (uint32_t)(uintptr_t)src, len, 0u, 0);
+}
+
 static const unix_api_t g_rv_api = {
   rv_sys_puts,          rv_sys_put_hex,       rv_sys_put_dec,
   rv_sys_mmap,          rv_sys_munmap,        rv_sys_mprotect,
@@ -506,7 +520,7 @@ static const unix_api_t g_rv_api = {
   rv_sys_thread_create, rv_sys_thread_join,   rv_sys_sleep_ms,
   rv_sys_should_stop,   rv_sys_shm_open,      rv_sys_shm_close,
   rv_sys_shm_unlink,    rv_sys_getc,          rv_sys_getc_nonblock,
-  rv_sys_atomic_add
+  rv_sys_atomic_add,    rv_sys_vread,         rv_sys_vwrite
 };
 
 /* Called from rv_task_trampoline when a RISC-V PIC app returns! */

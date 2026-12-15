@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 test-shell.py - Live UART0 automated test suite for the RP2350-UnixLite
-                interactive shell (`rp2350:/# `).
+                interactive shell (`rp2350-arm:/# ` / `rp2350-riscv:/# `).
 
 Uses Python stdlib (os, termios, select) with zero external dependencies.
 Drives the real RP2350-PiZero over /dev/ttyACM0 (115200 8N1) and verifies
@@ -20,7 +20,9 @@ import termios
 import time
 
 
-PROMPT = "rp2350:/# "
+# The shell prompt is "rp2350-arm:/# " on the ARM root and "rp2350-riscv:/# "
+# on the RISC-V root: match on the end they share.
+PROMPT = ":/# "
 
 
 def open_serial(dev: str, baud: int = termios.B115200) -> int:
@@ -96,10 +98,10 @@ def main() -> int:
             os.write(fd, b"\r")
             boot += read_until(fd, PROMPT, timeout=4.0, end_only=True)
         if not boot.endswith(PROMPT):
-            print("FAIL: did not receive 'rp2350:/# ' prompt on UART0!")
+            print("FAIL: did not receive the shell prompt on UART0!")
             print("Captured:", repr(boot[-300:]))
             return 1
-        print("[OK] Connected to live 'rp2350:/# ' prompt!\n")
+        print("[OK] Connected to the live shell prompt!\n")
 
         tests = [
             ("help", "Commands:", "help lists commands"),
@@ -134,7 +136,7 @@ def main() -> int:
                 time.sleep(0.35)
             out = send_cmd(fd, cmd)
             # Strip trailing prompt for clean display
-            body = out[:-len(PROMPT)] if out.endswith(PROMPT) else out
+            body = out[: out.rfind("\n") + 1] if out.endswith(PROMPT) else out
             ok = (PROMPT in out) and (expect in out)
             tag = "PASS" if ok else "FAIL"
             if ok:
