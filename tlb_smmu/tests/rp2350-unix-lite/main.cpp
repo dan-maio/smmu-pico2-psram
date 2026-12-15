@@ -215,6 +215,18 @@ static thread*          g_shell_thread      = nullptr;
 static thread*          g_rv_proxy_thread   = nullptr;
 static uint8_t          s_rv_proxy_stack[4096] __attribute__ ((aligned (8)));
 static volatile bool    g_core1_is_riscv    = false;
+
+/* No thread is ever pinned (µOS++ SMP style: every thread keeps AFF=0+1).
+ * While Core 1 runs another ISA it is taken out of scheduling with
+ * scheduler::cpu_online (1, false); Core 0 then runs every thread from the
+ * shared ready list. Wake the other core only while it is online. */
+static inline void
+kick_other_cpu (void)
+{
+  unsigned other = 1u ^ (port_cpu_id () & 1u);
+  if (os::rtos::scheduler::cpu_online (other))
+    port_smp_ipi (other);
+}
 static unsigned         g_rv_active_count   = 0u;
 static uint32_t         g_rv_total_switches = 0u;
 
@@ -669,11 +681,9 @@ sys_thread_create (upic_thread_fn fn, uint32_t arg)
   attr.th_stack_size_bytes = sizeof (p->stack[1]);
   p->th[1]                 = new thread ("upic-w", worker_trampoline, p, attr);
   tlb_uos_bind_thread (p->th[1], &p->space);
-  p->th[1]->cpu_affinity (g_core1_is_riscv ? 0x1u : 0x3u);
   __asm__ volatile ("dmb" ::: "memory");
   p->worker_ready = true;
-  if (!g_core1_is_riscv)
-    port_smp_ipi (1u ^ (port_cpu_id () & 1u));
+  kick_other_cpu ();
   return 1;
 }
 
@@ -794,30 +804,32 @@ core1_ensure_riscv (void)
   if (g_core1_is_riscv)
     return 0;
 
-  /* 1. Pin shell + all active ARM threads to Core 0 (affinity mask 0x1). */
-  if (g_shell_thread)
-    g_shell_thread->cpu_affinity (0x1u);
-  if (g_rv_proxy_thread)
-    g_rv_proxy_thread->cpu_affinity (0x1u);
-  for (unsigned i = 0u; i < kMaxProcs; ++i)
-    if (s_procs[i].active && !s_procs[i].is_riscv)
-      for (unsigned t = 0u; t < kMaxThreadsPerProc; ++t)
-        if (s_procs[i].th[t])
-          s_procs[i].th[t]->cpu_affinity (0x1u);
+  /* 1. Take Core 1 out of scheduling (no thread is pinned: all keep
+   *    AFF=0+1). Its current thread goes back to the shared ready list and
+   *    Core 0 runs everything until Core 1 is ARM again. */
+  os::rtos::scheduler::cpu_online (1u, false);
 
-  /* Migrate ourselves onto Core 0 if we happened to be scheduled on Core 1. */
+  /* We may be the thread Core 1 is running: yielding there hands us over. */
   while (port_cpu_id () != 0u)
     this_thread::yield ();
 
-  /* Kick Core 1 so any ARM thread still on Core 1 reschedules onto Core 0. */
+  /* Kick Core 1 until it has dropped to its idle thread. */
   port_smp_ipi (1u);
-  for (unsigned ms = 0u; ms < 40u; ++ms)
+  for (unsigned ms = 0u;
+       ms < 40u
+       && os::rtos::scheduler::current_thread_[1]
+              != os::rtos::scheduler::os_idle_thread_core[1];
+       ++ms)
     {
-      if (os::rtos::scheduler::current_thread_[1]
-          == os::rtos::scheduler::os_idle_thread_core[1])
-        break;
       port_smp_ipi (1u);
       sysclock.sleep_for (1);
+    }
+  if (os::rtos::scheduler::current_thread_[1]
+      != os::rtos::scheduler::os_idle_thread_core[1])
+    {
+      shprintf ("  [hetero] ERROR: Core 1 did not leave the scheduler\n");
+      os::rtos::scheduler::cpu_online (1u, true);
+      return -1;
     }
 
   /* 2. Disable Core 0 SIO FIFO IRQ while using SIO FIFO for bootrom launch. */
@@ -847,6 +859,8 @@ core1_ensure_riscv (void)
     {
       shprintf ("  [hetero] ERROR: Core 1 Hazard3 RISC-V supervisor did not boot!\n");
       tlb_uos_smp_relaunch_core1_arm ();
+      os::rtos::scheduler::cpu_online (1u, true);
+      port_smp_ipi (1u);
       return -1;
     }
 
@@ -885,14 +899,8 @@ core1_restore_arm (void)
   g_core1_is_riscv = false;
   tlb_uos_smp_relaunch_core1_arm ();
 
-  /* Unpin shell + all active ARM threads back to Core 0 + Core 1! */
-  if (g_shell_thread)
-    g_shell_thread->cpu_affinity (0x3u);
-  for (unsigned i = 0u; i < kMaxProcs; ++i)
-    if (s_procs[i].active && !s_procs[i].is_riscv)
-      for (unsigned t = 0u; t < kMaxThreadsPerProc; ++t)
-        if (s_procs[i].th[t])
-          s_procs[i].th[t]->cpu_affinity (0x3u);
+  /* Core 1 is a Cortex-M33 µOS++ CPU again: back into scheduling. */
+  os::rtos::scheduler::cpu_online (1u, true);
   port_smp_ipi (1u);
 
   g_rv_total_switches++;
@@ -1222,11 +1230,9 @@ proc_spawn (unsigned slot, const char* filename, uint32_t arg)
   attr.th_stack_size_bytes = sizeof (p->stack[0]);
   p->th[0]                 = new thread (p->name, proc_trampoline, p, attr);
   tlb_uos_bind_thread (p->th[0], &p->space);
-  p->th[0]->cpu_affinity (g_core1_is_riscv ? 0x1u : 0x3u);
   __asm__ volatile ("dmb" ::: "memory");
   p->ready = true;
-  if (!g_core1_is_riscv)
-    port_smp_ipi (1u ^ (port_cpu_id () & 1u));
+  kick_other_cpu ();
   return 0;
 }
 
@@ -1610,13 +1616,21 @@ cmd_shm (int argc, char* argv[])
               static_cast<unsigned long> (list[i].ref_count));
 }
 
+/* A thread's real cpu_affinity() as "0", "1" or "0+1". */
+static const char*
+aff_str (thread* th)
+{
+  uint32_t m = th ? (th->cpu_affinity () & 3u) : 3u;
+  return (m == 1u) ? "0" : (m == 2u) ? "1" : "0+1";
+}
+
 static void
 cmd_ps (void)
 {
   proc_reap_finished ();
   shprintf ("  PID  ARCH  TTY    TH  AFF  ASID  STATE   CMD\n");
   shprintf ("    0  ARM   root    1  %-3s     0  RUN     kernel/shell\n",
-            g_core1_is_riscv ? "0" : "0+1");
+            aff_str (g_shell_thread));
   for (unsigned i = 0u; i < kMaxProcs; ++i)
     if (s_procs[i].active)
       {
@@ -1627,8 +1641,9 @@ cmd_ps (void)
         else
           std::snprintf (tty_s, sizeof (tty_s), "none");
         const char* arch_s = s_procs[i].is_riscv ? "RV32" : "ARM";
+        /* RV32 apps run on the Hazard3 guest (Core 1), outside µOS++. */
         const char* aff_s
-            = s_procs[i].is_riscv ? "1" : (g_core1_is_riscv ? "0" : "0+1");
+            = s_procs[i].is_riscv ? "1" : aff_str (s_procs[i].th[0]);
         shprintf ("  %3lu  %-4s  %-5s   %u  %-3s  %4u  %-6s  %s\n",
                   static_cast<unsigned long> (s_procs[i].pid), arch_s, tty_s,
                   s_procs[i].worker_active ? 2u : 1u, aff_s,
@@ -1651,6 +1666,10 @@ cmd_arch (void)
             g_rv_active_count, static_cast<unsigned long> (g_rv_total_switches),
             g_core1_is_riscv ? static_cast<unsigned long> (RV_BRIDGE->fault_count)
                              : 0ul);
+  shprintf ("  Scheduler      : µOS++ SMP, CPUs online %s, no thread pinned\n",
+            os::rtos::scheduler::cpu_online (1u)
+                ? "0+1"
+                : "0 (Core 1 is the Hazard3 guest)");
 }
 
 /* -------------------------------------------------------------------------
@@ -2396,6 +2415,9 @@ os_main (int argc, char* argv[])
 
   g_shell_thread = os::rtos::scheduler::current_thread_[port_cpu_id ()];
   tlb_uos_smp_launch_core1 ();
+  /* µOS++ creates main() pinned to Core 0 (os-main.cpp); with Core 1 up the
+   * shell is an ordinary SMP thread like every other one. */
+  g_shell_thread->cpu_affinity (0x3u);
 
   /* Start Core 0 RPC proxy thread for Hazard3 RISC-V Core 1 apps (idle until RV32!). */
   {
@@ -2403,7 +2425,6 @@ os_main (int argc, char* argv[])
     attr.th_stack_address    = s_rv_proxy_stack;
     attr.th_stack_size_bytes = sizeof (s_rv_proxy_stack);
     g_rv_proxy_thread        = new thread ("rv-proxy", rv_proxy_func, nullptr, attr);
-    g_rv_proxy_thread->cpu_affinity (0x1u);
   }
 
   tlb_uos_cfg_t cfg;
@@ -2589,6 +2610,19 @@ os_main (int argc, char* argv[])
   proc_inject_rx_str ("CASE.BIN", "Arm+RiscV!\r");
   sysclock.sleep_for (100);
   check (run_shell_cmd ("ps") == 0, "hetero: ps (2x ARM + 2x RV32 live!)");
+  {
+    /* µOS++ SMP style: Core 1 is offline (Hazard3 guest), yet no ARM thread
+     * is pinned -- the shell and the ARM apps all keep AFF=0+1. */
+    bool unpinned = (g_shell_thread->cpu_affinity () & 3u) == 3u
+                    && (g_rv_proxy_thread->cpu_affinity () & 3u) == 3u;
+    for (unsigned i = 0u; i < kMaxProcs; ++i)
+      if (s_procs[i].active && !s_procs[i].is_riscv)
+        for (unsigned t = 0u; t < kMaxThreadsPerProc; ++t)
+          if (s_procs[i].th[t])
+            unpinned = unpinned && (s_procs[i].th[t]->cpu_affinity () & 3u) == 3u;
+    check (g_core1_is_riscv && !os::rtos::scheduler::cpu_online (1u) && unpinned,
+           "hetero: Core 1 offline (Hazard3 guest), every ARM thread unpinned (AFF=0+1)");
+  }
   check (run_shell_cmd ("kill all") == 0,
          "hetero: kill all (cleanly stops 2x ARM + 2x RV32 & restores ARM SMP!)");
   check (run_shell_cmd ("shm rm ipc0") == 0, "hetero: shm rm ipc0 after 4-app");
@@ -2602,6 +2636,9 @@ os_main (int argc, char* argv[])
          "hetero: kill SMPAPP.BIN after ARM SMP switchback");
   check (g_rv_total_switches >= 8u && !g_core1_is_riscv,
          "hetero: 8+ live ARM<->Hazard3 hot-switches completed cleanly");
+  check (os::rtos::scheduler::cpu_online (1u)
+             && (g_shell_thread->cpu_affinity () & 3u) == 3u,
+         "hetero: Core 1 back online in µOS++ SMP, shell AFF=0+1");
 
   check (run_shell_cmd ("vtest") == 0,
          "cmd: vtest (16 MiB C++ new[]/delete[] + 16 MiB .vram_bss)");
