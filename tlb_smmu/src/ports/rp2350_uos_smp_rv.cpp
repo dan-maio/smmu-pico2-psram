@@ -89,6 +89,7 @@ namespace
   tlb_sd_be_ctx_t     g_sd_ctx;
   tlb_tiered_be_ctx_t g_tiered_ctx;
   bool                g_tiered_active = false;
+  uint32_t            g_psram_hz      = 0u;
 
   class tlb_hybrid_memory_resource final : public os::estd::pmr::memory_resource
   {
@@ -158,6 +159,41 @@ namespace
     return true;
   }
 
+  bool
+  psram_stress_dma (uint32_t pages)
+  {
+    static uint32_t s_w[1024] __attribute__ ((aligned (16)));
+    static uint32_t s_r[1024] __attribute__ ((aligned (16)));
+    static const uint32_t kOffs[4]
+        = { 0x000E0000u, 0x00100000u, 0x00400000u, 0x007E0000u };
+
+    for (uint32_t p = 0u; p < pages; ++p)
+      {
+        uint32_t base = kPsramUncached + kOffs[p & 3u] + ((p >> 2) << 12);
+        uint32_t seed = 0x9E3779B9u ^ (p * 0x45D9F3Bu);
+        for (uint32_t i = 0u; i < 1024u; ++i)
+          {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            uint32_t v = (i < 4u)
+                             ? ((i == 0u) ? 0x00000000u
+                                : (i == 1u) ? 0xFFFFFFFFu
+                                : (i == 2u) ? 0xA55A5AA5u
+                                            : 0x5AA5A55Au)
+                             : (seed ^ (1u << (i & 31u)));
+            s_w[i] = v;
+            s_r[i] = 0u;
+          }
+        tlb_mem_copy_fast (reinterpret_cast<void*> (base), s_w, 4096u);
+        tlb_mem_copy_fast (s_r, reinterpret_cast<const void*> (base), 4096u);
+        for (uint32_t i = 0u; i < 1024u; ++i)
+          if (s_r[i] != s_w[i])
+            return false;
+      }
+    return psram_verify_uncached ();
+  }
+
   void
   psram_bringup (void)
   {
@@ -166,18 +202,65 @@ namespace
     bool ok = psram::init ();
     if (ok)
       {
-        uint32_t khz = clocks::current_khz ();
-        if (khz > 150000u)
+        uint32_t khz     = clocks::current_khz ();
+        uint32_t min_des = (50u * khz + 999999u) / 1000000u;
+        if (min_des < 6u)
+          min_des = 6u;
+        if (min_des > 31u)
+          min_des = 31u;
+        uint32_t max_sel = (7u * khz) / 64000u;
+        if (max_sel < 14u)
+          max_sel = 14u;
+        if (max_sel > 31u)
+          max_sel = 31u;
+
+        ok = false;
+        const uint32_t divs[3] = { 2u, 3u, 4u };
+        for (unsigned di = 0u; di < 3u && !ok; ++di)
           {
-            uint32_t div = (khz >= 240000u) ? 4u : 3u;
-            uint32_t m1  = reg (kQmiM1Timing);
-            m1           = (m1 & ~0xFFu) | div;
-            if (khz >= 240000u)
-              m1 = (m1 & ~(0x7u << 8)) | (2u << 8);
-            reg (kQmiM1Timing) = m1;
-            __asm__ volatile ("fence iorw, iorw" ::: "memory");
+            uint32_t div = divs[di];
+            if (khz / div > 133000u)
+              continue;
+            uint32_t best_first = 0u;
+            uint32_t best_len   = 0u;
+            uint32_t cur_first  = 0u;
+            uint32_t cur_len    = 0u;
+            for (uint32_t rx = 0u; rx <= 5u; ++rx)
+              {
+                reg (kQmiM1Timing) = (1u << 30) | (0x2u << 28) | (3u << 23)
+                                     | (max_sel << 17) | (min_des << 12)
+                                     | (rx << 8) | (div & 0xFFu);
+                __asm__ volatile ("fence iorw, iorw" ::: "memory");
+                if (psram_stress_dma (4u))
+                  {
+                    if (cur_len == 0u)
+                      cur_first = rx;
+                    cur_len++;
+                    if (cur_len > best_len)
+                      {
+                        best_first = cur_first;
+                        best_len   = cur_len;
+                      }
+                  }
+                else
+                  {
+                    cur_len = 0u;
+                  }
+              }
+            if (best_len > 0u)
+              {
+                uint32_t rx = best_first + (best_len >> 1);
+                reg (kQmiM1Timing) = (1u << 30) | (0x2u << 28) | (3u << 23)
+                                     | (max_sel << 17) | (min_des << 12)
+                                     | (rx << 8) | (div & 0xFFu);
+                __asm__ volatile ("fence iorw, iorw" ::: "memory");
+                if (psram_stress_dma (16u))
+                  {
+                    g_psram_hz = (khz * 1000u) / div;
+                    ok         = true;
+                  }
+              }
           }
-        ok = psram_verify_uncached ();
       }
     g_psram_ok = ok;
   }
@@ -282,6 +365,12 @@ extern "C"
   tlb_uos_psram_ok (void)
   {
     return g_psram_ok;
+  }
+
+  uint32_t
+  tlb_uos_psram_hz (void)
+  {
+    return g_psram_hz;
   }
 
   bool

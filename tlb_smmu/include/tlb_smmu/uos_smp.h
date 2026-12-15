@@ -79,6 +79,7 @@ void tlb_uos_unbind_thread (void* uos_thread);
 
 /* Board status & utilities exposed by the RP2350 µOS++ glue. */
 bool     tlb_uos_psram_ok (void);
+uint32_t tlb_uos_psram_hz (void);
 bool     tlb_uos_tiered_stats (tlb_tiered_stats_t* out);
 uint32_t tlb_uos_core_cycles (void); /* DWT CYCCNT on calling core */
 void     tlb_uos_flush_core1_fault (void);

@@ -2542,25 +2542,36 @@ run_shell_cmd (const char* line, bool echo_prompt = true)
                 static_cast<unsigned long> (io_err),
                 static_cast<unsigned long> (bad));
 
-      /* Compare with 7 MB PSRAM uncached scratch area (0x150F0000, below swap). */
+      /* Compare with 7 MB PSRAM uncached scratch area (0x150E0000, below swap)
+       * using the exact 32-bit DMA path (tlb_mem_copy_fast) used by swap. */
       if (tlb_uos_psram_ok ())
         {
-          uint8_t* ps = reinterpret_cast<uint8_t*> (0x150F0000u);
+          uint8_t* ps = reinterpret_cast<uint8_t*> (0x150E0000u);
           uint32_t t0 = app_cycles ();
           for (uint32_t p = 0u; p < kPages; ++p)
-            std::memcpy (ps + (p & 15u) * 4096u, s_bench_w, 4096u);
+            tlb_mem_copy_fast (ps + (p & 15u) * 4096u, s_bench_w, 4096u);
           uint32_t pw_us
               = static_cast<uint32_t> (app_cycles () - t0) / (mhz * kPages);
-          t0 = app_cycles ();
+          uint32_t pbad = 0u;
+          t0            = app_cycles ();
           for (uint32_t p = 0u; p < kPages; ++p)
-            std::memcpy (s_bench_r, ps + (p & 15u) * 4096u, 4096u);
+            tlb_mem_copy_fast (s_bench_r, ps + (p & 15u) * 4096u, 4096u);
           uint32_t pr_us
               = static_cast<uint32_t> (app_cycles () - t0) / (mhz * kPages);
-          shprintf ("  PSRAM 4 KB    : wr %lu us (%lu KB/s) | rd %lu us (%lu KB/s)\n",
+          for (uint32_t i = 0u; i < 1024u; ++i)
+            if (s_bench_r[i] != s_bench_w[i])
+              pbad++;
+          uint32_t phz = tlb_uos_psram_hz ();
+          shprintf ("  PSRAM DMA %u.%01uM: wr %lu us (%lu KB/s) | rd %lu us (%lu KB/s) | bad=%lu\n",
+                    static_cast<unsigned> (phz / 1000000u),
+                    static_cast<unsigned> ((phz % 1000000u) / 100000u),
                     static_cast<unsigned long> (pw_us),
                     static_cast<unsigned long> (pw_us ? 4000000u / pw_us : 0u),
                     static_cast<unsigned long> (pr_us),
-                    static_cast<unsigned long> (pr_us ? 4000000u / pr_us : 0u));
+                    static_cast<unsigned long> (pr_us ? 4000000u / pr_us : 0u),
+                    static_cast<unsigned long> (pbad));
+          if (pbad != 0u)
+            bad += pbad;
         }
       return (io_err == 0u && bad == 0u) ? 0 : -2;
     }
@@ -2911,15 +2922,31 @@ os_main (int argc, char* argv[])
       aprintf ("FATAL: tlb_uos_smp_init failed (%d)\nRESULT: FAIL\n", rc);
       app_exit (1);
     }
-  aprintf ("Storage: SD %s @ %u.%02u MHz + %s\n",
+  if (tlb_uos_psram_ok ())
+    {
+      uint32_t phz = tlb_uos_psram_hz ();
+      aprintf ("Storage: SD %s @ %u.%02u MHz + 7 MB PSRAM DMA @ %u.%01u MHz\n",
 #if defined(SD_PIO_SDIO) && SD_PIO_SDIO
-           "PIO-SDIO 4-bit",
+               "PIO-SDIO 4-bit",
 #else
-           "SPI1",
+               "SPI1",
 #endif
-           static_cast<unsigned> (sd.spi_hz / 1000000u),
-           static_cast<unsigned> ((sd.spi_hz % 1000000u) / 10000u),
-           tlb_uos_psram_ok () ? "7 MB PSRAM fast swap tier" : "SD-only swap");
+               static_cast<unsigned> (sd.spi_hz / 1000000u),
+               static_cast<unsigned> ((sd.spi_hz % 1000000u) / 10000u),
+               static_cast<unsigned> (phz / 1000000u),
+               static_cast<unsigned> ((phz % 1000000u) / 100000u));
+    }
+  else
+    {
+      aprintf ("Storage: SD %s @ %u.%02u MHz + SD-only swap\n",
+#if defined(SD_PIO_SDIO) && SD_PIO_SDIO
+               "PIO-SDIO 4-bit",
+#else
+               "SPI1",
+#endif
+               static_cast<unsigned> (sd.spi_hz / 1000000u),
+               static_cast<unsigned> ((sd.spi_hz % 1000000u) / 10000u));
+    }
 
   /* Core 0 RPC proxy thread for the Core 1 guest (idle until a guest app). */
   {

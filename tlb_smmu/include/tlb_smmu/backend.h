@@ -26,6 +26,9 @@ typedef struct tlb_mem_be_ctx
 int tlb_backend_memory_init (tlb_backend_t* be, tlb_mem_be_ctx_t* ctx,
                              void* base, uint32_t size, bool read_only);
 
+/* Fast 32-bit RP2350 DMA copy (falls back to memcpy if unaligned or <64 B). */
+void tlb_mem_copy_fast (void* dst, const void* src, uint32_t size);
+
 /* -------------------------------------------------------------------------
  * RP2350 SPI1 microSD SDHC/SDXC backend (MBR Partition 2 type 0x82)
  * ------------------------------------------------------------------------- */

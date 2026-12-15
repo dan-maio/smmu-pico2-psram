@@ -85,6 +85,7 @@ namespace
   tlb_sd_be_ctx_t     g_sd_ctx;
   tlb_tiered_be_ctx_t g_tiered_ctx;
   bool                g_tiered_active = false;
+  uint32_t            g_psram_hz      = 0u;
 
   /* Hybrid µOS++ pmr::memory_resource (Linux glibc MMAP_THRESHOLD style):
    *   bytes < threshold  -> fast SRAM free store (safe for RTOS stacks/DMA)
@@ -159,6 +160,110 @@ namespace
     *hi = 0x5AA5FEDCu;
     __asm__ volatile ("dmb sy" ::: "memory");
     return (*lo == 0xA55A1234u) && (*hi == 0x5AA5FEDCu);
+  }
+
+  /* Thorough multi-region 4 KB DMA burst + pattern stress check for QMI M1. */
+  bool
+  psram_stress_dma (uint32_t pages)
+  {
+    static uint32_t s_w[1024] __attribute__ ((aligned (16)));
+    static uint32_t s_r[1024] __attribute__ ((aligned (16)));
+    static const uint32_t kOffs[4]
+        = { 0x000E0000u, 0x00100000u, 0x00400000u, 0x007E0000u };
+
+    for (uint32_t p = 0u; p < pages; ++p)
+      {
+        uint32_t base = kPsramUncached + kOffs[p & 3u] + ((p >> 2) << 12);
+        uint32_t seed = 0x9E3779B9u ^ (p * 0x45D9F3Bu);
+        for (uint32_t i = 0u; i < 1024u; ++i)
+          {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            uint32_t v = (i < 4u)
+                             ? ((i == 0u) ? 0x00000000u
+                                : (i == 1u) ? 0xFFFFFFFFu
+                                : (i == 2u) ? 0xA55A5AA5u
+                                            : 0x5AA5A55Au)
+                             : (seed ^ (1u << (i & 31u)));
+            s_w[i] = v;
+            s_r[i] = 0u;
+          }
+        tlb_mem_copy_fast (reinterpret_cast<void*> (base), s_w, 4096u);
+        tlb_mem_copy_fast (s_r, reinterpret_cast<const void*> (base), 4096u);
+        for (uint32_t i = 0u; i < 1024u; ++i)
+          if (s_r[i] != s_w[i])
+            return false;
+      }
+    return psram_verify_uncached ();
+  }
+
+  bool
+  psram_tune_qmi (uint32_t khz)
+  {
+    uint32_t min_des = (50u * khz + 999999u) / 1000000u;
+    if (min_des < 6u)
+      min_des = 6u;
+    if (min_des > 31u)
+      min_des = 31u;
+    /* APS6404 tCEM <= 8 us; MAX_SELECT is in units of 64 clk_sys cycles. */
+    uint32_t max_sel = (7u * khz) / 64000u;
+    if (max_sel < 14u)
+      max_sel = 14u;
+    if (max_sel > 31u)
+      max_sel = 31u;
+
+    /* Try fastest -> safest dividers within APS6404L 133 MHz rating:
+     *   250 MHz: div=2 (125 MHz) -> div=3 (83.33 MHz) -> div=4 (62.5 MHz). */
+    const uint32_t divs[3] = { 2u, 3u, 4u };
+    for (unsigned di = 0u; di < 3u; ++di)
+      {
+        uint32_t div = divs[di];
+        if (khz / div > 133000u)
+          continue;
+        uint32_t best_first = 0u;
+        uint32_t best_len   = 0u;
+        uint32_t cur_first  = 0u;
+        uint32_t cur_len    = 0u;
+        for (uint32_t rx = 0u; rx <= 5u; ++rx)
+          {
+            reg (kQmiM1Timing) = (1u << 30) | (0x2u << 28) | (3u << 23)
+                                 | (max_sel << 17) | (min_des << 12)
+                                 | (rx << 8) | (div & 0xFFu);
+            __asm__ volatile ("dsb sy\n\tisb" ::: "memory");
+            if (psram_stress_dma (4u))
+              {
+                if (cur_len == 0u)
+                  cur_first = rx;
+                cur_len++;
+                if (cur_len > best_len)
+                  {
+                    best_first = cur_first;
+                    best_len   = cur_len;
+                  }
+              }
+            else
+              {
+                cur_len = 0u;
+              }
+          }
+        if (best_len > 0u)
+          {
+            uint32_t rx = best_first + (best_len >> 1);
+            reg (kQmiM1Timing) = (1u << 30) | (0x2u << 28) | (3u << 23)
+                                 | (max_sel << 17) | (min_des << 12)
+                                 | (rx << 8) | (div & 0xFFu);
+            __asm__ volatile ("dsb sy\n\tisb" ::: "memory");
+            /* Full 64 KB (16 x 4 KB DMA) confirmation before accepting! */
+            if (psram_stress_dma (16u))
+              {
+                g_psram_hz = (khz * 1000u) / div;
+                return true;
+              }
+          }
+      }
+    g_psram_hz = 0u;
+    return false;
   }
 } // namespace
 
@@ -241,6 +346,12 @@ extern "C"
     return g_psram_ok;
   }
 
+  uint32_t
+  tlb_uos_psram_hz (void)
+  {
+    return g_psram_hz;
+  }
+
   bool
   tlb_uos_tiered_stats (tlb_tiered_stats_t* out)
   {
@@ -297,23 +408,8 @@ extern "C"
     core_enable_dwt ();
 
     bool ok = psram::init ();
-#if PICO2_SYS_CLK_KHZ > 150000
-    {
-      constexpr uint32_t div = (PICO2_SYS_CLK_KHZ + 74999u) / 75000u;
-      uint32_t min_des = (50u * PICO2_SYS_CLK_KHZ + 999999u) / 1000000u;
-      if (min_des < 6u)
-        min_des = 6u;
-      if (min_des > 31u)
-        min_des = 31u;
-      reg (kQmiM1Timing) = (0x2u << 28) | (3u << 23) | (1u << 30) | (1u << 8)
-                           | (14u << 17) | (min_des << 12) | (div & 0xFFu);
-      __asm__ volatile ("dsb sy\n\tisb" ::: "memory");
-      ok = psram_verify_uncached ();
-    }
-#else
     if (ok)
-      ok = psram_verify_uncached ();
-#endif
+      ok = psram_tune_qmi (PICO2_SYS_CLK_KHZ);
     g_psram_ok = ok;
 
     os_startup_initialize_free_store (

@@ -44,9 +44,10 @@ What every app gets, whichever ISA it is written for and whichever root is
 running:
 
 - its own private **255 MB virtual address space** at `0x60000000`, backed
-  by 128 KB of SRAM frames, a **7 MB QSPI PSRAM fast swap tier** (at 62.5 MHz),
-  and **1 GB of cold swap on the microSD card** (SPI1 up to 41.66 MHz or native
-  RP2350 PIO 4-bit SDIO up to 41.66 MHz), provided by the software MMU library
+  by 128 KB of SRAM frames, a **7 MB QSPI PSRAM fast swap tier** (auto-tuned to
+  **125.0 MHz** with 32-bit RP2350 DMA: **56 MB/s wr / 45 MB/s rd**), and
+  **1 GB of cold swap on the microSD card** (SPI1 @ 41.66 MHz default, or
+  opt-in PIO0 4-bit SDIO @ 41.66 MHz), provided by the software MMU library
   `libtlb_smmu` (see `TLB-SMMU.md`);
 - **1 MB of shared memory** at `0x6FF00000` for talking to other apps, even
   apps of the other ISA;
@@ -599,16 +600,24 @@ At `clk_sys = 250 MHz`, the Waveshare RP2350-PiZero memory buses run at:
 | Bus / Memory | Controller & Divider | Clock | Role in `RP2350-UnixMixt` |
 |---|---|---|---|
 | **QSPI Flash (16 MB)** | `QMI_M0_TIMING`, `CLKDIV = 5` | **50.0 MHz** | Firmware code (XIP on RISC-V root), embedded seed apps |
-| **QSPI PSRAM (8 MB, APS6404, GP47)** | `QMI_M1_TIMING`, `CLKDIV = 4` (`RXDELAY` 1 ARM / 2 RV32) | **62.5 MHz** | `512 KB` L2 page-table pool (`0x11000000`) + **7 MB fast swap tier** (`0x15100000`–`0x157FFFFF`) |
+| **QSPI PSRAM (8 MB, APS6404, GP47)** | `QMI_M1_TIMING`, auto-tuned `CLKDIV = 2` (fallback `3`/`4`), centered `RXDELAY`, `DMA CH0` | **125.0 MHz** (64 KB DMA-verified at boot) | `512 KB` L2 page-table pool (`0x11000000`) + **7 MB fast swap tier** (`0x15100000`–`0x157FFFFF`) |
 | **microSD Card (GP30/31/40–43)** | `SPI1` (`SD_PIO_SDIO=0`) or **`PIO0` 4-bit SDIO** (`SD_PIO_SDIO=1`) | **25.0 / 31.25 / 41.66 MHz** | FAT32 apps/files (Partition 1) + **1 GB cold swap tier** (Partition 2) |
 
 ### Three Complementary Swap Speedups
 
-1. **2-Tier Swap: 7 MB QSPI PSRAM Fast Tier + 1 GB microSD Cold Spill (`TLB_SWAP_TIERED`, default):**
+1. **2-Tier Swap + 125 MHz QMI PSRAM + 32-Bit RP2350 DMA (`TLB_SWAP_TIERED`, default):**
    - `tlb_smmu/src/backends/backend_tiered.c` layers a fast **7 MB PSRAM** tier
      (`1,792 × 4 KB` slots at uncached `0x15100000`–`0x157FFFFF`, leaving the
      first 1 MB for the `512 KB` L2 page-table pool and scratch) in front of the
      **1 GB microSD** Partition 2 backing store (`slots 1,792..262,143`).
+   - `backend_memory.c` copies aligned 4 KB swap pages via **RP2350 DMA
+     Channel 0** (32-bit unthrottled burst, `1,024` words/page) — eliminating
+     CPU loop overhead and Hazard3 XIP-flash QMI contention.
+   - At boot, both roots run `psram_tune_qmi()` / `psram_bringup()` which tests
+     `CLKDIV = 2` (**125.0 MHz**) → `3` (`83.3 MHz`) → `4` (`62.5 MHz`), scans
+     `RXDELAY` `0..5` to pick the **center** of the passing window, and requires
+     a **64 KB (`16 × 4 KB` DMA) PRNG + walking-bit verification** before
+     locking the divider (`125.0 MHz` passes cleanly on both ARM and RISC-V!).
    - `swap_alloc_l()` in `tlb_core.c` always scans the fast PSRAM bitmap first
      (`__builtin_ctz(~word)`) and spills transparently to the microSD card only
      when swapped-out working sets exceed **7 MB**. If a board has no PSRAM,
@@ -645,8 +654,10 @@ rows below passed **`71/71` boot self-test checks** with **`0` SD errors**,
 
 | Configuration (250 MHz `clk_sys`) | Boot 71/71 | 4 KB Write | Write KB/s | 4 KB Read | Read KB/s | Speedup vs SPI1 25 MHz |
 |---|---:|---:|---:|---:|---:|---|
-| **PSRAM fast tier (62.5 MHz, ARM)** | — | **199 µs** | **20,100** | **258 µs** | **15,503** | **12.9× wr / 6.9× rd** |
-| **PSRAM fast tier (62.5 MHz, RV32)** | — | **270 µs** | **14,815** | **358 µs** | **11,173** | **9.5× wr / 5.0× rd** |
+| **PSRAM DMA fast tier (125.0 MHz, ARM)** | — | **71 µs** | **56,338** | **89 µs** | **44,943** | **36.0× wr / 20.1× rd** |
+| **PSRAM DMA fast tier (125.0 MHz, RV32)** | — | **74 µs** | **54,054** | **92 µs** | **43,478** | **34.6× wr / 19.5× rd** |
+| PSRAM CPU memcpy (62.5 MHz, ARM, before DMA) | — | 199 µs | 20,100 | 258 µs | 15,503 | 12.9× wr / 6.9× rd |
+| PSRAM CPU memcpy (62.5 MHz, RV32, before DMA) | — | 270 µs | 14,815 | 358 µs | 11,173 | 9.5× wr / 5.0× rd |
 | SD-only SPI1 25.00 MHz (baseline) | ~40 s | 2,559 µs | 1,563 | 1,791 µs | 2,233 | 1.00× (baseline) |
 | Tiered + SPI1 25.00 MHz (ARM) | **6.39 s** | 2,559 µs | 1,563 | 1,791 µs | 2,233 | **6.3× faster boot** (0 SD swap) |
 | Tiered + SPI1 31.25 MHz (`--sd-mhz 32`, ARM) | 6.55 s | 2,290 µs | 1,746 | 1,476 µs | 2,710 | 1.12× wr / 1.21× rd |
@@ -656,19 +667,21 @@ rows below passed **`71/71` boot self-test checks** with **`0` SD errors**,
 | **Tiered + PIO 4-bit SDIO 41.66 MHz (ARM)** | **~6.1 s** | **1,449–1,907 µs** | **2,097–2,760** | **811 µs** | **4,932** | **1.34–1.77× wr / 2.21× rd** |
 | **Tiered + PIO 4-bit SDIO 41.66 MHz (RV32)** | **~5.5 s** | **1,479 µs** | **2,704** | **927 µs** | **4,314** | **1.73× wr / 1.93× rd** |
 
-### Measured 1000×1000 Float Solver Benchmarks (ARM Root, 7 MB PSRAM + 41.66 MHz SPI1 SD)
+### Measured 1000×1000 Float Solver Benchmarks (ARM Root, 7 MB PSRAM DMA @ 125 MHz + 41.66 MHz SPI1 SD)
 
 | Workload | Working Set | Measured Time | Accuracy | Swap Traffic (PSRAM / SD) |
 |---|---:|---:|---|---|
-| `exec MAT-RV.BIN` (Hazard3 Core 1 guest, soft-float SOR) | 4.0 MB | **15.23 s** (10 sweeps) | `max|x-x_true| = 4.172e-06` **PASS** | **100% PSRAM**: `10,000 rd / 1,000 wr` \| **SD: `0 rd / 0 wr`** |
-| `exec MAT-ARM.BIN` (Cortex-M33 native, hw FPU Block LU) | 6.4 MB | **33.73 s** (39 steps) | `max|x-x_true| = 4.768e-06` **PASS** | **100% PSRAM**: `42,604 rd / 22,840 wr` \| **SD: `0 rd / 0 wr`** |
-| `spawn MAT-ARM.BIN MAT-RV.BIN` (concurrent ARM + RV32) | **10.4 MB** (`> 7 MB` fast tier!) | **`MAT-RV`: 35.87 s** (while `MAT-ARM` ran to step 12/39) | `MAT-RV` **PASS**; clean `kill all` | Automatic cold spill to microSD: **SD `8,090 rd / 809 wr` (`0 err`)**, `32/32` frames free |
+| `exec MAT-RV.BIN` (Hazard3 Core 1 guest, soft-float SOR) | 4.0 MB | **13.44 s** (10 sweeps; was 15.23 s @ 62.5 MHz) | `max|x-x_true| = 4.172e-06` **PASS** | **100% PSRAM**: `10,000 rd / 1,000 wr` \| **SD: `0 rd / 0 wr`** |
+| `exec MAT-ARM.BIN` (Cortex-M33 native, hw FPU Block LU) | 6.4 MB | **23.63 s** (39 steps; was 33.73 s @ 62.5 MHz) | `max|x-x_true| = 4.768e-06` **PASS** | **100% PSRAM**: `42,604 rd / 22,840 wr` \| **SD: `0 rd / 0 wr`** |
+| `spawn MAT-ARM.BIN MAT-RV.BIN` (concurrent ARM + RV32) | **10.4 MB** (`> 7 MB` fast tier!) | **`MAT-RV`: 35.87 s** (measured @ 62.5 MHz while `MAT-ARM` ran to step 12/39) | `MAT-RV` **PASS**; clean `kill all` | Automatic cold spill to microSD: **SD `8,090 rd / 809 wr` (`0 err`)**, `32/32` frames free |
 
-Every solo solver (`4.0 MB` and `6.4 MB`) now fits completely inside the 7 MB
+Every solo solver (`4.0 MB` and `6.4 MB`) fits completely inside the 7 MB
 PSRAM fast swap tier with **zero microSD wear**, slashing solve time from
-several minutes down to **15.2 s** (`MAT-RV`) and **33.7 s** (`MAT-ARM`). When
-both run concurrently (`10.4 MB`), the overflow seamlessly spills to Partition 2
-on the microSD card and cleans up cleanly on exit.
+several minutes down to **13.4 s** (`MAT-RV`) and **23.6 s** (`MAT-ARM`, 30%
+faster again with 125 MHz PSRAM DMA). Note: we also tested RP2350 DMA for
+`SPI1` 41.66 MHz, which gave zero gain over the pipelined PL022 loop (`1,163`
+vs `1,164 µs` read), so `backend_sdcard.cpp` keeps the simpler, overrun-free
+pipelined loop.
 
 # 7. The OpenOCD Scripts, Explained
 
@@ -1018,13 +1031,12 @@ its own), but the same binary is a guest on the other root.
 - Window output: a header, `build rows 250 ... 1000 / 1000`,
   `eliminate step 1 ... 39 / 39`, then
   `done: x[0]=... max|x-x_true|=...  PASS`.
-- Measured time (Section 6.6): **33.73 s** solo with the default 7 MB PSRAM
-  fast swap tier (`42,604` PSRAM reads / `22,840` writes, `0` SD swaps,
-  `max|x-x_true| = 4.768e-06 PASS`; several minutes if forced onto SD-only
-  swap). When spawned concurrently with `MAT-RV.BIN` (10.4 MB combined), pages
-  above 7 MB spill transparently to microSD (`MAT-RV.BIN` finishes solo in
-  **15.23 s** / 10 sweeps, `max|x-x_true| = 4.172e-06 PASS`, and in **35.87 s**
-  concurrently alongside `MAT-ARM.BIN`).
+- Measured time (Section 6.6): **23.63 s** solo with the default 125 MHz DMA
+  7 MB PSRAM fast swap tier (was 33.73 s @ 62.5 MHz CPU memcpy; several minutes
+  on SD-only swap; `42,604` PSRAM reads / `22,840` writes, `0` SD swaps,
+  `max|x-x_true| = 4.768e-06 PASS`). `MAT-RV.BIN` finishes solo in **13.44 s**
+  (10 sweeps, `max|x-x_true| = 4.172e-06 PASS`). When spawned concurrently
+  (10.4 MB combined), pages above 7 MB spill transparently to microSD.
 
 **`MAT-RV.BIN`: iterative SOR with under-relaxation, software float**
 (`solver/mat_rv.c`, 7,508 B, of which about 4 KB is libgcc's float code)
