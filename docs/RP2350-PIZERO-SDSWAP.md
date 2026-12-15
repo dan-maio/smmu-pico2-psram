@@ -164,12 +164,13 @@ zero `pico-sdk` dependency.
      non-empty partitions (`446 + i * 16`), selects the first partition with
      `type == 0x82`, aligns its size down to 4 KB pages, and clamps it to
      `SMMU_SD_MAX_SWAP_BYTES = 1,073,741,824` (`1,024 MiB = 1 GB`).
-6. **GP5 Rapid Activity LED (`sd_led_pulse()` / `sd_activity_led_off()`):**
-   - On every `sd_read_sectors()` or `sd_write_sectors()`, `sd_led_pulse()`
-     turns GP5 on immediately at the start of a new burst and toggles GP5 every
+6. **GP5 Activity LED (`sd_led_begin()` / `sd_led_idle()` / `sd_activity_led_off()`):**
+   - On every `sd_read_sectors()` or `sd_write_sectors()`, `sd_led_begin()`
+     turns GP5 on immediately at the start of a transfer and toggles GP5 every
      `25 ms` (using DWT `CYCCNT`, giving a crisp **~20 Hz** rapid blink during
-     sustained swap I/O). `sd_activity_led_off()` turns GP5 cleanly off when
-     idle.
+     sustained swap I/O). On transfer exit, `sd_led_idle()` (and
+     `sd_activity_led_off()`) turns GP5 off immediately so the LED illuminates
+     strictly during active microSD I/O.
 
 # 4. Core `smmu` 1 GB Swap Architecture & Usage Guide
 
@@ -784,7 +785,7 @@ directory so 150 MHz and 250 MHz ELFs coexist cleanly without `make clean`:
 | `MAT_FLOAT` | `smp-sdmat` | `0` | `0` = 64-bit IEEE-754 `double` (soft-FP, `17.58 MiB`, ~`1e-15` accuracy); `1` = 32-bit IEEE-754 `float` (hardware `FPv5-SP-D16` `vfms.f32`, `10.55 MiB`, ~`1e-6` accuracy, `3.87×` faster). |
 | `EXTRA_DEFS` | `sdswap`, `sdmat`, `smp-sdmat` | *(empty)* | Extra compiler `-D` flags (e.g., `-DPICO2_UART_TX_PIN=12 -DPICO2_UART_RX_PIN=13`). |
 | `CROSS` | `sdswap`, `sdmat`, `smp-sdmat` | `arm-none-eabi-` | Toolchain prefix (or prepend toolchain `bin/` to `PATH`). |
-| `UOS_TESTS` / `UOS_BUILD` | `sdswap`, `sdmat`, `smp-sdmat` | *(repo path)* | Paths to the µOS++ `cortexm-pico2` board sources and RP2350 CMSIS device headers. |
+| `UOS_ROOT` / `UOS_TESTS` / `UOS_BUILD` | `sdswap`, `sdmat`, `smp-sdmat` | *(repo path)* | Paths to the µOS++ repository (`UOS_ROOT` in `smp-sdmat`), `cortexm-pico2` board sources, and RP2350 CMSIS device headers. |
 | `TIMEOUT` / `OPENOCD` | `run.sh` | `600` (`sdswap`) / `1800` (`sdmat`, `smp-sdmat`) | Wall-clock timeout in seconds and OpenOCD binary path for `./run.sh`. |
 
 **Building & running 150 MHz and 250 MHz versions:**
@@ -797,6 +798,8 @@ sudo ./tests/rp2350-pizero-sdswap/format-sdcard.sh /dev/sdj
 #    and connect the XV-Link CMSIS-DAP probe (and UART0 on GPIO0 @ 115200 8N1).
 
 # 3a. SD-Swap verification & benchmark suite (150 MHz official vs 250 MHz overclock):
+#     (Note: bare `./run.sh` defaults to build-p12-250000/smmu-sdswap.elf, so pass
+#      the ELF path explicitly when running the 150 MHz build.)
 cd tests/rp2350-pizero-sdswap
 make                                         # -> build-p12-150000/smmu-sdswap.elf
 ./run.sh build-p12-150000/smmu-sdswap.elf
@@ -896,3 +899,4 @@ smmu_unmap(space, va, size);
 - `docs/SOFTWARE-MMU.md` — Core `smmu` architecture, instruction emulator, and micro-benchmarks.
 - `docs/RP2350-PIZERO-APP.md` — 8 MB PSRAM swap real-application suite on Pi-Zero RP2350B (`tests/rp2350-pizero-app/`).
 - `docs/PICO2-STANDARD-APP.md` — No-PSRAM (`swap = NULL`) real-application suite on a stock Raspberry Pi Pico 2 (`tests/rp2350-pico2-app/`).
+- `docs/TLB-SMMU.md` — Standalone `libtlb_smmu.a` (256 MB 2-level page tables, ASID Soft-TLB, POSIX SHM), `RP2350-UnixLite`, and heterogeneous ARM Cortex-M33 + Hazard3 RISC-V mode (`tlb_smmu/`).

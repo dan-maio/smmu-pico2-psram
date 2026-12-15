@@ -211,8 +211,8 @@ Two platform details matter on the Pi-Zero RP2350B:
 
 | Configuration | `.image` | `.bss` (frames + 3 PTE tables + buffers) | `.heap` + `.stack` | Total SRAM | `.asset` (flash) |
 |---|---:|---:|---:|---:|---:|
-| 4 KB pages (`FRAMES_KB=192`) | 28.6 KB | 276.0 KB | 40.0 KB | **344.6 / 520 KB** | 836 KB |
-| 1 KB pages (`FRAMES_KB=160`) | 28.7 KB | 392.8 KB | 40.0 KB | **461.5 / 520 KB** | 836 KB |
+| 4 KB pages (`FRAMES_KB=192`) | 28.2 KiB | 269.6 KiB | 40.0 KiB | **337.8 / 520 KiB** | 836 KiB |
+| 1 KB pages (`FRAMES_KB=160`) | 28.2 KiB | 383.6 KiB | 40.0 KiB | **451.8 / 520 KiB** | 836 KiB |
 
 With three address spaces (`global`, `edge-A`, `edge-B`) over an 8 MB window,
 each PTE table takes 16 KB at 4 KB pages (48 KB total) versus 64 KB at 1 KB
@@ -575,3 +575,4 @@ make SYS_KHZ=200000 PAGE_SHIFT=12 FRAMES_KB=160
 - `docs/SOFTWARE-MMU.md` — Core `smmu` architecture, instruction emulator, and micro-benchmarks.
 - `docs/PICO2-STANDARD-APP.md` — No-PSRAM (`swap = NULL`) real-application suite on a stock Raspberry Pi Pico 2 (`tests/rp2350-pico2-app/`).
 - `docs/RP2350-PIZERO-SDSWAP.md` — Up to **1 GB microSD swap** & persistent disk-backed `mmap` on Pi-Zero RP2350B (`tests/rp2350-pizero-sdswap/`).
+- `docs/TLB-SMMU.md` — Standalone `libtlb_smmu.a` (256 MB 2-level page tables, ASID Soft-TLB, POSIX SHM), `RP2350-UnixLite`, and heterogeneous ARM Cortex-M33 + Hazard3 RISC-V mode (`tlb_smmu/`).

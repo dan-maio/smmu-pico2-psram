@@ -64,11 +64,12 @@ the high-value features of `smmu` do not need swap at all**:
   cache (11–14× larger than the RP2350's 16 KB XIP cache) and silently discards
   clean pages when frames are needed elsewhere.
 - **No-swap Copy-on-Write overlays (App 1):** You can overlay a `1 MB` Flash
-  asset with `SMMU_PROT_RW | SMMU_MAP_COW` and modify a handful of tiles (say
-  `16 KB`) in place. Because `cfg.swap == NULL`, `smmu`'s clock replacement
-  algorithm knows dirty frames cannot be evicted, pins them logically in SRAM,
-  and evicts only clean Flash frames as other data streams through. Unmapping
-  instantly restores the factory Flash image.
+  asset with `smmu_map(..., SMMU_PROT_RW, SMMU_MAP_COPY, ...)` and modify a
+  handful of tiles (say `16 KB` across 8 tiles) in place. Because
+  `cfg.swap == NULL`, `smmu`'s clock replacement algorithm knows dirty frames
+  cannot be evicted, keeps them resident in SRAM, and evicts only clean Flash
+  frames as other data streams through. Unmapping releases the CoW overlay
+  without touching Flash.
 - **True multi-tenant address isolation (App 2):** Two tenants (`edge-A` and
   `edge-B`) run the exact same C functions against the exact same virtual
   addresses (`0x60000000`, `0x60601000`), backed by separate SRAM frames.
@@ -120,7 +121,7 @@ immediately lifts that dirty-page limit without changing application code.
 | Debug probe | Raspberry Pi Debug Probe (`2e8a:000c`, SWD 1 MHz) | XV-Link (`0416:5951`, SWD 2 MHz) |
 | Status LED | GPIO25 (active high) | GPIO5 (active high) |
 | SRAM frame pool | **224 KB** (4 KB) / **176 KB** (1 KB) | 192 KB (4 KB) / 160 KB (1 KB) |
-| Flash asset pack | 1,604 KB (~1.57 MB) | 864 KB |
+| Flash asset pack | 1,604 KB (~1.57 MB) | 836 KB |
 
 Notice two interesting advantages of the standard Pico 2 in this configuration:
 
@@ -139,10 +140,10 @@ Notice two interesting advantages of the standard Pico 2 in this configuration:
 Both page-size configurations execute code out of SRAM (`PICO2_RAM_EXEC=1` via
 `pico2-ram.ld`), leaving `.asset` (`1,604 KB`) in QSPI Flash:
 
-| Build (`PAGE_SHIFT`) | `.image` (code+rodata+data) | `.bss` (frames + `smmu` state) | `.heap` + `.stack` | Total SRAM used / 520 KB | Free SRAM margin |
+| Build (`PAGE_SHIFT`) | `.image` (code+rodata+data) | `.bss` (frames + `smmu` state) | `.heap` + `.stack` | Total SRAM used / 520 KiB | Free SRAM margin |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `PAGE_SHIFT=12` (4 KB, 56 frames = 224 KB) | 25.9 KB | 304.5 KB | 40.0 KB | **370.5 KB** (71.2%) | 149.5 KB |
-| `PAGE_SHIFT=10` (1 KB, 176 frames = 176 KB) | 25.9 KB | 404.2 KB | 40.0 KB | **470.2 KB** (90.4%) | 49.8 KB |
+| `PAGE_SHIFT=12` (4 KB, 56 frames = 224 KB) | 25.3 KiB | 297.4 KiB | 40.0 KiB | **362.7 KiB** (69.8%) | 157.3 KiB |
+| `PAGE_SHIFT=10` (1 KB, 176 frames = 176 KB) | 25.3 KiB | 394.8 KiB | 40.0 KiB | **460.1 KiB** (88.5%) | 59.9 KiB |
 
 At `1 KB` pages, the 8 MB virtual window has `8,192` virtual pages instead of
 `2,048`, so page tables and per-page metadata take ~148 KB more `.bss` than at
@@ -167,8 +168,9 @@ At `1 KB` pages, the 8 MB virtual window has `8,192` virtual pages instead of
             |   (2 x 6,208 KB = 12,416 KB / 12.1 MB virtual reserved)   |
             |                                                           |
             | App 3: 48 kHz Polyphonic Wavetable Synth + Watchpoints    |
-            |   0x60000000 .. 0x6007FFFF : 512 KB Flash waves (16x32KB) |
-            |   0x60200000 .. 0x60204FFF : 5 x 4 KB watched pages       |
+            |   0x60000000 .. 0x60190FFF : 1,604 KB Flash pack RO       |
+            |     (0x60101000 .. 0x60180FFF : 512 KB waves.q15)         |
+            |   0x60200000 .. 0x60200FFF : watched ctrl_block_t page    |
 0x607FFFFF  +-----------------------------------------------------------+
 ```
 
@@ -183,7 +185,7 @@ Pico 2's 4 MB Flash):
 | `atlas.rgb565` | 1,024 KB | 512 sprite tiles (`32 × 32` RGB565, 2 KB/tile) | `0x27486d0f` |
 | `waves.q15` | 512 KB | 16 Q15 waveforms (`16,384` samples × 2 B = 32 KB each) | `0x726c25ad` |
 | `calib.q16` | 64 KB | `16,384` Q16.16 sensor calibration entries | `0x604e7171` |
-| Header + pad | 4 KB | Magic, offsets, lengths, CRCs (`SMMU_PACK`) | verified at boot |
+| Header + pad | 4 KB | Magic, offsets, lengths, CRCs (`SMMUP2A1`) | verified at boot |
 
 # 3. Application Walkthroughs
 
@@ -204,14 +206,15 @@ App 1 exercises three distinct access patterns over a `1 MB` Flash image that is
    set is `1 MB` and SRAM frames hold `176–224 KB`, ~65–77% of random accesses
    miss and demand-page from QSPI Flash on the fly.
 3. **No-swap Copy-on-Write dirty retention:** Maps a `1 MB` CoW view of the
-   atlas (`SMMU_PROT_RW | SMMU_MAP_COW`), patches 8 tiles (`16 KB` total dirty
-   data: 4 frames at 4 KB, 16 frames at 1 KB), and then maps a second `1 MB`
-   read-only view at `0x60100000` and reads every single page of it to force a
-   full `1 MB` eviction wave (`253` clean evictions at 4 KB, `1,022` at 1 KB).
-   After the wave finishes, App 1 reads back all 8 patched tiles and verifies
-   that **every modified pixel survived intact in SRAM with 0 swap writes**,
-   then unmaps the CoW region and verifies that remapping restores the original
-   factory Flash pixels.
+   atlas at `0x60200000` (`smmu_map(..., SMMU_PROT_RW, SMMU_MAP_COPY, ...)`),
+   patches 8 spread-out tiles (`tid = t * 60 + 5`, `16 KB` of modified pixels
+   touching `8` distinct 4 KB frames = `32 KB`, or `16` × 1 KB frames), and
+   then reads every page of the original `1 MB` read-only Flash atlas at
+   `0x60001000` to force a full `1 MB` eviction wave (`253` clean evictions at
+   4 KB, `1,022` at 1 KB). After the wave finishes, App 1 reads back all 8
+   patched tiles and verifies that **every modified pixel survived intact in
+   SRAM with 0 swap writes**, while the read-only Flash view still holds the
+   original factory pixels, then unmaps the CoW overlay cleanly.
 
 ## 3.2 App 2 — Multi-Tenant Isolated Telemetry KV DB (`app-telemetry.c`)
 
@@ -234,9 +237,10 @@ no-PSRAM Pico 2:
 - `edge-A` ingests cool readings (`< 65.0 °C`) and `edge-B` ingests hot
   readings (`> 65.0 °C`) at the **exact same virtual addresses**. Verification
   switches between spaces and confirms zero cross-tenant leakage, exact
-  per-sensor min/max/sum aggregates, exact sparse checkpoint recall at the 6 MB
-  boundary, and deterministic fault trapping when writing to either the guard
-  page (`0x60600000`) or the shared read-only calibration table (`0x607E0000`).
+  per-sensor record counts and temperature bounds (`min`/`max`), exact sparse
+  checkpoint recall at the 6 MB boundary, and deterministic fault trapping when
+  writing to either the guard page (`0x60600000`) or the shared read-only
+  calibration table (`0x607E0000`).
 
 ### 3.2.1 How a 12 MB Virtual Array Is Declared, Constructed, and Used in C
 
@@ -327,12 +331,13 @@ App 3 renders `100 ms` of mono 48 kHz audio (`4,800` output samples) across
    `512 KB` Flash bank, faulting in `128 KB` of new waveforms (`32` / `128`
    page-ins, `9` / `81` clean evictions, `0` swap) while staying well below the
    100 ms real-time budget.
-4. **Unlimited software write watchpoints:** Protects 5 separate pages
-   (`0x60200000`..`0x60204000`, exceeding the Cortex-M33's 4 DWT comparators)
-   read-only with `smmu_protect()`, triggers 5 deliberate stray writes across 3
-   different functions, verifies all 5 are trapped with exact faulting VA and
-   caller PC while leaving the protected structs untouched, and confirms clean
-   restoration after unprotecting.
+4. **Unlimited software write watchpoints:** Maps a control-block page
+   (`ctrl_block_t`, 1 page at `0x60200000`), flips it read-only with
+   `smmu_protect()`, triggers 5 deliberate stray writes at distinct field
+   offsets (`0, 4, 12, 16, 24`, exceeding the Cortex-M33's 4 hardware DWT
+   comparators), verifies all 5 are trapped with exact faulting VA and caller
+   PC while leaving every protected field untouched, and then unmaps the page
+   cleanly.
 
 # 4. Measured Hardware Results (Standard Pico 2)
 
@@ -462,3 +467,4 @@ To regenerate all documentation PDFs (including `docs/PICO2-STANDARD-APP.pdf`):
 - `docs/SOFTWARE-MMU.md` — Core `smmu` architecture, instruction emulator, and micro-benchmarks.
 - `docs/RP2350-PIZERO-APP.md` — 8 MB PSRAM swap real-application suite on Pi-Zero RP2350B (`tests/rp2350-pizero-app/`).
 - `docs/RP2350-PIZERO-SDSWAP.md` — Up to **1 GB microSD swap** & persistent disk-backed `mmap` on Pi-Zero RP2350B (`tests/rp2350-pizero-sdswap/`).
+- `docs/TLB-SMMU.md` — Standalone `libtlb_smmu.a` (256 MB 2-level page tables, ASID Soft-TLB, POSIX SHM), `RP2350-UnixLite`, and heterogeneous ARM Cortex-M33 + Hazard3 RISC-V mode (`tlb_smmu/`).

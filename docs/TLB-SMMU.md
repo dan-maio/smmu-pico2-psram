@@ -1,7 +1,7 @@
 ---
-title: "libtlb_smmu.a — Linux-Style Software MMU & ASID Software TLB"
-subtitle: "2-level demand page tables, 32-entry per-core Software TLB, POSIX mmap/vmalloc, and µOS++ IIIe SMP integration for RP2350"
-date: "14 December 2026"
+title: "libtlb_smmu.a — Linux-Style Software MMU, ASID Soft-TLB & Heterogeneous ARM/RISC-V OS"
+subtitle: "2-level demand page tables, 32-entry per-core Software TLB, POSIX mmap/vmalloc/SHM, µOS++ IIIe SMP, and auto-switching ARM Cortex-M33 + Hazard3 RISC-V on RP2350"
+date: "15 December 2026"
 ---
 
 # 1. Overview & Motivation
@@ -12,32 +12,36 @@ MMU programming model on dual-core **RP2350 + µOS++ IIIe SMP**:
 
 - **2-Level Demand Page Tables (`L1 → L2`):** Breaks the flat page-table SRAM
   barrier (`64 KB` SRAM for a single 32 MB space) by using a compact **`1 KB`
-  L1 directory** (`256 × 4 B`) covering a **256 MB virtual address space**
-  (`0x60000000`–`0x6FFFFFFF`) per thread/process, lazily allocating **`2 KB` L2
-  page tables** (`256 × 8 B` PTEs = 1 MB each) on first touch from a shared
-  pool (placed automatically in external PSRAM — `0 B` of SRAM L2 overhead — or
-  in SRAM).
+  L1 directory** (`256 × 4 B`) covering a **256 MB virtual address window**
+  (`0x60000000`–`0x6FFFFFFF`: **255 MB private** per thread/process + **1 MB
+  global POSIX named SHM IPC** at `0x6FF00000`–`0x6FFFFFFF`), lazily
+  allocating **`2 KB` L2 page tables** (`256 × 8 B` PTEs = 1 MB each) on first
+  touch from a shared pool (placed automatically in external PSRAM — `0 B` of
+  SRAM L2 overhead — or in SRAM).
 - **Per-Core 32-Entry 2-Way Set-Associative ASID Software TLB:** Replaces the
   original 1-entry translation cache with a **`16 sets × 2 ways = 32 entries`**
   per-core SRAM Software TLB tagged with a **16-bit ASID + 16-bit VPN**.
   Context switches between µOS++ IIIe SMP threads **never flush the TLB**, and
-  multi-page working sets hit in **~2.12 µs @ 250 MHz (`2.14×` faster than a
+  multi-page working sets hit in **~2.12 µs @ 250 MHz (`2.13×` faster than a
   1-entry cache)**.
 - **Zero-IPI Cross-Core SMP TLB Shootdown:** Because all page-table mutations
   (`tlb_unmap`, `tlb_mprotect`, clock eviction) hold RP2350 hardware SIO
   spinlock `31`, targeted cross-core invalidation clears stale entries in both
   Core 0 and Core 1 TLBs directly in shared SRAM with zero inter-processor
   interrupts.
-- **Linux / POSIX Virtual Memory API (`tlb_smmu/posix.h`):** Full VMA
+- **Linux / POSIX Virtual Memory & IPC API (`tlb_smmu/posix.h`):** Full VMA
   virtual-range allocator providing `tlb_mmap()`, `tlb_munmap()`,
   `tlb_mprotect()`, `tlb_msync()`, `tlb_madvise()` (`WILLNEED` / `DONTNEED`),
-  and `tlb_vmalloc()` / `tlb_vfree()` with automatic trailing 4 KB guard pages.
-- **One-Call µOS++ IIIe SMP + RP2350 Integration (`tlb_smmu/uos_smp.h`):**
-  `tlb_uos_smp_launch_core1()`, `tlb_uos_smp_init()` (PSRAM or 1 GB microSD
-  swap with automatic startup swap cleanup), and `tlb_uos_bind_thread()`
-  resolving per-thread private address spaces transparently on both Core 0 and
-  Core 1 via `os::rtos::scheduler::current_thread_[cpu]` with **zero changes to
-  the µOS++ context switch**.
+  `tlb_vmalloc()` / `tlb_vfree()` (with automatic trailing 4 KB guard pages),
+  and **POSIX named shared memory IPC** (`tlb_shm_open()`, `tlb_shm_close()`,
+  `tlb_shm_unlink()`, `tlb_shm_stat()`, `tlb_shm_list()`).
+- **One-Call µOS++ IIIe SMP & Cross-ISA ARM/RISC-V Integration (`tlb_smmu/uos_smp.h`):**
+  `tlb_uos_smp_launch_core1()`, `tlb_uos_smp_relaunch_core1_arm()`,
+  `tlb_uos_smp_init()` (PSRAM or 1 GB microSD swap with automatic startup swap
+  cleanup), `tlb_uos_bind_thread()`, and `tlb_space_access()` /
+  `tlb_space_amo()` — letting both Arm Cortex-M33 and Hazard3 RISC-V share
+  virtual memory, microSD swap, and coherent `0x6FF00000` POSIX SHM with **zero
+  changes to the µOS++ context switch**.
 
 ## 1.1 Plain-English Guide: How All the Pieces Fit Together
 
@@ -216,25 +220,32 @@ built-in `os::estd::pmr::set_default_resource()` hook (which serves **both** C
 tlb_smmu/
 ├── Makefile                          # Builds build-<SYS_KHZ>/libtlb_smmu.a
 ├── include/tlb_smmu/
-│   ├── tlb_smmu.h                    # Core 2-level MMU, ASID, Soft-TLB, pin/rw API
-│   ├── posix.h                       # tlb_mmap/munmap/mprotect/msync/madvise/vmalloc
+│   ├── tlb_smmu.h                    # Core 2-level MMU, ASID, Soft-TLB, pin/rw, space_access/amo
+│   ├── posix.h                       # tlb_mmap/munmap/mprotect/msync/madvise/vmalloc/shm_*
 │   ├── port.h                        # Platform lock, CPU ID, current_space, panic hooks
 │   ├── backend.h                     # Built-in Memory/PSRAM & SPI1 microSD backends
-│   └── uos_smp.h                     # One-call RP2350 + µOS++ IIIe SMP bring-up
+│   └── uos_smp.h                     # RP2350 + µOS++ IIIe SMP bring-up & Core 1 ARM relaunch
 ├── src/
-│   ├── tlb_core.c                    # L1/L2 demand tables, 32-entry Soft-TLB, swap engine
-│   ├── tlb_vma.c                     # VMA allocator & Linux/POSIX API
+│   ├── tlb_internal.h                # Shared internal globals, Soft-TLB structs & helpers
+│   ├── tlb_core.c                    # L1/L2 demand tables, 32-entry Soft-TLB, swap & AMO engine
+│   ├── tlb_vma.c                     # VMA allocator & Linux/POSIX mmap/vmalloc API
+│   ├── tlb_shm.c                     # 1 MB global POSIX named SHM allocator (@ 0x6FF00000)
 │   ├── tlb_emulate.c                 # Full Thumb-2/VFP/atomic emulator + fast TLB path
 │   ├── tlb_mpu.c                     # PMSAv8 dual-region 256 MB trap window
 │   ├── tlb_fault_m33.S               # MemManage + HardFault assembly veneer
 │   ├── backends/
 │   │   ├── backend_memory.c          # RAM / 8 MB QSPI PSRAM backend
-│   │   └── backend_sdcard.cpp        # 25 MHz SPI1 microSD MBR 0x82 backend + GP5 LED
+│   │   └── backend_sdcard.cpp        # 25 MHz SPI1 microSD MBR 0x82 backend (SD-only GP5 LED)
 │   └── ports/
-│       └── rp2350_uos_smp.cpp        # SIO spinlock 31, Core 1 launch, per-thread lookup
+│       └── rp2350_uos_smp.cpp        # SIO spinlock 31, Core 1 launch/relaunch, per-thread lookup
 ├── tests/
 │   ├── rp2350-smp-demo/              # 7-stage dual-core hardware suite linking libtlb_smmu.a
-│   └── rp2350-unix-lite/             # Native 250 MHz Dual-Core POSIX/Unix-Lite OS + FAT32 + PIC apps
+│   └── rp2350-unix-lite/             # Native 250 MHz Heterogeneous ARM+RISC-V Unix-Lite OS
+│       ├── apps/                     # 8 ARM Thumb-2 PIC apps (HELLO, VMEM, SMPAPP, PROD, CONS, QUIET, CASE, CALC)
+│       ├── apps_rv/                  # 5 Hazard3 RV32IMAC PIC apps (H-RV, PROD-RV, CONS-RV, CASE-RV, VMEM-RV)
+│       ├── rv_sup/                   # 2,848 B Hazard3 Core 1 supervisor + 0x2007F000 RPC mailbox
+│       ├── mux.py / xfer.py          # Dynamic split-screen TUI / Linux PTYs & CRC32 UART file xfer
+│       └── shell.sh / test-shell.py  # Build/flash/attach launcher & 26-check UART0 shell suite
 ```
 
 # 3. Architecture Details
@@ -265,16 +276,21 @@ split into three fields:
    faults in one 4 KB SRAM frame.
 3. **Automatic L2 reclamation:** `tlb_munmap()` tracks valid PTE counts per L1
    slot (`l1_valid[256]`) and immediately returns empty L2 tables to the pool.
-4. **Zero-SRAM L2 pool option:** Passing `cfg.l2_pool = NULL` to
-   `tlb_uos_smp_init()` automatically places `256 × 2 KB = 512 KB` of L2 tables
-   in cached external PSRAM (`0x11000000`), covering the entire 256 MB virtual
-   space with **0 bytes of SRAM** spent on L2 tables while the SRAM Software
-   TLB hides PSRAM table-walk latency on every hit.
+4. **Zero-SRAM pooled L2 tables (`255 MB` private + `1 MB` SHM):** Passing
+   `cfg.l2_pool = NULL` to `tlb_uos_smp_init()` automatically places
+   `kPsramL2Tables = 256` L2 tables (`256 × 2 KB = 512 KB`) in cached external
+   PSRAM (`0x11000000`) — **0 bytes of SRAM** spent on L2 tables, pooled across
+   all active spaces (`256 MB` of concurrently touched 1 MB L1 regions;
+   configurable up to `TLB_MAX_L2_TABLES = 1024` = `2 MB` PSRAM = `1 GB` via
+   `cfg.nl2_tables`). Within the 256 MB window, `find_free_va_l()` reserves
+   `0x60000000`–`0x6FEFFFFF` (**255 MB**) for per-process private mappings and
+   `0x6FF00000`–`0x6FFFFFFF` (**1 MB**, 1 L2 table in `ASID 0`) for global
+   POSIX named shared memory (`tlb_shm.c`).
 
 ## 3.2 Per-Core 32-Entry 2-Way ASID Software TLB & SMP Shootdown
 
-Each CPU core owns a dedicated SRAM Software TLB (`G.tlb[cpu][16][2]`, `~1.3 KB`
-for both cores combined):
+Each CPU core owns a dedicated SRAM Software TLB (`G.tlb[cpu][16][2]`,
+`2 × 16 × 44 B = 1,408 B` / `~1.4 KB` for both cores combined):
 
 - **Tagging:** `tag = (lookup_asid << 16) | vpn`, with `owner_asid` recorded
   separately (`0` for global shared pages, `1..65534` for private thread
@@ -307,12 +323,16 @@ for both cores combined):
   `os::rtos::scheduler::current_thread_[cpu]` and maps it to the thread's
   `tlb_space_t*`, falling back to the global shared space. Threads can migrate
   freely between Core 0 and Core 1 while keeping their private address space.
-- **Coherent cross-core `LDREX`/`STREX` atomics:** Raw RP2350 SRAM has no
+- **Coherent cross-core & cross-ISA atomics:** Raw RP2350 SRAM has no
   cross-core global exclusive monitor (hardware `LDREX`/`STREX` on SRAM is
   local to each core). Inside `tlb_smmu`'s virtual window, `LDREX`/`STREX`
   reservations are tracked per core and invalidated on any store from either
   core under SIO spinlock `31` — giving RP2350 true coherent cross-core
-  `LDREX`/`STREX` atomics (`2000/2000` verified in Stage 4).
+  `LDREX`/`STREX` atomics (`2000/2000` verified in Stage 4). For heterogeneous
+  mode (Section 8.6), `tlb_space_access()` and `tlb_space_amo()` expose the
+  exact same spinlock-31 serialization + ARM exclusive invalidation to Hazard3
+  RISC-V on Core 1, and `tlb_uos_smp_relaunch_core1_arm()` cleanly restores
+  Core 1 to ARM SMP when RISC-V tasks finish.
 
 # 4. Usage Example (Application Code Linking `libtlb_smmu.a`)
 
@@ -389,8 +409,8 @@ SECTIONS {
 Measured `arm-none-eabi-size -A build-250000/tlb-smp-demo.elf` output:
 
 ```
-.text                42464    0x10000000   (Flash: µOS++ IIIe SMP + demo)
-.data                19912    0x20000000   (SRAM: libtlb_smmu.a hot engine)
+.text                42468    0x10000000   (Flash: µOS++ IIIe SMP + demo)
+.data                20104    0x20000000   (SRAM: libtlb_smmu.a hot engine)
 .bss                269324    0x20005000   (SRAM: 128 KB frames + 32 KB swap bitmap)
 .heap                16384    0x20046c00   (SRAM: small < 8 KB allocations & stacks)
 .stack                8192    0x2004ac00   (SRAM: Core 0 MSP)
@@ -429,20 +449,20 @@ zero-wait-state Software TLB latency.
 Measured on real **Waveshare RP2350-PiZero (RP2350B rev 3, 16 MB Flash, 520 KB
 SRAM, 8 MB PSRAM on GPIO47, 32 GB microSD on SPI1 25.0 MHz, 1 GB MBR `0x82`
 swap)** linking `libtlb_smmu.a` (`128 KB` / 32 SRAM frames, `256` L2 tables in
-PSRAM, total SRAM footprint **`291.7 KB / 520 KB`**):
+PSRAM, total SRAM footprint **`306.6 KB / 520 KB`** including `.heap` + `.stack`):
 
 | Stage & Metric | 150 MHz (1.10 V Official) | **250 MHz (1.25 V Overclock)** |
 | --- | ---: | ---: |
-| **Stage 1**: `tlb_mmap` 64 MB + 128 MB = **192 MB sparse** | 4,296 cyc (`28.6 µs`), 4 L2 (8 KB), 4 frames | **4,675 cyc (`18.7 µs`)**, 4 L2 (8 KB), 4 frames |
+| **Stage 1**: `tlb_mmap` 64 MB + 128 MB = **192 MB sparse** | 4,296 cyc (`28.6 µs`), 3 L2 (6 KB), 4 frames | **4,879 cyc (`19.5 µs`)**, 3 L2 (6 KB), 4 frames |
 | **Stage 1**: `tlb_vmalloc(8 KB)` trailing guard overflow trap | **PASS** (`reason=1`) | **PASS** (`reason=1`) |
-| **Stage 2** (16 pages, 16,000 reads): TLB Bypass (PSRAM L2 walk) | 993 cyc/op (`6.62 µs`) | **991 cyc/op (`3.96 µs`)** |
-| **Stage 2**: 1-Entry Cache (old `smmu` mode) | 1,138 cyc/op (`7.58 µs`), 0/16,000 hits (0.0%) | **1,135 cyc/op (`4.54 µs`)**, 0/16,000 hits (0.0%) |
-| **Stage 2**: **32-Entry 2-Way ASID Soft-TLB** | **532 cyc/op (`3.54 µs`)**, 15,984/16,000 hits (**99.9%**, **`2.13×`**) | **530 cyc/op (`2.12 µs`)**, 15,984/16,000 hits (**99.9%**, **`2.14×`**) |
+| **Stage 2** (16 pages, 16,000 reads): TLB Bypass (PSRAM L2 walk) | 993 cyc/op (`6.62 µs`) | **988 cyc/op (`3.95 µs`)** |
+| **Stage 2**: 1-Entry Cache (old `smmu` mode) | 1,138 cyc/op (`7.58 µs`), 0/16,000 hits (0.0%) | **1,132 cyc/op (`4.53 µs`)**, 0/16,000 hits (0.0%) |
+| **Stage 2**: **32-Entry 2-Way ASID Soft-TLB** | **532 cyc/op (`3.54 µs`)**, 15,984/16,000 hits (**99.9%**, **`2.13×`**) | **531 cyc/op (`2.12 µs`)**, 15,984/16,000 hits (**99.9%**, **`2.13×`**) |
 | **Stage 3**: Dual-core µOS++ per-thread private 2 × 16 MB @ `0x60000000` (ASID 1 & 2, 49 SD swap-out/in) | **PASS** (`err=(0,0)`) | **PASS** (`err=(0,0)`) |
 | **Stage 4A**: Dual-core virtual `LDREX`/`STREX` atomics | **2,000 / 2,000 PASS** | **2,000 / 2,000 PASS** |
 | **Stage 4B**: Core 0 `tlb_mprotect(READ)` → Core 1 hot TLB shootdown | **PASS** (`10` shootdowns) | **PASS** (`10` shootdowns) |
 | **Stage 5**: 256 KB persistent `tlb_mmap(SHARED)` + `msync` + `madvise(DONTNEED)` | **PASS** (0 bad, 32/32 free) | **PASS** (0 bad, 32/32 free) |
-| **Stage 6**: Dual-core hw-FPU `float` `300 × 300` solver via `libtlb_smmu.a` | 1,677 ms (`c0=32/c1=23`, `max_err=2.265e-6`) | **1,371 ms** (`c0=32/c1=23`, `max_err=2.265e-6`) |
+| **Stage 6**: Dual-core hw-FPU `float` `300 × 300` solver via `libtlb_smmu.a` | 1,677 ms (`c0=32/c1=23`, `max_err=2.265e-6`) | **1,367 ms** (`c0=32/c1=23`, `max_err=2.265e-6`) |
 | **Stage 7A / 7B**: Linker `.vram_bss` (`18 MB`) + `.vram_data` (Flash CoW) | **PASS** (18 MB static + 2 CoW breaks) | **PASS** (18 MB static + 2 CoW breaks) |
 | **Stage 7C / 7D / 7E**: `new int[32]` (SRAM), **`new float[4M]` (`16 MiB` in `6 µs`, SD swap + guard)**, **`malloc(32 MiB)` / `free`** | **PASS** | **PASS** (`swap out=46 in=40`, guard=ok) |
 | **Totals** (checks / SD I/O / errors / leaked frames) | **56/56 PASS**, 505 rd / 399 wr, **0 err**, 32/32 free | **56/56 PASS**, 505 rd / 399 wr, **0 err**, 32/32 free |
@@ -454,6 +474,9 @@ PSRAM, total SRAM footprint **`291.7 KB / 520 KB`**):
 | `SYS_KHZ` | `250000` | `150000` (150 MHz @ 1.10 V official), `250000` (250 MHz @ 1.25 V overclock), `200000`, `120000`, `100000`, `48000`. |
 | `SD_SPI_MHZ` | `25` | SPI1 microSD clock in MHz (`25`, `15`, `12`). |
 | `FRAMES_KB` | `128` | Physical SRAM frame pool in KB (`128` = 32 × 4 KB frames). |
+| `INTERACTIVE` | `0` | `rp2350-unix-lite`: `0` = automated OpenOCD semihosting suite (`63/63 PASS`); `1` = live UART0 interactive shell. |
+| `RV_TOOLCHAIN` | xPack RV32 GCC | `rp2350-unix-lite`: path to `riscv-none-elf-gcc` / `objcopy` (`15.2.0`+) for building `rv_sup` and `apps_rv/*`. |
+| `DEV` | `/dev/ttyACM0` | Serial device override for `./shell.sh`, `./mux.py`, and `./xfer.py`. |
 | `EXTRA_DEFS` | *(empty)* | Extra compiler `-D` flags (e.g., `-DTLB_SETS=32`, `-DPICO2_LED_PIN=5`). |
 
 ```sh
@@ -462,21 +485,21 @@ cd tlb_smmu
 make SYS_KHZ=250000                          # -> build-250000/libtlb_smmu.a
 make SYS_KHZ=150000                          # -> build-150000/libtlb_smmu.a
 
-# Build & run the 6-stage dual-core µOS++ IIIe SMP hardware demo:
+# Build & run the 7-stage dual-core µOS++ IIIe SMP hardware demo:
 cd tests/rp2350-smp-demo
 make SYS_KHZ=250000 && ./run.sh build-250000/tlb-smp-demo.elf
 make SYS_KHZ=150000 && ./run.sh build-150000/tlb-smp-demo.elf
 ```
 
-# 7. Hard Cortex-M33 Silicon Limits
+# 7. Hard RP2350 Silicon Limits
 
-Even with a Linux-identical API and 32-entry Software TLB, four physical
-Cortex-M33 constraints remain:
+Even with a Linux-identical API and 32-entry Software TLB, five physical
+RP2350 constraints remain:
 
 1. **No hardware TLB:** Every direct pointer access (`Tier C`) still enters
-   `MemManage` (~2.12 µs @ 250 MHz on a Soft-TLB hit). Use `tlb_pin()` or
-   `tlb_read()`/`tlb_write()` (`Tier B`) for tight numerical/audio/video inner
-   loops.
+   `MemManage` (~2.12 µs @ 250 MHz on a Soft-TLB hit; ~4–8 µs over Core 1 → Core 0
+   RPC from Hazard3 RISC-V). Use `tlb_pin()` or `tlb_read()`/`tlb_write()`
+   (`Tier B`) for tight numerical/audio/video inner loops.
 2. **No code execution (`PROT_EXEC`) and no CPU stacks** inside the virtual
    window (instruction fetch and exception stacking cannot be emulated).
 3. **No direct DMA to virtual addresses:** DMA bypasses the MPU and must use
@@ -484,83 +507,100 @@ Cortex-M33 constraints remain:
 4. **Blocking SD swap in bare/spinlock mode:** SD transfers hold SIO spinlock
    `31` for ~2.1–2.3 ms; workloads needing microsecond ISR latency should use
    PSRAM swap (`TLB_SWAP_PSRAM`) or an async RTOS pager thread.
+5. **Hazard3 rev 3 PMP + raw `AMO` stall:** On RP2350 rev 3 silicon, executing
+   a raw RISC-V `amoadd.w` directly against a locked-denied PMP address in
+   `0x60000000`–`0x6FFFFFFF` stalls the Hazard3 pipeline rather than trapping
+   (`mcause = 7`). RISC-V apps therefore use `sys->atomic_add()` (which routes
+   through `tlb_space_amo()` under SIO spinlock `31` and invalidates ARM
+   exclusive monitors) for cross-ISA atomic RMW inside POSIX SHM.
 
-# 8. `RP2350-UnixLite`: Native 250 MHz Dual-Core Unix-Lite OS (`tlb_smmu/tests/rp2350-unix-lite/`)
+# 8. `RP2350-UnixLite`: Native 250 MHz Heterogeneous Unix-Lite OS (`tlb_smmu/tests/rp2350-unix-lite/`)
 
-To demonstrate the most practical Unix-like architecture on Cortex-M33 (native
-250 MHz code & stacks + `libtlb_smmu.a` virtual memory + real microSD storage),
-`tlb_smmu/tests/rp2350-unix-lite/` puts every piece together into a tiny
-dual-core OS (`246 KB / 520 KB` SRAM total + `16 MB` linker `.vram_bss`):
+To demonstrate the most practical Unix-like architecture on RP2350 (native
+250 MHz code & stacks + `libtlb_smmu.a` virtual memory + real microSD storage +
+auto-switching ARM Cortex-M33 / Hazard3 RISC-V), `tlb_smmu/tests/rp2350-unix-lite/`
+puts every piece together into a tiny multitasking OS (**`300.5 KB / 504 KB`**
+SRAM automated / **`302.4 KB / 504 KB`** interactive, plus `8 KB` reserved at
+`0x2007E000`–`0x2007FFFF` for the Hazard3 supervisor & RPC mailbox, `8 KB`
+RP2350 Scratch X/Y, and `16 MB` linker `.vram_bss`):
 
 - **Coexisting Dual-Partition microSD Storage:**
   - **MBR Partition 1 (`29,408 MiB` FAT32):** Bare-metal `fat32.cpp` driver
     providing `ls`, `cat`, `write`, and `rm`, serializing every SPI1 sector
-    transfer under `tlb_port_lock()` (SIO spinlock `31`) so Core 0 filesystem
-    I/O never collides with Core 1 `libtlb_smmu.a` swap I/O.
+    transfer under `tlb_port_lock()` (SIO spinlock `31`) so filesystem I/O
+    never collides with `libtlb_smmu.a` swap I/O. GP5 LED flashes strictly
+    during active microSD reads/writes.
   - **MBR Partition 2 (`1,024 MiB` raw swap):** Automatically cleaned on boot
     via `tlb_sd_clean_swap()` and managed transparently by `libtlb_smmu.a`.
-- **Dynamic Cortex-M33 PIC Userland Loader (`unix_abi.h`, `apps/hello.c`,
-  `apps/vmem.c`):**
-  - Standalone zero-libc Thumb-2 PIC binaries (`HELLO.BIN` = 352 B, `VMEM.BIN`
-    = 220 B) are written to FAT32 Partition 1, dynamically loaded back from
-    FAT32 into zero-wait-state executable SRAM process slots, and executed
-    natively at **250 MHz** with a syscall table (`unix_api_t`: `mmap`,
-    `munmap`, `mprotect`, `vmalloc`, `vfree`, `getpid`, `getcpu`, `getasid`,
-    `read_file`, `write_file`, `yield`).
-  - Each launched process runs in its own **µOS++ IIIe SMP thread** bound to a
-    fresh private **`tlb_space_t`** (unique **ASID**). When exiting,
-    `proc_wait()` destroys its address space and reclaims all frames, swap
-    slots, and L2 tables.
-- **Interactive VT100 UART0 Shell (`shell.sh` + `test-shell.py`, `18/18 PASS`):**
+- **Dynamic Multi-ISA PIC Userland Loader (`unix_abi.h`, `apps/`, `apps_rv/`):**
+  - Up to **`kMaxProcs = 4`** simultaneous processes run in zero-wait-state
+    `4 KB` SRAM execution slots (`s_procs[0..3].code`).
+  - **7 pre-installed ARM Thumb-2 (`UPIC`) binaries** (`HELLO.BIN` = 360 B,
+    `VMEM.BIN` = 636 B, `SMPAPP.BIN` = 1,280 B, `PROD.BIN` = 488 B, `CONS.BIN`
+    = 496 B, `QUIET.BIN` = 200 B, `CASE.BIN` = 220 B; plus build-on-demand
+    `CALC.BIN` = 408 B) and **5 pre-installed Hazard3 RISC-V (`URV3`) binaries**
+    (`H-RV.BIN` = 556 B, `PROD-RV.BIN` = 596 B, `CONS-RV.BIN` = 584 B,
+    `CASE-RV.BIN` = 280 B, `VMEM-RV.BIN` = 584 B).
+  - Every app receives the full **25-syscall** `unix_api_t` table (VRAM,
+    POSIX SHM, FAT32 I/O, SMP threads, dynamic PTY I/O, and cross-ISA
+    `atomic_add`).
+  - Each process gets its own private `tlb_space_t` (unique **ASID**). When an
+    app exits or is `kill`ed, `proc_reap_slot()` closes its dynamic PTY,
+    destroys its address space (reclaiming all frames, swap slots, and L2
+    tables), and automatically restores Core 1 to ARM SMP once no RV32 tasks
+    remain.
+- **Interactive VT100 UART0 Shell (`shell.sh` + `test-shell.py`, `26/26` checks):**
   - Full VT100/ANSI line editor over UART0 (`115200 8N1`): **Left/Right arrows**
     for mid-line cursor movement & insertion, **Up/Down arrows** for a
     **16-entry command history** ring buffer, **Home/End** (`Ctrl-A`/`Ctrl-E`),
-    **Backspace** & **Delete** (`ESC [ 3 ~`), **`Ctrl-C`** (cancel line),
-    **`Ctrl-L`** (clear screen), and **`exit`** / **`quit`** (cleanly closes
-    `shell.sh` and restores your host terminal while leaving the board ready
-    for `./shell.sh --attach`).
-  - Commands: `help`, `uname`, `echo <txt>`, `ls`, `cat <file>`,
-    `write <file> <txt>`, `rm <file>`, `rx <file> <size>`, `tx <file>`,
-    `free`, `ps`, `exec <bin>`, `spawn <bin0> <bin1>`, `vtest`, `exit`.
-  - Verified live over `/dev/ttyACM0` with `./shell.sh --test`: **18/18 PASS**
-    (including backspace editing, Left-arrow mid-line insert, and Up-arrow
-    history recall).
-- **Dual-Core Verified Session on Waveshare RP2350-PiZero (`250 MHz`, `19/19 PASS` boot + `18/18 PASS` live UART0 shell):**
-  - `ls`, `cat README.TXT`, `write NOTE.TXT`, `cat NOTE.TXT`, `rm NOTE.TXT` on
-    `29,408 MiB` FAT32 Partition 1: **PASS**
-  - `exec HELLO.BIN` on Core 1 (`pid=1, asid=1`, `102–142 ms`): mapped private
-    4 MB at `0x60000000` and wrote `HELLO PID=1 CPU=1 ASID=1 OK` to `/HELLO.LOG`
-    on FAT32: **PASS**
-  - `spawn HELLO.BIN VMEM.BIN` (**concurrent Core 0 + Core 1**, `159–198 ms`):
-    ran both PIC binaries simultaneously at the **same virtual address
-    `0x60000000`** in private ASIDs while swapping pages out/in on Partition 2
-    and writing FAT32 on Partition 1 with **`0` SD errors**: **PASS**
-  - `vtest`: `16 MiB new float[4M]/delete[]` + `16 MiB .vram_bss`: **PASS**
-  - Final state: `0` SD errors, `32/32` SRAM frames free.
+    **Backspace** & **Delete** (`ESC [ 3 ~`), **`Ctrl-C`** (cancel current
+    input line, or abort apps during `wait`), **`Ctrl-L`** (clear screen), and
+    **`exit`** / **`quit`** (cleanly closes `shell.sh` and restores your host
+    terminal while leaving the board ready for `./shell.sh --attach`).
+  - Complete command set: `help`, `uname`, `arch`, `echo <txt>`, `ls`,
+    `cat <f>`, `write <f> <txt>`, `rm <f>`, `rx <f> <sz>`, `tx <f>`, `free`,
+    `ps`, `shm [rm <n>|clear]`, `exec <bin>`, `spawn <b1> [b2..b4]`,
+    `kill <pid|name|all> [...]`, `wait`, `mux [on|off]`, `vtest`, `exit`.
+- **Current Hardware Verification Summary (Waveshare RP2350-PiZero @ 250 MHz):**
+  - **Automated OpenOCD boot suite (`INTERACTIVE=0`): `63/63 PASS`** — covers
+    FAT32 (`ls`/`cat`/`write`/`rm`), `HELLO.BIN`, headless `QUIET.BIN`
+    (`/XXX.TXT`), interactive keyboard `CASE.BIN`, dual-core `SMPAPP.BIN`,
+    ARM↔ARM POSIX SHM (`PROD.BIN` + `CONS.BIN`), 3-app SMP `spawn`,
+    `H-RV.BIN` (`/HELLORV.LOG`), bidirectional ARM↔RISC-V POSIX SHM
+    (`PROD.BIN` + `CONS-RV.BIN` and `PROD-RV.BIN` + `CONS.BIN` + `CASE-RV.BIN`),
+    4-app mixed `2×ARM + 2×RV32` (`PROD.BIN` + `CONS-RV.BIN` + `CASE.BIN` +
+    `VMEM-RV.BIN`), post-switchback `SMPAPP.BIN` (`cpus=0+1`), `vtest` (16 MiB
+    `new[]` + 16 MiB `.vram_bss`), `0` SD errors, and `32/32` SRAM frames free.
+  - **Live UART0 suites:** `./shell.sh --test` (26 checks) and
+    `./shell.sh --mux-test` (19 checks over framed dynamic PTYs).
 
-*Build & run commands (automated test vs interactive UART0 `rp2350:/# ` shell):*
+*Build & run commands (automated test vs interactive UART0 / dynamic PTY mux):*
 
 ```sh
 cd tlb_smmu/tests/rp2350-unix-lite
-# Automated 19-check boot verification via OpenOCD:
+# Automated 63-check heterogeneous boot verification via OpenOCD:
 make SYS_KHZ=250000 && ./run.sh build-250000/rp2350-unix-lite.elf
 
-# One-command build, flash, and open interactive `rp2350:/# ` shell ('exit' or Ctrl-] quits):
+# Build, flash, and open plain interactive `rp2350:/# ` shell ('exit' or Ctrl-] quits):
 ./shell.sh
 
-# Attach to an already-running board without re-flashing, or run 18-check UART0 shell test:
+# Attach without re-flashing, open split-screen TUI or Linux PTYs, or run live UART0 tests:
 ./shell.sh --attach
-./shell.sh --test
+./shell.sh --mux                     # dynamic split-screen TUI (Ctrl-W/F2/click to focus!)
+./shell.sh --pty                     # /tmp/rp2350-root + on-demand /tmp/rp2350-tty1..N
+./shell.sh --test                    # 26-check live UART0 shell + line-editor test
+./shell.sh --mux-test                # 19-check live dynamic PTY + SHM + keyboard test
 ```
 
 ## 8.1 Creating, Linking & Installing Your Own Userland PIC Apps on FAT32
 
 Userland applications on `RP2350-UnixLite` are standalone **flat
-position-independent (PIC) Arm Cortex-M33 Thumb-2 binaries** stored as ordinary
-files on **MBR Partition 1 (FAT32, 29 GB)**. Because the kernel loads each app
-into whichever 4 KB SRAM execution slot (`s_procs[0].code` or `s_procs[1].code`)
-is free, the app must run identically at **any** SRAM address with zero
-relocations.
+position-independent (PIC) binaries** — either **Arm Cortex-M33 Thumb-2**
+(`UPIC` magic, `apps/`) or **Hazard3 RV32IMAC** (`URV3` magic, `apps_rv/`) —
+stored as ordinary files on **MBR Partition 1 (FAT32, 29 GB)**. Because the
+kernel loads each app into any free `4 KB` SRAM execution slot
+(`s_procs[0..3].code`, `kMaxProcs = 4`), the app must run identically at **any**
+SRAM address with zero relocations.
 
 ### Step 1 — Understand the PIC Linker Script (`apps/app.ld`)
 
@@ -589,22 +629,26 @@ Why each piece of `app.ld` is written this way:
 - **`. = 0x00000000;`:** Links the image relative to offset `0` so `objcopy -O binary` emits a compact flat binary with no leading padding.
 - **`.header` (`KEEP(*(.upic_header))`):** Places the 16-byte `upic_header_t` (`magic = "UPIC"`, `entry_offset = 16`) at offset `0`. The kernel checks `hdr->magic == UPIC_MAGIC` before jumping in.
 - **`*(.text.app_entry)` first in `.text`:** Guarantees `app_entry()` begins at byte offset `16`, so the kernel jumps cleanly to `(slot_base + hdr->entry_offset) | 1` (Thumb bit set).
-- **Discarding `.data*` and `.bss*`:** Prevents accidental absolute-address global variables (which would point to `0x000000xx` instead of the loaded SRAM slot!). Apps keep state on their **4 KB stack** or inside their **private 256 MB virtual address space** (`sys->mmap()` / `sys->vmalloc()`).
+- **Discarding `.data*` and `.bss*`:** Prevents accidental absolute-address global variables (which would point to `0x000000xx` instead of the loaded SRAM slot!). Apps keep state on their **4 KB stack**, inside their **private 255 MB virtual address space** (`sys->mmap()` / `sys->vmalloc()`), or in **1 MB global POSIX SHM** (`sys->shm_open()`).
 
 ### Step 2 — Write Your App Against `unix_abi.h` (`apps/myapp.c`)
 
 All OS services come through the `const unix_api_t *sys` pointer passed in `r0`
-(no `libc` needed):
+(ARM) or `a0` (RISC-V) — **25 syscalls**, zero `libc` needed:
 
 | Syscall (`sys->...`) | Purpose |
 | --- | --- |
-| `puts(s)`, `put_hex(p, v)`, `put_dec(p, v)` | Console output over UART0 |
-| `mmap(addr, len, prot, flags)`, `munmap(addr, len)` | Map/unmap private virtual memory (up to 256 MB in this process's ASID!) |
+| `puts(s)`, `put_hex(p, v)`, `put_dec(p, v)` | Terminal output (plain UART0, or auto-routed to this app's dynamic PTY `tty1..tty8` in `mux on` mode) |
+| `getc()`, `getc_nonblock()` | Interactive keyboard input routed to this app's dynamic PTY (`-1` on `kill` or empty) |
+| `mmap(addr, len, prot, flags)`, `munmap(addr, len)` | Map/unmap private virtual memory (up to **255 MB** in this process's ASID: `0x60000000`–`0x6FEFFFFF`) |
 | `mprotect(addr, len, prot)` | Change page permissions (`U_PROT_READ`, `U_PROT_RW`, `U_PROT_NONE`) |
 | `vmalloc(bytes)`, `vfree(ptr)` | Allocate/free demand-zero private virtual buffers with trailing 4 KB guard page |
-| `getpid()`, `getcpu()`, `getasid()`, `cycles()` | Query process ID, CPU core (`0`/`1`), private ASID, and DWT cycle counter |
+| `shm_open(name, bytes, flags)`, `shm_close(name)`, `shm_unlink(name)` | POSIX named shared memory IPC in global **`0x6FF00000`–`0x6FFFFFFF` (`1 MB`)** shared across ARM & RISC-V |
+| `atomic_add(addr, delta)` | Cross-ISA hardware-coherent atomic fetch-add (SIO spinlock `31` + ARM exclusive invalidation) |
+| `getpid()`, `getcpu()`, `getasid()`, `cycles()` | Query PID, CPU core (`0`/`1`), private ASID, and DWT (`CYCCNT`) / RV32 (`mcycle`) counter |
 | `read_file(name, dst, max, &got)`, `write_file(name, src, len)` | Read/write files directly on FAT32 Partition 1 (`29 GB`) |
-| `yield()` | Yield CPU to other µOS++ IIIe SMP threads |
+| `yield()`, `sleep_ms(ms)`, `should_stop()` | Yield/sleep cooperatively; `should_stop()` becomes non-zero on `kill` (or `Ctrl-C` during `wait`) |
+| `thread_create(fn, arg)`, `thread_join(tid)` | Spawn/join an unpinned SMP worker thread sharing this ASID (ARM; returns `-1` on RV32) |
 
 Minimal complete template (`apps/myapp.c`):
 
@@ -640,7 +684,7 @@ app_entry (const unix_api_t* sys, uint32_t arg)
 
 ```sh
 cd tlb_smmu/tests/rp2350-unix-lite
-CROSS=/home/dan/.local/xPacks/@xpack-dev-tools/arm-none-eabi-gcc/15.2.1-1.1.1/.content/bin/arm-none-eabi-
+CROSS=arm-none-eabi-   # or full path to your xPack arm-none-eabi- prefix
 
 ${CROSS}gcc -mcpu=cortex-m33 -mthumb -mfloat-abi=hard -mfpu=fpv5-sp-d16 \
   -fPIC -Os -ffreestanding -nostdlib -Wall -Wextra -std=gnu11 \
@@ -657,11 +701,12 @@ There are **three ways** to install your new app onto the microSD card:
 - **Option A — Direct UART0 upload from Linux (recommended — never remove the microSD card or re-flash!):**
   ```sh
   cd tlb_smmu/tests/rp2350-unix-lite
-  make app-calc                      # compiles apps/calc.c -> CALC.BIN (400 B)
+  make app-calc                      # compiles apps/calc.c -> CALC.BIN (408 B)
   ./shell.sh --push CALC.BIN         # uploads over /dev/ttyACM0 (0.19 s, CRC32) & stays in shell!
   # Right inside the rp2350:/# prompt:
-  #   spawn CALC.BIN VMEM.BIN        # runs uploaded CALC.BIN (Core 0) + VMEM.BIN (Core 1) in 208 ms!
-  #   cat CALC.LOG                   # -> CALC PID=4 CPU=0 ASID=4 SUM=340 OK
+  #   exec CALC.BIN                  # runs uploaded CALC.BIN in background (auto-reaps on exit)
+  #   wait                           # wait for finite CALC.BIN to finish
+  #   cat CALC.LOG                   # -> CALC PID=.. CPU=.. ASID=.. SUM=340 OK
   ./shell.sh --pull CALC.LOG         # downloads /CALC.LOG back to Linux w/ CRC32!
   ```
 - **Option B — Direct copy on your Linux PC (zero kernel re-flash!):**
@@ -715,7 +760,7 @@ your Linux host and **FAT32 Partition 1** over `/dev/ttyACM0` (`115200 8N1`):
 ### Rules & Limits for PIC Userland Apps
 
 1. **Binary size limit:** Default SRAM code slot is **`4,096 B`** (`proc_slot_t::code[4096]` in `main.cpp`; enlarge to `16 KB` or place slots in cached PSRAM `0x11xxxxxx` if you need larger apps).
-2. **No mutable global/static variables:** Keep small locals on the **4 KB stack** and large buffers in **`sys->mmap()` / `sys->vmalloc()`** (up to 256 MB per process, automatically freed on exit!).
+2. **No mutable global/static variables:** Keep small locals on the **4 KB stack**, large private buffers in **`sys->mmap()` / `sys->vmalloc()`** (up to 255 MB per process, automatically freed on exit!), and cross-process state in **`sys->shm_open()`** (`0x6FF00000`, 1 MB).
 3. **Avoid absolute `.rodata` string pointers:** Either build short strings on the stack (as in `apps/hello.c`) or verify with `arm-none-eabi-objdump -d myapp.elf` that all loads are PC-relative (`ldr rX, [pc, #imm]`, no `.got` relocations).
 4. **8.3 filenames on FAT32:** Name binaries `<= 8` chars + `.BIN` (e.g., `MYAPP.BIN`, `SOLVER.BIN`).
 
@@ -724,17 +769,17 @@ your Linux host and **FAT32 Partition 1** over `/dev/ttyACM0` (`115200 8N1`):
 Every PIC process in `RP2350-UnixLite` now runs **unpinned** across **both** Cortex-M33 cores (`cpu_affinity = Core 0 | Core 1`), just like Linux:
 
 - **Automatic Boot-Time Core 1 MPU Setup (`libtlb_smmu.a`):** `tlb_uos_smp_init()` automatically signals Core 1's idle thread to install its Cortex-M33 MPU trap window (`0x60000000`–`0x6FFFFFFF`) and DWT cycle counter before any user thread spawns. Any process thread can start on Core 0 or Core 1 and migrate transparently between cores while carrying its private 256 MB ASID space (`tlb_port_current_space()` looks up `os::rtos::scheduler::current_thread_[cpu]`).
-- **One App Using BOTH Cores Simultaneously (`thread_create` / `thread_join` / `sleep_ms`):** `unix_abi.h` exposes three multi-threading syscalls so a single PIC binary can spawn a worker thread inside its **own private ASID virtual address space**:
+- **One App Using BOTH Cores Simultaneously (`thread_create` / `thread_join` / `sleep_ms` / `should_stop`):** `unix_abi.h` exposes four multi-threading & lifecycle syscalls so a single ARM PIC binary can spawn a worker thread inside its **own private ASID virtual address space**:
   - `int tid = sys->thread_create (worker_fn, arg);` — creates a second unpinned µOS++ SMP thread (`upic-w`, 4 KB stack) bound to the exact same `tlb_space_t` (same ASID) and nudges the peer core via `port_smp_ipi()`.
-  - `int rc = sys->thread_join (tid);` — waits cleanly for the worker thread to finish and reaps its stack/binding (any unjoined worker is also automatically reaped by `proc_wait()` before ASID teardown).
+  - `int rc = sys->thread_join (tid);` — waits cleanly for the worker thread to finish and reaps its stack/binding (any unjoined worker is also automatically reaped by `proc_reap_slot()` before ASID teardown).
   - `sys->sleep_ms (ms);` — sleeps via µOS++ `sysclock.sleep_for(ms)`, yielding the core to other threads/apps.
-  - `sys->should_stop ();` — returns non-zero when the user presses **`Ctrl-C`** in the Root Shell (clean `SIGINT`-style graceful stop for infinite-loop apps like `SMPAPP.BIN` and `VMEM.BIN`, which print their live loop index `iter=0, 1, 2, ...` continuously until `Ctrl-C`).
-- **Multiple Simultaneous Apps Share All Cores:** Up to **4 concurrent processes** (`kMaxProcs = 4`, up to 8 unpinned threads total) can run simultaneously via `spawn <b1> <b2> [b3] [b4]`, dynamically sharing Core 0 and Core 1 under µOS++ IIIe SMP while keeping their 256 MB virtual address spaces isolated by distinct ASIDs.
+  - `sys->should_stop ();` — returns non-zero when the user runs **`kill <pid|name|all>`** in the Root Shell (or presses `Ctrl-C` while blocked in `wait`), giving infinite-loop apps like `SMPAPP.BIN` (`1,280 B`) and `VMEM.BIN` (`636 B`) clean `SIGINT`-style graceful shutdown.
+- **Multiple Simultaneous Apps Share All Cores:** Up to **4 concurrent processes** (`kMaxProcs = 4`, up to 8 unpinned ARM threads total) can run simultaneously via `spawn <b1> <b2> [b3] [b4]`, dynamically sharing Core 0 and Core 1 under µOS++ IIIe SMP while keeping their private 255 MB virtual address spaces isolated by distinct ASIDs.
 - **Zero-Relocation PIC Worker Functions:** Declaring `static __attribute__((noinline)) int worker_fn(...)` lets ARM GCC (`-fPIC`) compute the function address with pure PC-relative `ldr r0, [pc, #off]; add r0, pc` (zero GOT, zero relocations).
-- **Hardware-Verified Boot Session (`SMPAPP.BIN`, 824 B, 250 MHz):**
+- **Hardware-Verified SMP Behavior (`SMPAPP.BIN`, 1,280 B, 250 MHz):**
   - `exec HELLO.BIN` -> `cpus=0+1`, `asid=1`, `exit 0x101` (migrated across both cores mid-run).
-  - `exec SMPAPP.BIN` -> **`cpus=0+1`**, `asid=2`, `t0` (lower 4 MB) + `t1` (upper 4 MB) verified coherently (`[SMPAPP] t0+t1 8MB OK`, `exit 0x402` in `99 ms`).
-  - `spawn HELLO.BIN VMEM.BIN SMPAPP.BIN` -> **3 simultaneous apps (4 userland threads + shell)** sharing 2 Cortex-M33 cores (`AFF=0+1`), **`56` live microSD swap-outs + `56` swap-ins**, `0` SD errors, `32/32` SRAM frames free (`21/21 PASS`).
+  - `exec SMPAPP.BIN` -> **`cpus=0+1`**, `t0` (lower 4 MB) + `t1` (upper 4 MB) continuously verify 8 MB coherently (`[SMPAPP t0/t1] iter=0, 1, 2, ...`) until `kill SMPAPP.BIN` (`[SMPAPP] t0+t1 8MB OK`, `exit 0x40x`).
+  - `spawn HELLO.BIN VMEM.BIN SMPAPP.BIN` -> **3 simultaneous apps (4 userland threads + shell)** sharing 2 Cortex-M33 cores (`AFF=0+1`) with live microSD swap-outs/swap-ins, `0` SD errors, and `32/32` SRAM frames free after `kill all`.
 
 ## 8.4 Dynamic On-Demand Per-App PTY Multiplexer (`mux.py` — Dynamic TUI & Linux PTYs)
 
@@ -743,8 +788,8 @@ Virtual terminals are **completely decoupled from CPU count** and allocated **on
 | Channel | Owner | Allocation |
 |---|---|---|
 | **`ch 0` (`root`)** | Root Kernel / Shell | Always open (`rp2350:/# ` prompt, `ls`, `ps`, `free`, `cat`, `exec`/`spawn`) |
-| **`ch 1..8` (`tty1..tty8`)** | Apps that call `puts`/`put_*` | Allocated lazily on the **first** terminal write from any thread of that app (on Core 0 or Core 1), and closed automatically on process exit |
-| **`none`** | Headless apps | Apps that never write to a terminal open **zero** PTY channels and **zero** UI panes! |
+| **`ch 1..8` (`tty1..tty8`)** | Apps that call `puts`/`put_*`/`getc` | Allocated lazily on the **first** terminal write or read from any thread of that app (ARM or RISC-V), and closed automatically on process exit |
+| **`none`** | Headless apps | Apps that never write to or read from a terminal open **zero** PTY channels and **zero** UI panes! |
 
 - **Wire Protocol (ASCII-Safe, Atomic Dual-Core, Bidirectional):**
   - Plain UART0 mode is the **default** (`mux off`), keeping `./shell.sh`, `./test-shell.py`, and `./xfer.py` 100% compatible.
@@ -773,7 +818,7 @@ Virtual terminals are **completely decoupled from CPU count** and allocated **on
 
 ## 8.5 POSIX-Style Named Shared Memory IPC (`0x6FF00000` – `0x6FFFFFFF`, 1 MB)
 
-`libtlb_smmu.a` reserves the top **1 MB** of the 256 MB virtual window (**`0x6FF00000` – `0x6FFFFFFF`**, `TLB_SHM_REGION_SIZE = 1 << 20`) for POSIX-style named inter-process shared memory ([tlb_shm.c](file:///home/dan/Downloads/cortex-m33/mmu/tlb_smmu/src/tlb_shm.c)):
+`libtlb_smmu.a` reserves the top **1 MB** of the 256 MB virtual window (**`0x6FF00000` – `0x6FFFFFFF`**, `TLB_SHM_REGION_SIZE = 1 << 20`) for POSIX-style named inter-process shared memory (`tlb_smmu/src/tlb_shm.c`):
 
 - **Zero Collision & Zero SRAM L2 Overhead:**
   - `find_free_va_l()` keeps regular `tlb_mmap(NULL, ...)` and `tlb_vmalloc()` allocations below `0x6FF00000`.
@@ -794,10 +839,10 @@ Virtual terminals are **completely decoupled from CPU count** and allocated **on
 - **Headless (No-Window) App (`QUIET.BIN`, 200 B):**
   - `apps/quiet.c` never calls `puts`/`put_*`/`getc`, so it runs with `TTY=none` and opens **zero windows / zero PTYs** in `mux.py`, maps 1 MB private VRAM @ `0x60000000`, writes `"done!\n"` to `/XXX.TXT` on FAT32 Partition 1, unmaps cleanly, and exits `0x70x`.
 - **Interactive Multi-Window Keyboard App (`CASE.BIN`, 220 B):**
-  - `apps/case.c` reads live keystrokes routed to its own dynamic PTY via `sys->getc()`, swaps ASCII letter case (`a–z` ↔ `A–Z`), supports Backspace/Enter, and prints live into its own window until killed (`kill CASE.BIN` cleanly unblocks `sys->getc()` -> `-1` and closes its window; **39/39 PASS** on Pi-Zero hardware).
+  - `apps/case.c` reads live keystrokes routed to its own dynamic PTY via `sys->getc()`, swaps ASCII letter case (`a–z` ↔ `A–Z`), supports Backspace/Enter, and prints live into its own window until killed (`kill CASE.BIN` cleanly unblocks `sys->getc()` -> `-1` and closes its window; verified inside the 63-check boot suite and 19-check `--mux-test` suite).
 - **Live Producer + Consumer Demo (`PROD.BIN` + `CONS.BIN`):**
   - `PROD.BIN` (`488 B`) and `CONS.BIN` (`496 B`) both open the 64 KB POSIX SHM segment `"ipc0"` at `0x6FF00000`, streaming 1 KB checksummed frames across a 32-slot lock-free atomic ring buffer (`apps/ipc_ring.h`) in separate private ASIDs across Core 0 + Core 1 until killed.
-  - Hardware-verified on Waveshare RP2350-PiZero (**32/32 PASS**): `spawn PROD.BIN CONS.BIN` returned the prompt immediately, `shm` displayed `ipc0 @ 0x6ff00000 (64 KB, REFS=2)` live, `kill PROD.BIN CONS.BIN` stopped both cleanly (`cpus=0+1`), `shm rm ipc0` reclaimed all frames, and `kill all` stopped concurrent 3-app runs with **32/32 SRAM frames free** and **0 SD errors**.
+  - Hardware-verified on Waveshare RP2350-PiZero: `spawn PROD.BIN CONS.BIN` returns the prompt immediately, `shm` displays `ipc0 @ 0x6ff00000 (64 KB, REFS=2)` live, `kill PROD.BIN CONS.BIN` stops both cleanly (`cpus=0+1`), `shm rm ipc0` reclaims all frames, and `kill all` stops concurrent multi-app runs with **32/32 SRAM frames free** and **0 SD errors**.
   ```text
   rp2350:/# spawn PROD.BIN CONS.BIN   # prompt returns immediately; PROD & CONS stream live in mux panes!
   rp2350:/# ps                        # inspect running PIDs, dynamic ttys, threads, ASIDs
@@ -820,24 +865,24 @@ In `RP2350-UnixLite` (branch `hetero`), Core 1 **automatically hot-switches live
 
 ### How Live Zero-Reboot Core 1 Hot-Switching Works
 
-1. **Binary Auto-Detection (`proc_spawn` in [main.cpp](file:///home/dan/Downloads/cortex-m33/mmu/tlb_smmu/tests/rp2350-unix-lite/main.cpp)):**
+1. **Binary Auto-Detection (`proc_spawn` in `tlb_smmu/tests/rp2350-unix-lite/main.cpp`):**
    - Arm Cortex-M33 PIC binaries carry header magic `UPIC_MAGIC` (`"UPIC"`, `0x43495055`).
    - Hazard3 RISC-V PIC binaries carry header magic `URV3_MAGIC` (`"URV3"`, `0x33565255`).
    - Any `exec` or `spawn` command accepts any mix of ARM and RISC-V binaries seamlessly (up to `kMaxProcs = 4` concurrent processes, e.g., **2× ARM on Core 0 + 2× RISC-V on Core 1**!).
 2. **ARM SMP → Hazard3 RISC-V (`core1_ensure_riscv()`):**
    - Pins the shell, `rv-proxy`, and all running ARM app threads to Core 0 (`cpu_affinity(0x1)`), migrates the caller onto Core 0 if needed, and kicks Core 1 via `port_smp_ipi(1)` until `current_thread_[1] == os_idle_thread_core[1]`.
-   - Disables Core 0 `SIO_IRQ_FIFO_IRQn`, copies the 2,848-byte Hazard3 supervisor (`rv_sup.bin`) into reserved top SRAM **`0x2007E000`–`0x2007FFFF`** (8 KB reserved in [unix.ld](file:///home/dan/Downloads/cortex-m33/mmu/tlb_smmu/tests/rp2350-unix-lite/unix.ld)), zeroes the shared mailbox at **`0x2007F000`** (`RV_BRIDGE_ADDR`), writes `ARCHSEL = 0x2`, pulses `PSM_FRCE_OFF.PROC1` (`0x40018004`, bit 24), and performs the RP2350 bootrom 6-word FIFO handshake `{0, 0, 1, 0x2007E000, 0x20080000, 0x2007E200}`.
+   - Disables Core 0 `SIO_IRQ_FIFO_IRQn`, copies the 2,848-byte Hazard3 supervisor (`rv_sup.bin`) into reserved top SRAM **`0x2007E000`–`0x2007FFFF`** (`4 KB` supervisor + `1 KB` `RV_BRIDGE` mailbox at `0x2007F000` + `3 KB` supervisor stack; `unix.ld` sizes `RAM` to `504K`, leaving `8 KB` RV32 + `8 KB` RP2350 Scratch X/Y above `0x2007DFFF`), zeroes `RV_BRIDGE`, writes `ARCHSEL = 0x2`, pulses `PSM_FRCE_OFF.PROC1` (`0x40018004`, bit 24), and performs the RP2350 bootrom 6-word FIFO handshake `{0, 0, 1, 0x2007E000, 0x20080000, 0x2007E200}`.
    - Within ~1 ms, Hazard3 installs its trap vector (`mtvec = 0x2007E000`), locks its PMP virtual-memory trap window, and signals `RV_BRIDGE->sup_alive = 0x52563332 ("RV32")`.
 3. **Hazard3 RISC-V → ARM SMP (`core1_restore_arm()` & `tlb_uos_smp_relaunch_core1_arm()`):**
    - When the last RISC-V process exits or is `kill`ed (`g_rv_active_count == 0`), Core 0 sets `RV_BRIDGE->sup_halt_req = 1` and waits for Core 1 to park in `wfi` (`sup_halted = 1`).
-   - [tlb_uos_smp_relaunch_core1_arm()](file:///home/dan/Downloads/cortex-m33/mmu/tlb_smmu/src/ports/rp2350_uos_smp.cpp) writes `ARCHSEL = 0x0`, rebuilds `os_idle_thread_core[1]`'s clean ARM exception frame (`reset_context()`, since its `stack_ptr` was cleared to `NULL` while running before reset!), resets Core 1 into `port_smp_secondary_start()`, reinstalls Core 1's Cortex-M33 MPU + DWT, re-enables SIO FIFO IPIs, and unpins all ARM threads back to `cpu_affinity(0x3)`.
+   - `tlb_uos_smp_relaunch_core1_arm()` (`tlb_smmu/src/ports/rp2350_uos_smp.cpp`) writes `ARCHSEL = 0x0`, rebuilds `os_idle_thread_core[1]`'s clean ARM exception frame (`reset_context()`, since its `stack_ptr` was cleared to `NULL` while running before reset!), resets Core 1 into `port_smp_secondary_start()`, reinstalls Core 1's Cortex-M33 MPU + DWT, re-enables SIO FIFO IPIs, and unpins all ARM threads back to `cpu_affinity(0x3)`.
 
 ### Hazard3 RISC-V Virtual Memory, Trap Emulator & Cross-ISA Atomics
 
 - **Locked PMP Window (`rv_sup/rv_entry.S`):** Hazard3 configures two locked M-mode NAPOT PMP entries (`pmpaddr0 = 0x19FFFFFF`, `pmpaddr1 = 0x1FFFFFFF`, `pmpcfg0 = 0x00009F98`): `0x60000000`–`0x6FFFFFFF` is No-Access (synchronous `mcause = 5` Load / `mcause = 7` Store trap **before** hitting AHB5!) while all other addresses remain RWX. Locked PMP entries reset cleanly on `PSM_FRCE_OFF.PROC1`.
-- **RV32I + RV32C Trap Emulation (`rv_sup/rv_sup.c`):** Because Hazard3 hardwires `mtval = 0` on RP2350, `rv_trap_handler()` reads the 16-bit or 32-bit instruction at `mepc`, computes `va = regs[rs1] + imm`, and forwards the access over the shared SRAM RPC mailbox (`0x2007F000`) to Core 0's `rv-proxy` thread, which invokes `tlb_space_access()` inside `libtlb_smmu.a`. RISC-V apps therefore transparently inherit **256 MB private ASIDs, 1 GB microSD swap, and the `0x6FF00000` 1 MB POSIX SHM region**!
+- **RV32I + RV32C (+ RV32A Decoder) Trap Emulation (`rv_sup/rv_sup.c`):** Because Hazard3 hardwires `mtval = 0` on RP2350, `rv_trap_handler()` reads the 16-bit or 32-bit instruction at `mepc`, computes `va = regs[rs1] + imm`, and forwards the access over the shared SRAM RPC mailbox (`0x2007F000`) to Core 0's `rv-proxy` thread, which invokes `tlb_space_access()` inside `libtlb_smmu.a`. RISC-V apps therefore transparently inherit **255 MB private ASIDs, 1 GB microSD swap, and the `0x6FF00000` 1 MB POSIX SHM region**!
 - **RP2350 Silicon Finding — Cross-ISA Atomics (`sys->atomic_add()`):** On RP2350 rev 3 silicon, executing a raw RISC-V `amoadd.w` instruction directly against a locked-denied PMP region (`0x6FF0000C`) stalls the Hazard3 pipeline instead of raising `mcause = 7`. To provide 100% hardware-coherent ARM ↔ RISC-V atomic RMW inside `0x6FF00000` POSIX SHM (while still keeping raw `lw`/`sw` + `fence` for acquire/release ring indices), `unix_abi.h` exposes `sys->atomic_add(volatile uint32_t* addr, uint32_t delta)`, backed on both ISAs by `tlb_space_amo()` under **RP2350 SIO Spinlock 31** (which also invalidates ARM exclusive monitors for full cross-ISA coherence).
-- **Full `unix_api_t` RPC & Dynamic PTY Windows:** Core 1's `g_rv_api` table forwards `puts`, `getc`, `mmap`/`munmap`/`vmalloc`/`vfree`, `shm_open`/`close`/`unlink`, `write_file`/`read_file`, and `atomic_add` to Core 0, so RISC-V apps automatically open their own dynamic `mux.py` terminal windows, accept live keyboard input, write to FAT32, and close cleanly on `kill`.
+- **Full `unix_api_t` RPC & Dynamic PTY Windows:** Core 1's `g_rv_api` table forwards `puts`, `getc`, `mmap`/`munmap`/`vmalloc`/`vfree`, `shm_open`/`close`/`unlink`, `write_file`/`read_file`, and `atomic_add` to Core 0, so RISC-V apps automatically open their own dynamic `mux.py` terminal windows, accept live keyboard input, write to FAT32, and close cleanly on `kill`. (`thread_create`/`thread_join` return `-1` on RV32; Core 1 runs up to `RV_MAX_TASKS = 4` independent cooperative RV32 processes in round-robin order.)
 
 ### Built-In Native Hazard3 RISC-V PIC Apps (`apps_rv/`)
 
@@ -865,4 +910,71 @@ rp2350:/# kill all                                     # stops all 4 apps, close
 
 - **Automated Hardware Verification (`INTERACTIVE=0`, OpenOCD semihosting): `63/63 PASS` (`0 fail`):**
   - **8 live zero-reboot hot-switches** (`ARM+ARM ↔ ARM+Hazard3`), **5,305 emulated Hazard3 VRAM traps** (`0` unhandled faults), **bidirectional ARM↔RISC-V POSIX SHM IPC** (`PROD.BIN → CONS-RV.BIN` and `PROD-RV.BIN → CONS.BIN`, all checksums `OK`), **4-app mixed run** (`PROD.BIN` + `CASE.BIN` on ARM Core 0 alongside `CONS-RV.BIN` + `VMEM-RV.BIN` on Hazard3 Core 1, `ps` showing `tty1..tty4` live), **interactive keyboard input** verified on both ARM `CASE.BIN` and RISC-V `CASE-RV.BIN`, and **post-switchback 2-core ARM SMP** (`SMPAPP.BIN` running `cpus=0+1` after returning to `ARCHSEL=0x0`), with **338 SD reads / 234 SD writes (`0` errors)** and **32/32 SRAM frames free**.
-- **OpenOCD Flashing Note:** If OpenOCD connects while Core 1 is actively running in Hazard3 RISC-V mode (`ARCHSEL=0x2`), `shell.sh` automatically resets `ARCHSEL=0` and pulses `PSM_FRCE_OFF.PROC1` via `rp2350.cm0` before `program`, so flashing always succeeds cleanly in either mode.
+- **OpenOCD Flashing Note:** If OpenOCD connects while Core 1 is actively running in Hazard3 RISC-V mode (`ARCHSEL=0x2`), both `shell.sh` and `run.sh` automatically reset `ARCHSEL=0` and pulse `PSM_FRCE_OFF.PROC1` via `rp2350.cm0` before `program`, so flashing always succeeds cleanly in either mode.
+
+### Building & Pushing Your Own Hazard3 RISC-V PIC App (`apps_rv/`)
+
+Writing a custom RISC-V app mirrors Section 8.1 — just use `URV3_MAGIC` (from `rv_sup/rv_bridge.h`) and link with `apps_rv/app_rv.ld`:
+
+```c
+#include "../rv_sup/rv_bridge.h"
+#include "../unix_abi.h"
+
+int app_entry (const unix_api_t* sys, uint32_t arg);
+
+__attribute__ ((section (".upic_header"), used))
+const upic_header_t g_hdr = { URV3_MAGIC, 16u, 0u, 0u };
+
+__attribute__ ((section (".text.app_entry"), used))
+int
+app_entry (const unix_api_t* sys, uint32_t arg)
+{
+  (void)arg;
+  uint32_t* buf = (uint32_t*)sys->mmap ((void*)0x60000000u, 4u << 20,
+                                        U_PROT_RW, U_MAP_ANON | U_MAP_FIXED);
+  if (buf == U_MAP_FAILED)
+    return -1;
+  buf[0] = 0x12345678u;
+  buf[(1u << 20) - 1u] = 0x87654321u;
+  int ok = (buf[0] == 0x12345678u && buf[(1u << 20) - 1u] == 0x87654321u);
+  sys->munmap (buf, 4u << 20);
+  return ok ? 0 : -2;
+}
+```
+
+```sh
+cd tlb_smmu/tests/rp2350-unix-lite
+RV_CC=riscv-none-elf-gcc
+RV_OBJCOPY=riscv-none-elf-objcopy
+
+$RV_CC -march=rv32imac_zicsr_zifencei_zba_zbb_zbs -mabi=ilp32 -fPIC -Os \
+  -ffreestanding -nostdlib -Wall -Wextra -std=gnu11 \
+  apps_rv/myrv.c -Tapps_rv/app_rv.ld -nostdlib -Wl,--build-id=none \
+  -Wl,--no-warn-rwx-segments -o myrv.elf
+$RV_OBJCOPY -O binary myrv.elf MYRV-RV.BIN
+./shell.sh --push MYRV-RV.BIN     # uploads to FAT32 over UART0 & stays in shell!
+# rp2350:/# exec MYRV-RV.BIN      # auto-switches Core 1 ARM -> Hazard3 -> ARM!
+```
+
+**RV32 PIC rules:** Keep binary `<= 4,096 B`; use `sys->atomic_add()` for cross-ISA atomic RMW inside `0x60000000`–`0x6FFFFFFF`; yield cooperatively in loops (`sys->sleep_ms()` / `sys->yield()` / `sys->getc()`) so multiple RV32 apps share Core 1 smoothly.
+
+## 8.7 Full Memory Capacity Breakdown & Git Branch Roadmap
+
+### Complete Virtual Memory & Physical Backing Summary (ARM + RISC-V)
+
+| Layer / Resource | Address / Size | Shared / Isolated | Notes |
+|---|---|---|---|
+| **Private Virtual Space** | `0x60000000`–`0x6FEFFFFF` (**255 MB** / process) | Isolated per process (unique **ASID `1..65535`**) | Identical API & backing for ARM and Hazard3 RISC-V apps |
+| **Global POSIX SHM IPC** | `0x6FF00000`–`0x6FFFFFFF` (**1 MB**, **ASID `0`**) | Shared across **all** ARM & RISC-V apps + kernel | Up to `TLB_MAX_SHM = 16` named segments, 4 KB trailing guard each |
+| **PSRAM L2 Page-Table Pool** | `0x11000000`, `256 × 2 KB = 512 KB` (`0 B` SRAM) | Pooled across all active spaces | `256 MB` of concurrently touched 1 MB L1 regions (`cfg.nl2_tables` expandable to `1,024` = 2 MB PSRAM = **1 GB**) |
+| **SRAM Hot Frame Pool** | `128 KB` (`32 × 4 KB` frames) | Dynamically shared (Clock LRU eviction) | Resident hot working set for kernel, ARM apps, RV32 apps, and SHM |
+| **microSD Swap (Part 2)** | `1,023.75 MiB` (`262,080 × 4 KB` slots) | Shared backing store (cleaned on boot) | MBR type `0x82` @ 25 MHz SPI1 (`+ 256 KB` persistent demo area at top) |
+| **RP2350 520 KB SRAM Map (`RP2350-UnixLite`)** | `0x20000000`–`0x2007DFFF` (`504 KB`) + `0x2007E000`–`0x2007FFFF` (`8 KB` RV32 sup/mailbox/stack) + `0x20080000`–`0x20081FFF` (`8 KB` Scratch X/Y) | Shared SRAM across Core 0 + Core 1 | `300.5 KB` used (`INTERACTIVE=0`) / `302.4 KB` (`INTERACTIVE=1`) out of `504 KB` |
+
+### Repository Git Branches
+
+| Branch | Milestone | Highlights |
+|---|---|---|
+| **`main`** | Baseline (`93a4739`) | Core `smmu/`, all Pico 2 & Pi-Zero PSRAM/SD-swap/SMP matrix suites, `libtlb_smmu.a`, and initial `RP2350-UnixLite` |
+| **`mux`** | Multi-Window & SHM (`53b11f7`) | 4-slot unpinned SMP (`AFF=0+1`), `SMPAPP.BIN`, SD-only GP5 LED, dynamic per-app PTYs (`mux.py`), bidirectional keyboard (`CASE.BIN`), headless `QUIET.BIN`, 1 MB POSIX SHM (`PROD`/`CONS`), non-blocking `exec`/`spawn` + `kill` |
+| **`hetero`** *(current)* | Heterogeneous ARM + RISC-V | Zero-reboot Core 1 auto-switching (`ARM+ARM ↔ ARM+Hazard3`), 2,848 B RV32 supervisor + `0x2007F000` RPC bridge, 5 `*-RV.BIN` apps, `arch` command, cross-ISA `sys->atomic_add()`, **63/63 PASS** |

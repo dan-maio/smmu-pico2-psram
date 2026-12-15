@@ -99,7 +99,7 @@ lsblk -o NAME,SIZE,FSTYPE,LABEL,PARTTYPE "$DEV"
 sfdisk -l "$DEV"
 
 
-# DELETE content of sd-card  seccond partition:
-sudo dd if=/dev/zero of=/dev/sdj2 bs=1M status=progress
+# Optional full-partition zeroing (uncomment to erase all 1 GiB of Partition 2):
+# dd if=/dev/zero of="${DEV}2" bs=1M status=progress
 
 

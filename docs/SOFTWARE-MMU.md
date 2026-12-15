@@ -61,6 +61,14 @@ been **measured** on real hardware:
 - **Standard Raspberry Pi Pico 2** (RP2350A, 4 MB flash, 520 KB SRAM, **no
   PSRAM**, `swap = NULL`) at 150 MHz and 250 MHz (`tests/rp2350-pico2-app/`,
   see `docs/PICO2-STANDARD-APP.md`).
+- **Standalone Linux-style `libtlb_smmu.a` & `RP2350-UnixLite`** (`tlb_smmu/`,
+  see `docs/TLB-SMMU.md`): 256 MB 2-level page tables (255 MB private + 1 MB
+  POSIX named SHM IPC @ `0x6FF00000`), 32-entry per-core ASID Soft-TLB,
+  `tlb_smmu/tests/rp2350-smp-demo/` (**42/42 PASS**), and
+  `tlb_smmu/tests/rp2350-unix-lite/` — a native 250 MHz multitasking OS with
+  FAT32 + 1 GB microSD swap, dynamic PIC loader, dynamic per-app PTY mux
+  (`mux.py`), bidirectional multi-window keyboard input, and **auto-switching
+  heterogeneous ARM Cortex-M33 + Hazard3 RISC-V** mode (**63/63 PASS**).
 
 All measurements confirm the first estimates at their lower end. Figures for
 the STM32H5, and the flash write figures, remain estimates from datasheets.
@@ -241,8 +249,10 @@ for running code from external flash, not for paging.
 
 ## 3.2 RP2350 (Raspberry Pi Pico 2, RP2350B boards)
 
-The RP2350 has **two Cortex-M33 cores** (and two RISC-V cores, not used here).
-The default clock is 150 MHz.
+The RP2350 has **two Cortex-M33 cores** (and two Hazard3 RISC-V cores — not
+used by `smmu/` below, and later enabled live on Core 1 via `ARCHSEL`
+hot-switching in `tlb_smmu/tests/rp2350-unix-lite/`, see `docs/TLB-SMMU.md`
+§8.6). The default clock is 150 MHz.
 
 | Item | RP2350 |
 |---|---|
@@ -1084,24 +1094,26 @@ What the full-library matrix shows:
 
 ## 9.7 Building 150 MHz / 250 MHz & Custom Configurations
 
-Every RP2350 build directory (`bench/rp2350-pizero`, `tests/rp2350-pizero`,
+Every RP2350 `tests/` build directory (`tests/rp2350-pizero`,
 `tests/rp2350-pizero-app`, `tests/rp2350-pico2-app`,
 `tests/rp2350-pizero-sdswap`, `tests/rp2350-pizero-sdmat`,
-`tests/rp2350-pizero-smp-sdmat`) accepts `make` overrides before building,
-placing each configuration into its own `build-*` subfolder:
+`tests/rp2350-pizero-smp-sdmat`, plus `tlb_smmu/` and its test suites) accepts
+`make` overrides before building, placing each configuration into its own
+`build-*` subfolder (`bench/rp2350-pizero` uses a single `build/` folder):
 
 | Variable | Applies To | Default | Options & Notes |
 | --- | --- | :---: | --- |
-| `SYS_KHZ` | all RP2350 suites | `150000` (`250000` in `sdmat`, `smp-sdmat`) | `150000` (1.10 V official), `250000` (1.25 V overclock), `200000` (1.20 V), `120000`, `100000`, `48000` (1.10 V). Auto-scales VREG, Flash QMI M0, PSRAM QMI M1, UART0 `115200`, and SPI1 baud. |
-| `PAGE_SHIFT` | `qemu-an505`, `pizero`, `pizero-app`, `pico2-app` | `12` | `12` (4 KB pages) or `10` (1 KB pages); SD suites stay at `12` to align with 8 × 512 B SD blocks. |
-| `FRAMES_KB` | all `tests/` suites | `128`–`224` | Physical SRAM page-frame pool size in KB (`192`/`160` on Pi-Zero, `224`/`176` on Pico 2, `128`/`208` on `smp-sdmat`). |
+| `SYS_KHZ` | all RP2350 suites | `150000` (`250000` in `sdmat`, `smp-sdmat`, `tlb_smmu`) | `150000` (1.10 V official), `250000` (1.25 V overclock), `200000` (1.20 V), `120000`, `100000`, `48000` (1.10 V). Auto-scales VREG, Flash QMI M0, PSRAM QMI M1, UART0 `115200`, and SPI1 baud. |
+| `PAGE_SHIFT` | `qemu-an505`, `pizero`, `pizero-app`, `pico2-app` | `12` | `12` (4 KB pages) or `10` (1 KB pages); SD suites and `tlb_smmu/` stay at `12` to align with 8 × 512 B SD blocks. |
+| `FRAMES_KB` | all RP2350 `tests/` suites | `128`–`224` | Physical SRAM page-frame pool size in KB (`192`/`160` on Pi-Zero, `224`/`176` on Pico 2, `128`/`208` on `smp-sdmat`, `128` on `tlb_smmu`). |
 | `BIGDATA_KB` | `tests/rp2350-pizero` | `1024` | Working-set size in KB for Scenario 3 (`array` + `hash table`). |
-| `SD_SPI_MHZ` | `sdswap`, `sdmat`, `smp-sdmat` | `25` | microSD SPI1 clock in MHz (e.g., `25`, `15`, `12`). |
+| `SD_SPI_MHZ` | `sdswap`, `sdmat`, `smp-sdmat`, `tlb_smmu` | `25` | microSD SPI1 clock in MHz (e.g., `25`, `15`, `12`). |
 | `MAT_N` / `MAT_B` | `sdmat`, `smp-sdmat` | `1500` / `50` | Blocked matrix size `N` and block size `B` (`N % B == 0`). |
 | `MAT_FLOAT` | `smp-sdmat` | `0` | `0` = 64-bit `double` (soft-FP); `1` = 32-bit `float` (hardware `FPv5-SP-D16` `vfms.f32`). |
-| `EXTRA_DEFS` | all `tests/` suites | *(empty)* | Extra `-D` macros (e.g., `-DPICO2_UART_TX_PIN=...`, `-DPICO2_LED_PIN=...`). |
-| `CROSS` / `UOS_TESTS` / `UOS_BUILD` | all RP2350 suites | `arm-none-eabi-` | Toolchain prefix and µOS++ board-support paths. |
-| `TIMEOUT` / `OPENOCD` | all `run.sh` scripts | `600` (`1800` in `sdmat`/`smp-sdmat`) | Environment overrides for `./run.sh`. |
+| `INTERACTIVE` / `RV_TOOLCHAIN` | `tlb_smmu/tests/rp2350-unix-lite` | `0` / xPack RV32 GCC | `INTERACTIVE=1` builds the live UART0 shell; `RV_TOOLCHAIN` builds Hazard3 `rv_sup` + `*-RV.BIN` apps. |
+| `EXTRA_DEFS` | RP2350 `tests/` & `tlb_smmu/` suites | *(empty)* | Extra `-D` macros (e.g., `-DPICO2_UART_TX_PIN=...`, `-DPICO2_LED_PIN=...`; not used in `qemu-an505`). |
+| `CROSS` / `UOS_ROOT` / `UOS_TESTS` / `UOS_BUILD` | all RP2350 suites | `arm-none-eabi-` | Toolchain prefix and µOS++ board-support paths (`UOS_ROOT` used by `smp-sdmat` and `tlb_smmu/`). |
+| `TIMEOUT` / `OPENOCD` | all `run.sh` scripts | `600` (`90` in `bench`, `120` in `unix-lite`, `1800` in `sdmat`/`smp-sdmat`) | Environment overrides for `./run.sh`. |
 
 ```sh
 # Example: build & run 150 MHz (official) and 250 MHz (overclock) side-by-side
@@ -1335,30 +1347,41 @@ STM32H562 (640 KB SRAM, 2 MB flash, no PSRAM):
    `151.6 s`, `6.87×` speedup, `rel residual = 1.976e-06`), both **PASS** with
    `0` SD errors.
 5. **Standalone Linux-style library with 2-level page tables & 32-entry ASID
-   Software TLB (`tlb_smmu/` → `libtlb_smmu.a`). Done** (14 December 2026,
-   `docs/TLB-SMMU.md`): 256 MB virtual window per process/thread via lazy
-   demand-allocated 2-level L1/L2 page tables (optional PSRAM L2 pool = 0 B
-   SRAM L2 overhead), 16×2=32-entry per-core ASID-tagged Software TLB (`2.14×`
-   faster than 1-entry cache on 16-page strides, 99.9% hit rate), zero-IPI
-   cross-core `tlb_mprotect()` TLB shootdown, POSIX `tlb_mmap` / `tlb_munmap` /
-   `tlb_mprotect` / `tlb_msync` / `tlb_madvise` / `tlb_vmalloc`, and one-call
-   µOS++ IIIe SMP per-thread `tlb_uos_bind_thread()` (**42/42 PASS** at both
-   150 MHz and 250 MHz on Pi-Zero RP2350B hardware).
-6. **SMP stress suite on QEMU AN521**: both cores hammering shared virtual data
+   Software TLB (`tlb_smmu/` → `libtlb_smmu.a`). Done** (14–15 December 2026,
+   `docs/TLB-SMMU.md`): 256 MB virtual window per process/thread (255 MB private
+   + 1 MB POSIX named SHM IPC @ `0x6FF00000`) via lazy demand-allocated 2-level
+   L1/L2 page tables (PSRAM L2 pool = 0 B SRAM L2 overhead), 16×2=32-entry
+   per-core ASID-tagged Software TLB (`2.13×` faster than 1-entry cache on
+   16-page strides, 99.9% hit rate), zero-IPI cross-core `tlb_mprotect()` TLB
+   shootdown, POSIX `tlb_mmap` / `tlb_munmap` / `tlb_mprotect` / `tlb_msync` /
+   `tlb_madvise` / `tlb_vmalloc` / `tlb_shm_open`, linker `.vram_bss`/`.vram_data`
+   + `malloc`/`new` VRAM heap routing, and one-call µOS++ IIIe SMP
+   `tlb_uos_bind_thread()` (**42/42 PASS** at 150 MHz and 250 MHz on Pi-Zero).
+6. **RP2350-UnixLite OS & Auto-Switching Heterogeneous ARM + Hazard3 RISC-V
+   (`tlb_smmu/tests/rp2350-unix-lite/`, branch `hetero`). Done** (15 December
+   2026, `docs/TLB-SMMU.md` §8): real FAT32 Partition 1 + 1 GB microSD swap
+   Partition 2, 4-slot unpinned SMP PIC loader (`UPIC` ARM + `URV3` Hazard3
+   RV32IMAC), non-blocking shell with `kill`, `arch`, `shm`, and `rx`/`tx`
+   CRC32 file transfer, dynamic on-demand per-app PTY mux (`mux.py`) with
+   bidirectional keyboard input, and zero-reboot Core 1 hot-switching between
+   2× ARM Cortex-M33 SMP (`ARCHSEL=0x0`) and ARM Core 0 + Hazard3 RISC-V Core 1
+   (`ARCHSEL=0x2`) sharing `libtlb_smmu.a` and `0x6FF00000` POSIX SHM (**63/63
+   PASS** on Pi-Zero @ 250 MHz).
+7. **SMP stress suite on QEMU AN521**: both cores hammering shared virtual data
    with atomics and eviction under pressure in CI.
-6. **Pager thread** for slow backends (`SMMU_BE_SLOW`), and the "in transit"
+8. **Pager thread** for slow backends (`SMMU_BE_SLOW`), and the "in transit"
    scheme for interrupt latency.
-7. **Tier A**: MPU domains per thread, with the port change in
+9. **Tier A**: MPU domains per thread, with the port change in
    `switch_stacks()`.
-8. **STM32H5 board port** (WeAct H562, Nucleo H533).
+10. **STM32H5 board port** (WeAct H562, Nucleo H533).
 
 Decisions still open:
 
-- which usage scenarios of section 10.2 to use as demonstrations and tests;
-- page size (1 KB or 4 KB) and window size;
-- the address of the window on each chip.
+- STM32H5 virtual trap window base address and OCTOSPI/FMC swap backend layout
+  (all RP2350 page sizes, window addresses, and usage scenarios are finalized
+  and hardware-verified).
 
-# 13. References
+# 13. References & Companion Documentation
 
 - Arm, *ARMv8-M Architecture Reference Manual*, DDI0553B: rule `RLLLP` (MPU
   multiple matches), MPU registers, fault status registers.
@@ -1368,6 +1391,11 @@ Decisions still open:
 - ST, PM0264, *STM32 Cortex-M33 programming manual*.
 - Raspberry Pi, *RP2350 datasheet*, and the Pico SDK register headers
   (`hardware/regs/qmi.h`: `ATRANS0..7`; `addressmap.h`; `m33.h`: `MPU_TYPE`).
-- µOS++ IIIe SMP suite (`~/Work_SMP/micro-os-plus-iii-suite`): the
+- µOS++ IIIe SMP repository (`UOS_ROOT`, e.g. `micro-os-plus-iii`): the
   Cortex-M33 and RP2350 ports (`os-core-m33.cpp`, `os-core-rp2350.cpp`), and
   the start-up fault handlers (`exception-handlers.c`).
+- Companion documents in `docs/`:
+  - `docs/PICO2-STANDARD-APP.md` — standard Pico 2 (RP2350A, no PSRAM) real-application suite.
+  - `docs/RP2350-PIZERO-APP.md` — Pi-Zero RP2350B (8 MB PSRAM swap) real-application suite.
+  - `docs/RP2350-PIZERO-SDSWAP.md` — 1 GB microSD SPI1 swap, persistent `mmap`, and 1500×1500 single-core & dual-core SMP blocked matrix solvers.
+  - `docs/TLB-SMMU.md` — `libtlb_smmu.a` (256 MB 2-level page tables + ASID Soft-TLB + POSIX SHM), `RP2350-UnixLite`, dynamic PTY mux, and heterogeneous ARM Cortex-M33 + Hazard3 RISC-V mode.

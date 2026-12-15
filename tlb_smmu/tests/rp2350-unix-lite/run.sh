@@ -15,6 +15,7 @@ trap 'pkill -P $$ 2>/dev/null' EXIT INT TERM
 
 timeout -k 5 "$TIMEOUT" "$OPENOCD" -f "$CFG" \
   -c "init" \
+  -c "targets rp2350.cm0; halt; mww 0x40120158 0; mww 0x40018004 0x01000000; mww 0x40018004 0; rp2350.cm1 arp_examine" \
   -c "reset init" \
   -c "program $ELF verify" \
   -c "reset init" \
