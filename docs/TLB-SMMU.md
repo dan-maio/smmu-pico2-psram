@@ -1041,12 +1041,17 @@ including `VMEM_LR`/`VMEM_SC` for the ARM guest's `LDREX`/`STREX`.
   image was programmed; `shell.sh` judges success by `Verified OK`.
 
 **Verification (Waveshare RP2350-PiZero, 250 MHz):** ARM root **`71/71 PASS`**
-(UART0 & SWD, `212` SD rd / `179` wr, `0` err); RISC-V root **`71/71 PASS`**
-(UART0, `212` SD rd / `170` wr, `0` err), `32/32` frames free on both, plus
-concurrent `spawn MAT-ARM.BIN MAT-RV.BIN` verified across Core 0 + Core 1
-(`9,244` SD rd / `5,297` wr, `0` err, clean `kill all` restore). The RISC-V
-root cannot be read over SWD with the xPack OpenOCD (no RISC-V debug over the
-Arm DAP), so its verdict comes from the UART.
+(UART0 & SWD) and RISC-V root **`71/71 PASS`** (UART0), `32/32` frames free and
+`0` SD errors across **SPI1 25 / 31.25 / 41.66 MHz** and **native RP2350 PIO0
+4-bit SDIO 25 / 41.66 MHz**. With the default **2-tier swap (`TLB_SWAP_TIERED`:
+7 MB QSPI PSRAM @ 62.5 MHz fast tier + 1 GB microSD cold spill)**:
+
+- **Boot self-test:** **~6.1 s** (ARM) / **~5.5 s** (RISC-V), down from ~40 s on SD-only swap (`0` SD swap traffic during boot).
+- **`sdbench` (64 × 4 KB = 256 KB write/read + word verify, `err=0 bad=0`):**
+  - PSRAM fast tier: **199 µs wr (`20.1 MB/s`) / 258 µs rd (`15.5 MB/s`)** on ARM; **270 µs wr (`14.8 MB/s`) / 358 µs rd (`11.2 MB/s`)** on RISC-V.
+  - SPI1 microSD: `1,563 → 1,866 KB/s` wr and `2,233 → 3,448 KB/s` rd (`25 → 41.66 MHz`, ARM); `1,980 KB/s` wr / `3,442 KB/s` rd at `41.66 MHz` (RISC-V).
+  - **PIO0 4-bit SDIO @ 41.66 MHz (`--sdio --sd-mhz 42`):** **`4,932 KB/s` rd (`811 µs/page`, `2.21×` vs SPI1 25 MHz)** & `2,097–2,760 KB/s` wr on ARM; **`4,314 KB/s` rd (`927 µs/page`) & `2,704 KB/s` wr (`1,479 µs/page`)** on RISC-V.
+- **1000×1000 float solvers (ARM root):** `MAT-RV.BIN` (4.0 MB) finishes in **15.23 s** (`max|x-x_true| = 4.172e-06`, 100% PSRAM), `MAT-ARM.BIN` (6.4 MB) finishes in **33.73 s** (`max|x-x_true| = 4.768e-06`, 100% PSRAM), and concurrent `spawn MAT-ARM.BIN MAT-RV.BIN` (10.4 MB) automatically spills pages above 7 MB to microSD (`8,090 rd / 809 wr`, `0 err`, `MAT-RV` finishes in **35.87 s**, `32/32` frames free after `kill all`). See `docs/TLB-SMMU-MIXT.md` §6.6 for the full tables and build flags (`--sdio`, `--sd-mhz N`). The RISC-V root cannot be read over SWD with the xPack OpenOCD (no RISC-V debug over the Arm DAP), so its verdict comes from the UART.
 
 ## 8.8 Full Memory Capacity Breakdown & Git Branch Roadmap
 
@@ -1058,7 +1063,8 @@ Arm DAP), so its verdict comes from the UART.
 | **Global POSIX SHM IPC** | `0x6FF00000`–`0x6FFFFFFF` (**1 MB**, **ASID `0`**) | Shared across **all** ARM & RISC-V apps + kernel | Up to `TLB_MAX_SHM = 16` named segments, 4 KB trailing guard each |
 | **PSRAM L2 Page-Table Pool** | `0x11000000`, `256 × 2 KB = 512 KB` (`0 B` SRAM) | Pooled across all active spaces | `256 MB` of concurrently touched 1 MB L1 regions (`cfg.nl2_tables` expandable to `1,024` = 2 MB PSRAM = **1 GB**) |
 | **SRAM Hot Frame Pool** | `128 KB` (`32 × 4 KB` frames) | Dynamically shared (Clock LRU eviction) | Resident hot working set for kernel, ARM apps, RV32 apps, and SHM |
-| **microSD Swap (Part 2)** | `1,023.75 MiB` (`262,080 × 4 KB` slots) | Shared backing store (cleaned on boot) | MBR type `0x82` @ 25 MHz SPI1 (`+ 256 KB` persistent demo area at top) |
+| **PSRAM Fast Swap Tier (`TLB_SWAP_TIERED`)** | `0x15100000`–`0x157FFFFF` (`7 MiB` = `1,792 × 4 KB` slots @ 62.5 MHz QSPI) | Shared fast swap tier (allocated before SD) | `backend_tiered.c`: `~20 MB/s` wr / `~15.5 MB/s` rd (ARM); auto-falls back to SD-only if no PSRAM |
+| **microSD Cold Swap (Part 2)** | `1,023.75 MiB` (`262,080 × 4 KB` slots) | Shared cold spill store (cleaned on boot) | MBR type `0x82`: `SPI1` (`25–41.66 MHz`, up to `3.45 MB/s` rd) or `PIO0` 4-bit SDIO (`25–41.66 MHz`, up to `4.93 MB/s` rd) + 256 KB `sdbench`/persistent tail |
 | **RP2350 520 KB SRAM Map (`RP2350-UnixLite`)** | `0x20000000`–`0x2007DFFF` (`504 KB`) + `0x2007E000`–`0x2007FFFF` (`8 KB` RV32 sup/mailbox/stack) + `0x20080000`–`0x20081FFF` (`8 KB` Scratch X/Y) | Shared SRAM across Core 0 + Core 1 | `367.2 KB` used (`INTERACTIVE=0`) / `369.1 KB` (`INTERACTIVE=1`) out of `504 KB` |
 | **RISC-V root SRAM Map** | `0x20000000`–`0x2007BFFF` (`496 KB`, kernel text in XIP flash) + `0x2007C000`–`0x2007EFFF` (`12 KB` ARM guest `arm_sup`) + `0x2007F000` mailbox | Shared SRAM across Core 0 + Core 1 | `.data` `21.1 KB` + `.bss` `336.8 KB` (+ `16 KB` stacks); `.text` `48.8 KB` in flash |
 
@@ -1069,4 +1075,4 @@ Arm DAP), so its verdict comes from the UART.
 | **`main`** | Baseline (`93a4739`) | Core `smmu/`, all Pico 2 & Pi-Zero PSRAM/SD-swap/SMP matrix suites, `libtlb_smmu.a`, and initial `RP2350-UnixLite` |
 | **`mux`** | Multi-Window & SHM (`53b11f7`) | 4-slot unpinned SMP (`AFF=0+1`), `SMPAPP.BIN`, SD-only GP5 LED, dynamic per-app PTYs (`mux.py`), bidirectional keyboard (`CASE.BIN`), headless `QUIET.BIN`, 1 MB POSIX SHM (`PROD`/`CONS`), non-blocking `exec`/`spawn` + `kill` |
 | **`hetero`** | Heterogeneous ARM + RISC-V | Zero-reboot Core 1 auto-switching (`ARM+ARM ↔ ARM+Hazard3`), 2,848 B RV32 supervisor + `0x2007F000` RPC bridge, 5 `*-RV.BIN` apps, `arch` command, cross-ISA `sys->atomic_add()`, **63/63 PASS** |
-| **`hetero-mixt`** *(current)* | One OS, two roots | RISC-V root from the same `main.cpp` (`./shell.sh --root arm\|riscv`), 4,044 B ARM guest supervisor, no thread pinned (µOS++ `cpu_online()` hot-plug + wake placement), 27 syscalls (`vread`/`vwrite`), 16 apps including 1000×1000 float solvers (`MAT-ARM.BIN` + `MAT-RV.BIN`), **71/71 PASS on both roots** (`docs/TLB-SMMU-MIXT.md`) |
+| **`hetero-mixt`** *(current)* | One OS, two roots + tiered swap & PIO SDIO | RISC-V root from the same `main.cpp` (`./shell.sh --root arm\|riscv`), 4,044 B ARM guest supervisor, unpinned SMP (`cpu_online()` + wake placement), 27 syscalls (`vread`/`vwrite`), 16 apps incl. 1000×1000 float solvers (`MAT-ARM`/`MAT-RV`: 33.7 s / 15.2 s), **2-tier 7 MB PSRAM + 1 GB SD swap (`TLB_SWAP_TIERED`)**, **SPI1 41.66 MHz & RP2350 PIO0 4-bit SDIO 41.66 MHz (`4.93 MB/s` rd)**, `sdbench`, **71/71 PASS on both roots** (`docs/TLB-SMMU-MIXT.md`) |

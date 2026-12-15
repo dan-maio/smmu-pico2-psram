@@ -13,6 +13,7 @@ XP        := $(UOS_BUILD)/xpacks/@micro-os-plus
 
 SYS_KHZ   ?= 250000
 SD_SPI_MHZ?= 25
+SD_PIO_SDIO ?= 0
 BUILD     ?= build-$(SYS_KHZ)
 
 CPUFLAGS   = -mcpu=cortex-m33 -mthumb -mfloat-abi=hard -mfpu=fpv5-sp-d16
@@ -22,7 +23,7 @@ DEFS       = -DHW_BUILD -DOS_NCPU=2 -DOS_USE_OS_APP_CONFIG_H \
              -DPICO2_UART_TX_PIN=0 -DPICO2_UART_RX_PIN=1 \
              -DPICO2_PSRAM_CS_PIN=47 -DPICO2_LED_PIN=5 \
              -DPICO2_SYS_CLK_KHZ=$(SYS_KHZ) -DSD_SPI_MHZ=$(SD_SPI_MHZ) \
-             $(EXTRA_DEFS)
+             -DSD_PIO_SDIO=$(SD_PIO_SDIO) $(EXTRA_DEFS)
 
 INCS       = -Iinclude \
              -I$(UOS_ROOT)/include \
@@ -40,9 +41,11 @@ CXXFLAGS   = $(COMMON) -std=gnu++20 -fno-exceptions -fno-rtti \
              -fno-use-cxa-atexit -Wno-unused-parameter
 
 CORE_C     = src/tlb_core.c src/tlb_vma.c src/tlb_shm.c src/tlb_emulate.c \
-             src/tlb_mpu.c src/backends/backend_memory.c
+             src/tlb_mpu.c src/backends/backend_memory.c \
+             src/backends/backend_tiered.c
 CORE_S     = src/tlb_fault_m33.S
-PORT_CPP   = src/backends/backend_sdcard.cpp src/ports/rp2350_uos_smp.cpp
+SD_BACKEND_CPP = $(if $(filter 1,$(SD_PIO_SDIO)),src/backends/backend_sdio_pio.cpp,src/backends/backend_sdcard.cpp)
+PORT_CPP   = $(SD_BACKEND_CPP) src/ports/rp2350_uos_smp.cpp
 
 OBJS       = $(patsubst src/%.c,$(BUILD)/%.c.o,$(CORE_C)) \
              $(patsubst src/%.S,$(BUILD)/%.S.o,$(CORE_S)) \
@@ -53,15 +56,17 @@ LIB        = $(BUILD)/libtlb_smmu.a
 .PHONY: all clean
 all: $(LIB)
 
-$(BUILD)/%.c.o: src/%.c
+HDRS       = $(wildcard include/tlb_smmu/*.h src/*.h)
+
+$(BUILD)/%.c.o: src/%.c $(HDRS)
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-$(BUILD)/%.S.o: src/%.S
+$(BUILD)/%.S.o: src/%.S $(HDRS)
 	@mkdir -p $(dir $@)
 	$(CC) $(COMMON) -x assembler-with-cpp -c $< -o $@
 
-$(BUILD)/%.cpp.o: src/%.cpp
+$(BUILD)/%.cpp.o: src/%.cpp $(HDRS)
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 

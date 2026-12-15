@@ -238,22 +238,53 @@ swap_alloc_l (uint32_t* out_slot)
 {
   if (!G.cfg.swap || G.nslots == 0u)
     return TLB_E_NOSPC;
-  uint32_t n = G.nslots;
+  uint32_t n      = G.nslots;
+  uint32_t fast_n = G.cfg.fast_swap_slots;
+  if (fast_n > n)
+    fast_n = n;
+
+  /* Fast tier (e.g. 7 MB PSRAM): always prefer slots [0 .. fast_n-1] first! */
+  if (fast_n > 0u)
+    {
+      uint32_t fast_words = (fast_n + 31u) >> 5;
+      for (uint32_t w = 0u; w < fast_words; ++w)
+        {
+          uint32_t inv = ~G.cfg.swap_bitmap[w];
+          if (inv != 0u)
+            {
+              uint32_t s = (w << 5) + (uint32_t)__builtin_ctz (inv);
+              if (s < fast_n)
+                {
+                  G.cfg.swap_bitmap[w] |= (1u << (s & 31u));
+                  G.used_swap_slots++;
+                  *out_slot = s;
+                  return TLB_OK;
+                }
+            }
+        }
+    }
+
+  /* Cold tier (or single-tier): circular rover over [fast_n .. n-1]. */
+  uint32_t slow_n = n - fast_n;
+  if (slow_n == 0u)
+    return TLB_E_NOSPC;
   uint32_t s = G.swap_hand;
-  for (uint32_t k = 0u; k < n; ++k)
+  if (s < fast_n || s >= n)
+    s = fast_n;
+  for (uint32_t k = 0u; k < slow_n; ++k)
     {
       uint32_t w = s >> 5;
       uint32_t b = 1u << (s & 31u);
       if ((G.cfg.swap_bitmap[w] & b) == 0u)
         {
           G.cfg.swap_bitmap[w] |= b;
-          G.swap_hand = (s + 1u < n) ? (s + 1u) : 0u;
+          G.swap_hand = (s + 1u < n) ? (s + 1u) : fast_n;
           G.used_swap_slots++;
           *out_slot = s;
           return TLB_OK;
         }
       if (++s >= n)
-        s = 0u;
+        s = fast_n;
     }
   return TLB_E_NOSPC;
 }

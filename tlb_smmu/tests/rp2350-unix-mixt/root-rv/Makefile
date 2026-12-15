@@ -18,12 +18,15 @@ UOS_RV_ROOT   ?= /home/dan/Desktop/micro-os-plu-iii-smp-riscv-pr-github/micro-os
 
 SYS_KHZ       ?= 250000
 SD_SPI_MHZ    ?= 25
+SD_PIO_SDIO   ?= 0
 FRAMES_KB     ?= 128
 INTERACTIVE   ?= 0
 
+SD_TAG        := $(if $(filter 1,$(SD_PIO_SDIO)),sdio,spi)$(SD_SPI_MHZ)
+LIB_BUILD     := $(if $(filter spi25,$(SD_TAG)),build-rv-$(SYS_KHZ),build-rv-$(SYS_KHZ)-$(SD_TAG))
 LIB_DIR       := ../../..
 LITE_DIR      := ../../rp2350-unix-lite
-LIB           := $(LIB_DIR)/build-rv-$(SYS_KHZ)/libtlb_smmu_rv.a
+LIB           := $(LIB_DIR)/$(LIB_BUILD)/libtlb_smmu_rv.a
 BUILD         ?= build-rv-$(SYS_KHZ)
 
 RV_FLAGS       = -march=rv32ima_zicsr_zifencei_zba_zbb_zbs_zbkb_zca_zcb_zcmp \
@@ -36,6 +39,7 @@ DEFS           = -DHW_BUILD -DTRACE -DOS_NCPU=2 -DOS_USE_OS_APP_CONFIG_H \
                  -DPICO2_UART_TX_PIN=0 -DPICO2_UART_RX_PIN=1 -DPICO2_LED_PIN=5 \
                  -DPORT_GREETING=\"RP2350-UnixMixt-RV32-Root\" \
                  -DPICO2_SYS_CLK_KHZ=$(SYS_KHZ) -DSD_SPI_MHZ=$(SD_SPI_MHZ) \
+                 -DSD_PIO_SDIO=$(SD_PIO_SDIO) \
                  -DFRAMES_KB=$(FRAMES_KB) -DINTERACTIVE_SHELL=$(INTERACTIVE) \
                  $(EXTRA_DEFS)
 
@@ -150,7 +154,7 @@ all: lib
 elf: $(ELF)
 
 lib:
-	$(MAKE) -C $(LIB_DIR) -f Makefile.rv BUILD=build-rv-$(SYS_KHZ) SYS_KHZ=$(SYS_KHZ) SD_SPI_MHZ=$(SD_SPI_MHZ)
+	$(MAKE) -C $(LIB_DIR) -f Makefile.rv BUILD=$(LIB_BUILD) SYS_KHZ=$(SYS_KHZ) SD_SPI_MHZ=$(SD_SPI_MHZ) SD_PIO_SDIO=$(SD_PIO_SDIO)
 
 $(BUILD)/apps $(BUILD)/apps_rv:
 	@mkdir -p $@

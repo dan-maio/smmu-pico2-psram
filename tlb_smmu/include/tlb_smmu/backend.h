@@ -66,6 +66,33 @@ int  tlb_backend_sdcard_init (tlb_backend_t* be, tlb_sd_be_ctx_t* ctx,
                               uint32_t base_lba, uint32_t size_bytes,
                               uint32_t flags);
 
+/* -------------------------------------------------------------------------
+ * 2-tier swap backend (7 MB PSRAM fast tier + 1 GB microSD cold tier)
+ * ------------------------------------------------------------------------- */
+
+typedef struct tlb_tiered_stats
+{
+  uint32_t fast_reads;
+  uint32_t fast_writes;
+  uint32_t slow_reads;
+  uint32_t slow_writes;
+  uint32_t fast_bytes;
+  uint32_t slow_bytes;
+} tlb_tiered_stats_t;
+
+typedef struct tlb_tiered_be_ctx
+{
+  const tlb_backend_t* fast;
+  const tlb_backend_t* slow;
+  uint32_t             fast_size;
+  uint32_t             slow_size;
+  tlb_tiered_stats_t   stats;
+} tlb_tiered_be_ctx_t;
+
+int tlb_backend_tiered_init (tlb_backend_t* be, tlb_tiered_be_ctx_t* ctx,
+                             const tlb_backend_t* fast,
+                             const tlb_backend_t* slow);
+
 #ifdef __cplusplus
 }
 #endif

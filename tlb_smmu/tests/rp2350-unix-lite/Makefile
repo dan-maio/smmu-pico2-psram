@@ -19,11 +19,14 @@ XP         := $(UOS_BUILD)/xpacks/@micro-os-plus
 
 SYS_KHZ    ?= 250000
 SD_SPI_MHZ ?= 25
+SD_PIO_SDIO?= 0
 FRAMES_KB  ?= 128
 INTERACTIVE?= 0
 
+SD_TAG     := $(if $(filter 1,$(SD_PIO_SDIO)),sdio,spi)$(SD_SPI_MHZ)
+LIB_BUILD  := $(if $(filter spi25,$(SD_TAG)),build-$(SYS_KHZ),build-$(SYS_KHZ)-$(SD_TAG))
 LIB_DIR    := ../..
-LIB        := $(LIB_DIR)/build-$(SYS_KHZ)/libtlb_smmu.a
+LIB        := $(LIB_DIR)/$(LIB_BUILD)/libtlb_smmu.a
 BUILD      ?= build-$(SYS_KHZ)
 
 CPUFLAGS    = -mcpu=cortex-m33 -mthumb -mfloat-abi=hard -mfpu=fpv5-sp-d16
@@ -33,6 +36,7 @@ DEFS        = -DHW_BUILD -DOS_NCPU=2 -DOS_USE_OS_APP_CONFIG_H \
               -DPICO2_UART_TX_PIN=0 -DPICO2_UART_RX_PIN=1 \
               -DPICO2_PSRAM_CS_PIN=47 -DPICO2_LED_PIN=5 \
               -DPICO2_SYS_CLK_KHZ=$(SYS_KHZ) -DSD_SPI_MHZ=$(SD_SPI_MHZ) \
+              -DSD_PIO_SDIO=$(SD_PIO_SDIO) \
               -DFRAMES_KB=$(FRAMES_KB) -DINTERACTIVE_SHELL=$(INTERACTIVE) \
               $(EXTRA_DEFS)
 
@@ -126,13 +130,14 @@ UOS_OBJS = $(addprefix $(BUILD)/uos/,$(notdir $(UOS_CPP:.cpp=.cpp.o))) \
 
 ELF = $(BUILD)/rp2350-unix-lite.elf
 
-.PHONY: all clean lib
-all: $(ELF)
+.PHONY: all clean lib elf
+all: lib
+	$(MAKE) elf
+
+elf: $(ELF)
 
 lib:
-	$(MAKE) -C $(LIB_DIR) BUILD=build-$(SYS_KHZ) SYS_KHZ=$(SYS_KHZ) SD_SPI_MHZ=$(SD_SPI_MHZ)
-
-$(LIB): lib
+	$(MAKE) -C $(LIB_DIR) BUILD=$(LIB_BUILD) SYS_KHZ=$(SYS_KHZ) SD_SPI_MHZ=$(SD_SPI_MHZ) SD_PIO_SDIO=$(SD_PIO_SDIO)
 
 $(BUILD)/uos $(BUILD)/apps $(BUILD)/apps_rv:
 	@mkdir -p $@

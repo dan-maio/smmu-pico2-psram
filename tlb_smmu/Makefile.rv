@@ -12,6 +12,7 @@ UOS_RV_ROOT  ?= /home/dan/Desktop/micro-os-plu-iii-smp-riscv-pr-github/micro-os-
 
 SYS_KHZ      ?= 250000
 SD_SPI_MHZ   ?= 25
+SD_PIO_SDIO  ?= 0
 BUILD        ?= build-rv-$(SYS_KHZ)
 
 RV_FLAGS      = -march=rv32ima_zicsr_zifencei_zba_zbb_zbs_zbkb_zca_zcb_zcmp \
@@ -23,7 +24,7 @@ DEFS          = -DHW_BUILD -DTRACE -DOS_NCPU=2 -DOS_USE_OS_APP_CONFIG_H \
                 -DPICO2_UART_TX_PIN=0 -DPICO2_UART_RX_PIN=1 -DPICO2_LED_PIN=5 \
                 -DPORT_GREETING=\"RP2350-PiZero-Hazard3-RV32\" \
                 -DPICO2_SYS_CLK_KHZ=$(SYS_KHZ) -DSD_SPI_MHZ=$(SD_SPI_MHZ) \
-                $(EXTRA_DEFS)
+                -DSD_PIO_SDIO=$(SD_PIO_SDIO) $(EXTRA_DEFS)
 
 INCS          = -Iinclude \
                 -I$(UOS_RV_ROOT)/test/pico2-rp2350b-psram/include \
@@ -45,10 +46,13 @@ LIB_C = \
   src/tlb_shm.c \
   src/tlb_pmp_rv.c \
   src/tlb_emulate_rv.c \
-  src/backends/backend_memory.c
+  src/backends/backend_memory.c \
+  src/backends/backend_tiered.c
+
+SD_BACKEND_CPP = $(if $(filter 1,$(SD_PIO_SDIO)),src/backends/backend_sdio_pio.cpp,src/backends/backend_sdcard.cpp)
 
 LIB_CPP = \
-  src/backends/backend_sdcard.cpp \
+  $(SD_BACKEND_CPP) \
   src/ports/rp2350_uos_smp_rv.cpp
 
 OBJS = $(patsubst src/%.c,$(BUILD)/%.c.o,$(LIB_C)) \
@@ -62,10 +66,12 @@ all: $(LIB)
 $(BUILD)/backends $(BUILD)/ports:
 	@mkdir -p $@
 
-$(BUILD)/%.c.o: src/%.c include/tlb_smmu/tlb_smmu.h include/tlb_smmu/posix.h include/tlb_smmu/port.h src/tlb_internal.h | $(BUILD)/backends $(BUILD)/ports
+HDRS = $(wildcard include/tlb_smmu/*.h src/*.h)
+
+$(BUILD)/%.c.o: src/%.c $(HDRS) | $(BUILD)/backends $(BUILD)/ports
 	$(RV_CC) $(CFLAGS) -c $< -o $@
 
-$(BUILD)/%.cpp.o: src/%.cpp include/tlb_smmu/tlb_smmu.h include/tlb_smmu/uos_smp.h include/tlb_smmu/backend.h src/tlb_internal.h | $(BUILD)/backends $(BUILD)/ports
+$(BUILD)/%.cpp.o: src/%.cpp $(HDRS) | $(BUILD)/backends $(BUILD)/ports
 	$(RV_CXX) $(CXXFLAGS) -c $< -o $@
 
 $(LIB): $(OBJS)

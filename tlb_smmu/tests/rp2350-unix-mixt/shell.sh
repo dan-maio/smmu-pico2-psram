@@ -21,6 +21,8 @@ cd "$(dirname "$0")"
 
 DEV=${DEV:-/dev/ttyACM0}
 SYS_KHZ=${SYS_KHZ:-250000}
+SD_SPI_MHZ=${SD_SPI_MHZ:-25}
+SD_PIO_SDIO=${SD_PIO_SDIO:-0}
 ROOT_ISA="arm"
 MODE="flash"
 EXTRA_ACTION=""
@@ -64,8 +66,21 @@ while [ $# -gt 0 ]; do
     --cmd)
       shift
       exec "$TOOLS_DIR/xfer.py" cmd "$DEV" "$@" ;;
+    --sd-mhz)
+      shift
+      SD_SPI_MHZ="${1:-25}"
+      shift ;;
+    --sd-mhz=*)
+      SD_SPI_MHZ="${1#--sd-mhz=}"
+      shift ;;
+    --sdio)
+      SD_PIO_SDIO=1
+      shift ;;
+    --spi)
+      SD_PIO_SDIO=0
+      shift ;;
     -h|--help)
-      echo "Usage: $0 [--root arm|riscv] [--attach | --mux | --pty | --push <f> [R] | --pull <R> [l] | --cmd <c>]"
+      echo "Usage: $0 [--root arm|riscv] [--sdio|--spi] [--sd-mhz N] [--attach | --mux | --pty | --push <f> [R] | --pull <R> [l] | --cmd <c>]"
       exit 0 ;;
     *)
       echo "Unknown option: $1 (try --help)"
@@ -85,15 +100,25 @@ case "$ROOT_ISA" in
 esac
 
 if [ "$MODE" = "flash" ]; then
+  if [ "$SD_PIO_SDIO" = "1" ]; then
+    SD_MODE_NAME="PIO-SDIO 4-bit"
+    SD_SUFFIX="-sdio${SD_SPI_MHZ}"
+  elif [ "$SD_SPI_MHZ" != "25" ]; then
+    SD_MODE_NAME="SPI1"
+    SD_SUFFIX="-spi${SD_SPI_MHZ}"
+  else
+    SD_MODE_NAME="SPI1"
+    SD_SUFFIX=""
+  fi
   if [ "$ROOT_ISA" = "arm" ]; then
-    echo "==> Building ARM Root Kernel (Option 1B, ${SYS_KHZ} kHz)..."
-    BUILD_DIR="build-arm-interactive-${SYS_KHZ}"
-    PATH="${ARM_TOOLCHAIN}:$PATH" make -C root-arm -j4 SYS_KHZ="$SYS_KHZ" INTERACTIVE=1 BUILD="$(pwd)/root-arm/${BUILD_DIR}"
+    echo "==> Building ARM Root Kernel (Option 1B, ${SYS_KHZ} kHz, SD ${SD_MODE_NAME} ${SD_SPI_MHZ} MHz)..."
+    BUILD_DIR="build-arm-interactive-${SYS_KHZ}${SD_SUFFIX}"
+    PATH="${ARM_TOOLCHAIN}:$PATH" make -C root-arm -j4 SYS_KHZ="$SYS_KHZ" SD_SPI_MHZ="$SD_SPI_MHZ" SD_PIO_SDIO="$SD_PIO_SDIO" INTERACTIVE=1 BUILD="$(pwd)/root-arm/${BUILD_DIR}"
     ELF="$(pwd)/root-arm/${BUILD_DIR}/rp2350-unix-lite.elf"
   else
-    echo "==> Building Hazard3 RISC-V Root Kernel (Option 1C, ${SYS_KHZ} kHz)..."
-    BUILD_DIR="build-rv-interactive-${SYS_KHZ}"
-    make -C root-rv -j4 SYS_KHZ="$SYS_KHZ" INTERACTIVE=1 BUILD="${BUILD_DIR}"
+    echo "==> Building Hazard3 RISC-V Root Kernel (Option 1C, ${SYS_KHZ} kHz, SD ${SD_MODE_NAME} ${SD_SPI_MHZ} MHz)..."
+    BUILD_DIR="build-rv-interactive-${SYS_KHZ}${SD_SUFFIX}"
+    make -C root-rv -j4 SYS_KHZ="$SYS_KHZ" SD_SPI_MHZ="$SD_SPI_MHZ" SD_PIO_SDIO="$SD_PIO_SDIO" INTERACTIVE=1 BUILD="${BUILD_DIR}"
     ELF="$(pwd)/root-rv/${BUILD_DIR}/rp2350-unix-mixt-rv.elf"
   fi
 

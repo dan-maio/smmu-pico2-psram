@@ -44,8 +44,10 @@ What every app gets, whichever ISA it is written for and whichever root is
 running:
 
 - its own private **255 MB virtual address space** at `0x60000000`, backed
-  by 128 KB of SRAM, 8 MB of PSRAM and **1 GB of swap on the microSD card**,
-  provided by the software MMU library `libtlb_smmu` (see `TLB-SMMU.md`);
+  by 128 KB of SRAM frames, a **7 MB QSPI PSRAM fast swap tier** (at 62.5 MHz),
+  and **1 GB of cold swap on the microSD card** (SPI1 up to 41.66 MHz or native
+  RP2350 PIO 4-bit SDIO up to 41.66 MHz), provided by the software MMU library
+  `libtlb_smmu` (see `TLB-SMMU.md`);
 - **1 MB of shared memory** at `0x6FF00000` for talking to other apps, even
   apps of the other ISA;
 - files on the **FAT32** partition of the SD card;
@@ -244,6 +246,9 @@ cd tlb_smmu/tests/rp2350-unix-mixt
 ./shell.sh --root riscv          # build + flash the RISC-V root, open the shell
 ./shell.sh --root riscv --mux    # ... then the split-screen terminal (6.5)
 ./shell.sh --root arm --pty      # ... then real Linux pseudo-terminals (6.5)
+./shell.sh --root arm --sd-mhz 42          # SPI1 overclocked to 41.66 MHz (6.6)
+./shell.sh --root arm --sdio --sd-mhz 42   # native PIO 4-bit SDIO @ 41.66 MHz (6.6)
+./shell.sh --root riscv --sdio --sd-mhz 42 # same PIO 4-bit SDIO on RISC-V root
 
 ./shell.sh --attach              # talk to the board that is already running
 ./shell.sh --mux                 # split-screen on the running board (no flash)
@@ -255,7 +260,9 @@ cd tlb_smmu/tests/rp2350-unix-mixt
 
 What `./shell.sh --root ...` does, in order:
 
-1. **Builds** the interactive version (`INTERACTIVE=1`) of the chosen root.
+1. **Builds** the interactive version (`INTERACTIVE=1`) of the chosen root (in a
+   build directory tagged with the SD mode and clock, e.g. `spi25`, `spi42`,
+   `sdio42`, so switching modes never clobbers previous builds).
 2. **Rescue reset** through OpenOCD (`set RESCUE 1`): brings the chip back
    into a known state, whatever it was running (even RISC-V).
 3. **Flashes** the ELF (Section 7.2) and starts it.
@@ -263,9 +270,10 @@ What `./shell.sh --root ...` does, in order:
    screen) or `mux.py --pty`.
 
 After every reset the board first runs its whole **boot self-test**
-(about 40 s) and then prints `Interactive shell ready on UART0`. With
+(about **6 s** with the default 7 MB PSRAM fast swap tier, down from ~40 s on
+SD-only swap) and then prints `Interactive shell ready on UART0`. With
 `--mux`/`--pty`, `mux.py` waits quietly for that idle prompt before it
-switches to framed mode, so do not worry if nothing appears for 40 s.
+switches to framed mode.
 
 Close your own serial terminal before using `--mux` or `--pty`: two programs
 reading the same port split the bytes between them.
@@ -302,7 +310,7 @@ Prompt `rp2350-arm:/# ` (ARM root) or `rp2350-riscv:/# ` (RISC-V root), full lin
 | Command | What it does |
 |---|---|
 | `help` | list the commands |
-| `uname` | OS name, root ISA, clock |
+| `uname` | OS name, root ISA, clock, and active SD driver mode/clock |
 | `arch` | live `ARCHSEL_STATUS`, which ISA each core runs, switch count, CPUs online |
 | `ls`, `cat <f>`, `write <f> <text>`, `rm <f>` | FAT32 files on partition 1 |
 | `rx <f> <size>`, `tx <f>` | CRC32-checked file transfer (used by `xfer.py`) |
@@ -312,7 +320,8 @@ Prompt `rp2350-arm:/# ` (ARM root) or `rp2350-riscv:/# ` (RISC-V root), full lin
 | `kill <pid>`, `kill <name>`, `kill all` (several allowed) | ask apps to stop (they see `should_stop()`), then reap them |
 | `wait` | wait until all apps have finished (`Ctrl-C` aborts) |
 | `shm`, `shm rm <name>`, `shm clear` | list / remove shared-memory segments |
-| `free` | SRAM frames, VRAM, swap and TLB statistics |
+| `free` | SRAM frames, VRAM, tiered swap (PSRAM 7 MB vs SD cold spill), and TLB statistics |
+| `sdbench` | live 256 KB (`64 × 4 KB`) microSD write/read + word-verify + 4 KB PSRAM benchmark (Section 6.6) |
 | `vtest` | 16 MiB `new[]`/`delete[]` + 16 MiB `.vram_bss` test of the kernel's own virtual memory |
 | `mux on`, `mux off` | framed multi-terminal mode (used by `mux.py`) |
 | `exit` | leave the shell (the board keeps running; `--attach` again later) |
@@ -528,6 +537,84 @@ probe, the serial line is silent.
 On the wire, framed mode uses `\x1e<ch>text\x1f` for output,
 `\x1eO<ch>pid:name\x1f` to open a window, `\x1eC<ch>...\x1f` to close it and
 `\x1eI<ch>...\x1f` for keyboard input to an app.
+
+## 6.6 Storage Speedups & Measured Benchmarks
+
+At `clk_sys = 250 MHz`, the Waveshare RP2350-PiZero memory buses run at:
+
+| Bus / Memory | Controller & Divider | Clock | Role in `RP2350-UnixMixt` |
+|---|---|---|---|
+| **QSPI Flash (16 MB)** | `QMI_M0_TIMING`, `CLKDIV = 5` | **50.0 MHz** | Firmware code (XIP on RISC-V root), embedded seed apps |
+| **QSPI PSRAM (8 MB, APS6404, GP47)** | `QMI_M1_TIMING`, `CLKDIV = 4` (`RXDELAY` 1 ARM / 2 RV32) | **62.5 MHz** | `512 KB` L2 page-table pool (`0x11000000`) + **7 MB fast swap tier** (`0x15100000`–`0x157FFFFF`) |
+| **microSD Card (GP30/31/40–43)** | `SPI1` (`SD_PIO_SDIO=0`) or **`PIO0` 4-bit SDIO** (`SD_PIO_SDIO=1`) | **25.0 / 31.25 / 41.66 MHz** | FAT32 apps/files (Partition 1) + **1 GB cold swap tier** (Partition 2) |
+
+### Three Complementary Swap Speedups
+
+1. **2-Tier Swap: 7 MB QSPI PSRAM Fast Tier + 1 GB microSD Cold Spill (`TLB_SWAP_TIERED`, default):**
+   - `tlb_smmu/src/backends/backend_tiered.c` layers a fast **7 MB PSRAM** tier
+     (`1,792 × 4 KB` slots at uncached `0x15100000`–`0x157FFFFF`, leaving the
+     first 1 MB for the `512 KB` L2 page-table pool and scratch) in front of the
+     **1 GB microSD** Partition 2 backing store (`slots 1,792..262,143`).
+   - `swap_alloc_l()` in `tlb_core.c` always scans the fast PSRAM bitmap first
+     (`__builtin_ctz(~word)`) and spills transparently to the microSD card only
+     when swapped-out working sets exceed **7 MB**. If a board has no PSRAM,
+     `TLB_SWAP_TIERED` automatically falls back to SD-only swap.
+   - `free` reports both tiers live (`PSRAM 7 MB: rd/wr | SD: rd/wr, err`).
+2. **SPI1 Clock Boost (`--sd-mhz 32` / `--sd-mhz 42`):**
+   - At `clk_sys = 250 MHz`, RP2350 PL022 `SPI1` integer dividers produce exact
+     clocks of **25.00 MHz** (`div=10`, default), **31.25 MHz** (`div=8`,
+     `--sd-mhz 32`), and **41.66 MHz** (`div=6`, `--sd-mhz 42`).
+3. **Native RP2350 PIO0 4-bit SDIO (`--sdio`, `backend_sdio_pio.cpp`):**
+   - Uses RP2350's extended **`PIO0` `GPIOBASE = 16`** (`0x50200168`) to drive
+     the Pi-Zero's 4-bit microSD wiring directly (`CLK = GP30` / PIO pin 14,
+     `CMD = GP31` SIO, `DAT0..3 = GP40..43` / PIO pins 24..27) with a compact
+     9-instruction PIO program, full 4-lane bitsliced CRC-16-CCITT checking on
+     RX and generation on TX, `ACMD6(2)` 4-bit bus width, `ACMD23` pre-erase,
+     and `CMD6` High-Speed mode switching for `--sd-mhz 42` (`41.66 MHz`).
+   - The exact same `backend_sdio_pio.cpp` driver compiles and runs natively on
+     **both ARM Cortex-M33 and Hazard3 RISC-V roots**.
+
+**Important SD-Spec Note (SPI to SDIO transition):** Per the SD Physical Layer
+Specification, once a microSD card enters SPI mode it stays locked in SPI mode
+until power is removed. When switching from an `--spi` build to an `--sdio`
+build, **power-cycle the board once** (unplug/replug USB or eject/re-insert the
+microSD card). Switching between SDIO clocks (`25` ↔ `42 MHz`) or between ARM
+and RISC-V roots while already in SDIO mode requires **no** power cycle.
+
+### Measured `sdbench` & Boot Self-Test Results (Waveshare RP2350-PiZero, 250 MHz)
+
+The built-in `sdbench` shell command writes **64 × 4 KB = 256 KB** to the top
+scratch tail of Partition 2, reads all 64 pages back, verifies every 32-bit word
+(`65,536` words), and times a 4 KB PSRAM write/read for direct comparison. All
+rows below passed **`71/71` boot self-test checks** with **`0` SD errors**,
+**`0` bad words**, and **`32/32` SRAM frames free**:
+
+| Configuration (250 MHz `clk_sys`) | Boot 71/71 | 4 KB Write | Write KB/s | 4 KB Read | Read KB/s | Speedup vs SPI1 25 MHz |
+|---|---:|---:|---:|---:|---:|---|
+| **PSRAM fast tier (62.5 MHz, ARM)** | — | **199 µs** | **20,100** | **258 µs** | **15,503** | **12.9× wr / 6.9× rd** |
+| **PSRAM fast tier (62.5 MHz, RV32)** | — | **270 µs** | **14,815** | **358 µs** | **11,173** | **9.5× wr / 5.0× rd** |
+| SD-only SPI1 25.00 MHz (baseline) | ~40 s | 2,559 µs | 1,563 | 1,791 µs | 2,233 | 1.00× (baseline) |
+| Tiered + SPI1 25.00 MHz (ARM) | **6.39 s** | 2,559 µs | 1,563 | 1,791 µs | 2,233 | **6.3× faster boot** (0 SD swap) |
+| Tiered + SPI1 31.25 MHz (`--sd-mhz 32`, ARM) | 6.55 s | 2,290 µs | 1,746 | 1,476 µs | 2,710 | 1.12× wr / 1.21× rd |
+| Tiered + SPI1 41.66 MHz (`--sd-mhz 42`, ARM) | 6.12 s | 2,143 µs | 1,866 | 1,160 µs | 3,448 | 1.19× wr / 1.54× rd |
+| Tiered + SPI1 41.66 MHz (`--sd-mhz 42`, RV32) | 5.72 s | 2,020 µs | 1,980 | 1,162 µs | 3,442 | 1.27× wr / 1.54× rd |
+| Tiered + PIO 4-bit SDIO 25.00 MHz (ARM / RV32) | ~6.3 / ~5.5 s | — | — | — | — | `71/71 PASS` both roots (`0` err) |
+| **Tiered + PIO 4-bit SDIO 41.66 MHz (ARM)** | **~6.1 s** | **1,449–1,907 µs** | **2,097–2,760** | **811 µs** | **4,932** | **1.34–1.77× wr / 2.21× rd** |
+| **Tiered + PIO 4-bit SDIO 41.66 MHz (RV32)** | **~5.5 s** | **1,479 µs** | **2,704** | **927 µs** | **4,314** | **1.73× wr / 1.93× rd** |
+
+### Measured 1000×1000 Float Solver Benchmarks (ARM Root, 7 MB PSRAM + 41.66 MHz SPI1 SD)
+
+| Workload | Working Set | Measured Time | Accuracy | Swap Traffic (PSRAM / SD) |
+|---|---:|---:|---|---|
+| `exec MAT-RV.BIN` (Hazard3 Core 1 guest, soft-float SOR) | 4.0 MB | **15.23 s** (10 sweeps) | `max|x-x_true| = 4.172e-06` **PASS** | **100% PSRAM**: `10,000 rd / 1,000 wr` \| **SD: `0 rd / 0 wr`** |
+| `exec MAT-ARM.BIN` (Cortex-M33 native, hw FPU Block LU) | 6.4 MB | **33.73 s** (39 steps) | `max|x-x_true| = 4.768e-06` **PASS** | **100% PSRAM**: `42,604 rd / 22,840 wr` \| **SD: `0 rd / 0 wr`** |
+| `spawn MAT-ARM.BIN MAT-RV.BIN` (concurrent ARM + RV32) | **10.4 MB** (`> 7 MB` fast tier!) | **`MAT-RV`: 35.87 s** (while `MAT-ARM` ran to step 12/39) | `MAT-RV` **PASS**; clean `kill all` | Automatic cold spill to microSD: **SD `8,090 rd / 809 wr` (`0 err`)**, `32/32` frames free |
+
+Every solo solver (`4.0 MB` and `6.4 MB`) now fits completely inside the 7 MB
+PSRAM fast swap tier with **zero microSD wear**, slashing solve time from
+several minutes down to **15.2 s** (`MAT-RV`) and **33.7 s** (`MAT-ARM`). When
+both run concurrently (`10.4 MB`), the overflow seamlessly spills to Partition 2
+on the microSD card and cleans up cleanly on exit.
 
 # 7. The OpenOCD Scripts, Explained
 
@@ -877,9 +964,13 @@ its own), but the same binary is a guest on the other root.
 - Window output: a header, `build rows 250 ... 1000 / 1000`,
   `eliminate step 1 ... 39 / 39`, then
   `done: x[0]=... max|x-x_true|=...  PASS`.
-- Expected time: several minutes. About 60,000 tile reads and writes go
-  through the 32 SRAM frames to the SD card; the SD card sets the pace, not
-  the FPU.
+- Measured time (Section 6.6): **33.73 s** solo with the default 7 MB PSRAM
+  fast swap tier (`42,604` PSRAM reads / `22,840` writes, `0` SD swaps,
+  `max|x-x_true| = 4.768e-06 PASS`; several minutes if forced onto SD-only
+  swap). When spawned concurrently with `MAT-RV.BIN` (10.4 MB combined), pages
+  above 7 MB spill transparently to microSD (`MAT-RV.BIN` finishes solo in
+  **15.23 s** / 10 sweeps, `max|x-x_true| = 4.172e-06 PASS`, and in **35.87 s**
+  concurrently alongside `MAT-ARM.BIN`).
 
 **`MAT-RV.BIN`: iterative SOR with under-relaxation, software float**
 (`solver/mat_rv.c`, 7,508 B, of which about 4 KB is libgcc's float code)
@@ -939,6 +1030,7 @@ copied to a running board with `./shell.sh --push FILE.BIN`.
 | `exec: '...' invalid header` | wrong magic or `entry_offset` | check the 16-byte header; magic `UPIC` or `URV3` |
 | `exec: all 4 process slots busy` | 4 apps already running | `ps`, then `kill` |
 | An app's thread call returns `-1` | it runs as a guest | threads exist only for native apps |
+| `tlb_sd_init` returns `-5` (`TLB_E_IO`) right after switching to `--sdio` | microSD card is still latched in SPI mode from an earlier `--spi` run (SD spec) | power-cycle the board once (unplug/replug USB or re-insert the microSD card); subsequent SDIO flashes need no power cycle |
 | App prints `cpu=0` only | light app, or Core 1 is a guest right now | `arch` shows whether Core 1 is online |
 
 # 10. Where Everything Is
@@ -955,6 +1047,8 @@ copied to a running board with `./shell.sh --push FILE.BIN`.
 | `tlb_smmu/tests/rp2350-unix-mixt/root-arm/`, `root-rv/` | the two root builds (`root-rv/unix_rv.ld` = RISC-V root memory map) |
 | `tlb_smmu/tests/rp2350-unix-mixt/shell.sh`, `mux.py`, `xfer.py`, `term.py` | host tools |
 | `tlb_smmu/tests/rp2350-unix-lite/run.sh` | automated ARM-root self-test |
-| `tlb_smmu/src/ports/rp2350_uos_smp.cpp`, `rp2350_uos_smp_rv.cpp` | `libtlb_smmu` ports for the two roots |
+| `tlb_smmu/src/ports/rp2350_uos_smp.cpp`, `rp2350_uos_smp_rv.cpp` | `libtlb_smmu` ports for the two roots (`TLB_SWAP_TIERED`, `TLB_SWAP_SDCARD`, `TLB_SWAP_PSRAM`) |
+| `tlb_smmu/src/backends/backend_tiered.c` | 2-tier swap backend (7 MB PSRAM fast tier + 1 GB microSD cold spill) |
+| `tlb_smmu/src/backends/backend_sdcard.cpp`, `backend_sdio_pio.cpp` | microSD backends: `SPI1` (25–41.66 MHz) and native RP2350 `PIO0` 4-bit SDIO (25–41.66 MHz) |
 | µOS++ `src/rtos/os-core.cpp`, `os-thread.cpp`, `include/cmsis-plus/rtos/os-sched.h` | `cpu_online()` hot-plug and wake placement |
 | `docs/TLB-SMMU.md` | the MMU library in depth (§8.6 hetero, §8.7 two roots) |

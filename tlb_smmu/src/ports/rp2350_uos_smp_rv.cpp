@@ -82,9 +82,13 @@ namespace
   volatile bool g_core1_pmp_done = false;
 
   uint32_t         g_swap_bitmap[TLB_MAX_SWAP_SLOTS / 32u];
-  tlb_backend_t    g_swap_be;
-  tlb_mem_be_ctx_t g_psram_ctx;
-  tlb_sd_be_ctx_t  g_sd_ctx;
+  tlb_backend_t       g_swap_be;
+  tlb_backend_t       g_fast_be;
+  tlb_backend_t       g_slow_be;
+  tlb_mem_be_ctx_t    g_psram_ctx;
+  tlb_sd_be_ctx_t     g_sd_ctx;
+  tlb_tiered_be_ctx_t g_tiered_ctx;
+  bool                g_tiered_active = false;
 
   class tlb_hybrid_memory_resource final : public os::estd::pmr::memory_resource
   {
@@ -280,6 +284,20 @@ extern "C"
     return g_psram_ok;
   }
 
+  bool
+  tlb_uos_tiered_stats (tlb_tiered_stats_t* out)
+  {
+    if (!g_tiered_active)
+      return false;
+    if (out)
+      {
+        uint32_t s = tlb_port_lock ();
+        *out       = g_tiered_ctx.stats;
+        tlb_port_unlock (s);
+      }
+    return true;
+  }
+
   void
   aprintf (const char* fmt, ...)
   {
@@ -421,7 +439,10 @@ extern "C"
         tlb_sd_info_t sd;
         int           rc = tlb_sd_init (&sd, cfg->max_swap_bytes);
         if (rc != 0)
-          return TLB_E_IO;
+          {
+            aprintf ("  [sd] tlb_sd_init failed (rc=%d)\n", rc);
+            return TLB_E_IO;
+          }
         if (cfg->clean_sd_swap)
           {
             rc = tlb_sd_clean_swap (&sd);
@@ -433,6 +454,48 @@ extern "C"
                                : sd.swap_bytes;
         tlb_backend_sdcard_init (&g_swap_be, &g_sd_ctx, sd.swap_lba, swap_sz,
                                  0u);
+        tc.swap              = &g_swap_be;
+        tc.swap_bitmap       = g_swap_bitmap;
+        tc.swap_bitmap_words = sizeof (g_swap_bitmap) / sizeof (g_swap_bitmap[0]);
+        if (sd_out)
+          *sd_out = sd;
+      }
+    else if (cfg->swap_kind == TLB_SWAP_TIERED)
+      {
+        tlb_sd_info_t sd;
+        int           rc = tlb_sd_init (&sd, cfg->max_swap_bytes);
+        if (rc != 0)
+          {
+            aprintf ("  [sd] tlb_sd_init failed (rc=%d)\n", rc);
+            return TLB_E_IO;
+          }
+        if (cfg->clean_sd_swap)
+          {
+            rc = tlb_sd_clean_swap (&sd);
+            if (rc != 0)
+              return TLB_E_IO;
+          }
+        uint32_t swap_sz = (sd.swap_bytes > (512u << 10))
+                               ? (sd.swap_bytes - (256u << 10))
+                               : sd.swap_bytes;
+        tlb_backend_sdcard_init (&g_slow_be, &g_sd_ctx, sd.swap_lba, swap_sz,
+                                 0u);
+        if (g_psram_ok)
+          {
+            tlb_backend_memory_init (
+                &g_fast_be, &g_psram_ctx,
+                reinterpret_cast<void*> (kPsramUncached + kPsramSwapOff),
+                kPsramSwapBytes, false);
+            tlb_backend_tiered_init (&g_swap_be, &g_tiered_ctx, &g_fast_be,
+                                     &g_slow_be);
+            tc.fast_swap_slots = g_tiered_ctx.fast_size >> TLB_PAGE_SHIFT;
+            g_tiered_active    = true;
+          }
+        else
+          {
+            g_swap_be       = g_slow_be;
+            g_tiered_active = false;
+          }
         tc.swap              = &g_swap_be;
         tc.swap_bitmap       = g_swap_bitmap;
         tc.swap_bitmap_words = sizeof (g_swap_bitmap) / sizeof (g_swap_bitmap[0]);

@@ -45,6 +45,7 @@
 #include <bsp/uart.hpp>
 #endif
 
+#include <tlb_smmu/port.h>
 #include <tlb_smmu/uos_smp.h>
 
 #include "fat32.h"
@@ -221,6 +222,7 @@ extern "C"
  * ------------------------------------------------------------------------- */
 
 static volatile bool g_mux_mode = false;
+static tlb_sd_info_t g_sd_info;
 constexpr unsigned   kMaxAppTtys = 8u;
 static mutex         s_tty_mtx{ "tty" };
 static uint32_t      s_tty_mask = 0u; /* bit (ch-1) set when channel ch is open */
@@ -1892,13 +1894,29 @@ cmd_free (void)
             static_cast<unsigned long> (total_f));
   shprintf ("  VRAM Win   :  256 MB   %4lu L2     256 MB  (2-level L1->PSRAM L2)\n",
             static_cast<unsigned long> (st.l2_in_use));
-  shprintf ("  SD Swap    : %4lu MiB  %4lu KB   %4lu MiB  (SD %lu rd / %lu wr, %lu err)\n",
-            static_cast<unsigned long> (st.max_swap_slots >> 8),
-            static_cast<unsigned long> (st.used_swap_slots * 4u),
-            static_cast<unsigned long> ((st.max_swap_slots - st.used_swap_slots) >> 8),
-            static_cast<unsigned long> (sds.read_pages),
-            static_cast<unsigned long> (sds.write_pages),
-            static_cast<unsigned long> (sds.errors));
+  tlb_tiered_stats_t ts;
+  if (tlb_uos_tiered_stats (&ts))
+    {
+      shprintf ("  Tiered Swap: %4lu MiB  %4lu KB   %4lu MiB  (PSRAM 7 MB: %lu rd/%lu wr | SD: %lu rd/%lu wr, %lu err)\n",
+                static_cast<unsigned long> (st.max_swap_slots >> 8),
+                static_cast<unsigned long> (st.used_swap_slots * 4u),
+                static_cast<unsigned long> ((st.max_swap_slots - st.used_swap_slots) >> 8),
+                static_cast<unsigned long> (ts.fast_reads),
+                static_cast<unsigned long> (ts.fast_writes),
+                static_cast<unsigned long> (ts.slow_reads),
+                static_cast<unsigned long> (ts.slow_writes),
+                static_cast<unsigned long> (sds.errors));
+    }
+  else
+    {
+      shprintf ("  SD Swap    : %4lu MiB  %4lu KB   %4lu MiB  (SD %lu rd / %lu wr, %lu err)\n",
+                static_cast<unsigned long> (st.max_swap_slots >> 8),
+                static_cast<unsigned long> (st.used_swap_slots * 4u),
+                static_cast<unsigned long> ((st.max_swap_slots - st.used_swap_slots) >> 8),
+                static_cast<unsigned long> (sds.read_pages),
+                static_cast<unsigned long> (sds.write_pages),
+                static_cast<unsigned long> (sds.errors));
+    }
   shprintf ("  Soft-TLB   : hits=%lu misses=%lu shootdowns=%lu swaps(out=%lu in=%lu)\n",
             static_cast<unsigned long> (st.tlb_hits),
             static_cast<unsigned long> (st.tlb_misses),
@@ -2284,7 +2302,7 @@ run_shell_cmd (const char* line, bool echo_prompt = true)
       shprintf ("  Commands: uname, arch, ls, cat <f>, write <f> <txt>, rm <f>, echo <txt>,\n"
                 "            rx <f> <sz>, tx <f>, free, ps, shm [rm <n>|clear],\n"
                 "            exec <bin>, spawn <b1> [b2..b4], kill <pid|name|all> [...],\n"
-                "            wait, mux [on|off], vtest, exit\n");
+                "            wait, mux [on|off], vtest, sdbench, exit\n");
       return 0;
     }
   if (std::strcmp (argv[0], "arch") == 0)
@@ -2323,14 +2341,20 @@ run_shell_cmd (const char* line, bool echo_prompt = true)
     }
   if (std::strcmp (argv[0], "uname") == 0)
     {
-      shprintf ("  RP2350-UnixLite 0.3.0 %s %uMHz "
-                "(µOS++ IIIe + libtlb_smmu.a + FAT32 + PTY-Mux + Auto ARM/RV32)\n",
+      shprintf ("  RP2350-UnixLite 0.3.0 %s %uMHz | SD %s %u.%02u MHz\n",
 #if ROOT_RV
                 g_core1_is_guest ? "hazard3-rv32+cortex-m33" : "hazard3-rv32 2-core SMP",
 #else
                 g_core1_is_guest ? "cortex-m33+hazard3-rv32" : "cortex-m33 2-core SMP",
 #endif
-                static_cast<unsigned> (app_cpu_hz () / 1000000u));
+                static_cast<unsigned> (app_cpu_hz () / 1000000u),
+#if defined(SD_PIO_SDIO) && SD_PIO_SDIO
+                "PIO-SDIO 4-bit",
+#else
+                "SPI1",
+#endif
+                static_cast<unsigned> (g_sd_info.spi_hz / 1000000u),
+                static_cast<unsigned> ((g_sd_info.spi_hz % 1000000u) / 10000u));
       return 0;
     }
   if (std::strcmp (argv[0], "ls") == 0)
@@ -2447,6 +2471,98 @@ run_shell_cmd (const char* line, bool echo_prompt = true)
   if (std::strcmp (argv[0], "tx") == 0 && argc >= 2)
     {
       return cmd_tx (argv[1]);
+    }
+  if (std::strcmp (argv[0], "sdbench") == 0)
+    {
+      if (!g_sd_info.ready || g_sd_info.swap_bytes < (512u << 10))
+        {
+          shprintf ("  sdbench: SD swap partition not ready\n");
+          return -1;
+        }
+      /* Benchmark on the top 256 KB scratch tail of Partition 2 (outside the
+       * active swap range), serialized cleanly under tlb_port_lock(). */
+      static uint32_t s_bench_w[1024] __attribute__ ((aligned (16)));
+      static uint32_t s_bench_r[1024] __attribute__ ((aligned (16)));
+      constexpr uint32_t kPages   = 64u; /* 64 x 4 KB = 256 KB */
+      uint32_t           base_lba = g_sd_info.swap_lba
+                          + ((g_sd_info.swap_bytes - (256u << 10)) >> 9);
+      uint32_t mhz = app_cpu_hz () / 1000000u;
+
+      shprintf ("  sdbench: SD %s @ %u.%02u MHz (%u x 4 KB = 256 KB)...\n",
+#if defined(SD_PIO_SDIO) && SD_PIO_SDIO
+                "PIO-SDIO 4-bit",
+#else
+                "SPI1",
+#endif
+                static_cast<unsigned> (g_sd_info.spi_hz / 1000000u),
+                static_cast<unsigned> ((g_sd_info.spi_hz % 1000000u) / 10000u),
+                static_cast<unsigned> (kPages));
+
+      uint64_t wr_cyc = 0u, rd_cyc = 0u;
+      uint32_t bad = 0u, io_err = 0u;
+
+      for (uint32_t p = 0u; p < kPages; ++p)
+        {
+          for (uint32_t i = 0u; i < 1024u; ++i)
+            s_bench_w[i] = (p << 16) ^ (i * 0x9E3779B1u) ^ 0xA55A1234u;
+          uint32_t s  = tlb_port_lock ();
+          uint32_t t0 = app_cycles ();
+          int      rc = tlb_sd_write_sectors (base_lba + p * 8u, 8u, s_bench_w);
+          wr_cyc += static_cast<uint32_t> (app_cycles () - t0);
+          tlb_port_unlock (s);
+          if (rc != 0)
+            io_err++;
+        }
+
+      for (uint32_t p = 0u; p < kPages; ++p)
+        {
+          std::memset (s_bench_r, 0, sizeof (s_bench_r));
+          uint32_t s  = tlb_port_lock ();
+          uint32_t t0 = app_cycles ();
+          int      rc = tlb_sd_read_sectors (base_lba + p * 8u, 8u, s_bench_r);
+          rd_cyc += static_cast<uint32_t> (app_cycles () - t0);
+          tlb_port_unlock (s);
+          if (rc != 0)
+            io_err++;
+          for (uint32_t i = 0u; i < 1024u; ++i)
+            if (s_bench_r[i] != ((p << 16) ^ (i * 0x9E3779B1u) ^ 0xA55A1234u))
+              bad++;
+        }
+
+      uint32_t wr_us  = static_cast<uint32_t> (wr_cyc / (mhz * kPages));
+      uint32_t rd_us  = static_cast<uint32_t> (rd_cyc / (mhz * kPages));
+      uint32_t wr_kbs = wr_us ? (4000000u / wr_us) : 0u;
+      uint32_t rd_kbs = rd_us ? (4000000u / rd_us) : 0u;
+      shprintf ("  SD 4 KB write : %4lu us/page  (%lu KB/s)\n",
+                static_cast<unsigned long> (wr_us),
+                static_cast<unsigned long> (wr_kbs));
+      shprintf ("  SD 4 KB read  : %4lu us/page  (%lu KB/s) | err=%lu bad=%lu\n",
+                static_cast<unsigned long> (rd_us),
+                static_cast<unsigned long> (rd_kbs),
+                static_cast<unsigned long> (io_err),
+                static_cast<unsigned long> (bad));
+
+      /* Compare with 7 MB PSRAM uncached scratch area (0x150F0000, below swap). */
+      if (tlb_uos_psram_ok ())
+        {
+          uint8_t* ps = reinterpret_cast<uint8_t*> (0x150F0000u);
+          uint32_t t0 = app_cycles ();
+          for (uint32_t p = 0u; p < kPages; ++p)
+            std::memcpy (ps + (p & 15u) * 4096u, s_bench_w, 4096u);
+          uint32_t pw_us
+              = static_cast<uint32_t> (app_cycles () - t0) / (mhz * kPages);
+          t0 = app_cycles ();
+          for (uint32_t p = 0u; p < kPages; ++p)
+            std::memcpy (s_bench_r, ps + (p & 15u) * 4096u, 4096u);
+          uint32_t pr_us
+              = static_cast<uint32_t> (app_cycles () - t0) / (mhz * kPages);
+          shprintf ("  PSRAM 4 KB    : wr %lu us (%lu KB/s) | rd %lu us (%lu KB/s)\n",
+                    static_cast<unsigned long> (pw_us),
+                    static_cast<unsigned long> (pw_us ? 4000000u / pw_us : 0u),
+                    static_cast<unsigned long> (pr_us),
+                    static_cast<unsigned long> (pr_us ? 4000000u / pr_us : 0u));
+        }
+      return (io_err == 0u && bad == 0u) ? 0 : -2;
     }
   if (std::strcmp (argv[0], "vtest") == 0)
     {
@@ -2760,7 +2876,10 @@ os_main (int argc, char* argv[])
   std::memset (&cfg, 0, sizeof (cfg));
   cfg.frames                = s_frames;
   cfg.nframes               = FRAMES_KB >> 2;
-  cfg.swap_kind             = TLB_SWAP_SDCARD;
+#ifndef UNIX_SWAP_KIND
+#define UNIX_SWAP_KIND TLB_SWAP_TIERED
+#endif
+  cfg.swap_kind             = UNIX_SWAP_KIND;
   cfg.clean_sd_swap         = true;  /* always clean microSD swap at boot! */
   cfg.malloc_vram_threshold = 8192u; /* malloc/new >= 8 KB -> 256 MB VRAM */
   tlb_sd_info_t sd;
@@ -2780,12 +2899,22 @@ os_main (int argc, char* argv[])
    * shell is an ordinary SMP thread like every other one. */
   g_shell_thread->cpu_affinity (0x3u);
 
+  g_sd_info = sd;
   check (rc == TLB_OK, "tlb_uos_smp_init (256 MB VRAM + 1 GB SD swap cleaned)");
   if (rc != TLB_OK)
     {
       aprintf ("FATAL: tlb_uos_smp_init failed (%d)\nRESULT: FAIL\n", rc);
       app_exit (1);
     }
+  aprintf ("Storage: SD %s @ %u.%02u MHz + %s\n",
+#if defined(SD_PIO_SDIO) && SD_PIO_SDIO
+           "PIO-SDIO 4-bit",
+#else
+           "SPI1",
+#endif
+           static_cast<unsigned> (sd.spi_hz / 1000000u),
+           static_cast<unsigned> ((sd.spi_hz % 1000000u) / 10000u),
+           tlb_uos_psram_ok () ? "7 MB PSRAM fast swap tier" : "SD-only swap");
 
   /* Core 0 RPC proxy thread for the Core 1 guest (idle until a guest app). */
   {

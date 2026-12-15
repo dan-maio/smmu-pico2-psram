@@ -25,8 +25,9 @@ extern "C" {
 typedef enum
 {
   TLB_SWAP_NONE   = 0,
-  TLB_SWAP_PSRAM  = 1, /* 8 MB QSPI PSRAM swap (or slice if L2 pool uses PSRAM) */
-  TLB_SWAP_SDCARD = 2  /* up to 1 GB microSD MBR Partition 2 (cleaned at boot!) */
+  TLB_SWAP_PSRAM  = 1, /* 7 MB QSPI PSRAM swap (upper 7 MB after L2 pool) */
+  TLB_SWAP_SDCARD = 2, /* up to 1 GB microSD MBR Partition 2 (cleaned at boot!) */
+  TLB_SWAP_TIERED = 3  /* 7 MB PSRAM fast tier + 1 GB microSD cold spill! */
 } tlb_swap_kind_t;
 
 typedef struct tlb_uos_cfg
@@ -78,6 +79,7 @@ void tlb_uos_unbind_thread (void* uos_thread);
 
 /* Board status & utilities exposed by the RP2350 µOS++ glue. */
 bool     tlb_uos_psram_ok (void);
+bool     tlb_uos_tiered_stats (tlb_tiered_stats_t* out);
 uint32_t tlb_uos_core_cycles (void); /* DWT CYCCNT on calling core */
 void     tlb_uos_flush_core1_fault (void);
 void     tlb_uos_set_semihosting (bool enable);

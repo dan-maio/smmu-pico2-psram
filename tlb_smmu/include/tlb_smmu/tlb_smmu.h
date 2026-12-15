@@ -247,9 +247,10 @@ typedef struct tlb_config
   tlb_l2_table_t*      l2_pool;        /* pool of 2 KB L2 page tables (SRAM or PSRAM) */
   uint32_t             nl2_tables;     /* number of L2 tables in pool (1 per mapped MB) */
 
-  const tlb_backend_t* swap;           /* optional swap device (PSRAM or microSD) */
+  const tlb_backend_t* swap;           /* optional swap device (PSRAM, SD, or tiered) */
   uint32_t*            swap_bitmap;    /* caller buffer: ceil(nslots/32) uint32_t */
   uint32_t             swap_bitmap_words;
+  uint32_t             fast_swap_slots; /* >0: allocate [0..fast_swap_slots-1] first (PSRAM tier) */
 
   tlb_segv_hook_t      segv_hook;
   void*                segv_ctx;
