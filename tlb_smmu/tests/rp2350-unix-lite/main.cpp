@@ -343,6 +343,8 @@ struct proc_slot_t
   volatile bool  worker_active;
   /* Per-CPU presence flags (separate bytes -> no RP2350 SRAM atomic race). */
   volatile uint8_t seen_cpu[2];
+  /* sys->getcpu() answers per CPU: where the app's threads really ran. */
+  volatile uint32_t getcpu_n[2];
 };
 
 static proc_slot_t      s_procs[kMaxProcs];
@@ -541,6 +543,49 @@ uart0_rx_pump_l (void)
     }
 }
 
+static proc_slot_t*
+proc_by_name (const char* app_name)
+{
+  for (unsigned i = 0u; i < kMaxProcs; ++i)
+    if (s_procs[i].active && std::strcmp (s_procs[i].name, app_name) == 0)
+      return &s_procs[i];
+  return nullptr;
+}
+
+/* Scheduler check: two unpinned busy threads (no sleeping) must be spread
+ * over both online CPUs by the µOS++ SMP scheduler. */
+static volatile uint32_t s_spin_mask[2];
+static uint8_t s_spin_stack[2][1024] __attribute__ ((aligned (8)));
+
+static void*
+spin_func (void* arg)
+{
+  unsigned i   = static_cast<unsigned> (reinterpret_cast<uintptr_t> (arg));
+  auto     end = sysclock.now () + 40u;
+  while (sysclock.now () < end)
+    s_spin_mask[i] = s_spin_mask[i] | (1u << (port_cpu_id () & 1u));
+  return nullptr;
+}
+
+static uint32_t
+sched_spin_test (void)
+{
+  s_spin_mask[0] = s_spin_mask[1] = 0u;
+  thread::attributes a0 = thread::initializer;
+  a0.th_stack_address    = s_spin_stack[0];
+  a0.th_stack_size_bytes = sizeof (s_spin_stack[0]);
+  thread::attributes a1 = a0;
+  a1.th_stack_address   = s_spin_stack[1];
+  thread t0 ("spin0", spin_func, reinterpret_cast<void*> (0u), a0);
+  thread t1 ("spin1", spin_func, reinterpret_cast<void*> (1u), a1);
+  t0.join ();
+  t1.join ();
+  aprintf ("  sched: spin0 ran on CPU mask 0x%lx, spin1 on 0x%lx\n",
+           static_cast<unsigned long> (s_spin_mask[0]),
+           static_cast<unsigned long> (s_spin_mask[1]));
+  return s_spin_mask[0] | s_spin_mask[1];
+}
+
 static void
 proc_inject_rx_str (const char* app_name, const char* s)
 {
@@ -637,7 +682,10 @@ sys_getcpu (void)
   unsigned     cpu = port_cpu_id () & 1u;
   proc_slot_t* p   = current_proc ();
   if (p)
-    p->seen_cpu[cpu] = 1u;
+    {
+      p->seen_cpu[cpu] = 1u;
+      p->getcpu_n[cpu] = p->getcpu_n[cpu] + 1u;
+    }
   return cpu;
 }
 
@@ -1412,6 +1460,8 @@ proc_spawn (unsigned slot, const char* filename, uint32_t arg)
   p->worker_rc     = 0;
   p->worker_active = false;
   p->seen_cpu[0]   = 0u;
+  p->getcpu_n[0]   = 0u;
+  p->getcpu_n[1]   = 0u;
   p->seen_cpu[1]   = is_guest_app ? 1u : 0u;
   p->active        = true;
 
@@ -2773,6 +2823,10 @@ os_main (int argc, char* argv[])
            static_cast<unsigned> (sizeof (g_seed_vmem_rv_bin)),
            static_cast<unsigned> (sizeof (GUEST_SUP_BIN)));
 
+  /* µOS++ SMP: unpinned threads use both CPUs. */
+  check (sched_spin_test () == 3u,
+         "sched: 2 busy unpinned threads spread over CPU 0 and CPU 1");
+
   /* Run automated Unix-Lite OS verification session. */
   check (run_shell_cmd ("uname") == 0, "cmd: uname");
   check (run_shell_cmd ("ls") == 0, "cmd: ls");
@@ -2803,6 +2857,17 @@ os_main (int argc, char* argv[])
          "cmd: exec /" N_SMP " (background dual-core app, prompt returns!)");
   sysclock.sleep_for (350);
   check (run_shell_cmd ("ps") == 0, "cmd: ps (" N_SMP " running live)");
+  {
+    /* Its 2 threads sleep 20 ms per step and are woken by the clock CPU;
+     * wake placement must still put them on both cores. */
+    proc_slot_t* sp = proc_by_name (N_SMP);
+    unsigned long n0 = sp ? sp->getcpu_n[0] : 0ul;
+    unsigned long n1 = sp ? sp->getcpu_n[1] : 0ul;
+    aprintf ("  sched: " N_SMP " getcpu() answered cpu=0 x%lu, cpu=1 x%lu\n",
+             n0, n1);
+    check (n0 > 0ul && n1 > 0ul,
+           "sched: " N_SMP " threads ran on CPU 0 and CPU 1 (wake placement)");
+  }
   check (run_shell_cmd ("kill " N_SMP) == 0,
          "cmd: kill " N_SMP " (clean stop by app name)");
   check (run_shell_cmd ("spawn " N_PROD " " N_CONS) == 0,
