@@ -746,29 +746,28 @@ Virtual terminals are **completely decoupled from CPU count** and allocated **on
 | **`ch 1..8` (`tty1..tty8`)** | Apps that call `puts`/`put_*` | Allocated lazily on the **first** terminal write from any thread of that app (on Core 0 or Core 1), and closed automatically on process exit |
 | **`none`** | Headless apps | Apps that never write to a terminal open **zero** PTY channels and **zero** UI panes! |
 
-- **Wire Protocol (ASCII-Safe, Atomic Dual-Core):**
+- **Wire Protocol (ASCII-Safe, Atomic Dual-Core, Bidirectional):**
   - Plain UART0 mode is the **default** (`mux off`), keeping `./shell.sh`, `./test-shell.py`, and `./xfer.py` 100% compatible.
-  - Sending `mux on` enables framing (every frame is emitted atomically in one `uart::write()` under RP2350 SIO spinlock 1):
-    - `\x1eO<ch><pid>:<name>\x1f` — dynamically opens app PTY `<ch>` when the app first prints.
-    - `\x1e<ch><payload>\x1f` — output bytes for Root (`ch 0`) or dynamic app PTY (`ch 1..8`).
-    - `\x1eC<ch><exit_hex>\x1f` — closes app PTY `<ch>` on process exit.
+  - Sending `mux on` enables full-duplex framing (every TX frame is emitted atomically in one `uart::write()` under RP2350 SIO spinlock 1):
+    - TX `\x1eO<ch><pid>:<name>\x1f` — dynamically opens app PTY `<ch>` when the app first prints or calls `getc()`.
+    - TX `\x1e<ch><payload>\x1f` — output bytes for Root (`ch 0`) or dynamic app PTY (`ch 1..8`).
+    - TX `\x1eC<ch>[K:]<exit_hex>\x1f` — closes app PTY `<ch>` on exit (`K:` on `kill` immediately closes its window / unlinks its dynamic PTY).
+    - RX plain bytes -> Root Shell (`ch 0`); RX **`\x1eI<ch><bytes>\x1f`** -> routed into app `<ch>`'s 64-byte stdin ring buffer (`sys->getc()` / `sys->getc_nonblock()`).
   - On exit, `mux.py` automatically sends `mux off` to restore plain UART0 mode.
 - **Three Host Views (`tlb_smmu/tests/rp2350-unix-lite/mux.py`, pure Python stdlib):**
   ```sh
   cd tlb_smmu/tests/rp2350-unix-lite
 
-  # 1) Dynamic split-screen TUI (starts full-screen Root; opens N right-hand panes ONLY for apps that print!)
-  ./shell.sh --mux          # Ctrl-] quits cleanly, Ctrl-K closes finished app panes
+  # 1) Dynamic split-screen TUI (Ctrl-W, F2, or mouse click switches keyboard focus to ANY window!)
+  ./shell.sh --mux          # Ctrl-] quits cleanly, Ctrl-K closes exited panes
 
-  # 2) Dynamic Linux Pseudo-Terminals (Root + on-demand /tmp/rp2350-tty<N>)
+  # 2) Bidirectional Dynamic Linux Pseudo-Terminals (type in ANY window via screen/picocom!)
   ./shell.sh --pty                  # /tmp/rp2350-root + on-demand /tmp/rp2350-tty1..N
-  ./shell.sh --pty --slots 4        # pre-create tty1..tty4 if attaching `cat` before spawn
+  ./shell.sh --pty --slots 4        # pre-create tty1..tty4 if attaching before spawn
   #   Window 1: screen /tmp/rp2350-root
-  #   Window 2: cat /tmp/rp2350-tty1
-  #   Window 3: cat /tmp/rp2350-tty2
-  #   Window 4: cat /tmp/rp2350-tty3
+  #   Window 2: screen /tmp/rp2350-tty1   # bidirectional keyboard + display!
 
-  # 3) Automated live hardware verification (13/13 PASS: 1-app + 3-app dynamic PTYs on 2 CPUs!)
+  # 3) Automated live hardware verification (dynamic PTYs + POSIX SHM + keyboard + kill)
   ./shell.sh --mux-test
   ```
 
@@ -793,7 +792,9 @@ Virtual terminals are **completely decoupled from CPU count** and allocated **on
   - Finite apps (like `HELLO.BIN`) are **auto-reaped** within 2 ms of exit (freeing their ASID, SRAM frames, and closing their dynamic PTY).
   - **`kill <pid|name|all> [pid2|name2 ...]`** stops and reaps one or more running apps simultaneously — by PID (`kill 3 4`), by case-insensitive app name (`kill PROD.BIN CONS.BIN` or `kill prod cons`), or all at once (`kill all`) — and **immediately closes their terminal window(s) / dynamic PTY(s)** in `mux.py` (sending `\x1eC<ch>K:0x...\x1f`; when the last window closes, Root Shell expands back to full screen!). **`wait`** blocks until finite background apps finish.
 - **Headless (No-Window) App (`QUIET.BIN`, 200 B):**
-  - `apps/quiet.c` never calls `puts`/`put_*`, so it runs with `TTY=none` and opens **zero windows / zero PTYs** in `mux.py`, maps 1 MB private VRAM @ `0x60000000`, writes `"done!\n"` to `/XXX.TXT` on FAT32 Partition 1, unmaps cleanly, and exits `0x70x` (verified via `exec QUIET.BIN` -> `wait` -> `cat XXX.TXT`, **36/36 PASS**).
+  - `apps/quiet.c` never calls `puts`/`put_*`/`getc`, so it runs with `TTY=none` and opens **zero windows / zero PTYs** in `mux.py`, maps 1 MB private VRAM @ `0x60000000`, writes `"done!\n"` to `/XXX.TXT` on FAT32 Partition 1, unmaps cleanly, and exits `0x70x`.
+- **Interactive Multi-Window Keyboard App (`CASE.BIN`, 220 B):**
+  - `apps/case.c` reads live keystrokes routed to its own dynamic PTY via `sys->getc()`, swaps ASCII letter case (`a–z` ↔ `A–Z`), supports Backspace/Enter, and prints live into its own window until killed (`kill CASE.BIN` cleanly unblocks `sys->getc()` -> `-1` and closes its window; **39/39 PASS** on Pi-Zero hardware).
 - **Live Producer + Consumer Demo (`PROD.BIN` + `CONS.BIN`):**
   - `PROD.BIN` (`488 B`) and `CONS.BIN` (`496 B`) both open the 64 KB POSIX SHM segment `"ipc0"` at `0x6FF00000`, streaming 1 KB checksummed frames across a 32-slot lock-free atomic ring buffer (`apps/ipc_ring.h`) in separate private ASIDs across Core 0 + Core 1 until killed.
   - Hardware-verified on Waveshare RP2350-PiZero (**32/32 PASS**): `spawn PROD.BIN CONS.BIN` returned the prompt immediately, `shm` displayed `ipc0 @ 0x6ff00000 (64 KB, REFS=2)` live, `kill PROD.BIN CONS.BIN` stopped both cleanly (`cpus=0+1`), `shm rm ipc0` reclaimed all frames, and `kill all` stopped concurrent 3-app runs with **32/32 SRAM frames free** and **0 SD errors**.

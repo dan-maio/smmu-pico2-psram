@@ -158,6 +158,7 @@ check (bool cond, const char* msg)
 
 constexpr unsigned kMaxProcs          = 4u;
 constexpr unsigned kMaxThreadsPerProc = 2u;
+constexpr unsigned kRxRingSize        = 64u;
 
 struct proc_slot_t
 {
@@ -177,6 +178,10 @@ struct proc_slot_t
   volatile bool  stop_req;
   volatile int   exit_code;
   volatile bool  active;
+  /* Per-process interactive keyboard input ring buffer (routed by tty_ch). */
+  uint8_t        rx_buf[kRxRingSize];
+  uint8_t        rx_head;
+  uint8_t        rx_tail;
   /* Secondary worker thread spawned by the PIC app via sys->thread_create(). */
   upic_thread_fn worker_fn;
   uint32_t       worker_arg;
@@ -258,6 +263,132 @@ proc_release_tty (proc_slot_t* p, int exit_code, bool killed = false)
       p->tty_ch = 0u;
     }
   s_tty_mtx.unlock ();
+}
+
+/* -------------------------------------------------------------------------
+ * Bidirectional UART0 RX Demuxer (Root ch 0 + per-app dynamic PTYs ch 1..8)
+ *
+ * Incoming wire format when g_mux_mode == true:
+ *   - Plain bytes (outside \x1e...\x1f) -> Root Shell (ch 0)
+ *   - `\x1eI<ch><bytes>\x1f`            -> App owning dynamic PTY <ch> (1..8)
+ * ------------------------------------------------------------------------- */
+
+static mutex   s_rx_mtx{ "rx" };
+static uint8_t s_shell_rx[kRxRingSize];
+static uint8_t s_shell_rx_head = 0u;
+static uint8_t s_shell_rx_tail = 0u;
+static uint8_t s_rx_state      = 0u;
+static uint8_t s_rx_ch         = 0u;
+
+static void
+rx_push_byte_l (unsigned ch, uint8_t b)
+{
+  if (ch == 0u)
+    {
+      uint8_t next = static_cast<uint8_t> ((s_shell_rx_head + 1u) & (kRxRingSize - 1u));
+      if (next != s_shell_rx_tail)
+        {
+          s_shell_rx[s_shell_rx_head] = b;
+          s_shell_rx_head             = next;
+        }
+      return;
+    }
+  for (unsigned i = 0u; i < kMaxProcs; ++i)
+    {
+      if (s_procs[i].active && s_procs[i].tty_ch == ch)
+        {
+          uint8_t next = static_cast<uint8_t> ((s_procs[i].rx_head + 1u)
+                                               & (kRxRingSize - 1u));
+          if (next != s_procs[i].rx_tail)
+            {
+              s_procs[i].rx_buf[s_procs[i].rx_head] = b;
+              s_procs[i].rx_head                    = next;
+            }
+          return;
+        }
+    }
+}
+
+static void
+uart0_rx_pump_l (void)
+{
+  constexpr uint32_t kUart0Dr = 0x40070000u;
+  constexpr uint32_t kUart0Fr = 0x40070018u;
+  constexpr uint32_t kFrRxfe  = 1u << 4;
+
+  while ((rp2350::reg (kUart0Fr) & kFrRxfe) == 0u)
+    {
+      uint8_t b = static_cast<uint8_t> (rp2350::reg (kUart0Dr) & 0xFFu);
+      if (!g_mux_mode)
+        {
+          s_rx_state = 0u;
+          rx_push_byte_l (0u, b);
+          continue;
+        }
+      if (s_rx_state == 0u)
+        {
+          if (b == 0x1Eu)
+            s_rx_state = 1u;
+          else
+            rx_push_byte_l (0u, b);
+        }
+      else if (s_rx_state == 1u)
+        {
+          if (b == 'I')
+            s_rx_state = 2u;
+          else if (b >= '0' && b <= '8')
+            {
+              s_rx_ch    = static_cast<uint8_t> (b - '0');
+              s_rx_state = 3u;
+            }
+          else
+            s_rx_state = 0u;
+        }
+      else if (s_rx_state == 2u)
+        {
+          if (b >= '0' && b <= '8')
+            {
+              s_rx_ch    = static_cast<uint8_t> (b - '0');
+              s_rx_state = 3u;
+            }
+          else
+            s_rx_state = 0u;
+        }
+      else /* s_rx_state == 3u */
+        {
+          if (b == 0x1Fu)
+            s_rx_state = 0u;
+          else if (b == 0x1Eu)
+            s_rx_state = 1u;
+          else
+            rx_push_byte_l (s_rx_ch, b);
+        }
+    }
+}
+
+static void
+proc_inject_rx_str (const char* app_name, const char* s)
+{
+  s_rx_mtx.lock ();
+  for (unsigned i = 0u; i < kMaxProcs; ++i)
+    {
+      if (s_procs[i].active && std::strcmp (s_procs[i].name, app_name) == 0)
+        {
+          for (const char* p = s; *p; ++p)
+            {
+              uint8_t next = static_cast<uint8_t> ((s_procs[i].rx_head + 1u)
+                                                   & (kRxRingSize - 1u));
+              if (next != s_procs[i].rx_tail)
+                {
+                  s_procs[i].rx_buf[s_procs[i].rx_head]
+                      = static_cast<uint8_t> (*p);
+                  s_procs[i].rx_head = next;
+                }
+            }
+          break;
+        }
+    }
+  s_rx_mtx.unlock ();
 }
 
 /* -------------------------------------------------------------------------
@@ -403,6 +534,42 @@ sys_shm_unlink (const char* name)
   return tlb_shm_unlink (name);
 }
 
+static int
+sys_getc_nonblock (void)
+{
+  proc_slot_t* p = current_proc ();
+  if (!p)
+    return -1;
+  (void)current_proc_channel (); /* ensure dynamic PTY is open for input! */
+  s_rx_mtx.lock ();
+  uart0_rx_pump_l ();
+  int ret = -1;
+  if (p->rx_tail != p->rx_head)
+    {
+      ret        = static_cast<int> (p->rx_buf[p->rx_tail]);
+      p->rx_tail = static_cast<uint8_t> ((p->rx_tail + 1u) & (kRxRingSize - 1u));
+    }
+  s_rx_mtx.unlock ();
+  return ret;
+}
+
+static int
+sys_getc (void)
+{
+  proc_slot_t* p = current_proc ();
+  if (!p)
+    return -1;
+  (void)current_proc_channel (); /* ensure dynamic PTY is open for input! */
+  while (!p->stop_req)
+    {
+      int c = sys_getc_nonblock ();
+      if (c >= 0)
+        return c;
+      sysclock.sleep_for (5);
+    }
+  return -1;
+}
+
 static int sys_thread_create (upic_thread_fn fn, uint32_t arg);
 static int sys_thread_join (int tid);
 
@@ -412,7 +579,7 @@ static const unix_api_t g_unix_api = {
   sys_getpid,        sys_getcpu,     sys_getasid,    sys_cycles,
   sys_write_file,    sys_read_file,  sys_yield,      sys_thread_create,
   sys_thread_join,   sys_sleep_ms,   sys_should_stop, sys_shm_open,
-  sys_shm_close,     sys_shm_unlink
+  sys_shm_close,     sys_shm_unlink, sys_getc,       sys_getc_nonblock
 };
 
 /* -------------------------------------------------------------------------
@@ -547,6 +714,8 @@ proc_spawn (unsigned slot, const char* filename, uint32_t arg)
   p->done          = false;
   p->stop_req      = false;
   p->exit_code     = -999;
+  p->rx_head       = 0u;
+  p->rx_tail       = 0u;
   p->worker_fn     = nullptr;
   p->worker_arg    = 0u;
   p->worker_ready  = false;
@@ -958,15 +1127,32 @@ cmd_ps (void)
 
 static uint8_t s_xfer_buf[16384];
 
+static int
+shell_rx_pop (void)
+{
+  s_rx_mtx.lock ();
+  uart0_rx_pump_l ();
+  int ret = -1;
+  if (s_shell_rx_tail != s_shell_rx_head)
+    {
+      ret             = static_cast<int> (s_shell_rx[s_shell_rx_tail]);
+      s_shell_rx_tail = static_cast<uint8_t> ((s_shell_rx_tail + 1u)
+                                              & (kRxRingSize - 1u));
+    }
+  s_rx_mtx.unlock ();
+  return ret;
+}
+
 static char
 uart0_getc (void)
 {
-  constexpr uint32_t kUart0Dr = 0x40070000u;
-  constexpr uint32_t kUart0Fr = 0x40070018u;
-  constexpr uint32_t kFrRxfe  = 1u << 4;
-  while (rp2350::reg (kUart0Fr) & kFrRxfe)
-    this_thread::yield ();
-  return static_cast<char> (rp2350::reg (kUart0Dr) & 0xFFu);
+  for (;;)
+    {
+      int c = shell_rx_pop ();
+      if (c >= 0)
+        return static_cast<char> (c);
+      this_thread::yield ();
+    }
 }
 
 #if INTERACTIVE_SHELL
@@ -975,16 +1161,15 @@ uart0_getc (void)
 static char
 uart0_getc_shell (void)
 {
-  constexpr uint32_t kUart0Dr = 0x40070000u;
-  constexpr uint32_t kUart0Fr = 0x40070018u;
-  constexpr uint32_t kFrRxfe  = 1u << 4;
-  while (rp2350::reg (kUart0Fr) & kFrRxfe)
+  for (;;)
     {
+      int c = shell_rx_pop ();
+      if (c >= 0)
+        return static_cast<char> (c);
       tlb_uos_flush_core1_fault ();
       proc_reap_finished ();
       sysclock.sleep_for (2);
     }
-  return static_cast<char> (rp2350::reg (kUart0Dr) & 0xFFu);
 }
 #endif
 
@@ -1731,14 +1916,19 @@ os_main (int argc, char* argv[])
                            sizeof (g_seed_quiet_bin))
              == 0,
          "install /QUIET.BIN headless (no-terminal) PIC app onto FAT32");
+  check (fat32_write_file (&g_fs, "CASE.BIN", g_seed_case_bin,
+                           sizeof (g_seed_case_bin))
+             == 0,
+         "install /CASE.BIN interactive swap-case keyboard app onto FAT32");
   aprintf ("Installed PIC apps: HELLO (%u B), VMEM (%u B), SMPAPP (%u B), "
-           "PROD (%u B), CONS (%u B), QUIET (%u B)\n\n",
+           "PROD (%u B), CONS (%u B), QUIET (%u B), CASE (%u B)\n\n",
            static_cast<unsigned> (sizeof (g_seed_hello_bin)),
            static_cast<unsigned> (sizeof (g_seed_vmem_bin)),
            static_cast<unsigned> (sizeof (g_seed_smpapp_bin)),
            static_cast<unsigned> (sizeof (g_seed_prod_bin)),
            static_cast<unsigned> (sizeof (g_seed_cons_bin)),
-           static_cast<unsigned> (sizeof (g_seed_quiet_bin)));
+           static_cast<unsigned> (sizeof (g_seed_quiet_bin)),
+           static_cast<unsigned> (sizeof (g_seed_case_bin)));
 
   /* Run automated Unix-Lite OS verification session. */
   check (run_shell_cmd ("uname") == 0, "cmd: uname");
@@ -1759,6 +1949,13 @@ os_main (int argc, char* argv[])
   check (run_shell_cmd ("wait") == 0, "cmd: wait (QUIET.BIN completes cleanly)");
   check (run_shell_cmd ("cat XXX.TXT") == 0,
          "cmd: cat /XXX.TXT (contains 'done!' from headless app)");
+  check (run_shell_cmd ("exec CASE.BIN") == 0,
+         "cmd: exec /CASE.BIN (interactive swap-case keyboard app)");
+  sysclock.sleep_for (40);
+  proc_inject_rx_str ("CASE.BIN", "Hello RP2350!\r");
+  sysclock.sleep_for (80);
+  check (run_shell_cmd ("kill CASE.BIN") == 0,
+         "cmd: kill CASE.BIN (cleanly exits interactive keyboard app)");
   check (run_shell_cmd ("exec SMPAPP.BIN") == 0,
          "cmd: exec /SMPAPP.BIN (background dual-core app, prompt returns!)");
   sysclock.sleep_for (350);

@@ -11,14 +11,18 @@ Completely decoupled from CPU count:
   - Headless apps  -> Open ZERO terminals / panes!
 
 Wire framing (ASCII-safe, atomic per uart::write() under RP2350 SIO spinlock):
-  \\x1eO<ch><pid>:<name>\\x1f   -> Open dynamic app PTY <ch> for <name> (pid)
-  \\x1e<ch><payload>\\x1f        -> Output bytes for ch 0 (root) or ch 1..8 (app)
-  \\x1eC<ch><exit_hex>\\x1f      -> Close dynamic app PTY <ch> with exit status
+  TX (Board -> Host):
+    \\x1eO<ch><pid>:<name>\\x1f   -> Open dynamic app PTY <ch> for <name> (pid)
+    \\x1e<ch><payload>\\x1f        -> Output bytes for ch 0 (root) or ch 1..8 (app)
+    \\x1eC<ch>[K:]<exit_hex>\\x1f  -> Close dynamic app PTY <ch> (K: closes window)
+  RX (Host -> Board):
+    plain bytes                   -> Keyboard input for Root Shell (ch 0)
+    \\x1eI<ch><bytes>\\x1f         -> Keyboard input for App PTY <ch> (1..8)
 
 Modes:
-  ./mux.py [/dev/ttyACM0]                  # Dynamic split-screen curses TUI
-  ./mux.py --pty [--slots N] [/dev/ttyACM0]# Linux PTYs (/tmp/rp2350-root + dynamic ttyN)
-  ./mux.py --test [/dev/ttyACM0]           # Automated 1-app + 3-app dynamic PTY test
+  ./mux.py [/dev/ttyACM0]                  # Dynamic split-screen TUI (Ctrl-W/F2/click focuses any window!)
+  ./mux.py --pty [--slots N] [/dev/ttyACM0]# Bidirectional Linux PTYs (/tmp/rp2350-root + tty1..N)
+  ./mux.py --test [/dev/ttyACM0]           # Automated PTY + SHM + keyboard + kill hardware test
 """
 
 import curses
@@ -154,6 +158,18 @@ def write_slow(fd: int, text: str) -> None:
     for ch in text:
         os.write(fd, ch.encode("ascii"))
         time.sleep(0.002)
+
+
+def send_window_input(fd: int, ch: int, data: bytes) -> None:
+    """Send keyboard input bytes to Root (ch 0) or a specific App window (ch 1..8)."""
+    clean = bytes(b for b in data if b not in (RS, US))
+    if not clean:
+        return
+    if ch == 0:
+        os.write(fd, clean)
+    else:
+        frame = bytes([RS, ord("I"), ord("0") + (ch & 0xF)]) + clean + bytes([US])
+        os.write(fd, frame)
 
 
 def read_mux_until(
@@ -355,6 +371,21 @@ def run_test(dev: str) -> int:
             "headless QUIET.BIN opened ZERO windows/PTYs and wrote 'done!' to /XXX.TXT",
             f"open={op_q} cat={rq3[0][0]!r}")
 
+        # Test 2c: Interactive keyboard input into CASE.BIN window (`tty1`)!
+        write_slow(fd, "exec CASE.BIN\r")
+        rc1 = read_mux_until(fd, parser, PROMPT, timeout=4.0, end_only=True)
+        rc2 = collect_mux_for(fd, parser, 0.15)
+        send_window_input(fd, 1, b"Hello_RP2350!\r")
+        rc3 = collect_mux_for(fd, parser, 0.25)
+        write_slow(fd, "kill CASE.BIN\r")
+        rc4 = read_mux_until(fd, parser, PROMPT, timeout=4.0, end_only=True)
+        rc_all, op_c, cl_c = merge_mux(rc1, rc2, rc3, rc4)
+        chk("hELLO_rp2350!" in rc_all.get(1, "") and "hELLO_rp2350!" not in rc_all[0],
+            "CASE.BIN received tty1 keyboard input ('Hello_RP2350!') -> printed 'hELLO_rp2350!'",
+            repr(rc_all.get(1, "")))
+        chk(len(cl_c) == 1 and "K:0x8" in cl_c[0][1],
+            "kill CASE.BIN closed tty1 window cleanly", repr(cl_c))
+
         # Test 3: 3 simultaneous apps -> 3 dynamic PTYs -> `kill all`!
         write_slow(fd, "spawn HELLO.BIN VMEM.BIN SMPAPP.BIN\r")
         r2a = read_mux_until(fd, parser, PROMPT, timeout=5.0, end_only=True)
@@ -450,13 +481,13 @@ def run_pty(dev: str, pre_slots: int = 0) -> int:
         for ch in range(1, pre_slots + 1):
             ensure_app_pty(ch)
 
-        print("==> RP2350-UnixLite Dynamic Linux PTY Bridge active!")
+        print("==> RP2350-UnixLite Bidirectional Dynamic Linux PTY Bridge active!")
         print("      Root Shell : screen /tmp/rp2350-root   (alias: /tmp/rp2350-shell)")
         if pre_slots > 0:
             for ch in range(1, pre_slots + 1):
-                print(f"      App PTY {ch}  : cat /tmp/rp2350-tty{ch}")
+                print(f"      App PTY {ch}  : screen /tmp/rp2350-tty{ch}  (or: cat /tmp/rp2350-tty{ch})")
         else:
-            print("      App PTYs   : created ON DEMAND at /tmp/rp2350-tty<N> when apps print!")
+            print("      App PTYs   : created ON DEMAND at /tmp/rp2350-tty<N> (bidirectional keyboard + output!)")
             print("                   (Tip: pass `--slots 4` to pre-create tty1..tty4 before running apps)")
         print("==> Press Ctrl-C here to cleanly disable mux mode and exit.\n")
         sys.stdout.flush()
@@ -464,7 +495,8 @@ def run_pty(dev: str, pre_slots: int = 0) -> int:
         os.write(masters[0], PROMPT.encode("ascii"))
 
         while not stop:
-            r, _, _ = select.select([fd, masters[0]], [], [], 0.15)
+            watch = [fd] + list(masters.values())
+            r, _, _ = select.select(watch, [], [], 0.15)
             if fd in r:
                 try:
                     raw = os.read(fd, 4096)
@@ -511,13 +543,14 @@ def run_pty(dev: str, pre_slots: int = 0) -> int:
                                 os.write(m, bytes(payload))
                             except OSError:
                                 pass
-            if masters[0] in r:
-                try:
-                    inp = os.read(masters[0], 256)
-                except BlockingIOError:
-                    inp = b""
-                if inp:
-                    os.write(fd, inp)
+            for ch, mfd in list(masters.items()):
+                if mfd in r:
+                    try:
+                        inp = os.read(mfd, 256)
+                    except BlockingIOError:
+                        inp = b""
+                    if inp:
+                        send_window_input(fd, ch, inp)
         return 0
     finally:
         leave_mux_mode(fd)
@@ -597,19 +630,24 @@ class PaneBuf:
             i += 1
 
 
-def draw_pane(win, buf: PaneBuf, color_attr: int, show_cursor: bool = False) -> None:
+def draw_pane(
+    win, buf: PaneBuf, color_attr: int, focused: bool = False
+) -> None:
     win.erase()
     h, w = win.getmaxyx()
     if h < 3 or w < 6:
         return
-    win.attron(color_attr)
+    border_attr = color_attr | (curses.A_BOLD if focused else 0)
+    win.attron(border_attr)
     win.box()
-    hdr = f" {buf.title} "
+    tag = " [FOCUS]" if focused else ""
+    hdr = f" {buf.title}{tag} "
     if len(hdr) > w - 4:
         hdr = hdr[: w - 5] + " "
     if len(hdr) < w - 2:
-        win.addstr(0, 2, hdr, color_attr | curses.A_BOLD)
-    win.attroff(color_attr)
+        hdr_attr = (border_attr | curses.A_REVERSE) if focused else (color_attr | curses.A_BOLD)
+        win.addstr(0, 2, hdr, hdr_attr)
+    win.attroff(border_attr)
 
     inner_h = h - 2
     inner_w = w - 2
@@ -627,7 +665,7 @@ def draw_pane(win, buf: PaneBuf, color_attr: int, show_cursor: bool = False) -> 
             win.addnstr(1 + row, 1, ln, inner_w)
         except curses.error:
             pass
-    if show_cursor and tail:
+    if focused and tail:
         cy = 1 + len(tail) - 1
         cx = 1 + min(buf.cur_col, inner_w - 1)
         try:
@@ -635,6 +673,9 @@ def draw_pane(win, buf: PaneBuf, color_attr: int, show_cursor: bool = False) -> 
         except curses.error:
             pass
     win.noutrefresh()
+
+
+MOUSE_SGR_RE = re.compile(rb"\x1b\[<(\d+);(\d+);(\d+)([Mm])")
 
 
 def run_tui(dev: str) -> int:
@@ -646,9 +687,10 @@ def run_tui(dev: str) -> int:
         sys.stderr.write("ERROR: board did not respond with 'rp2350:/# ' / mux: ON\n")
         return 1
 
-    root_pane = PaneBuf("Root Shell (tty0) | Ctrl-] quit | Ctrl-K close exited panes")
-    root_pane.feed("RP2350-UnixLite Non-Blocking Multitasking Shell + Dynamic App PTYs\n")
-    root_pane.feed("Try: spawn PROD.BIN CONS.BIN  |  ps  |  shm  |  kill PROD CONS  |  kill all\n")
+    root_pane = PaneBuf("Root Shell (tty0) | Ctrl-W/click focus | Ctrl-K clear | Ctrl-] quit")
+    root_pane.feed("RP2350-UnixLite Interactive Multi-Window Shell + Dynamic App PTYs\n")
+    root_pane.feed("Try: exec CASE.BIN  (then Ctrl-W or click its window & type!)\n")
+    root_pane.feed("     spawn PROD.BIN CONS.BIN  |  exec QUIET.BIN  |  kill all\n")
     root_pane.feed(PROMPT)
 
     # Dynamic map of active/recent app PTY panes: ch -> PaneBuf (created on \x1eO!)
@@ -666,100 +708,168 @@ def run_tui(dev: str) -> int:
         stdscr.nodelay(True)
         stdscr.keypad(False)
 
+        # Enable SGR mouse click reporting so clicking any window focuses it!
+        os.write(sys.stdout.fileno(), b"\x1b[?1000h\x1b[?1006h")
+
         tfd = sys.stdin.fileno()
         tail0 = ""
+        focused_ch = 0
+        # Bounding boxes of rendered windows for mouse-click focus: (ch, y0, y1, x0, x1)
+        pane_rects: list[tuple[int, int, int, int, int]] = []
         dirty = True
 
+        def cycle_focus() -> None:
+            nonlocal focused_ch
+            order = [0] + sorted(app_panes.keys())
+            if focused_ch not in order:
+                focused_ch = 0
+            else:
+                focused_ch = order[(order.index(focused_ch) + 1) % len(order)]
+
         def render_all() -> None:
+            nonlocal focused_ch
             H, W = stdscr.getmaxyx()
             if H < 4 or W < 20:
                 return
             chs = sorted(app_panes.keys())
+            if focused_ch != 0 and focused_ch not in app_panes:
+                focused_ch = 0
+            pane_rects.clear()
+            focused_win = None
+
             if not chs:
-                # Zero apps need a terminal -> Root Shell uses full screen!
                 w0 = curses.newwin(H, W, 0, 0)
-                draw_pane(w0, root_pane, curses.color_pair(1), show_cursor=True)
+                pane_rects.append((0, 0, H, 0, W))
+                draw_pane(w0, root_pane, curses.color_pair(1), focused=(focused_ch == 0))
+                focused_win = w0
             else:
                 left_w = max(24, (W * 52) // 100)
                 right_w = max(12, W - left_w)
                 n = len(chs)
                 base_h = max(3, H // n)
                 y = 0
+                w0 = curses.newwin(H, left_w, 0, 0)
+                pane_rects.append((0, 0, H, 0, left_w))
+                # Draw non-focused panes first, focused pane last so cursor lands inside it!
+                right_wins: list[tuple[int, object, int]] = []
                 for idx, ch in enumerate(chs):
                     ph = (H - y) if (idx == n - 1) else min(base_h, H - y)
                     if ph < 3:
                         break
                     wp = curses.newwin(ph, right_w, y, left_w)
-                    color = curses.color_pair(2 + (idx % 4))
-                    draw_pane(wp, app_panes[ch], color, show_cursor=False)
+                    pane_rects.append((ch, y, y + ph, left_w, left_w + right_w))
+                    right_wins.append((ch, wp, curses.color_pair(2 + (idx % 4))))
                     y += ph
-                w0 = curses.newwin(H, left_w, 0, 0)
-                draw_pane(w0, root_pane, curses.color_pair(1), show_cursor=True)
+                if focused_ch != 0:
+                    draw_pane(w0, root_pane, curses.color_pair(1), focused=False)
+                for ch, wp, col in right_wins:
+                    if ch != focused_ch:
+                        draw_pane(wp, app_panes[ch], col, focused=False)
+                if focused_ch == 0:
+                    draw_pane(w0, root_pane, curses.color_pair(1), focused=True)
+                    focused_win = w0
+                else:
+                    for ch, wp, col in right_wins:
+                        if ch == focused_ch:
+                            draw_pane(wp, app_panes[ch], col, focused=True)
+                            focused_win = wp
+                            break
+            if focused_win is not None:
+                focused_win.noutrefresh()
             curses.doupdate()
 
-        while True:
-            if dirty:
-                render_all()
-                dirty = False
+        try:
+            while True:
+                if dirty:
+                    render_all()
+                    dirty = False
 
-            r, _, _ = select.select([fd, tfd], [], [], 0.1)
-            if fd in r:
-                try:
-                    raw = os.read(fd, 4096)
-                except BlockingIOError:
-                    raw = b""
-                if raw:
-                    for kind, ch, payload in parser.feed(raw):
-                        if kind == "open" and ch > 0:
-                            info = str(payload)
-                            if ":" in info:
-                                pid_s, name_s = info.split(":", 1)
-                                title = f"tty{ch}: {name_s} (pid={pid_s}) [RUN]"
-                            else:
-                                title = f"tty{ch}: {info} [RUN]"
-                            app_panes[ch] = PaneBuf(title)
-                            dirty = True
-                        elif kind == "close" and ch > 0:
-                            info_s = str(payload)
-                            if info_s.startswith("K:"):
-                                # Killed app -> close its window immediately!
-                                if ch in app_panes:
-                                    del app_panes[ch]
-                                    dirty = True
-                            else:
-                                pb = app_panes.get(ch)
-                                if pb is not None:
-                                    pb.alive = False
-                                    pb.title = pb.title.replace("[RUN]", f"[EXIT {info_s}]")
-                                    dirty = True
-                        elif kind == "data":
-                            txt = bytes(payload).decode("utf-8", errors="replace")
-                            if ch == 0:
-                                root_pane.feed(txt)
-                                tail0 = (tail0 + txt)[-64:]
-                            else:
-                                if ch not in app_panes:
-                                    app_panes[ch] = PaneBuf(f"tty{ch} [RUN]")
-                                app_panes[ch].feed(txt)
-                            dirty = True
-                    if "bye! (shell exiting)" in tail0:
+                r, _, _ = select.select([fd, tfd], [], [], 0.1)
+                if fd in r:
+                    try:
+                        raw = os.read(fd, 4096)
+                    except BlockingIOError:
+                        raw = b""
+                    if raw:
+                        for kind, ch, payload in parser.feed(raw):
+                            if kind == "open" and ch > 0:
+                                info = str(payload)
+                                if ":" in info:
+                                    pid_s, name_s = info.split(":", 1)
+                                    title = f"tty{ch}: {name_s} (pid={pid_s}) [RUN]"
+                                else:
+                                    title = f"tty{ch}: {info} [RUN]"
+                                app_panes[ch] = PaneBuf(title)
+                                dirty = True
+                            elif kind == "close" and ch > 0:
+                                info_s = str(payload)
+                                if info_s.startswith("K:"):
+                                    if ch in app_panes:
+                                        del app_panes[ch]
+                                        if focused_ch == ch:
+                                            focused_ch = 0
+                                        dirty = True
+                                else:
+                                    pb = app_panes.get(ch)
+                                    if pb is not None:
+                                        pb.alive = False
+                                        pb.title = pb.title.replace("[RUN]", f"[EXIT {info_s}]")
+                                        dirty = True
+                            elif kind == "data":
+                                txt = bytes(payload).decode("utf-8", errors="replace")
+                                if ch == 0:
+                                    root_pane.feed(txt)
+                                    tail0 = (tail0 + txt)[-64:]
+                                else:
+                                    if ch not in app_panes:
+                                        app_panes[ch] = PaneBuf(f"tty{ch} [RUN]")
+                                    app_panes[ch].feed(txt)
+                                dirty = True
+                        if "bye! (shell exiting)" in tail0:
+                            break
+                if tfd in r:
+                    try:
+                        chb = os.read(tfd, 256)
+                    except BlockingIOError:
+                        chb = b""
+                    if not chb:
                         break
-            if tfd in r:
-                try:
-                    chb = os.read(tfd, 64)
-                except BlockingIOError:
-                    chb = b""
-                if not chb:
-                    break
-                if b"\x1d" in chb:  # Ctrl-]
-                    break
-                if b"\x0b" in chb:  # Ctrl-K closes exited app panes
-                    for ch in [c for c, pb in app_panes.items() if not pb.alive]:
-                        del app_panes[ch]
-                    dirty = True
-                    chb = chb.replace(b"\x0b", b"")
-                if chb:
-                    os.write(fd, chb)
+                    if b"\x1d" in chb:  # Ctrl-] quits cleanly
+                        break
+                    # Handle SGR mouse clicks to focus clicked window!
+                    def _on_mouse(m: re.Match) -> bytes:
+                        nonlocal focused_ch, dirty
+                        btn = int(m.group(1))
+                        mx = int(m.group(2)) - 1
+                        my = int(m.group(3)) - 1
+                        ev = m.group(4)
+                        if ev == b"M" and (btn & 0x43) == 0:  # Left-button press
+                            for pch, y0, y1, x0, x1 in pane_rects:
+                                if y0 <= my < y1 and x0 <= mx < x1:
+                                    if focused_ch != pch:
+                                        focused_ch = pch
+                                        dirty = True
+                                    break
+                        return b""
+
+                    chb = MOUSE_SGR_RE.sub(_on_mouse, chb)
+                    # Ctrl-W (0x17) or F2 (\x1bOQ / \x1b[12~) cycles window focus!
+                    for seq in (b"\x17", b"\x1bOQ", b"\x1b[12~"):
+                        while seq in chb:
+                            cycle_focus()
+                            dirty = True
+                            chb = chb.replace(seq, b"", 1)
+                    if b"\x0b" in chb:  # Ctrl-K closes exited app panes
+                        for ch in [c for c, pb in app_panes.items() if not pb.alive]:
+                            del app_panes[ch]
+                            if focused_ch == ch:
+                                focused_ch = 0
+                        dirty = True
+                        chb = chb.replace(b"\x0b", b"")
+                    if chb:
+                        send_window_input(fd, focused_ch, chb)
+        finally:
+            os.write(sys.stdout.fileno(), b"\x1b[?1000l\x1b[?1006l")
 
     try:
         curses.wrapper(curses_main)

@@ -70,6 +70,9 @@ typedef struct unix_api
   void*    (*shm_open) (const char* name, size_t bytes, uint32_t flags);
   int      (*shm_close) (const char* name);
   int      (*shm_unlink) (const char* name);
+  /* Interactive per-window keyboard input (from this process's dynamic PTY). */
+  int      (*getc) (void);          /* blocking; returns 0..255, or -1 on kill */
+  int      (*getc_nonblock) (void); /* non-blocking; returns 0..255, or -1 */
 } unix_api_t;
 
 typedef int (*upic_entry_fn) (const unix_api_t* sys, uint32_t arg);
