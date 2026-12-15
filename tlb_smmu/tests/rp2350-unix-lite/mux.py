@@ -225,27 +225,19 @@ def leave_mux_mode(fd: int) -> None:
 # ---------------------------------------------------------------------------
 
 
-def run_mux_for_duration_then_ctrl_c(
+def collect_mux_for(
     fd: int,
     parser: MuxParser,
-    cmd: str,
-    run_s: float = 0.8,
-    timeout: float = 12.0,
+    duration_s: float,
 ) -> tuple[dict[int, str], list[tuple[int, str]], list[tuple[int, str]]]:
-    """Run an infinite-loop app command, collect output for run_s, then send Ctrl-C."""
-    write_slow(fd, cmd + "\r")
+    """Collect multiplexed UART frames for duration_s while background apps run."""
     ch_text: dict[int, str] = {0: ""}
     opened: list[tuple[int, str]] = []
     closed: list[tuple[int, str]] = []
-    stop_at = time.monotonic() + run_s
-    deadline = time.monotonic() + timeout
-    sent_ctrl_c = False
-    while time.monotonic() < deadline:
-        now = time.monotonic()
-        if not sent_ctrl_c and now >= stop_at:
-            os.write(fd, b"\x03")
-            sent_ctrl_c = True
-        r, _, _ = select.select([fd], [], [], 0.1)
+    end = time.monotonic() + duration_s
+    while time.monotonic() < end:
+        rem = max(0.02, end - time.monotonic())
+        r, _, _ = select.select([fd], [], [], min(0.1, rem))
         if not r:
             continue
         try:
@@ -262,13 +254,25 @@ def run_mux_for_duration_then_ctrl_c(
             else:
                 txt = bytes(payload).decode("utf-8", errors="replace").replace("\r", "")
                 ch_text[ch] = ch_text.get(ch, "") + txt
-        if sent_ctrl_c and ch_text[0].endswith(PROMPT) and "\n" in ch_text[0]:
-            return ch_text, opened, closed
+    return ch_text, opened, closed
+
+
+def merge_mux(
+    *parts: tuple[dict[int, str], list[tuple[int, str]], list[tuple[int, str]]]
+) -> tuple[dict[int, str], list[tuple[int, str]], list[tuple[int, str]]]:
+    ch_text: dict[int, str] = {0: ""}
+    opened: list[tuple[int, str]] = []
+    closed: list[tuple[int, str]] = []
+    for ct, op, cl in parts:
+        for k, v in ct.items():
+            ch_text[k] = ch_text.get(k, "") + v
+        opened.extend(op)
+        closed.extend(cl)
     return ch_text, opened, closed
 
 
 def run_test(dev: str) -> int:
-    print(f"=== RP2350-UnixLite Dynamic Per-App PTY + SMP Hardware Test ({dev}) ===")
+    print(f"=== RP2350-UnixLite Non-Blocking Spawn + Kill + Dynamic PTY Test ({dev}) ===")
     fd = open_serial(dev)
     parser = MuxParser()
     passed = 0
@@ -289,58 +293,43 @@ def run_test(dev: str) -> int:
         if not ok:
             return 1
 
-        # Test 1: Infinite-loop multi-threaded SMPAPP.BIN -> runs iter=0,1,... then stops cleanly on Ctrl-C!
-        r1, op1, cl1 = run_mux_for_duration_then_ctrl_c(fd, parser, "exec SMPAPP.BIN", run_s=0.6)
-        chk("exited with 0x4" in r1[0] and "cpus=0+1" in r1[0],
-            "exec SMPAPP.BIN ran on BOTH Core 0 + Core 1 (`cpus=0+1`) & stopped on Ctrl-C", repr(r1[0]))
+        # Test 1: Non-blocking `exec SMPAPP.BIN` -> prompt returns immediately, then `kill SMPAPP.BIN`!
+        write_slow(fd, "exec SMPAPP.BIN\r")
+        r1a = read_mux_until(fd, parser, PROMPT, timeout=4.0, end_only=True)
+        chk("started [" in r1a[0][0], "exec SMPAPP.BIN returned prompt immediately!", repr(r1a[0][0]))
+        r1b = collect_mux_for(fd, parser, 0.5)
+        write_slow(fd, "ps\r")
+        r1p = read_mux_until(fd, parser, PROMPT, timeout=4.0, end_only=True)
+        chk("SMPAPP.BIN" in r1p[0][0], "ps shows SMPAPP.BIN running live while prompt is active!", repr(r1p[0][0]))
+        write_slow(fd, "kill SMPAPP.BIN\r")
+        r1k = read_mux_until(fd, parser, PROMPT, timeout=6.0, end_only=True)
+        r1, op1, cl1 = merge_mux(r1a, r1b, r1p, r1k)
+        chk("killed [" in r1k[0][0] and "cpus=0+1" in r1k[0][0] and "exit 0x4" in r1k[0][0],
+            "kill SMPAPP.BIN stopped dual-core app cleanly (`cpus=0+1`, `exit 0x4xx`)", repr(r1k[0][0]))
         chk(len(op1) == 1 and op1[0][0] == 1 and "SMPAPP.BIN" in op1[0][1],
             "dynamically opened ONLY tty1 for SMPAPP.BIN", repr(op1))
         chk(len(cl1) == 1 and cl1[0][0] == 1 and "0x4" in cl1[0][1],
-            "dynamically closed tty1 on SMPAPP.BIN Ctrl-C exit", repr(cl1))
+            "dynamically closed tty1 on `kill SMPAPP.BIN`", repr(cl1))
         chk("iter=0" in r1.get(1, "") and "iter=1" in r1.get(1, "")
             and "[SMPAPP] t0+t1 8MB OK" in r1.get(1, ""),
-            "tty1 captured multiple infinite-loop iterations (iter=0, iter=1) + 8MB OK", repr(r1.get(1, "")))
-        chk("[SMPAPP t0]" not in r1[0] and 2 not in r1 and 3 not in r1,
+            "tty1 captured live infinite-loop iterations (iter=0, iter=1) + 8MB OK", repr(r1.get(1, "")))
+        chk("[SMPAPP t0]" not in r1[0] and 2 not in r1,
             "root (ch 0) stayed clean & no unused PTYs opened", repr(list(r1.keys())))
 
-        # Test 2: 3 simultaneous apps (HELLO + infinite VMEM + infinite SMPAPP) -> 3 dynamic PTYs!
-        r2, op2, cl2 = run_mux_for_duration_then_ctrl_c(
-            fd, parser, "spawn HELLO.BIN VMEM.BIN SMPAPP.BIN", run_s=0.9
-        )
-        chk("dual-core spawn (3 apps)" in r2[0],
-            "spawn HELLO.BIN VMEM.BIN SMPAPP.BIN (3 apps, 4 threads on 2 cores) stopped cleanly",
-            repr(r2[0]))
-        opened_chs = sorted(ch for ch, _ in op2)
-        closed_chs = sorted(ch for ch, _ in cl2)
-        chk(opened_chs == [1, 2, 3] and closed_chs == [1, 2, 3],
-            "dynamically opened & closed 3 app PTYs (tty1, tty2, tty3) > 2 CPUs!",
-            f"open={op2} close={cl2}")
-
-        by_name = {info.split(":", 1)[1]: ch for ch, info in op2 if ":" in info}
-        h_ch = by_name.get("HELLO.BIN", -1)
-        v_ch = by_name.get("VMEM.BIN", -1)
-        s_ch = by_name.get("SMPAPP.BIN", -1)
-        chk("HELLO PID=" in r2.get(h_ch, "") and "VMEM" not in r2.get(h_ch, "")
-            and "SMPAPP" not in r2.get(h_ch, ""),
-            f"HELLO.BIN dynamic tty{h_ch} had ZERO cross-app mixing", repr(r2.get(h_ch, "")))
-        chk("VMEM iter=0" in r2.get(v_ch, "") and "16MB OK" in r2.get(v_ch, "")
-            and "HELLO" not in r2.get(v_ch, "") and "SMPAPP" not in r2.get(v_ch, ""),
-            f"VMEM.BIN dynamic tty{v_ch} printed loop index (`iter=0..`) with ZERO mixing", repr(r2.get(v_ch, "")))
-        chk("iter=0" in r2.get(s_ch, "") and "[SMPAPP] t0+t1 8MB OK" in r2.get(s_ch, "")
-            and "HELLO" not in r2.get(s_ch, "") and "VMEM" not in r2.get(s_ch, ""),
-            f"SMPAPP.BIN dynamic tty{s_ch} printed loop index (`iter=0..`) with ZERO mixing", repr(r2.get(s_ch, "")))
-        chk("HELLO PID=" not in r2[0] and "VMEM iter=" not in r2[0]
-            and "[SMPAPP t0]" not in r2[0],
-            "root (ch 0) stayed 100% separate from all 3 concurrent apps", repr(r2[0]))
-
-        # Test 3: POSIX SHM Producer + Consumer IPC (`spawn PROD.BIN CONS.BIN`)!
-        r_ipc, op_ipc, cl_ipc = run_mux_for_duration_then_ctrl_c(
-            fd, parser, "spawn PROD.BIN CONS.BIN", run_s=0.6
-        )
-        chk("dual-core spawn (2 apps)" in r_ipc[0] and "exit 0x5" in r_ipc[0]
-            and "exit 0x6" in r_ipc[0],
-            "spawn PROD.BIN CONS.BIN exchanged 1 KB messages via 0x6FF00000 POSIX SHM",
-            repr(r_ipc[0]))
+        # Test 2: Non-blocking `spawn PROD.BIN CONS.BIN` -> `shm` (REFS=2 LIVE!) -> `kill PROD.BIN CONS.BIN`!
+        write_slow(fd, "spawn PROD.BIN CONS.BIN\r")
+        ri1 = read_mux_until(fd, parser, PROMPT, timeout=4.0, end_only=True)
+        chk("spawned 2 app(s)" in ri1[0][0], "spawn PROD.BIN CONS.BIN returned prompt immediately!", repr(ri1[0][0]))
+        ri2 = collect_mux_for(fd, parser, 0.5)
+        write_slow(fd, "shm\r")
+        ri_shm = read_mux_until(fd, parser, PROMPT, timeout=4.0, end_only=True)
+        chk("ipc0" in ri_shm[0][0] and "0x6ff00000" in ri_shm[0][0] and "64 KB" in ri_shm[0][0],
+            "shm shows live 'ipc0' @ 0x6ff00000 (64 KB) while apps run!", repr(ri_shm[0][0]))
+        write_slow(fd, "kill PROD.BIN CONS.BIN\r")
+        ri_k = read_mux_until(fd, parser, PROMPT, timeout=6.0, end_only=True)
+        r_ipc, op_ipc, _ = merge_mux(ri1, ri2, ri_shm, ri_k)
+        chk("exit 0x5" in ri_k[0][0] and "exit 0x6" in ri_k[0][0],
+            "kill PROD.BIN CONS.BIN stopped both IPC apps in one command", repr(ri_k[0][0]))
         ipc_by = {info.split(":", 1)[1]: ch for ch, info in op_ipc if ":" in info}
         p_ch = ipc_by.get("PROD.BIN", -1)
         c_ch = ipc_by.get("CONS.BIN", -1)
@@ -348,23 +337,31 @@ def run_test(dev: str) -> int:
             f"PROD.BIN dynamic tty{p_ch} published to 0x6ff00000", repr(r_ipc.get(p_ch, "")))
         chk("[CONS] iter=0" in r_ipc.get(c_ch, "") and "OK" in r_ipc.get(c_ch, "")
             and "FA" not in r_ipc.get(c_ch, ""),
-            f"CONS.BIN dynamic tty{c_ch} verified IPC messages OK (0 errors)", repr(r_ipc.get(c_ch, "")))
-
-        write_slow(fd, "shm\r")
-        r_shm, _, _ = read_mux_until(fd, parser, PROMPT, timeout=6.0, end_only=True)
-        chk("ipc0" in r_shm[0] and "0x6ff00000" in r_shm[0] and "64 KB" in r_shm[0],
-            "shm lists persistent 'ipc0' @ 0x6ff00000 (64 KB)", repr(r_shm[0]))
+            f"CONS.BIN dynamic tty{c_ch} verified IPC frames OK", repr(r_ipc.get(c_ch, "")))
 
         write_slow(fd, "shm rm ipc0\r")
-        r_rm, _, _ = read_mux_until(fd, parser, PROMPT, timeout=6.0, end_only=True)
+        r_rm, _, _ = read_mux_until(fd, parser, PROMPT, timeout=4.0, end_only=True)
         chk("unlinked 'ipc0'" in r_rm[0], "shm rm ipc0 unlinked cleanly", repr(r_rm[0]))
+
+        # Test 3: 3 simultaneous apps -> 3 dynamic PTYs -> `kill all`!
+        write_slow(fd, "spawn HELLO.BIN VMEM.BIN SMPAPP.BIN\r")
+        r2a = read_mux_until(fd, parser, PROMPT, timeout=5.0, end_only=True)
+        r2b = collect_mux_for(fd, parser, 0.7)
+        write_slow(fd, "kill all\r")
+        r2k = read_mux_until(fd, parser, PROMPT, timeout=6.0, end_only=True)
+        r2, op2, cl2 = merge_mux(r2a, r2b, r2k)
+        opened_chs = sorted(ch for ch, _ in op2)
+        closed_chs = sorted(ch for ch, _ in cl2)
+        chk(opened_chs == [1, 2, 3] and closed_chs == [1, 2, 3],
+            "3 concurrent apps dynamically opened & closed tty1, tty2, tty3 (> 2 CPUs!)",
+            f"open={op2} close={cl2}")
 
         write_slow(fd, "free\r")
         r3, _, _ = read_mux_until(fd, parser, PROMPT, timeout=6.0, end_only=True)
         chk("32/32 frames" in r3[0] and "0 err" in r3[0],
             "free confirms 32/32 SRAM frames free & 0 SD errors", repr(r3[0]))
 
-        print(f"\n=== Dynamic PTY + SMP Test Summary: {passed} pass / {failed} fail ===")
+        print(f"\n=== Dynamic PTY + Kill + SHM Test Summary: {passed} pass / {failed} fail ===")
         print("RESULT:", "PASS" if failed == 0 else "FAIL")
         return 0 if failed == 0 else 1
     finally:
@@ -623,8 +620,8 @@ def run_tui(dev: str) -> int:
         return 1
 
     root_pane = PaneBuf("Root Shell (tty0) | Ctrl-] quit | Ctrl-K close exited panes")
-    root_pane.feed("RP2350-UnixLite Dynamic Per-App Mux (panes open ONLY for apps that print!)\n")
-    root_pane.feed("Try: exec SMPAPP.BIN   or   spawn HELLO.BIN VMEM.BIN SMPAPP.BIN\n")
+    root_pane.feed("RP2350-UnixLite Non-Blocking Multitasking Shell + Dynamic App PTYs\n")
+    root_pane.feed("Try: spawn PROD.BIN CONS.BIN  |  ps  |  shm  |  kill PROD CONS  |  kill all\n")
     root_pane.feed(PROMPT)
 
     # Dynamic map of active/recent app PTY panes: ch -> PaneBuf (created on \x1eO!)

@@ -788,11 +788,17 @@ Virtual terminals are **completely decoupled from CPU count** and allocated **on
   - `int tlb_shm_close (const char* name);` — decrements ref-count; segment data persists until unlinked (true POSIX semantics).
   - `int tlb_shm_unlink (const char* name);` — unmaps all pages, frees SRAM frames + microSD swap slots, and shoots down ASID-0 TLB entries on both cores.
   - `tlb_shm_stat()`, `tlb_shm_list()`, `tlb_shm_region_info()` — exposed via the shell command **`shm`**, **`shm rm <name>`**, and **`shm clear`**.
+- **Non-Blocking Multitasking Shell & `kill` Command:**
+  - `exec <bin>` and `spawn <b1> [b2..b4]` launch apps into free process slots (`kMaxProcs = 4`) and **return the `rp2350:/# ` prompt immediately** so you can inspect `ps`, `free`, `shm`, launch additional apps, or manage files while background apps stream live into their dynamic PTY panes.
+  - Finite apps (like `HELLO.BIN`) are **auto-reaped** within 2 ms of exit (freeing their ASID, SRAM frames, and closing their dynamic PTY).
+  - **`kill <pid|name|all> [pid2|name2 ...]`** stops and reaps one or more running apps simultaneously — by PID (`kill 3 4`), by case-insensitive app name (`kill PROD.BIN CONS.BIN` or `kill prod cons`), or all at once (`kill all`). **`wait`** blocks until finite background apps finish.
 - **Live Producer + Consumer Demo (`PROD.BIN` + `CONS.BIN`):**
-  - `PROD.BIN` (`488 B`) and `CONS.BIN` (`496 B`) both open the 64 KB POSIX SHM segment `"ipc0"` at `0x6FF00000`, streaming 1 KB checksummed frames across a 32-slot lock-free atomic ring buffer (`apps/ipc_ring.h`) in separate private ASIDs across Core 0 + Core 1 until `Ctrl-C`.
-  - Hardware-verified on Waveshare RP2350-PiZero (**26/26 PASS**): `spawn PROD.BIN CONS.BIN` transferred frames with 0 errors (`cpus=0+1`), `shm` displayed `ipc0 @ 0x6ff00000 (64 KB)`, and `shm rm ipc0` reclaimed **32/32 SRAM frames** cleanly.
+  - `PROD.BIN` (`488 B`) and `CONS.BIN` (`496 B`) both open the 64 KB POSIX SHM segment `"ipc0"` at `0x6FF00000`, streaming 1 KB checksummed frames across a 32-slot lock-free atomic ring buffer (`apps/ipc_ring.h`) in separate private ASIDs across Core 0 + Core 1 until killed.
+  - Hardware-verified on Waveshare RP2350-PiZero (**32/32 PASS**): `spawn PROD.BIN CONS.BIN` returned the prompt immediately, `shm` displayed `ipc0 @ 0x6ff00000 (64 KB, REFS=2)` live, `kill PROD.BIN CONS.BIN` stopped both cleanly (`cpus=0+1`), `shm rm ipc0` reclaimed all frames, and `kill all` stopped concurrent 3-app runs with **32/32 SRAM frames free** and **0 SD errors**.
   ```text
-  rp2350:/# spawn PROD.BIN CONS.BIN   # watch PROD & CONS stream in separate mux panes! (Ctrl-C to stop)
-  rp2350:/# shm                       # inspect live segments inside 0x6ff00000 - 0x6fffffff
+  rp2350:/# spawn PROD.BIN CONS.BIN   # prompt returns immediately; PROD & CONS stream live in mux panes!
+  rp2350:/# ps                        # inspect running PIDs, dynamic ttys, threads, ASIDs
+  rp2350:/# shm                       # inspect live POSIX SHM segments (REFS=2 while running!)
+  rp2350:/# kill PROD.BIN CONS.BIN    # kill one or more apps (or `kill 3 4`, or `kill all`)
   rp2350:/# shm rm ipc0               # unlink segment & reclaim SRAM frames / SD swap slots
   ```

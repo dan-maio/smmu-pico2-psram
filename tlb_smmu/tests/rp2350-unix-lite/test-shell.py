@@ -108,11 +108,17 @@ def main() -> int:
             ("ls", "HELLO.BIN", "ls shows FAT32 PIC binaries"),
             ("write SH.TXT Interactive_FAT32_Test_OK!", "wrote 26 bytes", "write creates /SH.TXT on FAT32"),
             ("cat SH.TXT", "Interactive_FAT32_Test_OK!", "cat reads back /SH.TXT"),
-            ("exec HELLO.BIN", "exited with 0x10", "exec dynamically runs /HELLO.BIN (unpinned SMP)"),
+            ("exec HELLO.BIN", "started [", "exec starts /HELLO.BIN in background & returns prompt"),
+            ("wait", "exit 0x10", "wait reaps finished /HELLO.BIN cleanly"),
             ("cat HELLO.LOG", "OK", "cat verifies /HELLO.LOG written by PIC app"),
-            ("exec SMPAPP.BIN", "cpus=0+1", "exec /SMPAPP.BIN uses BOTH Core 0 + Core 1 inside 1 ASID"),
-            ("spawn HELLO.BIN VMEM.BIN", "dual-core spawn", "spawn runs 2 unpinned PIC apps concurrently across Core 0 + Core 1"),
-            ("spawn HELLO.BIN VMEM.BIN SMPAPP.BIN", "dual-core spawn (3 apps)", "spawn runs 3 unpinned PIC apps (4 threads) on 2 cores!"),
+            ("exec SMPAPP.BIN", "started [", "exec starts /SMPAPP.BIN in background & returns prompt"),
+            ("kill SMPAPP.BIN", "cpus=0+1", "kill SMPAPP.BIN stops dual-core app cleanly"),
+            ("spawn PROD.BIN CONS.BIN", "spawned 2 app(s)", "spawn starts PROD + CONS in background"),
+            ("shm", "0x6ff00000", "shm shows live 'ipc0' @ 0x6ff00000"),
+            ("kill PROD.BIN CONS.BIN", "exit 0x6", "kill stops both PROD.BIN and CONS.BIN"),
+            ("shm rm ipc0", "unlinked 'ipc0'", "shm rm ipc0 reclaims shared frames"),
+            ("spawn HELLO.BIN VMEM.BIN SMPAPP.BIN", "spawned 3 app(s)", "spawn starts 3 concurrent apps in background"),
+            ("kill all", "killed [", "kill all stops all running apps cleanly"),
             ("vtest", "vtest: 16 MiB new float[4M]/delete[] + 16 MiB .vram_bss: OK", "vtest passes 16 MiB new[]/delete[] + 16 MiB .vram_bss"),
             ("ps", "kernel/shell", "ps reports kernel/shell"),
             ("free", "32/32 frames", "free reports 32/32 SRAM frames free & Soft-TLB stats"),
@@ -124,9 +130,9 @@ def main() -> int:
         passed = 0
         failed = 0
         for cmd, expect, desc in tests:
-            # Infinite-loop apps (SMPAPP.BIN / VMEM.BIN) run until Ctrl-C!
-            cc = 0.6 if ("SMPAPP.BIN" in cmd or "VMEM.BIN" in cmd) else 0.0
-            out = send_cmd(fd, cmd, ctrl_c_after=cc)
+            if cmd.startswith("kill") or cmd == "shm":
+                time.sleep(0.35)
+            out = send_cmd(fd, cmd)
             # Strip trailing prompt for clean display
             body = out[:-len(PROMPT)] if out.endswith(PROMPT) else out
             ok = (PROMPT in out) and (expect in out)

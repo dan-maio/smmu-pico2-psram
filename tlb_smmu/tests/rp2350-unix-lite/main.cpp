@@ -575,87 +575,25 @@ proc_spawn (unsigned slot, const char* filename, uint32_t arg)
   return 0;
 }
 
-/* Non-blocking UART0 Ctrl-C check while apps are running in foreground. */
-static bool
-uart0_poll_ctrl_c (void)
-{
-  constexpr uint32_t kUart0Dr = 0x40070000u;
-  constexpr uint32_t kUart0Fr = 0x40070018u;
-  constexpr uint32_t kFrRxfe  = 1u << 4;
-  bool               got_c    = false;
-  while ((rp2350::reg (kUart0Fr) & kFrRxfe) == 0u)
-    {
-      uint8_t ch = static_cast<uint8_t> (rp2350::reg (kUart0Dr) & 0xFFu);
-      if (ch == 0x03u)
-        got_c = true;
-    }
-  return got_c;
-}
-
-static uint32_t g_boot_auto_stop_ms = 0u; /* >0 only during boot self-test */
-
-static void
-proc_wait_slots (unsigned count)
-{
-  uint32_t t0         = app_cycles ();
-  bool     sent_stop  = false;
-  uint32_t auto_limit = (g_boot_auto_stop_ms > 0u)
-                            ? static_cast<uint32_t> (
-                                  (static_cast<uint64_t> (app_cpu_hz ())
-                                   * g_boot_auto_stop_ms)
-                                  / 1000ull)
-                            : 0u;
-  for (;;)
-    {
-      bool all_done = true;
-      for (unsigned i = 0u; i < count; ++i)
-        if (s_procs[i].active && !s_procs[i].done)
-          all_done = false;
-      if (all_done)
-        break;
-
-      tlb_uos_flush_core1_fault ();
-      if (!sent_stop && uart0_poll_ctrl_c ())
-        {
-          sent_stop = true;
-          shprintf ("^C (stopping running apps...)\n");
-          for (unsigned i = 0u; i < count; ++i)
-            s_procs[i].stop_req = true;
-          __asm__ volatile ("dmb" ::: "memory");
-        }
-      else if (!sent_stop && auto_limit > 0u
-               && (app_cycles () - t0) >= auto_limit)
-        {
-          sent_stop = true;
-          for (unsigned i = 0u; i < count; ++i)
-            s_procs[i].stop_req = true;
-          __asm__ volatile ("dmb" ::: "memory");
-        }
-      sysclock.sleep_for (5);
-    }
-}
-
+/* Reap a single finished process slot (caller ensures p->done == true). */
 static int
-proc_wait (unsigned slot, uint8_t* out_cpu_mask = nullptr)
+proc_reap_slot (unsigned slot, uint8_t* out_cpu_mask = nullptr)
 {
   proc_slot_t* p = &s_procs[slot];
-  if (!p->done)
-    proc_wait_slots (slot + 1u);
-  /* Clean up any unjoined worker thread before destroying the ASID space. */
   if (p->worker_active && p->th[1])
     {
       while (!p->worker_done)
         {
           tlb_uos_flush_core1_fault ();
-          sysclock.sleep_for (5);
+          sysclock.sleep_for (2);
         }
-      sysclock.sleep_for (5);
+      sysclock.sleep_for (4);
       tlb_uos_unbind_thread (p->th[1]);
       delete p->th[1];
       p->th[1]         = nullptr;
       p->worker_active = false;
     }
-  sysclock.sleep_for (5);
+  sysclock.sleep_for (4);
   tlb_uos_flush_core1_fault ();
 
   if (out_cpu_mask)
@@ -672,6 +610,84 @@ proc_wait (unsigned slot, uint8_t* out_cpu_mask = nullptr)
   return rc;
 }
 
+/* Reap any background processes that have already exited on their own. */
+static void
+proc_reap_finished (void)
+{
+  for (unsigned i = 0u; i < kMaxProcs; ++i)
+    if (s_procs[i].active && s_procs[i].done)
+      (void)proc_reap_slot (i);
+}
+
+static int
+proc_find_free_slot (void)
+{
+  proc_reap_finished ();
+  for (unsigned i = 0u; i < kMaxProcs; ++i)
+    if (!s_procs[i].active)
+      return static_cast<int> (i);
+  return -1;
+}
+
+static char
+to_upper_ascii (char c)
+{
+  return (c >= 'a' && c <= 'z') ? static_cast<char> (c - 'a' + 'A') : c;
+}
+
+static bool
+proc_name_matches (const char* proc_name, const char* pat)
+{
+  /* Case-insensitive exact match OR match without trailing ".BIN". */
+  const char* a = proc_name;
+  const char* b = pat;
+  while (*a && *b)
+    {
+      if (to_upper_ascii (*a) != to_upper_ascii (*b))
+        return false;
+      a++;
+      b++;
+    }
+  if (*a == '\0' && *b == '\0')
+    return true;
+  if (*b == '\0' && a[0] == '.' && to_upper_ascii (a[1]) == 'B'
+      && to_upper_ascii (a[2]) == 'I' && to_upper_ascii (a[3]) == 'N'
+      && a[4] == '\0')
+    return true;
+  return false;
+}
+
+static bool
+is_all_digits (const char* s)
+{
+  if (!s || !*s)
+    return false;
+  while (*s)
+    {
+      if (*s < '0' || *s > '9')
+        return false;
+      s++;
+    }
+  return true;
+}
+
+/* Non-blocking UART0 Ctrl-C check (used only by explicit `wait`). */
+static bool
+uart0_poll_ctrl_c (void)
+{
+  constexpr uint32_t kUart0Dr = 0x40070000u;
+  constexpr uint32_t kUart0Fr = 0x40070018u;
+  constexpr uint32_t kFrRxfe  = 1u << 4;
+  bool               got_c    = false;
+  while ((rp2350::reg (kUart0Fr) & kFrRxfe) == 0u)
+    {
+      uint8_t ch = static_cast<uint8_t> (rp2350::reg (kUart0Dr) & 0xFFu);
+      if (ch == 0x03u)
+        got_c = true;
+    }
+  return got_c;
+}
+
 static const char*
 cpu_mask_str (uint8_t m)
 {
@@ -682,6 +698,143 @@ cpu_mask_str (uint8_t m)
   if (m == 1u)
     return "0";
   return "-";
+}
+
+static int
+cmd_kill (int argc, char* argv[])
+{
+  proc_reap_finished ();
+  if (argc < 2)
+    {
+      shprintf ("  usage: kill <pid|name|all> [pid2|name2 ...]\n");
+      return -1;
+    }
+
+  bool target[kMaxProcs] = { false, false, false, false };
+  unsigned matched       = 0u;
+
+  for (int a = 1; a < argc; ++a)
+    {
+      const char* arg = argv[a];
+      if (std::strcmp (arg, "all") == 0 || std::strcmp (arg, "ALL") == 0
+          || std::strcmp (arg, "*") == 0)
+        {
+          for (unsigned i = 0u; i < kMaxProcs; ++i)
+            if (s_procs[i].active && !target[i])
+              {
+                target[i] = true;
+                matched++;
+              }
+        }
+      else if (is_all_digits (arg))
+        {
+          uint32_t pid = static_cast<uint32_t> (std::strtoul (arg, nullptr, 10));
+          for (unsigned i = 0u; i < kMaxProcs; ++i)
+            if (s_procs[i].active && s_procs[i].pid == pid && !target[i])
+              {
+                target[i] = true;
+                matched++;
+              }
+        }
+      else
+        {
+          for (unsigned i = 0u; i < kMaxProcs; ++i)
+            if (s_procs[i].active && proc_name_matches (s_procs[i].name, arg)
+                && !target[i])
+              {
+                target[i] = true;
+                matched++;
+              }
+        }
+    }
+
+  if (matched == 0u)
+    {
+      shprintf ("  kill: no matching running process\n");
+      return -1;
+    }
+
+  /* Signal all matched processes simultaneously so they stop in parallel! */
+  for (unsigned i = 0u; i < kMaxProcs; ++i)
+    if (target[i])
+      s_procs[i].stop_req = true;
+  __asm__ volatile ("dmb" ::: "memory");
+
+  for (;;)
+    {
+      bool all_done = true;
+      for (unsigned i = 0u; i < kMaxProcs; ++i)
+        if (target[i] && s_procs[i].active && !s_procs[i].done)
+          all_done = false;
+      if (all_done)
+        break;
+      tlb_uos_flush_core1_fault ();
+      sysclock.sleep_for (5);
+    }
+
+  bool all_ok = true;
+  for (unsigned i = 0u; i < kMaxProcs; ++i)
+    {
+      if (!target[i] || !s_procs[i].active)
+        continue;
+      uint32_t pid  = s_procs[i].pid;
+      uint16_t asid = s_procs[i].space.asid;
+      char     nm[16];
+      std::snprintf (nm, sizeof (nm), "%s", s_procs[i].name);
+      uint8_t cmask = 0u;
+      int     rc    = proc_reap_slot (i, &cmask);
+      if (rc < 0)
+        all_ok = false;
+      shprintf ("  killed [pid=%lu cpus=%-3s asid=%u] %-10s (exit 0x%x)\n",
+                static_cast<unsigned long> (pid), cpu_mask_str (cmask),
+                static_cast<unsigned> (asid), nm, static_cast<unsigned> (rc));
+    }
+  return all_ok ? 0 : -1;
+}
+
+static int
+cmd_wait (void)
+{
+  bool all_ok = true;
+  for (;;)
+    {
+      bool any_active = false;
+      for (unsigned i = 0u; i < kMaxProcs; ++i)
+        {
+          if (!s_procs[i].active)
+            continue;
+          if (s_procs[i].done)
+            {
+              uint32_t pid  = s_procs[i].pid;
+              uint16_t asid = s_procs[i].space.asid;
+              char     nm[16];
+              std::snprintf (nm, sizeof (nm), "%s", s_procs[i].name);
+              uint8_t cmask = 0u;
+              int     rc    = proc_reap_slot (i, &cmask);
+              if (rc < 0)
+                all_ok = false;
+              shprintf ("  done   [pid=%lu cpus=%-3s asid=%u] %-10s (exit 0x%x)\n",
+                        static_cast<unsigned long> (pid), cpu_mask_str (cmask),
+                        static_cast<unsigned> (asid), nm,
+                        static_cast<unsigned> (rc));
+            }
+          else
+            any_active = true;
+        }
+      if (!any_active)
+        break;
+      tlb_uos_flush_core1_fault ();
+      if (uart0_poll_ctrl_c ())
+        {
+          shprintf ("^C (stopping waited apps...)\n");
+          for (unsigned i = 0u; i < kMaxProcs; ++i)
+            if (s_procs[i].active)
+              s_procs[i].stop_req = true;
+          __asm__ volatile ("dmb" ::: "memory");
+        }
+      sysclock.sleep_for (5);
+    }
+  return all_ok ? 0 : -1;
 }
 
 /* -------------------------------------------------------------------------
@@ -699,6 +852,7 @@ ls_cb (const fat32_dirent_info_t* e, void*)
 static void
 cmd_free (void)
 {
+  proc_reap_finished ();
   tlb_stats_t    st;
   tlb_sd_stats_t sds;
   tlb_stats_get (&st);
@@ -777,6 +931,7 @@ cmd_shm (int argc, char* argv[])
 static void
 cmd_ps (void)
 {
+  proc_reap_finished ();
   shprintf ("  PID  TTY    TH  AFF  ASID  STATE   CMD\n");
   shprintf ("    0  root    1  0+1     0  RUN     kernel/shell\n");
   for (unsigned i = 0u; i < kMaxProcs; ++i)
@@ -812,6 +967,25 @@ uart0_getc (void)
     this_thread::yield ();
   return static_cast<char> (rp2350::reg (kUart0Dr) & 0xFFu);
 }
+
+#if INTERACTIVE_SHELL
+/* Shell-idle RX poll: sleeps 2 ms when idle so background SMP apps get ~99.9%
+ * of BOTH Core 0 + Core 1, and auto-reaps finished finite apps within 2 ms! */
+static char
+uart0_getc_shell (void)
+{
+  constexpr uint32_t kUart0Dr = 0x40070000u;
+  constexpr uint32_t kUart0Fr = 0x40070018u;
+  constexpr uint32_t kFrRxfe  = 1u << 4;
+  while (rp2350::reg (kUart0Fr) & kFrRxfe)
+    {
+      tlb_uos_flush_core1_fault ();
+      proc_reap_finished ();
+      sysclock.sleep_for (2);
+    }
+  return static_cast<char> (rp2350::reg (kUart0Dr) & 0xFFu);
+}
+#endif
 
 static uint32_t
 crc32_ieee (const uint8_t* data, uint32_t len)
@@ -1022,10 +1196,10 @@ run_shell_cmd (const char* line, bool echo_prompt = true)
   char buf[128];
   std::snprintf (buf, sizeof (buf), "%s", line);
 
-  char* argv[6];
+  char* argv[8];
   int   argc = 0;
   char* tok  = std::strtok (buf, " \t\r\n");
-  while (tok && argc < 6)
+  while (tok && argc < 8)
     {
       argv[argc++] = tok;
       tok          = std::strtok (nullptr, " \t\r\n");
@@ -1037,7 +1211,8 @@ run_shell_cmd (const char* line, bool echo_prompt = true)
     {
       shprintf ("  Commands: uname, ls, cat <f>, write <f> <txt>, rm <f>, echo <txt>,\n"
                 "            rx <f> <sz>, tx <f>, free, ps, shm [rm <n>|clear],\n"
-                "            exec <bin>, spawn <b1> <b2> [b3] [b4], mux [on|off], vtest, exit\n");
+                "            exec <bin>, spawn <b1> [b2..b4], kill <pid|name|all> [...],\n"
+                "            wait, mux [on|off], vtest, exit\n");
       return 0;
     }
   if (std::strcmp (argv[0], "shm") == 0)
@@ -1127,69 +1302,58 @@ run_shell_cmd (const char* line, bool echo_prompt = true)
       cmd_ps ();
       return 0;
     }
+  if (std::strcmp (argv[0], "kill") == 0)
+    {
+      return cmd_kill (argc, argv);
+    }
+  if (std::strcmp (argv[0], "wait") == 0)
+    {
+      return cmd_wait ();
+    }
   if (std::strcmp (argv[0], "exec") == 0 && argc >= 2)
     {
-      uint32_t t0 = app_cycles ();
-      if (proc_spawn (0u, argv[1], 0x42u) != 0)
+      int slot = proc_find_free_slot ();
+      if (slot < 0)
+        {
+          shprintf ("  exec: all %u process slots busy (use 'ps' / 'kill')\n",
+                    kMaxProcs);
+          return -1;
+        }
+      if (proc_spawn (static_cast<unsigned> (slot), argv[1], 0x42u) != 0)
         return -1;
-      uint32_t pid   = s_procs[0].pid;
-      uint16_t asid  = s_procs[0].space.asid;
-      uint8_t  cmask = 0u;
-      int      rc    = proc_wait (0u, &cmask);
-      uint32_t ms    = static_cast<uint32_t> (
-          (static_cast<uint64_t> (app_cycles () - t0) * 1000ull) / app_cpu_hz ());
-      shprintf ("  [pid=%lu cpus=%s asid=%u] '%s' exited with 0x%x in %lu ms\n",
-                static_cast<unsigned long> (pid), cpu_mask_str (cmask),
-                static_cast<unsigned> (asid), argv[1],
-                static_cast<unsigned> (rc), static_cast<unsigned long> (ms));
-      return (rc >= 0) ? 0 : -1;
+      shprintf ("  started [pid=%lu asid=%u] '%s' (running in background; 'kill %lu' to stop)\n",
+                static_cast<unsigned long> (s_procs[slot].pid),
+                static_cast<unsigned> (s_procs[slot].space.asid), argv[1],
+                static_cast<unsigned long> (s_procs[slot].pid));
+      return 0;
     }
-  if (std::strcmp (argv[0], "spawn") == 0 && argc >= 3)
+  if (std::strcmp (argv[0], "spawn") == 0 && argc >= 2)
     {
-      /* Launch 2..4 unpinned SMP PIC processes concurrently across Core 0 + Core 1! */
-      unsigned n = static_cast<unsigned> (argc - 1);
-      if (n > kMaxProcs)
-        n = kMaxProcs;
-      uint32_t t0 = app_cycles ();
+      /* Launch 1..4 unpinned SMP PIC processes into free slots and return prompt! */
+      unsigned n        = static_cast<unsigned> (argc - 1);
       unsigned launched = 0u;
       for (unsigned i = 0u; i < n; ++i)
         {
-          if (proc_spawn (i, argv[1u + i], 0x101u * (i + 1u)) != 0)
+          int slot = proc_find_free_slot ();
+          if (slot < 0)
             {
-              for (unsigned j = 0u; j < launched; ++j)
-                (void)proc_wait (j);
-              return -1;
+              shprintf ("  spawn: all %u process slots busy after %u started\n",
+                        kMaxProcs, launched);
+              return (launched > 0u) ? 0 : -1;
             }
+          if (proc_spawn (static_cast<unsigned> (slot), argv[1u + i],
+                          0x101u * (i + 1u))
+              != 0)
+            return -1;
+          shprintf ("  started [pid=%lu asid=%u] '%s'\n",
+                    static_cast<unsigned long> (s_procs[slot].pid),
+                    static_cast<unsigned> (s_procs[slot].space.asid),
+                    argv[1u + i]);
           launched++;
         }
-      cmd_ps ();
-      uint32_t pids[kMaxProcs];
-      uint16_t asids[kMaxProcs];
-      uint8_t  masks[kMaxProcs];
-      int      rcs[kMaxProcs];
-      bool     all_ok = true;
-      for (unsigned i = 0u; i < launched; ++i)
-        {
-          pids[i]  = s_procs[i].pid;
-          asids[i] = s_procs[i].space.asid;
-        }
-      proc_wait_slots (launched);
-      for (unsigned i = 0u; i < launched; ++i)
-        {
-          rcs[i] = proc_wait (i, &masks[i]);
-          if (rcs[i] < 0)
-            all_ok = false;
-        }
-      uint32_t ms = static_cast<uint32_t> (
-          (static_cast<uint64_t> (app_cycles () - t0) * 1000ull) / app_cpu_hz ());
-      shprintf ("  dual-core spawn (%u apps) finished in %lu ms:\n", launched,
-                static_cast<unsigned long> (ms));
-      for (unsigned i = 0u; i < launched; ++i)
-        shprintf ("    app%u [pid=%lu cpus=%-3s asid=%u] %-10s -> exit 0x%x\n",
-                  i, static_cast<unsigned long> (pids[i]),
-                  cpu_mask_str (masks[i]), static_cast<unsigned> (asids[i]),
-                  argv[1u + i], static_cast<unsigned> (rcs[i]));
-      return all_ok ? 0 : -1;
+      shprintf ("  spawned %u app(s) in background (use 'ps' or 'kill <pid|name|all>')\n",
+                launched);
+      return 0;
     }
   if (std::strcmp (argv[0], "rx") == 0 && argc >= 3)
     {
@@ -1277,7 +1441,7 @@ interactive_uart_loop (void)
 
       for (;;)
         {
-          char c = uart0_getc ();
+          char c = uart0_getc_shell ();
 
           if (c == '\r' || c == '\n')
             {
@@ -1579,21 +1743,30 @@ os_main (int argc, char* argv[])
   check (run_shell_cmd ("cat NOTE.TXT") == 0, "cmd: cat NOTE.TXT");
   check (run_shell_cmd ("rm NOTE.TXT") == 0, "cmd: rm NOTE.TXT");
   check (run_shell_cmd ("exec HELLO.BIN") == 0,
-         "cmd: exec /HELLO.BIN (unpinned SMP PIC app, private ASID)");
+         "cmd: exec /HELLO.BIN (non-blocking background launch)");
+  check (run_shell_cmd ("wait") == 0,
+         "cmd: wait (HELLO.BIN completes & auto-reaps)");
   check (run_shell_cmd ("cat HELLO.LOG") == 0,
          "cmd: cat /HELLO.LOG (written by userland PIC app!)");
-  /* Boot self-test: run infinite-loop apps briefly (350 ms) then SIGINT them,
-   * then clear g_boot_auto_stop_ms = 0 so interactive shell runs them forever! */
-  g_boot_auto_stop_ms = 350u;
   check (run_shell_cmd ("exec SMPAPP.BIN") == 0,
-         "cmd: exec /SMPAPP.BIN (single PIC app using BOTH Core 0 + Core 1 threads!)");
+         "cmd: exec /SMPAPP.BIN (background dual-core app, prompt returns!)");
+  sysclock.sleep_for (350);
+  check (run_shell_cmd ("ps") == 0, "cmd: ps (SMPAPP.BIN running live)");
+  check (run_shell_cmd ("kill SMPAPP.BIN") == 0,
+         "cmd: kill SMPAPP.BIN (clean stop by app name)");
   check (run_shell_cmd ("spawn PROD.BIN CONS.BIN") == 0,
-         "cmd: POSIX SHM IPC (PROD.BIN -> 64KB 'ipc0' @ 0x6FF00000 -> CONS.BIN)");
-  check (run_shell_cmd ("shm") == 0, "cmd: shm (list active POSIX SHM segments)");
+         "cmd: spawn PROD.BIN CONS.BIN (background POSIX SHM IPC)");
+  sysclock.sleep_for (350);
+  check (run_shell_cmd ("shm") == 0, "cmd: shm (ipc0 live @ 0x6FF00000, REFS=2)");
+  check (run_shell_cmd ("kill PROD.BIN CONS.BIN") == 0,
+         "cmd: kill PROD.BIN CONS.BIN (multi-app kill!)");
   check (run_shell_cmd ("shm rm ipc0") == 0, "cmd: shm rm ipc0 (unlink & reclaim frames)");
   check (run_shell_cmd ("spawn HELLO.BIN VMEM.BIN SMPAPP.BIN") == 0,
-         "cmd: 3-app concurrent unpinned SMP spawn (4 threads on 2 cores, 3 ASIDs + SD swap)");
-  g_boot_auto_stop_ms = 0u;
+         "cmd: 3-app concurrent background SMP spawn (4 threads on 2 cores)");
+  sysclock.sleep_for (350);
+  check (run_shell_cmd ("ps") == 0, "cmd: ps (concurrent apps running live)");
+  check (run_shell_cmd ("kill all") == 0,
+         "cmd: kill all (stops & reaps all running apps)");
   check (run_shell_cmd ("vtest") == 0,
          "cmd: vtest (16 MiB C++ new[]/delete[] + 16 MiB .vram_bss)");
   check (run_shell_cmd ("free") == 0, "cmd: free");
