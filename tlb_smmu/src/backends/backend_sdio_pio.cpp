@@ -233,9 +233,11 @@ namespace
       delay_us (1u);
     else
       {
-        /* ~10 MHz safe CMD bit-bang rate at 250 MHz (~12 cycles half-period). */
-        for (int d = 0; d < 4; ++d)
-          __asm__ volatile ("nop");
+        /* ~5 MHz safe CMD bit-bang rate at 250 MHz (25 cycles = 100 ns half-period). */
+        uint32_t t0 = app_cycles ();
+        while ((app_cycles () - t0) < 25u)
+          {
+          }
       }
   }
 
