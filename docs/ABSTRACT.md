@@ -338,19 +338,44 @@ channels are completely decoupled from CPU count:
 ```sh
 cd tlb_smmu/tests/rp2350-unix-mixt
 
-./shell.sh --root arm --mux            # build + flash ARM root (7 MB PSRAM DMA + SPI1 41.66 MHz)
-./shell.sh --root riscv --mux          # build + flash RISC-V root (same defaults)
-./shell.sh --root arm                  # plain terminal (shows full 71/71 boot log)
-./shell.sh --root arm --sdio --sd-mhz 42  # opt-in PIO 4-bit SDIO @ 41.66 MHz (1 USB power-cycle after SPI)
-./shell.sh --mux                       # attach split-screen UI without reflashing
-./shell.sh --push MYAPP.BIN            # upload custom app to FAT32 over UART0
+./shell.sh --root arm --mux          # ARM root (PSRAM DMA + SPI1 42M)
+./shell.sh --root riscv --mux        # RISC-V root (same defaults)
+./shell.sh --root arm                # plain terminal (full boot log)
+./shell.sh --root arm --sdio         # opt-in PIO 4-bit SDIO @ 41.66M
+./shell.sh --mux                     # attach split-screen UI (no flash)
+./shell.sh --push MYAPP.BIN          # upload custom app over UART0
 ```
 
 ## 5.2 How OpenOCD Safely Flashes Both ARM and RISC-V Images
 
 Switching between ARM and RISC-V firmware uses a **two-step OpenOCD sequence**
 through the XV-Link CMSIS-DAP probe (`0416:5951`, SWD 2 MHz, `FLASHSIZE
-0x1000000`):
+0x1000000`, executed automatically by `shell.sh`):
+
+```sh
+# Step 1: Hardware rescue reset (works even if board is running RISC-V)
+openocd \
+  -f interface/cmsis-dap.cfg -c "cmsis-dap vid_pid 0x0416 0x5951" \
+  -c "adapter speed 2000" -c "set FLASHSIZE 0x1000000" \
+  -c "set RESCUE 1" \
+  -c "gdb port disabled" -c "telnet port disabled" -c "tcl port disabled" \
+  -f target/rp2350.cfg -c "init; shutdown"
+
+# Step 2: Force ARCHSEL=0, pulse PROC1 reset, program + verify, run
+openocd \
+  -f interface/cmsis-dap.cfg -c "cmsis-dap vid_pid 0x0416 0x5951" \
+  -c "adapter speed 2000" -c "set FLASHSIZE 0x1000000" \
+  -c "set USE_CORE { cm0 cm1 }" -c "set USE_SMP 0" \
+  -c "gdb port disabled" -c "telnet port disabled" -c "tcl port disabled" \
+  -f target/rp2350.cfg \
+  -c "init" \
+  -c "targets rp2350.cm0; halt; mww 0x40120158 0; \
+      mww 0x40018004 0x01000000; mww 0x40018004 0; \
+      rp2350.cm1 arp_examine" \
+  -c "reset init" -c "program $ELF verify" -c "reset run" -c "shutdown"
+```
+
+**What each step does:**
 
 1. **Rescue reset (`set RESCUE 1`):** halts RP2350 in its boot ROM so the Arm
    debug ports are reachable even if the chip was previously running Hazard3
@@ -358,16 +383,16 @@ through the XV-Link CMSIS-DAP probe (`0416:5951`, SWD 2 MHz, `FLASHSIZE
 2. **Clean dual-core program:** halts `rp2350.cm0`, forces `ARCHSEL = 0`
    (`mww 0x40120158 0`), pulses `PSM_FRCE_OFF.PROC1` (`0x40018004` bit 24) so
    Core 1 re-attaches cleanly (`rp2350.cm1 arp_examine`), then runs
-   `reset init; program <ELF> verify; reset run; shutdown`.
+   `reset init; program $ELF verify; reset run; shutdown`.
    - *RISC-V note:* right after `reset run`, a RISC-V `IMAGE_DEF` switches the
      cores to Hazard3 and drops the Arm DAP, so OpenOCD exits with status 1
-     even though flashing succeeded; `shell.sh` checks for `** Verified OK **`
-     in OpenOCD's log.
-3. **Automated self-test & live SWD inspection:** `rp2350-unix-lite/run.sh`
-   runs `INTERACTIVE=0` ARM builds with Core 0 semihosting. Live status can be
-   read non-intrusively over SWD via `mdw` on `s_fail`/`s_pass` (`0x0` /
-   `0x47` = 71 pass), `ARCHSEL_STATUS` (`0x4012015C`), or `UART0` registers
-   (`0x40070018..30`).
+     even though flashing succeeded; `shell.sh` checks for `Verified OK` in
+     OpenOCD's log.
+3. **Automated semihosting run & live SWD inspection:** `rp2350-unix-lite/run.sh`
+   replaces `-c "reset run"` with `-c "reset init" -c "targets rp2350.cm0"
+   -c "arm semihosting enable" -c "resume"` for `INTERACTIVE=0` ARM tests.
+   Live status can also be read non-intrusively via `mdw` on `ARCHSEL_STATUS`
+   (`0x4012015C`) or `UART0` registers (`0x40070018..30`).
 
 ## 5.3 Configuration & Building (Board Shell, Kernel & Userland Apps)
 
