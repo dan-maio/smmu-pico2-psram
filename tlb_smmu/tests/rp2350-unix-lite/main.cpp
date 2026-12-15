@@ -385,6 +385,24 @@ sys_should_stop (void)
   return (p && p->stop_req) ? 1 : 0;
 }
 
+static void*
+sys_shm_open (const char* name, size_t bytes, uint32_t flags)
+{
+  return tlb_shm_open (name, bytes, flags);
+}
+
+static int
+sys_shm_close (const char* name)
+{
+  return tlb_shm_close (name);
+}
+
+static int
+sys_shm_unlink (const char* name)
+{
+  return tlb_shm_unlink (name);
+}
+
 static int sys_thread_create (upic_thread_fn fn, uint32_t arg);
 static int sys_thread_join (int tid);
 
@@ -393,7 +411,8 @@ static const unix_api_t g_unix_api = {
   sys_munmap,        sys_mprotect,   sys_vmalloc,    sys_vfree,
   sys_getpid,        sys_getcpu,     sys_getasid,    sys_cycles,
   sys_write_file,    sys_read_file,  sys_yield,      sys_thread_create,
-  sys_thread_join,   sys_sleep_ms,   sys_should_stop
+  sys_thread_join,   sys_sleep_ms,   sys_should_stop, sys_shm_open,
+  sys_shm_close,     sys_shm_unlink
 };
 
 /* -------------------------------------------------------------------------
@@ -712,6 +731,50 @@ cmd_free (void)
 }
 
 static void
+cmd_shm (int argc, char* argv[])
+{
+  if (argc >= 3 && std::strcmp (argv[1], "rm") == 0)
+    {
+      int r = tlb_shm_unlink (argv[2]);
+      if (r == TLB_OK)
+        shprintf ("  shm: unlinked '%s'\n", argv[2]);
+      else
+        shprintf ("  shm: '%s' not found\n", argv[2]);
+      return;
+    }
+  if (argc >= 2 && std::strcmp (argv[1], "clear") == 0)
+    {
+      tlb_shm_info_t list[TLB_MAX_SHM];
+      unsigned       n = tlb_shm_list (list, TLB_MAX_SHM);
+      for (unsigned i = 0u; i < n; ++i)
+        (void)tlb_shm_unlink (list[i].name);
+      shprintf ("  shm: unlinked %u segment(s)\n", n);
+      return;
+    }
+
+  uint32_t base = 0u, sz = 0u, used = 0u;
+  tlb_shm_region_info (&base, &sz, &used);
+  tlb_shm_info_t list[TLB_MAX_SHM];
+  unsigned       n = tlb_shm_list (list, TLB_MAX_SHM);
+  shprintf ("  IPC SHM Region: 0x%08lx - 0x%08lx (%lu KB total, %lu KB used)\n",
+            static_cast<unsigned long> (base),
+            static_cast<unsigned long> (base + sz - 1u),
+            static_cast<unsigned long> (sz >> 10),
+            static_cast<unsigned long> (used >> 10));
+  if (n == 0u)
+    {
+      shprintf ("  (no active POSIX SHM segments)\n");
+      return;
+    }
+  shprintf ("  %-16s  %-10s  %8s  %4s\n", "NAME", "VADDR", "SIZE", "REFS");
+  for (unsigned i = 0u; i < n; ++i)
+    shprintf ("  %-16s  0x%08lx  %5lu KB  %4lu\n", list[i].name,
+              static_cast<unsigned long> (list[i].va),
+              static_cast<unsigned long> (list[i].size >> 10),
+              static_cast<unsigned long> (list[i].ref_count));
+}
+
+static void
 cmd_ps (void)
 {
   shprintf ("  PID  TTY    TH  AFF  ASID  STATE   CMD\n");
@@ -973,8 +1036,13 @@ run_shell_cmd (const char* line, bool echo_prompt = true)
   if (std::strcmp (argv[0], "help") == 0)
     {
       shprintf ("  Commands: uname, ls, cat <f>, write <f> <txt>, rm <f>, echo <txt>,\n"
-                "            rx <f> <sz>, tx <f>, free, ps, exec <bin>,\n"
-                "            spawn <b1> <b2> [b3] [b4], mux [on|off], vtest, exit\n");
+                "            rx <f> <sz>, tx <f>, free, ps, shm [rm <n>|clear],\n"
+                "            exec <bin>, spawn <b1> <b2> [b3] [b4], mux [on|off], vtest, exit\n");
+      return 0;
+    }
+  if (std::strcmp (argv[0], "shm") == 0)
+    {
+      cmd_shm (argc, argv);
       return 0;
     }
   if (std::strcmp (argv[0], "mux") == 0)
@@ -1486,10 +1554,21 @@ os_main (int argc, char* argv[])
                            sizeof (g_seed_smpapp_bin))
              == 0,
          "install /SMPAPP.BIN multi-threaded PIC app onto FAT32");
-  aprintf ("Installed PIC apps on FAT32: /HELLO.BIN (%u B), /VMEM.BIN (%u B), /SMPAPP.BIN (%u B)\n\n",
+  check (fat32_write_file (&g_fs, "PROD.BIN", g_seed_prod_bin,
+                           sizeof (g_seed_prod_bin))
+             == 0,
+         "install /PROD.BIN POSIX SHM producer onto FAT32");
+  check (fat32_write_file (&g_fs, "CONS.BIN", g_seed_cons_bin,
+                           sizeof (g_seed_cons_bin))
+             == 0,
+         "install /CONS.BIN POSIX SHM consumer onto FAT32");
+  aprintf ("Installed PIC apps: HELLO.BIN (%u B), VMEM.BIN (%u B), SMPAPP.BIN (%u B), "
+           "PROD.BIN (%u B), CONS.BIN (%u B)\n\n",
            static_cast<unsigned> (sizeof (g_seed_hello_bin)),
            static_cast<unsigned> (sizeof (g_seed_vmem_bin)),
-           static_cast<unsigned> (sizeof (g_seed_smpapp_bin)));
+           static_cast<unsigned> (sizeof (g_seed_smpapp_bin)),
+           static_cast<unsigned> (sizeof (g_seed_prod_bin)),
+           static_cast<unsigned> (sizeof (g_seed_cons_bin)));
 
   /* Run automated Unix-Lite OS verification session. */
   check (run_shell_cmd ("uname") == 0, "cmd: uname");
@@ -1508,6 +1587,10 @@ os_main (int argc, char* argv[])
   g_boot_auto_stop_ms = 350u;
   check (run_shell_cmd ("exec SMPAPP.BIN") == 0,
          "cmd: exec /SMPAPP.BIN (single PIC app using BOTH Core 0 + Core 1 threads!)");
+  check (run_shell_cmd ("spawn PROD.BIN CONS.BIN") == 0,
+         "cmd: POSIX SHM IPC (PROD.BIN -> 64KB 'ipc0' @ 0x6FF00000 -> CONS.BIN)");
+  check (run_shell_cmd ("shm") == 0, "cmd: shm (list active POSIX SHM segments)");
+  check (run_shell_cmd ("shm rm ipc0") == 0, "cmd: shm rm ipc0 (unlink & reclaim frames)");
   check (run_shell_cmd ("spawn HELLO.BIN VMEM.BIN SMPAPP.BIN") == 0,
          "cmd: 3-app concurrent unpinned SMP spawn (4 threads on 2 cores, 3 ASIDs + SD swap)");
   g_boot_auto_stop_ms = 0u;

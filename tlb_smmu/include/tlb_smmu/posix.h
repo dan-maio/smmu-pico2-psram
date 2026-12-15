@@ -70,6 +70,47 @@ void* tlb_vmalloc (size_t bytes);
 void* tlb_vmalloc_global (size_t bytes);
 void  tlb_vfree (void* ptr);
 
+/* -------------------------------------------------------------------------
+ * POSIX-style Named Shared Memory (IPC) in top 1 MB Global Window
+ *
+ * Reserves the top TLB_SHM_REGION_SIZE (1 MB: 0x6FF00000 - 0x6FFFFFFF on the
+ * default 256 MB window) inside G.global (ASID = 0). Because tlb_smmu falls
+ * back from any private process ASID to G.global, every process on Core 0 and
+ * Core 1 sees the exact same virtual address & coherent physical frames — and
+ * ARM LDREX/STREX atomics inside SHM are 100% coherent across BOTH cores!
+ * Each named segment automatically gets a trailing 4 KB guard page.
+ * ------------------------------------------------------------------------- */
+
+#ifndef TLB_SHM_REGION_SIZE
+#define TLB_SHM_REGION_SIZE (1u << 20) /* 1 MB = 1 L2 table (2 KB in PSRAM) */
+#endif
+
+#ifndef TLB_MAX_SHM
+#define TLB_MAX_SHM 16u
+#endif
+
+#define TLB_SHM_NAME_MAX 24u
+
+#define TLB_SHM_CREAT (1u << 0) /* create segment if it does not exist */
+#define TLB_SHM_EXCL  (1u << 1) /* with CREAT: fail if segment already exists */
+#define TLB_SHM_TRUNC (1u << 2) /* zero/discard pages when opening existing */
+
+typedef struct tlb_shm_info
+{
+  char     name[TLB_SHM_NAME_MAX];
+  uint32_t va;
+  uint32_t size;
+  uint32_t ref_count;
+} tlb_shm_info_t;
+
+void*    tlb_shm_open (const char* name, size_t bytes, uint32_t flags);
+int      tlb_shm_close (const char* name);
+int      tlb_shm_unlink (const char* name);
+int      tlb_shm_stat (const char* name, tlb_shm_info_t* out);
+unsigned tlb_shm_list (tlb_shm_info_t* out, unsigned max_out);
+void     tlb_shm_region_info (uint32_t* out_base, uint32_t* out_size,
+                              uint32_t* out_used_bytes);
+
 #ifdef __cplusplus
 }
 #endif

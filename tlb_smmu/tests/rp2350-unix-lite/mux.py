@@ -333,6 +333,32 @@ def run_test(dev: str) -> int:
             and "[SMPAPP t0]" not in r2[0],
             "root (ch 0) stayed 100% separate from all 3 concurrent apps", repr(r2[0]))
 
+        # Test 3: POSIX SHM Producer + Consumer IPC (`spawn PROD.BIN CONS.BIN`)!
+        r_ipc, op_ipc, cl_ipc = run_mux_for_duration_then_ctrl_c(
+            fd, parser, "spawn PROD.BIN CONS.BIN", run_s=0.6
+        )
+        chk("dual-core spawn (2 apps)" in r_ipc[0] and "exit 0x5" in r_ipc[0]
+            and "exit 0x6" in r_ipc[0],
+            "spawn PROD.BIN CONS.BIN exchanged 1 KB messages via 0x6FF00000 POSIX SHM",
+            repr(r_ipc[0]))
+        ipc_by = {info.split(":", 1)[1]: ch for ch, info in op_ipc if ":" in info}
+        p_ch = ipc_by.get("PROD.BIN", -1)
+        c_ch = ipc_by.get("CONS.BIN", -1)
+        chk("[PROD] iter=0" in r_ipc.get(p_ch, "") and "0x6ff00000" in r_ipc.get(p_ch, ""),
+            f"PROD.BIN dynamic tty{p_ch} published to 0x6ff00000", repr(r_ipc.get(p_ch, "")))
+        chk("[CONS] iter=0" in r_ipc.get(c_ch, "") and "OK" in r_ipc.get(c_ch, "")
+            and "FA" not in r_ipc.get(c_ch, ""),
+            f"CONS.BIN dynamic tty{c_ch} verified IPC messages OK (0 errors)", repr(r_ipc.get(c_ch, "")))
+
+        write_slow(fd, "shm\r")
+        r_shm, _, _ = read_mux_until(fd, parser, PROMPT, timeout=6.0, end_only=True)
+        chk("ipc0" in r_shm[0] and "0x6ff00000" in r_shm[0] and "64 KB" in r_shm[0],
+            "shm lists persistent 'ipc0' @ 0x6ff00000 (64 KB)", repr(r_shm[0]))
+
+        write_slow(fd, "shm rm ipc0\r")
+        r_rm, _, _ = read_mux_until(fd, parser, PROMPT, timeout=6.0, end_only=True)
+        chk("unlinked 'ipc0'" in r_rm[0], "shm rm ipc0 unlinked cleanly", repr(r_rm[0]))
+
         write_slow(fd, "free\r")
         r3, _, _ = read_mux_until(fd, parser, PROMPT, timeout=6.0, end_only=True)
         chk("32/32 frames" in r3[0] and "0 err" in r3[0],

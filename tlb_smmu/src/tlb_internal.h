@@ -149,4 +149,7 @@ void tlb_excl_invalidate_l (uint32_t va, unsigned size);
 int tlb_emulate_l (tlb_exc_t* x, uint32_t* frame, uint32_t sp_value,
                    bool fp_ext, tlb_fault_info_t* info);
 
+/* POSIX Named Shared Memory reset (called during tlb_init). */
+void tlb_shm_reset_l (void);
+
 #endif /* TLB_INTERNAL_H_ */

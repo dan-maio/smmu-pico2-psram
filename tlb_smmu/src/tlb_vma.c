@@ -111,6 +111,9 @@ find_free_va_l (tlb_space_t* sp, uint32_t need_len)
 {
   uint32_t win_lo = G.cfg.window_base;
   uint32_t win_hi = win_lo + G.cfg.window_size;
+  /* Reserve the top TLB_SHM_REGION_SIZE (1 MB) for POSIX named SHM IPC! */
+  if (G.cfg.window_size >= 2u * TLB_SHM_REGION_SIZE)
+    win_hi -= TLB_SHM_REGION_SIZE;
 
   /* Try starting from sp->next_mmap_va, then wrap once to win_lo. */
   for (int pass = 0; pass < 2; ++pass)

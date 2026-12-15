@@ -988,6 +988,7 @@ tlb_init (const tlb_config_t* cfg)
   G.global.name         = "global";
   G.global.next_mmap_va = cfg->window_base;
 
+  tlb_shm_reset_l ();
   tlb_flush_all_l ();
   G.st.tlb_flushes = 0u;
   G.ready          = true;

@@ -33,6 +33,11 @@ extern "C" {
 #define U_MAP_GUARD   (1u << 6)
 #define U_MAP_FAILED  ((void*)(uintptr_t)-1)
 
+/* POSIX-style named Shared Memory (IPC) flags (mirrors tlb_smmu/posix.h). */
+#define U_SHM_CREAT   (1u << 0)
+#define U_SHM_EXCL    (1u << 1)
+#define U_SHM_TRUNC   (1u << 2)
+
 struct unix_api;
 typedef int (*upic_thread_fn) (const struct unix_api* sys, uint32_t arg);
 
@@ -61,6 +66,10 @@ typedef struct unix_api
   void     (*sleep_ms) (uint32_t ms);
   /* Non-zero once kernel requests graceful stop (e.g. Ctrl-C in shell). */
   int      (*should_stop) (void);
+  /* POSIX-style named Shared Memory (1 MB global IPC region @ 0x6FF00000). */
+  void*    (*shm_open) (const char* name, size_t bytes, uint32_t flags);
+  int      (*shm_close) (const char* name);
+  int      (*shm_unlink) (const char* name);
 } unix_api_t;
 
 typedef int (*upic_entry_fn) (const unix_api_t* sys, uint32_t arg);

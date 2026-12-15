@@ -771,3 +771,28 @@ Virtual terminals are **completely decoupled from CPU count** and allocated **on
   # 3) Automated live hardware verification (13/13 PASS: 1-app + 3-app dynamic PTYs on 2 CPUs!)
   ./shell.sh --mux-test
   ```
+
+## 8.5 POSIX-Style Named Shared Memory IPC (`0x6FF00000` – `0x6FFFFFFF`, 1 MB)
+
+`libtlb_smmu.a` reserves the top **1 MB** of the 256 MB virtual window (**`0x6FF00000` – `0x6FFFFFFF`**, `TLB_SHM_REGION_SIZE = 1 << 20`) for POSIX-style named inter-process shared memory ([tlb_shm.c](file:///home/dan/Downloads/cortex-m33/mmu/tlb_smmu/src/tlb_shm.c)):
+
+- **Zero Collision & Zero SRAM L2 Overhead:**
+  - `find_free_va_l()` keeps regular `tlb_mmap(NULL, ...)` and `tlb_vmalloc()` allocations below `0x6FF00000`.
+  - The entire 1 MB IPC region fits inside **one single L2 page table (`2 KB` in PSRAM = `0 B` SRAM)**, and demand-zero allocates SRAM frames only for pages actually touched (swapping transparently to microSD if needed).
+  - Every named segment automatically gets a trailing **4 KB guard page** to catch buffer overflows between segments.
+- **Cross-ASID Visibility & Cross-Core Hardware-Coherent Atomics:**
+  - Segments live in **`G.global` (`ASID = 0`)**. Because `tlb_touch_l()` automatically falls back from any private process ASID (`1..N`) to `G.global`, every spawned app (and kernel thread) sees the **exact same virtual address and physical frames** on Core 0 and Core 1.
+  - ARMv8-M **`LDREX`/`STREX`/`LDAEX`/`STLEX`** (standard C11 `__atomic_*`) inside `0x6FF00000` are emulated atomically under SIO spinlock 31 — providing true cross-core lock-free ring buffers, counters, and queues despite RP2350 raw SRAM lacking a hardware global exclusive monitor.
+- **Library & Userland API (`tlb_smmu/posix.h` & `unix_abi.h`):**
+  - `void* tlb_shm_open (const char* name, size_t bytes, uint32_t flags);` (`TLB_SHM_CREAT` / `EXCL` / `TRUNC`; in PIC apps: `sys->shm_open(...)`)
+  - `int tlb_shm_close (const char* name);` — decrements ref-count; segment data persists until unlinked (true POSIX semantics).
+  - `int tlb_shm_unlink (const char* name);` — unmaps all pages, frees SRAM frames + microSD swap slots, and shoots down ASID-0 TLB entries on both cores.
+  - `tlb_shm_stat()`, `tlb_shm_list()`, `tlb_shm_region_info()` — exposed via the shell command **`shm`**, **`shm rm <name>`**, and **`shm clear`**.
+- **Live Producer + Consumer Demo (`PROD.BIN` + `CONS.BIN`):**
+  - `PROD.BIN` (`488 B`) and `CONS.BIN` (`496 B`) both open the 64 KB POSIX SHM segment `"ipc0"` at `0x6FF00000`, streaming 1 KB checksummed frames across a 32-slot lock-free atomic ring buffer (`apps/ipc_ring.h`) in separate private ASIDs across Core 0 + Core 1 until `Ctrl-C`.
+  - Hardware-verified on Waveshare RP2350-PiZero (**26/26 PASS**): `spawn PROD.BIN CONS.BIN` transferred frames with 0 errors (`cpus=0+1`), `shm` displayed `ipc0 @ 0x6ff00000 (64 KB)`, and `shm rm ipc0` reclaimed **32/32 SRAM frames** cleanly.
+  ```text
+  rp2350:/# spawn PROD.BIN CONS.BIN   # watch PROD & CONS stream in separate mux panes! (Ctrl-C to stop)
+  rp2350:/# shm                       # inspect live segments inside 0x6ff00000 - 0x6fffffff
+  rp2350:/# shm rm ipc0               # unlink segment & reclaim SRAM frames / SD swap slots
+  ```

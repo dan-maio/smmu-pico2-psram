@@ -39,8 +39,8 @@ CFLAGS     = $(COMMON) -std=gnu11 -Wno-unused-parameter
 CXXFLAGS   = $(COMMON) -std=gnu++20 -fno-exceptions -fno-rtti \
              -fno-use-cxa-atexit -Wno-unused-parameter
 
-CORE_C     = src/tlb_core.c src/tlb_vma.c src/tlb_emulate.c src/tlb_mpu.c \
-             src/backends/backend_memory.c
+CORE_C     = src/tlb_core.c src/tlb_vma.c src/tlb_shm.c src/tlb_emulate.c \
+             src/tlb_mpu.c src/backends/backend_memory.c
 CORE_S     = src/tlb_fault_m33.S
 PORT_CPP   = src/backends/backend_sdcard.cpp src/ports/rp2350_uos_smp.cpp
 
