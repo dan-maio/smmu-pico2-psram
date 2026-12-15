@@ -474,7 +474,7 @@ PSRAM, total SRAM footprint **`306.6 KB / 520 KB`** including `.heap` + `.stack`
 | `SYS_KHZ` | `250000` | `150000` (150 MHz @ 1.10 V official), `250000` (250 MHz @ 1.25 V overclock), `200000`, `120000`, `100000`, `48000`. |
 | `SD_SPI_MHZ` | `25` | SPI1 microSD clock in MHz (`25`, `15`, `12`). |
 | `FRAMES_KB` | `128` | Physical SRAM frame pool in KB (`128` = 32 × 4 KB frames). |
-| `INTERACTIVE` | `0` | `rp2350-unix-lite`: `0` = automated OpenOCD semihosting suite (`63/63 PASS`); `1` = live UART0 interactive shell. |
+| `INTERACTIVE` | `0` | `rp2350-unix-lite`: `0` = automated OpenOCD semihosting suite (`69/69 PASS`); `1` = live UART0 interactive shell. |
 | `RV_TOOLCHAIN` | xPack RV32 GCC | `rp2350-unix-lite`: path to `riscv-none-elf-gcc` / `objcopy` (`15.2.0`+) for building `rv_sup` and `apps_rv/*`. |
 | `DEV` | `/dev/ttyACM0` | Serial device override for `./shell.sh`, `./mux.py`, and `./xfer.py`. |
 | `EXTRA_DEFS` | *(empty)* | Extra compiler `-D` flags (e.g., `-DTLB_SETS=32`, `-DPICO2_LED_PIN=5`). |
@@ -538,17 +538,18 @@ RP2350 Scratch X/Y, and `16 MB` linker `.vram_bss`):
   - **7 pre-installed ARM Thumb-2 (`UPIC`) binaries** (`HELLO.BIN` = 360 B,
     `VMEM.BIN` = 636 B, `SMPAPP.BIN` = 1,280 B, `PROD.BIN` = 488 B, `CONS.BIN`
     = 496 B, `QUIET.BIN` = 200 B, `CASE.BIN` = 220 B; plus build-on-demand
-    `CALC.BIN` = 408 B) and **5 pre-installed Hazard3 RISC-V (`URV3`) binaries**
+    `CALC.BIN` = 408 B) and **7 pre-installed Hazard3 RISC-V (`URV3`) binaries**
     (`H-RV.BIN` = 556 B, `PROD-RV.BIN` = 596 B, `CONS-RV.BIN` = 584 B,
-    `CASE-RV.BIN` = 280 B, `VMEM-RV.BIN` = 584 B).
+    `CASE-RV.BIN` = 280 B, `VMEM-RV.BIN` = 584 B, `SMP-RV.BIN` = 832 B,
+    `QUIET-RV.BIN` = 244 B). Both roots (§8.7) install the same 14 apps.
   - Every app receives the full **25-syscall** `unix_api_t` table (VRAM,
     POSIX SHM, FAT32 I/O, SMP threads, dynamic PTY I/O, and cross-ISA
     `atomic_add`).
   - Each process gets its own private `tlb_space_t` (unique **ASID**). When an
     app exits or is `kill`ed, `proc_reap_slot()` closes its dynamic PTY,
     destroys its address space (reclaiming all frames, swap slots, and L2
-    tables), and automatically restores Core 1 to ARM SMP once no RV32 tasks
-    remain.
+    tables), and automatically restores Core 1 to native µOS++ SMP once no
+    guest-ISA tasks remain.
 - **Interactive VT100 UART0 Shell (`shell.sh` + `test-shell.py`, `26/26` checks):**
   - Full VT100/ANSI line editor over UART0 (`115200 8N1`): **Left/Right arrows**
     for mid-line cursor movement & insertion, **Up/Down arrows** for a
@@ -562,7 +563,8 @@ RP2350 Scratch X/Y, and `16 MB` linker `.vram_bss`):
     `ps`, `shm [rm <n>|clear]`, `exec <bin>`, `spawn <b1> [b2..b4]`,
     `kill <pid|name|all> [...]`, `wait`, `mux [on|off]`, `vtest`, `exit`.
 - **Current Hardware Verification Summary (Waveshare RP2350-PiZero @ 250 MHz):**
-  - **Automated OpenOCD boot suite (`INTERACTIVE=0`): `63/63 PASS`** — covers
+  - **Automated boot suite (`INTERACTIVE=0`): `69/69 PASS` on the ARM root
+    and `69/69 PASS` on the RISC-V root (§8.7)** — covers
     FAT32 (`ls`/`cat`/`write`/`rm`), `HELLO.BIN`, headless `QUIET.BIN`
     (`/XXX.TXT`), interactive keyboard `CASE.BIN`, dual-core `SMPAPP.BIN`,
     ARM↔ARM POSIX SHM (`PROD.BIN` + `CONS.BIN`), 3-app SMP `spawn`,
@@ -570,7 +572,9 @@ RP2350 Scratch X/Y, and `16 MB` linker `.vram_bss`):
     (`PROD.BIN` + `CONS-RV.BIN` and `PROD-RV.BIN` + `CONS.BIN` + `CASE-RV.BIN`),
     4-app mixed `2×ARM + 2×RV32` (`PROD.BIN` + `CONS-RV.BIN` + `CASE.BIN` +
     `VMEM-RV.BIN`), post-switchback `SMPAPP.BIN` (`cpus=0+1`), `vtest` (16 MiB
-    `new[]` + 16 MiB `.vram_bss`), `0` SD errors, and `32/32` SRAM frames free.
+    `new[]` + 16 MiB `.vram_bss`), `0` SD errors, `32/32` SRAM frames free,
+    plus two scheduler checks (§8.3): two busy unpinned threads run one per
+    core, and `SMPAPP.BIN`'s sleeping threads report `getcpu()` on both cores.
   - **Live UART0 suites:** `./shell.sh --test` (26 checks) and
     `./shell.sh --mux-test` (19 checks over framed dynamic PTYs).
 
@@ -578,7 +582,7 @@ RP2350 Scratch X/Y, and `16 MB` linker `.vram_bss`):
 
 ```sh
 cd tlb_smmu/tests/rp2350-unix-lite
-# Automated 63-check heterogeneous boot verification via OpenOCD:
+# Automated 69-check heterogeneous boot verification via OpenOCD:
 make SYS_KHZ=250000 && ./run.sh build-250000/rp2350-unix-lite.elf
 
 # Build, flash, and open plain interactive `rp2350:/# ` shell ('exit' or Ctrl-] quits):
@@ -591,6 +595,16 @@ make SYS_KHZ=250000 && ./run.sh build-250000/rp2350-unix-lite.elf
 ./shell.sh --test                    # 26-check live UART0 shell + line-editor test
 ./shell.sh --mux-test                # 19-check live dynamic PTY + SHM + keyboard test
 ```
+
+> **Reading `run.sh` results.** `/dev/ttyACM0` on the Pi-Zero setup is the
+> XV-Link CMSIS-DAP probe's own USB serial bridge: while `run.sh` keeps
+> OpenOCD on the probe for semihosting, a terminal on that port shows
+> nothing. `shell.sh` releases the probe after flashing, so its UART works.
+> Semihosting is written from Core 0 only (Core 1 has no debug enable,
+> and is reset at every guest switch). Threads are unpinned, so the shell may
+> finish the self-test on Core 1: then `run.sh` shows no `RESULT` line although
+> the test passed. The authoritative verdict is `s_fail`/`s_pass` in SRAM
+> (`nm` the ELF for `_ZL6s_fail`, `_ZL6s_pass`; `mdw` them on `rp2350.cm0`).
 
 ## 8.1 Creating, Linking & Installing Your Own Userland PIC Apps on FAT32
 
@@ -781,6 +795,11 @@ Every PIC process in `RP2350-UnixLite` now runs **unpinned** across **both** Cor
   - `exec SMPAPP.BIN` -> **`cpus=0+1`**, `t0` (lower 4 MB) + `t1` (upper 4 MB) continuously verify 8 MB coherently (`[SMPAPP t0/t1] iter=0, 1, 2, ...`) until `kill SMPAPP.BIN` (`[SMPAPP] t0+t1 8MB OK`, `exit 0x40x`).
   - `spawn HELLO.BIN VMEM.BIN SMPAPP.BIN` -> **3 simultaneous apps (4 userland threads + shell)** sharing 2 Cortex-M33 cores (`AFF=0+1`) with live microSD swap-outs/swap-ins, `0` SD errors, and `32/32` SRAM frames free after `kill all`.
 
+- **Wake Placement (µOS++ kernel, `thread::resume()`):** timeouts all expire on Core 0, the CPU that runs the RTOS clock. The kernel used to reschedule only the waking CPU, so a thread woken from `sleep_ms()` always landed on Core 0: Core 0, usually idle, took it at once, and Core 1, polling the shared ready list only on its own 1 ms SysTick, never found work. Light periodic apps such as `SMPAPP.BIN` therefore printed only `cpu=0` (measured: Core 1's SysTick was running, `SYST_CSR = 0x10007`). Now, when another online CPU in the thread's affinity is idle (`current_thread_[c] == os_idle_thread_core[c]`), that CPU gets the IPI and takes the thread; otherwise the waking CPU reschedules as before.
+- **Self-Test Proof (both roots):**
+  - `sched: 2 busy unpinned threads spread over CPU 0 and CPU 1` — two threads spin for 40 ticks without sleeping (measured: `spin0` on CPU 1, `spin1` on CPU 0).
+  - `sched: SMPAPP.BIN threads ran on CPU 0 and CPU 1 (wake placement)` — per-process `getcpu_n[]` counters; measured `cpu=1` in 23 of 25 steps (5 of 25 before the kernel change).
+
 ## 8.4 Dynamic On-Demand Per-App PTY Multiplexer (`mux.py` — Dynamic TUI & Linux PTYs)
 
 Virtual terminals are **completely decoupled from CPU count** and allocated **on demand only to apps that actually need a terminal**:
@@ -860,8 +879,11 @@ In `RP2350-UnixLite` (branch `hetero`), Core 1 **automatically hot-switches live
 | Active Workload | `ARCHSEL` | Core 0 (`PROC0`) | Core 1 (`PROC1`) |
 |---|---|---|---|
 | **ARM-only (default at boot)** | `0x0` | Arm Cortex-M33 (`µOS++ IIIe SMP` + Root Kernel) | Arm Cortex-M33 (`µOS++ IIIe SMP`, unpinned `0+1`!) |
-| **Any `*-RV.BIN` (`URV3`) running** | `0x2` | Arm Cortex-M33 (Root Kernel + `rv-proxy` + up to 2–3 ARM apps) | **Hazard3 RISC-V** (`rv_sup` cooperative scheduler + up to 4 RV32 apps) |
-| **Last `*-RV.BIN` exits or is `kill`ed** | `0x0` | Arm Cortex-M33 (`µOS++ IIIe SMP`) | **Auto-restored to Arm Cortex-M33 SMP** (all ARM threads unpinned back to `0+1`!) |
+| **Any `*-RV.BIN` (`URV3`) running** | `0x2` | Arm Cortex-M33 (Root Kernel + `guest-proxy` + up to 2–3 ARM apps) | **Hazard3 RISC-V** (`rv_sup` cooperative scheduler + up to 4 RV32 apps); offline for µOS++ |
+| **Last `*-RV.BIN` exits or is `kill`ed** | `0x0` | Arm Cortex-M33 (`µOS++ IIIe SMP`) | **Auto-restored to Arm Cortex-M33 SMP**, back online for µOS++ |
+
+No thread is ever pinned: every ARM thread keeps `AFF=0+1` throughout, and
+the self-test checks this while Core 1 is the guest.
 
 ### How Live Zero-Reboot Core 1 Hot-Switching Works
 
@@ -869,24 +891,24 @@ In `RP2350-UnixLite` (branch `hetero`), Core 1 **automatically hot-switches live
    - Arm Cortex-M33 PIC binaries carry header magic `UPIC_MAGIC` (`"UPIC"`, `0x43495055`).
    - Hazard3 RISC-V PIC binaries carry header magic `URV3_MAGIC` (`"URV3"`, `0x33565255`).
    - Any `exec` or `spawn` command accepts any mix of ARM and RISC-V binaries seamlessly (up to `kMaxProcs = 4` concurrent processes, e.g., **2× ARM on Core 0 + 2× RISC-V on Core 1**!).
-2. **ARM SMP → Hazard3 RISC-V (`core1_ensure_riscv()`):**
-   - Pins the shell, `rv-proxy`, and all running ARM app threads to Core 0 (`cpu_affinity(0x1)`), migrates the caller onto Core 0 if needed, and kicks Core 1 via `port_smp_ipi(1)` until `current_thread_[1] == os_idle_thread_core[1]`.
+2. **ARM SMP → Hazard3 RISC-V (`core1_enter_guest()`):**
+   - Takes Core 1 out of scheduling with the µOS++ CPU hot-plug call `os::rtos::scheduler::cpu_online(1, false)`: an offline CPU runs only its own idle thread, and the thread it was running goes back to the shared ready list for Core 0. No `cpu_affinity()` changes. The caller yields until it runs on Core 0, then kicks Core 1 via `port_smp_ipi(1)` until `current_thread_[1] == os_idle_thread_core[1]` (with an error path if it does not).
    - Disables Core 0 `SIO_IRQ_FIFO_IRQn`, copies the 2,848-byte Hazard3 supervisor (`rv_sup.bin`) into reserved top SRAM **`0x2007E000`–`0x2007FFFF`** (`4 KB` supervisor + `1 KB` `RV_BRIDGE` mailbox at `0x2007F000` + `3 KB` supervisor stack; `unix.ld` sizes `RAM` to `504K`, leaving `8 KB` RV32 + `8 KB` RP2350 Scratch X/Y above `0x2007DFFF`), zeroes `RV_BRIDGE`, writes `ARCHSEL = 0x2`, pulses `PSM_FRCE_OFF.PROC1` (`0x40018004`, bit 24), and performs the RP2350 bootrom 6-word FIFO handshake `{0, 0, 1, 0x2007E000, 0x20080000, 0x2007E200}`.
    - Within ~1 ms, Hazard3 installs its trap vector (`mtvec = 0x2007E000`), locks its PMP virtual-memory trap window, and signals `RV_BRIDGE->sup_alive = 0x52563332 ("RV32")`.
-3. **Hazard3 RISC-V → ARM SMP (`core1_restore_arm()` & `tlb_uos_smp_relaunch_core1_arm()`):**
-   - When the last RISC-V process exits or is `kill`ed (`g_rv_active_count == 0`), Core 0 sets `RV_BRIDGE->sup_halt_req = 1` and waits for Core 1 to park in `wfi` (`sup_halted = 1`).
-   - `tlb_uos_smp_relaunch_core1_arm()` (`tlb_smmu/src/ports/rp2350_uos_smp.cpp`) writes `ARCHSEL = 0x0`, rebuilds `os_idle_thread_core[1]`'s clean ARM exception frame (`reset_context()`, since its `stack_ptr` was cleared to `NULL` while running before reset!), resets Core 1 into `port_smp_secondary_start()`, reinstalls Core 1's Cortex-M33 MPU + DWT, re-enables SIO FIFO IPIs, and unpins all ARM threads back to `cpu_affinity(0x3)`.
+3. **Hazard3 RISC-V → ARM SMP (`core1_leave_guest()` & `tlb_uos_smp_relaunch_core1_arm()`):**
+   - When the last RISC-V process exits or is `kill`ed (`g_guest_active_count == 0`), Core 0 sets `RV_BRIDGE->sup_halt_req = 1` and waits for Core 1 to park in `wfi` (`sup_halted = 1`).
+   - `tlb_uos_smp_relaunch_core1_arm()` (`tlb_smmu/src/ports/rp2350_uos_smp.cpp`) writes `ARCHSEL = 0x0`, rebuilds `os_idle_thread_core[1]`'s clean ARM exception frame (`reset_context()`, since its `stack_ptr` was cleared to `NULL` while running before reset!), resets Core 1 into `port_smp_secondary_start()`, reinstalls Core 1's Cortex-M33 MPU + DWT and re-enables SIO FIFO IPIs. Then `cpu_online(1, true)` and an IPI put Core 1 back into scheduling.
 
 ### Hazard3 RISC-V Virtual Memory, Trap Emulator & Cross-ISA Atomics
 
 - **Locked PMP Window (`rv_sup/rv_entry.S`):** Hazard3 configures two locked M-mode NAPOT PMP entries (`pmpaddr0 = 0x19FFFFFF`, `pmpaddr1 = 0x1FFFFFFF`, `pmpcfg0 = 0x00009F98`): `0x60000000`–`0x6FFFFFFF` is No-Access (synchronous `mcause = 5` Load / `mcause = 7` Store trap **before** hitting AHB5!) while all other addresses remain RWX. Locked PMP entries reset cleanly on `PSM_FRCE_OFF.PROC1`.
-- **RV32I + RV32C (+ RV32A Decoder) Trap Emulation (`rv_sup/rv_sup.c`):** Because Hazard3 hardwires `mtval = 0` on RP2350, `rv_trap_handler()` reads the 16-bit or 32-bit instruction at `mepc`, computes `va = regs[rs1] + imm`, and forwards the access over the shared SRAM RPC mailbox (`0x2007F000`) to Core 0's `rv-proxy` thread, which invokes `tlb_space_access()` inside `libtlb_smmu.a`. RISC-V apps therefore transparently inherit **255 MB private ASIDs, 1 GB microSD swap, and the `0x6FF00000` 1 MB POSIX SHM region**!
+- **RV32I + RV32C (+ RV32A Decoder) Trap Emulation (`rv_sup/rv_sup.c`):** Because Hazard3 hardwires `mtval = 0` on RP2350, `rv_trap_handler()` reads the 16-bit or 32-bit instruction at `mepc`, computes `va = regs[rs1] + imm`, and forwards the access over the shared SRAM RPC mailbox (`0x2007F000`) to Core 0's `guest-proxy` thread, which invokes `tlb_space_access()` inside `libtlb_smmu.a`. RISC-V apps therefore transparently inherit **255 MB private ASIDs, 1 GB microSD swap, and the `0x6FF00000` 1 MB POSIX SHM region**!
 - **RP2350 Silicon Finding — Cross-ISA Atomics (`sys->atomic_add()`):** On RP2350 rev 3 silicon, executing a raw RISC-V `amoadd.w` instruction directly against a locked-denied PMP region (`0x6FF0000C`) stalls the Hazard3 pipeline instead of raising `mcause = 7`. To provide 100% hardware-coherent ARM ↔ RISC-V atomic RMW inside `0x6FF00000` POSIX SHM (while still keeping raw `lw`/`sw` + `fence` for acquire/release ring indices), `unix_abi.h` exposes `sys->atomic_add(volatile uint32_t* addr, uint32_t delta)`, backed on both ISAs by `tlb_space_amo()` under **RP2350 SIO Spinlock 31** (which also invalidates ARM exclusive monitors for full cross-ISA coherence).
 - **Full `unix_api_t` RPC & Dynamic PTY Windows:** Core 1's `g_rv_api` table forwards `puts`, `getc`, `mmap`/`munmap`/`vmalloc`/`vfree`, `shm_open`/`close`/`unlink`, `write_file`/`read_file`, and `atomic_add` to Core 0, so RISC-V apps automatically open their own dynamic `mux.py` terminal windows, accept live keyboard input, write to FAT32, and close cleanly on `kill`. (`thread_create`/`thread_join` return `-1` on RV32; Core 1 runs up to `RV_MAX_TASKS = 4` independent cooperative RV32 processes in round-robin order.)
 
 ### Built-In Native Hazard3 RISC-V PIC Apps (`apps_rv/`)
 
-All 5 RISC-V binaries are compiled with `riscv-none-elf-gcc` (`-march=rv32imac_zicsr_zifencei_zba_zbb_zbs -mabi=ilp32 -fPIC -Os -Tapps_rv/app_rv.ld`) and auto-installed onto FAT32 Partition 1 at boot:
+All 7 RISC-V binaries are compiled with `riscv-none-elf-gcc` (`-march=rv32imac_zicsr_zifencei_zba_zbb_zbs -mabi=ilp32 -fPIC -Os -Tapps_rv/app_rv.ld`) and auto-installed onto FAT32 Partition 1 at boot:
 
 | Binary | Size | Role |
 |---|---|---|
@@ -895,6 +917,8 @@ All 5 RISC-V binaries are compiled with `riscv-none-elf-gcc` (`-march=rv32imac_z
 | **`CONS-RV.BIN`** | `584 B` | Native RISC-V POSIX SHM consumer on `"ipc0"` (`0x6FF00000`) — reads & verifies 1 KB frames from ARM `PROD.BIN` (or `PROD-RV.BIN`) using `sys->atomic_add()`! |
 | **`CASE-RV.BIN`** | `280 B` | Interactive keyboard swap-case (`a–z` ↔ `A–Z`) running on Hazard3 RISC-V with its own `mux.py` window! |
 | **`VMEM-RV.BIN`** | `584 B` | Infinite-loop 16 MB VRAM allocator forcing live microSD swap-out/swap-in from Hazard3 RISC-V! |
+| **`SMP-RV.BIN`** | `832 B` | RV32 port of `SMPAPP.BIN`: two threads verify 8 MB of VRAM; on the RISC-V root they are native µOS++ threads on both cores |
+| **`QUIET-RV.BIN`** | `244 B` | Headless app (no terminal) that writes `/XXX.TXT` |
 
 ### Shell Commands & Hardware-Verified Results (Waveshare RP2350-PiZero, 250 MHz)
 
@@ -908,7 +932,7 @@ rp2350:/# ps                                           # shows ARCH (ARM / RV32)
 rp2350:/# kill all                                     # stops all 4 apps, closes windows & restores 2x ARM SMP!
 ```
 
-- **Automated Hardware Verification (`INTERACTIVE=0`, OpenOCD semihosting): `63/63 PASS` (`0 fail`):**
+- **Automated Hardware Verification (`INTERACTIVE=0`): `69/69 PASS` (`0 fail`):**
   - **8 live zero-reboot hot-switches** (`ARM+ARM ↔ ARM+Hazard3`), **5,305 emulated Hazard3 VRAM traps** (`0` unhandled faults), **bidirectional ARM↔RISC-V POSIX SHM IPC** (`PROD.BIN → CONS-RV.BIN` and `PROD-RV.BIN → CONS.BIN`, all checksums `OK`), **4-app mixed run** (`PROD.BIN` + `CASE.BIN` on ARM Core 0 alongside `CONS-RV.BIN` + `VMEM-RV.BIN` on Hazard3 Core 1, `ps` showing `tty1..tty4` live), **interactive keyboard input** verified on both ARM `CASE.BIN` and RISC-V `CASE-RV.BIN`, and **post-switchback 2-core ARM SMP** (`SMPAPP.BIN` running `cpus=0+1` after returning to `ARCHSEL=0x0`), with **338 SD reads / 234 SD writes (`0` errors)** and **32/32 SRAM frames free**.
 - **OpenOCD Flashing Note:** If OpenOCD connects while Core 1 is actively running in Hazard3 RISC-V mode (`ARCHSEL=0x2`), both `shell.sh` and `run.sh` automatically reset `ARCHSEL=0` and pulse `PSM_FRCE_OFF.PROC1` via `rp2350.cm0` before `program`, so flashing always succeeds cleanly in either mode.
 
@@ -958,7 +982,66 @@ $RV_OBJCOPY -O binary myrv.elf MYRV-RV.BIN
 
 **RV32 PIC rules:** Keep binary `<= 4,096 B`; use `sys->atomic_add()` for cross-ISA atomic RMW inside `0x60000000`–`0x6FFFFFFF`; yield cooperatively in loops (`sys->sleep_ms()` / `sys->yield()` / `sys->getc()`) so multiple RV32 apps share Core 1 smoothly.
 
-## 8.7 Full Memory Capacity Breakdown & Git Branch Roadmap
+## 8.7 RISC-V Root: One OS, Two Roots (`hetero-mixt` Branch)
+
+Branch `hetero-mixt` adds the mirror image of §8.6: **2× Hazard3 RV32 µOS++
+SMP as the root**, running RISC-V apps natively and ARM apps by switching
+Core 1 to Cortex-M33. It is **the same OS**, not a port: the RISC-V root
+compiles the very same `rp2350-unix-lite/main.cpp` (same shell, prompt
+`rp2350:/# `, commands, FAT32 app set, `mux.py` protocol and 69-check boot
+self-test), against the same µOS++ IIIe SMP kernel sources plus the
+`micro-os-plus-iii-riscv` port and `libtlb_smmu_rv.a`. No thread is pinned
+on either root.
+
+```sh
+cd tlb_smmu/tests/rp2350-unix-mixt
+./shell.sh --root arm            # build + flash the ARM root, open the shell
+./shell.sh --root riscv          # build + flash the RISC-V root, open the shell
+./shell.sh --root riscv --mux    # ... and the split-screen TUI (Section 8.4)
+./shell.sh --root riscv --pty    # ... and Linux PTYs
+./shell.sh --mux                 # attach the TUI to the running board (either root)
+```
+
+| | ARM root | RISC-V root |
+|---|---|---|
+| Kernel | µOS++ IIIe SMP, 2× Cortex-M33, from SRAM | µOS++ IIIe SMP, 2× Hazard3 RV32, from XIP flash |
+| `ARCHSEL` native / with guest | `0x0` / `0x2` | `0x3` / `0x1` |
+| Native apps | `UPIC` (`HELLO.BIN` ...) | `URV3` (`H-RV.BIN` ...) |
+| Guest apps on Core 1 | `URV3`, via `rv_sup` at `0x2007E000` (2,848 B) | `UPIC`, via `arm_sup` at `0x2007C000` (3,988 B) |
+| IPI | SIO FIFO IRQ | CLINT `msip` |
+| Build | `root-arm/Makefile` → `rp2350-unix-lite` | `root-rv/Makefile` (same `main.cpp`) |
+
+**What `ROOT_RV` (`__riscv`) changes in `main.cpp`:** only the ISA plumbing
+— headers, barriers (`dmb`/`dsb; isb` vs `fence`/`fence.i`), the Thumb entry
+bit, the Core 1 bootrom launch (`sev` vs `h3_unblock()`), and which guest is
+loaded (`GUEST_SUP_BIN`, `ARCHSEL_GUEST`, `GUEST_SUP_MAGIC`). The ARM root
+masks Core 0's SIO FIFO IRQ during the guest launch; the RISC-V root does not
+need to. The tests name apps by role (`N_*` native, `G_*` guest), so the same
+test sequence runs RISC-V apps natively and ARM apps as guests on the
+RISC-V root. The guest mailbox (`rv_bridge.h` / `guest_bridge.h`) is shared,
+including `VMEM_LR`/`VMEM_SC` for the ARM guest's `LDREX`/`STREX`.
+
+**RISC-V root details found on hardware:**
+
+- **Hazard3 cycle counter:** `mcountinhibit` (CSR `0x320`) resets with
+  `mcycle` stopped (pico-sdk's crt0 clears it; µOS++ did not), so every
+  `app_cycles()` timeout waited forever and the boot hung in `tlb_sd_init()`.
+  The RISC-V port now clears it on both harts.
+- **Init order:** the RISC-V root runs from XIP flash, so it brings up PSRAM
+  (QMI) and the SD swap before launching Core 1; the ARM root (in SRAM)
+  launches Core 1 first.
+- **Flashing:** both roots are flashed through the Arm DAP. After
+  `reset run` a RISC-V image takes the Cortex-M33 debug ports away and
+  OpenOCD exits with `[rp2350.cm1] DP initialisation failed` although the
+  image was programmed; `shell.sh` judges success by `Verified OK`.
+
+**Verification (Waveshare RP2350-PiZero, 250 MHz):** ARM root `69/69 PASS`
+(read over SWD); RISC-V root `69/69 PASS` (boot self-test on the UART),
+`0` SD errors, `32/32` frames free, `mux.py` working on both. The RISC-V root
+cannot be read over SWD with the xPack OpenOCD (no RISC-V debug over the Arm
+DAP), so its verdict comes from the UART.
+
+## 8.8 Full Memory Capacity Breakdown & Git Branch Roadmap
 
 ### Complete Virtual Memory & Physical Backing Summary (ARM + RISC-V)
 
@@ -970,6 +1053,7 @@ $RV_OBJCOPY -O binary myrv.elf MYRV-RV.BIN
 | **SRAM Hot Frame Pool** | `128 KB` (`32 × 4 KB` frames) | Dynamically shared (Clock LRU eviction) | Resident hot working set for kernel, ARM apps, RV32 apps, and SHM |
 | **microSD Swap (Part 2)** | `1,023.75 MiB` (`262,080 × 4 KB` slots) | Shared backing store (cleaned on boot) | MBR type `0x82` @ 25 MHz SPI1 (`+ 256 KB` persistent demo area at top) |
 | **RP2350 520 KB SRAM Map (`RP2350-UnixLite`)** | `0x20000000`–`0x2007DFFF` (`504 KB`) + `0x2007E000`–`0x2007FFFF` (`8 KB` RV32 sup/mailbox/stack) + `0x20080000`–`0x20081FFF` (`8 KB` Scratch X/Y) | Shared SRAM across Core 0 + Core 1 | `300.5 KB` used (`INTERACTIVE=0`) / `302.4 KB` (`INTERACTIVE=1`) out of `504 KB` |
+| **RISC-V root SRAM Map** | `0x20000000`–`0x2007BFFF` (`496 KB`, kernel text in XIP flash) + `0x2007C000`–`0x2007EFFF` (`12 KB` ARM guest `arm_sup`) + `0x2007F000` mailbox | Shared SRAM across Core 0 + Core 1 | `.data` `20.8 KB` + `.bss` `268.8 KB`; `.text` `46.9 KB` in flash |
 
 ### Repository Git Branches
 
@@ -977,4 +1061,5 @@ $RV_OBJCOPY -O binary myrv.elf MYRV-RV.BIN
 |---|---|---|
 | **`main`** | Baseline (`93a4739`) | Core `smmu/`, all Pico 2 & Pi-Zero PSRAM/SD-swap/SMP matrix suites, `libtlb_smmu.a`, and initial `RP2350-UnixLite` |
 | **`mux`** | Multi-Window & SHM (`53b11f7`) | 4-slot unpinned SMP (`AFF=0+1`), `SMPAPP.BIN`, SD-only GP5 LED, dynamic per-app PTYs (`mux.py`), bidirectional keyboard (`CASE.BIN`), headless `QUIET.BIN`, 1 MB POSIX SHM (`PROD`/`CONS`), non-blocking `exec`/`spawn` + `kill` |
-| **`hetero`** *(current)* | Heterogeneous ARM + RISC-V | Zero-reboot Core 1 auto-switching (`ARM+ARM ↔ ARM+Hazard3`), 2,848 B RV32 supervisor + `0x2007F000` RPC bridge, 5 `*-RV.BIN` apps, `arch` command, cross-ISA `sys->atomic_add()`, **63/63 PASS** |
+| **`hetero`** | Heterogeneous ARM + RISC-V | Zero-reboot Core 1 auto-switching (`ARM+ARM ↔ ARM+Hazard3`), 2,848 B RV32 supervisor + `0x2007F000` RPC bridge, 5 `*-RV.BIN` apps, `arch` command, cross-ISA `sys->atomic_add()`, **63/63 PASS** |
+| **`hetero-mixt`** *(current)* | One OS, two roots | RISC-V root from the same `main.cpp` (`./shell.sh --root arm\|riscv`), 3,988 B ARM guest supervisor, no thread pinned (µOS++ `cpu_online()` hot-plug + wake placement), 7 `*-RV.BIN` apps, **69/69 PASS on both roots** |

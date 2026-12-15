@@ -575,4 +575,4 @@ make SYS_KHZ=200000 PAGE_SHIFT=12 FRAMES_KB=160
 - `docs/SOFTWARE-MMU.md` — Core `smmu` architecture, instruction emulator, and micro-benchmarks.
 - `docs/PICO2-STANDARD-APP.md` — No-PSRAM (`swap = NULL`) real-application suite on a stock Raspberry Pi Pico 2 (`tests/rp2350-pico2-app/`).
 - `docs/RP2350-PIZERO-SDSWAP.md` — Up to **1 GB microSD swap** & persistent disk-backed `mmap` on Pi-Zero RP2350B (`tests/rp2350-pizero-sdswap/`).
-- `docs/TLB-SMMU.md` — Standalone `libtlb_smmu.a` (256 MB 2-level page tables, ASID Soft-TLB, POSIX SHM), `RP2350-UnixLite`, and heterogeneous ARM Cortex-M33 + Hazard3 RISC-V mode (`tlb_smmu/`).
+- `docs/TLB-SMMU.md` — Standalone `libtlb_smmu.a` (256 MB 2-level page tables, ASID Soft-TLB, POSIX SHM), `RP2350-UnixLite`, heterogeneous ARM Cortex-M33 + Hazard3 RISC-V mode, and the ARM / RISC-V root choice (`tlb_smmu/`).

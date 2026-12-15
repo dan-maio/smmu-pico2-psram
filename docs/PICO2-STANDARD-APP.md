@@ -467,4 +467,4 @@ To regenerate all documentation PDFs (including `docs/PICO2-STANDARD-APP.pdf`):
 - `docs/SOFTWARE-MMU.md` — Core `smmu` architecture, instruction emulator, and micro-benchmarks.
 - `docs/RP2350-PIZERO-APP.md` — 8 MB PSRAM swap real-application suite on Pi-Zero RP2350B (`tests/rp2350-pizero-app/`).
 - `docs/RP2350-PIZERO-SDSWAP.md` — Up to **1 GB microSD swap** & persistent disk-backed `mmap` on Pi-Zero RP2350B (`tests/rp2350-pizero-sdswap/`).
-- `docs/TLB-SMMU.md` — Standalone `libtlb_smmu.a` (256 MB 2-level page tables, ASID Soft-TLB, POSIX SHM), `RP2350-UnixLite`, and heterogeneous ARM Cortex-M33 + Hazard3 RISC-V mode (`tlb_smmu/`).
+- `docs/TLB-SMMU.md` — Standalone `libtlb_smmu.a` (256 MB 2-level page tables, ASID Soft-TLB, POSIX SHM), `RP2350-UnixLite`, heterogeneous ARM Cortex-M33 + Hazard3 RISC-V mode, and the ARM / RISC-V root choice (`tlb_smmu/`).

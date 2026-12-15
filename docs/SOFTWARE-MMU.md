@@ -68,7 +68,8 @@ been **measured** on real hardware:
   `tlb_smmu/tests/rp2350-unix-lite/` — a native 250 MHz multitasking OS with
   FAT32 + 1 GB microSD swap, dynamic PIC loader, dynamic per-app PTY mux
   (`mux.py`), bidirectional multi-window keyboard input, and **auto-switching
-  heterogeneous ARM Cortex-M33 + Hazard3 RISC-V** mode (**63/63 PASS**).
+  heterogeneous ARM Cortex-M33 + Hazard3 RISC-V** mode, built as one OS for
+  an ARM root or a RISC-V root (**69/69 PASS on each**).
 
 All measurements confirm the first estimates at their lower end. Figures for
 the STM32H5, and the flash write figures, remain estimates from datasheets.
@@ -1366,7 +1367,12 @@ STM32H562 (640 KB SRAM, 2 MB flash, no PSRAM):
    bidirectional keyboard input, and zero-reboot Core 1 hot-switching between
    2× ARM Cortex-M33 SMP (`ARCHSEL=0x0`) and ARM Core 0 + Hazard3 RISC-V Core 1
    (`ARCHSEL=0x2`) sharing `libtlb_smmu.a` and `0x6FF00000` POSIX SHM (**63/63
-   PASS** on Pi-Zero @ 250 MHz).
+   PASS** on Pi-Zero @ 250 MHz). Branch `hetero-mixt` (`docs/TLB-SMMU.md`
+   §8.7): the same `main.cpp` also builds as a **RISC-V root** (2× Hazard3
+   µOS++ SMP, ARM apps on Core 1 switched to Cortex-M33), chosen with
+   `./shell.sh --root arm|riscv`. No thread is pinned on either root: Core 1
+   leaves scheduling with the µOS++ `cpu_online()` hot-plug call, and woken
+   threads go to an idle core (wake placement). **69/69 PASS on both roots.**
 7. **SMP stress suite on QEMU AN521**: both cores hammering shared virtual data
    with atomics and eviction under pressure in CI.
 8. **Pager thread** for slow backends (`SMMU_BE_SLOW`), and the "in transit"
