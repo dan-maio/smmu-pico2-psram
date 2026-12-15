@@ -21,11 +21,10 @@ SYS_KHZ    ?= 250000
 SD_SPI_MHZ ?= 25
 FRAMES_KB  ?= 128
 INTERACTIVE?= 0
-HETERO     ?= 0
 
 LIB_DIR    := ../..
 LIB        := $(LIB_DIR)/build-$(SYS_KHZ)/libtlb_smmu.a
-BUILD      ?= build-$(if $(filter 1,$(HETERO)),hetero-,)$(SYS_KHZ)
+BUILD      ?= build-$(SYS_KHZ)
 
 CPUFLAGS    = -mcpu=cortex-m33 -mthumb -mfloat-abi=hard -mfpu=fpv5-sp-d16
 
@@ -35,7 +34,6 @@ DEFS        = -DHW_BUILD -DOS_NCPU=2 -DOS_USE_OS_APP_CONFIG_H \
               -DPICO2_PSRAM_CS_PIN=47 -DPICO2_LED_PIN=5 \
               -DPICO2_SYS_CLK_KHZ=$(SYS_KHZ) -DSD_SPI_MHZ=$(SD_SPI_MHZ) \
               -DFRAMES_KB=$(FRAMES_KB) -DINTERACTIVE_SHELL=$(INTERACTIVE) \
-              -DHETERO=$(HETERO) \
               $(EXTRA_DEFS)
 
 INCS        = -I$(BUILD) -I. -I$(LIB_DIR)/include \

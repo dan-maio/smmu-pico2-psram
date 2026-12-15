@@ -52,16 +52,6 @@ using namespace os::rtos;
 #define FRAMES_KB 128u
 #endif
 
-/* HETERO=0 (default): both cores run ARM Cortex-M33 as plain µOS++ IIIe SMP,
- * every thread unpinned (AFF=0+1); RISC-V (URV3) apps are refused (boot the
- * RISC-V root instead: ../rp2350-unix-mixt/shell.sh --root riscv).
- * HETERO=1: Core 1 hot-switches to Hazard3 for RISC-V apps (the "hetero"
- * guest mode), pinning the ARM threads to Core 0 while it does. */
-#ifndef HETERO
-#define HETERO 0
-#endif
-static constexpr bool kHetero = (HETERO != 0);
-
 #ifndef INTERACTIVE_SHELL
 #define INTERACTIVE_SHELL 0
 #endif
@@ -1171,13 +1161,6 @@ proc_spawn (unsigned slot, const char* filename, uint32_t arg)
                 filename, static_cast<unsigned long> (hdr->magic));
       return -3;
     }
-  if (is_rv && !kHetero)
-    {
-      shprintf ("exec: '%s' is a Hazard3 RISC-V app; this kernel is ARM-only SMP\n"
-                "      (boot the RISC-V root: ./shell.sh --root riscv, or build HETERO=1)\n",
-                filename);
-      return -6;
-    }
 
   std::snprintf (p->name, sizeof (p->name), "%s", filename);
   p->pid           = s_next_pid++;
@@ -1662,12 +1645,6 @@ cmd_arch (void)
             static_cast<unsigned long> (st),
             (st & 1u) ? "Hazard3 RV32" : "ARM Cortex-M33",
             (st & 2u) ? "Hazard3 RV32" : "ARM Cortex-M33");
-  if (!kHetero)
-    {
-      shprintf ("  Build          : ARM root, HETERO=0 (2x Cortex-M33 SMP, all threads "
-                "unpinned; RISC-V apps need the RISC-V root)\n");
-      return;
-    }
   shprintf ("  Hetero Mode    : %s | RV32 active=%u | hot-switches=%lu | RV32 vmem traps=%lu\n",
             g_core1_is_riscv ? "ARM+RISC-V (Core0=ARM, Core1=Hazard3)"
                              : "ARM+ARM SMP (2x Cortex-M33)",
@@ -2419,13 +2396,8 @@ os_main (int argc, char* argv[])
 
   g_shell_thread = os::rtos::scheduler::current_thread_[port_cpu_id ()];
   tlb_uos_smp_launch_core1 ();
-  /* µOS++ creates main() pinned to Core 0 (os-main.cpp); once Core 1 runs,
-   * the shell is an ordinary SMP thread like every other one. */
-  g_shell_thread->cpu_affinity (0x3u);
 
-  /* Start Core 0 RPC proxy thread for Hazard3 RISC-V Core 1 apps (idle until
-   * RV32!). Only in the HETERO guest mode: it is pinned to Core 0. */
-  if (kHetero)
+  /* Start Core 0 RPC proxy thread for Hazard3 RISC-V Core 1 apps (idle until RV32!). */
   {
     thread::attributes attr  = thread::initializer;
     attr.th_stack_address    = s_rv_proxy_stack;
@@ -2582,85 +2554,54 @@ os_main (int argc, char* argv[])
   check (run_shell_cmd ("kill all") == 0,
          "cmd: kill all (stops & reaps all running apps)");
 
-  if (kHetero)
-    {
-    /* --- Heterogeneous Auto-Switching ARM Cortex-M33 <-> Hazard3 RISC-V Tests --- */
-    check (run_shell_cmd ("exec H-RV.BIN") == 0,
-           "hetero: exec H-RV.BIN (auto ARM->RV32 hot-switch + 4 MB VRAM)");
-    check (run_shell_cmd ("wait") == 0,
-           "hetero: wait (H-RV.BIN exits & auto-restores Core 1 -> ARM SMP!)");
-    check (run_shell_cmd ("cat HELLORV.LOG") == 0,
-           "hetero: cat /HELLORV.LOG (written on FAT32 by Hazard3 RISC-V!)");
+  /* --- Heterogeneous Auto-Switching ARM Cortex-M33 <-> Hazard3 RISC-V Tests --- */
+  check (run_shell_cmd ("exec H-RV.BIN") == 0,
+         "hetero: exec H-RV.BIN (auto ARM->RV32 hot-switch + 4 MB VRAM)");
+  check (run_shell_cmd ("wait") == 0,
+         "hetero: wait (H-RV.BIN exits & auto-restores Core 1 -> ARM SMP!)");
+  check (run_shell_cmd ("cat HELLORV.LOG") == 0,
+         "hetero: cat /HELLORV.LOG (written on FAT32 by Hazard3 RISC-V!)");
 
-    /* Cross-ISA POSIX SHM IPC: ARM PROD.BIN -> 0x6FF00000 -> Hazard3 CONS-RV.BIN! */
-    check (run_shell_cmd ("spawn PROD.BIN CONS-RV.BIN") == 0,
-           "hetero: spawn ARM PROD.BIN + RV32 CONS-RV.BIN (cross-ISA SHM IPC)");
-    sysclock.sleep_for (450);
-    check (run_shell_cmd ("arch") == 0, "hetero: arch (Core 0=ARM, Core 1=RV32)");
-    check (run_shell_cmd ("shm") == 0, "hetero: shm (ipc0 shared ARM<->RV32)");
-    check (run_shell_cmd ("kill PROD.BIN CONS-RV.BIN") == 0,
-           "hetero: kill ARM PROD + RV32 CONS-RV (auto-restores Core 1 -> ARM!)");
-    check (run_shell_cmd ("shm rm ipc0") == 0, "hetero: shm rm ipc0");
+  /* Cross-ISA POSIX SHM IPC: ARM PROD.BIN -> 0x6FF00000 -> Hazard3 CONS-RV.BIN! */
+  check (run_shell_cmd ("spawn PROD.BIN CONS-RV.BIN") == 0,
+         "hetero: spawn ARM PROD.BIN + RV32 CONS-RV.BIN (cross-ISA SHM IPC)");
+  sysclock.sleep_for (450);
+  check (run_shell_cmd ("arch") == 0, "hetero: arch (Core 0=ARM, Core 1=RV32)");
+  check (run_shell_cmd ("shm") == 0, "hetero: shm (ipc0 shared ARM<->RV32)");
+  check (run_shell_cmd ("kill PROD.BIN CONS-RV.BIN") == 0,
+         "hetero: kill ARM PROD + RV32 CONS-RV (auto-restores Core 1 -> ARM!)");
+  check (run_shell_cmd ("shm rm ipc0") == 0, "hetero: shm rm ipc0");
 
-    /* Reverse cross-ISA IPC: Hazard3 PROD-RV.BIN -> 0x6FF00000 -> ARM CONS.BIN! */
-    check (run_shell_cmd ("spawn PROD-RV.BIN CONS.BIN CASE-RV.BIN") == 0,
-           "hetero: spawn RV32 PROD-RV + ARM CONS + RV32 CASE-RV (reverse IPC!)");
-    sysclock.sleep_for (350);
-    proc_inject_rx_str ("CASE-RV.BIN", "RiscV_250MHz!\r");
-    sysclock.sleep_for (100);
-    check (run_shell_cmd ("kill all") == 0,
-           "hetero: kill RV32 PROD-RV + ARM CONS + RV32 CASE-RV");
-    check (run_shell_cmd ("shm rm ipc0") == 0, "hetero: shm rm ipc0 (reverse IPC)");
+  /* Reverse cross-ISA IPC: Hazard3 PROD-RV.BIN -> 0x6FF00000 -> ARM CONS.BIN! */
+  check (run_shell_cmd ("spawn PROD-RV.BIN CONS.BIN CASE-RV.BIN") == 0,
+         "hetero: spawn RV32 PROD-RV + ARM CONS + RV32 CASE-RV (reverse IPC!)");
+  sysclock.sleep_for (350);
+  proc_inject_rx_str ("CASE-RV.BIN", "RiscV_250MHz!\r");
+  sysclock.sleep_for (100);
+  check (run_shell_cmd ("kill all") == 0,
+         "hetero: kill RV32 PROD-RV + ARM CONS + RV32 CASE-RV");
+  check (run_shell_cmd ("shm rm ipc0") == 0, "hetero: shm rm ipc0 (reverse IPC)");
 
-    /* 4-app mixed heterogeneous: 2x ARM (Core 0) + 2x Hazard3 RISC-V (Core 1)! */
-    check (run_shell_cmd ("spawn PROD.BIN CONS-RV.BIN CASE.BIN VMEM-RV.BIN") == 0,
-           "hetero: 4-app mixed spawn (2x ARM on Core 0 + 2x RV32 on Core 1!)");
-    sysclock.sleep_for (500);
-    proc_inject_rx_str ("CASE.BIN", "Arm+RiscV!\r");
-    sysclock.sleep_for (100);
-    check (run_shell_cmd ("ps") == 0, "hetero: ps (2x ARM + 2x RV32 live!)");
-    check (run_shell_cmd ("kill all") == 0,
-           "hetero: kill all (cleanly stops 2x ARM + 2x RV32 & restores ARM SMP!)");
-    check (run_shell_cmd ("shm rm ipc0") == 0, "hetero: shm rm ipc0 after 4-app");
-    check (run_shell_cmd ("arch") == 0, "hetero: arch (back to 2x ARM Cortex-M33 SMP!)");
+  /* 4-app mixed heterogeneous: 2x ARM (Core 0) + 2x Hazard3 RISC-V (Core 1)! */
+  check (run_shell_cmd ("spawn PROD.BIN CONS-RV.BIN CASE.BIN VMEM-RV.BIN") == 0,
+         "hetero: 4-app mixed spawn (2x ARM on Core 0 + 2x RV32 on Core 1!)");
+  sysclock.sleep_for (500);
+  proc_inject_rx_str ("CASE.BIN", "Arm+RiscV!\r");
+  sysclock.sleep_for (100);
+  check (run_shell_cmd ("ps") == 0, "hetero: ps (2x ARM + 2x RV32 live!)");
+  check (run_shell_cmd ("kill all") == 0,
+         "hetero: kill all (cleanly stops 2x ARM + 2x RV32 & restores ARM SMP!)");
+  check (run_shell_cmd ("shm rm ipc0") == 0, "hetero: shm rm ipc0 after 4-app");
+  check (run_shell_cmd ("arch") == 0, "hetero: arch (back to 2x ARM Cortex-M33 SMP!)");
 
-    /* Prove Core 1 is 100% back in full 2-core ARM Cortex-M33 SMP mode! */
-    check (run_shell_cmd ("exec SMPAPP.BIN") == 0,
-           "hetero: post-switchback exec SMPAPP.BIN (proves Core 1 back on ARM SMP!)");
-    sysclock.sleep_for (350);
-    check (run_shell_cmd ("kill SMPAPP.BIN") == 0,
-           "hetero: kill SMPAPP.BIN after ARM SMP switchback");
-    check (g_rv_total_switches >= 8u && !g_core1_is_riscv,
-           "hetero: 8+ live ARM<->Hazard3 hot-switches completed cleanly");
-    }
-  else
-    {
-      /* --- ARM-only SMP build (HETERO=0): RISC-V apps refused, no pinning --- */
-      check (run_shell_cmd ("exec H-RV.BIN") != 0,
-             "arm-root: exec H-RV.BIN refused (RISC-V app needs the RISC-V root)");
-      check (run_shell_cmd ("spawn PROD.BIN CONS.BIN SMPAPP.BIN") == 0,
-             "arm-root: spawn PROD + CONS + SMPAPP (5 threads, 2 cores)");
-      sysclock.sleep_for (400);
-      bool unpinned = (g_shell_thread->cpu_affinity () & 3u) == 3u;
-      unsigned seen = 0u;
-      for (unsigned i = 0u; i < kMaxProcs; ++i)
-        if (s_procs[i].active)
-          {
-            seen |= (s_procs[i].seen_cpu[0] ? 1u : 0u)
-                    | (s_procs[i].seen_cpu[1] ? 2u : 0u);
-            for (unsigned t = 0u; t < 2u; ++t)
-              if (s_procs[i].th[t] != nullptr)
-                unpinned = unpinned
-                           && (s_procs[i].th[t]->cpu_affinity () & 3u) == 3u;
-          }
-      check (unpinned, "arm-root: every app thread unpinned (AFF=0+1)");
-      check (seen == 3u, "arm-root: apps ran on both Core 0 and Core 1");
-      check (run_shell_cmd ("arch") == 0, "arm-root: arch (2x Cortex-M33 SMP)");
-      check ((rp2350::reg (0x4012015Cu) & 3u) == 0u,
-             "arm-root: ARCHSEL_STATUS = 0 (both cores ARM)");
-      check (run_shell_cmd ("kill all") == 0, "arm-root: kill all");
-      check (run_shell_cmd ("shm rm ipc0") == 0, "arm-root: shm rm ipc0");
-    }
+  /* Prove Core 1 is 100% back in full 2-core ARM Cortex-M33 SMP mode! */
+  check (run_shell_cmd ("exec SMPAPP.BIN") == 0,
+         "hetero: post-switchback exec SMPAPP.BIN (proves Core 1 back on ARM SMP!)");
+  sysclock.sleep_for (350);
+  check (run_shell_cmd ("kill SMPAPP.BIN") == 0,
+         "hetero: kill SMPAPP.BIN after ARM SMP switchback");
+  check (g_rv_total_switches >= 8u && !g_core1_is_riscv,
+         "hetero: 8+ live ARM<->Hazard3 hot-switches completed cleanly");
 
   check (run_shell_cmd ("vtest") == 0,
          "cmd: vtest (16 MiB C++ new[]/delete[] + 16 MiB .vram_bss)");
