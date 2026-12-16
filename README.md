@@ -120,4 +120,14 @@ shell.sh                    build + flash + terminal / mux
 - `__FILE__` is relative to the project (`-fmacro-prefix-map`), so the flash
   image is the same whatever folder the project is in.
 - The libtlb_smmu sources are compiled into the image, not into a static
-  library. The result is the same as the old `--whole-archive` link.
+  library. The linker scripts used to put that code in SRAM by archive name
+  (`*libtlb_smmu.a:`). They now match the object path (`*/tlb_smmu/src/*`),
+  so the code is still placed in SRAM, and `.data` is the same size as in the
+  Makefile builds.
+
+## Documentation
+
+`docs/` holds updated copies of `ABSTRACT.md`, `ABSTRACT_explained.md` and
+`TLB-SMMU-MIXT.md`, with their PDFs (`docs/build-pdf.sh`). Paths in them are
+relative to this folder, and they describe this CMake build. The other
+documents are in the parent `mmu/docs/`.
