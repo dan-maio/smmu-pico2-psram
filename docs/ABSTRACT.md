@@ -273,7 +273,7 @@ selects `ROOT_RV = 1`):
   Cortex-M33 SMP.
 - **RISC-V root (`rp2350-riscv:/# `):** 2× Hazard3 RV32 running µOS++ IIIe SMP
   from XIP Flash. RISC-V apps run natively on both cores; Arm apps hot-switch
-  Core 1 to Cortex-M33 via the 4 KB `arm_sup.bin` supervisor (`0x2007C000`,
+  Core 1 to Cortex-M33 via the `arm_sup.bin` supervisor (`0x2007A000`, 20 KB with the C++ runtime of ARM guests;
   `ARCHSEL = 0x1`) and switch back automatically when done.
 - **Zero thread pinning:** no user or kernel thread is ever pinned to Core 0;
   µOS++ wake placement dispatches woken threads to idle peer cores via IPI.
@@ -479,7 +479,7 @@ guest supervisor + `0x2007F000` mailbox:
 /* ARM root (unix.ld) — RISC-V root (unix_rv.ld) differs only in sizes */
 MEMORY {
   FLASH (rx)  : ORIGIN = 0x10000000, LENGTH = 16M
-  RAM   (rwx) : ORIGIN = 0x20000000, LENGTH = 504K /* RV32 root: 496K */
+  RAM   (rwx) : ORIGIN = 0x20000000, LENGTH = 504K /* RV32 root: 488K */
   VRAM  (rw)  : ORIGIN = 0x60000000, LENGTH = 256M /* virtual window! */
 }
 
@@ -517,8 +517,8 @@ SECTIONS {
 - **`.embedded_block` in `FLASH`:** carries the RP2350 `IMAGE_DEF` block telling
   the boot ROM whether to start both cores as Arm Cortex-M33 or Hazard3 RISC-V.
 - **Top-of-SRAM reservation:** `RAM` stops at `504K` (`0x2007E000`) on the ARM
-  root (leaving 8 KB for `rv_sup.bin`, mailbox, and stack) and at `496K`
-  (`0x2007C000`) on the RISC-V root (leaving 16 KB for `arm_sup.bin`, mailbox,
+  root (leaving 8 KB for `rv_sup.bin`, mailbox, and stack) and at `488K`
+  (`0x2007A000`) on the RISC-V root (leaving 24 KB for `arm_sup.bin`, mailbox,
   and stack).
 - **Hot `libtlb_smmu` & `.psram_ram` in `RAM AT > FLASH`:** `EXCLUDE_FILE`
   moves `libtlb_smmu`'s fault handler and Soft-TLB into zero-wait-state SRAM

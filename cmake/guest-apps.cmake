@@ -29,7 +29,8 @@ set (APPS_DIR "${CMAKE_CURRENT_BINARY_DIR}/apps")
 file (MAKE_DIRECTORY "${APPS_DIR}")
 
 set (ARM_CPU -mcpu=cortex-m33 -mthumb -mfloat-abi=hard -mfpu=fpv5-sp-d16)
-set (ARM_SUP_CFLAGS ${ARM_CPU} -Os -ffreestanding -nostdlib -Wall -Wextra)
+set (ARM_SUP_CFLAGS ${ARM_CPU} -Os -ffreestanding -nostdlib -Wall -Wextra
+                    -ffunction-sections -fdata-sections -Wl,--gc-sections)
 
 set (RV_ARCH -march=rv32imac_zicsr_zifencei_zba_zbb_zbs -mabi=ilp32)
 set (RV_SUP_CFLAGS ${RV_ARCH} -Os -ffreestanding -nostdlib -Wall -Wextra)
@@ -188,10 +189,11 @@ set (SEED_BINS "")
 if (CMAKE_SYSTEM_PROCESSOR STREQUAL "riscv")
   sup_bin (arm_sup ARM
              SOURCES "${MIXT}/arm_sup/arm_entry.S" "${MIXT}/arm_sup/arm_sup.c"
-             DEPENDS "${MIXT}/shared/guest_bridge.h" "${LITE}/unix_abi.h"
-                     "${MIXT}/arm_sup/arm_sup.ld"
+                     "${MIXT}/arm_sup/arm_rt.c" "${MIXT}/arm_sup/arm_exports.c"
+             DEPENDS "${MIXT}/shared/guest_bridge.h" "${MIXT}/shared/arm_sup_exports.h"
+                     "${LITE}/unix_abi.h" "${MIXT}/arm_sup/arm_sup.ld"
              FLAGS ${ARM_SUP_CFLAGS} -T${MIXT}/arm_sup/arm_sup.ld -Wl,--no-warn-rwx-segments
-             LIBS -lgcc)
+             LIBS -lsupc++ -lc_nano -lgcc)
   set (SEED_HEADER "${CMAKE_CURRENT_BINARY_DIR}/gen/seed_apps_rv.h")
 else ()
   sup_bin (rv_sup RV

@@ -12,6 +12,7 @@
  *      libtlb_smmu_rv.a (255 MB private ASIDs + 1 GB SD swap + 1 MB POSIX SHM!)
  *   2. Cooperative round-robin scheduler for up to 4 concurrent ARM apps on Core 1
  *   3. Native ARM unix_api_t syscall table (with hardware FPU enabled!)
+ *   4. The C++ runtime of the apps (arm_rt.c, exported by arm_exports.c)
  */
 
 #include "../../rp2350-unix-lite/unix_abi.h"
@@ -60,7 +61,7 @@ static uint32_t* g_task_sp[RV_MAX_TASKS];
 static uint32_t  g_task_wake_us[RV_MAX_TASKS];
 static uint8_t   g_task_sleeping[RV_MAX_TASKS];
 static uint8_t   g_task_live[RV_MAX_TASKS];
-static uint32_t  g_cur_slot = 0u;
+uint32_t         g_cur_slot = 0u; /* the running task (arm_rt.c) */
 
 /* Synchronous RPC call from Core 1 (ARM Cortex-M33) to Core 0 (RISC-V proxy). */
 static int32_t
@@ -818,7 +819,7 @@ arm_sys_vwrite (void* va, const void* src, uint32_t len)
                        (uint32_t)(uintptr_t)src, len, 0u, 0);
 }
 
-static const unix_api_t g_arm_api = {
+const unix_api_t g_arm_api = { /* also vector word 8 (Core 0 reads it) */
   arm_sys_puts,          arm_sys_put_hex,       arm_sys_put_dec,
   arm_sys_mmap,          arm_sys_munmap,        arm_sys_mprotect,
   arm_sys_vmalloc,       arm_sys_vfree,         arm_sys_getpid,
@@ -850,9 +851,6 @@ arm_prepare_task (uint32_t slot)
   sp -= 25u;
   for (unsigned i = 0u; i < 25u; ++i)
     sp[i] = 0u;
-  sp[16] = (t->code_addr + t->entry_off) | 1u;              /* r4 = Thumb entry */
-  sp[17] = (uint32_t)(uintptr_t)&g_arm_api;                 /* r5 = &g_arm_api */
-  sp[18] = t->arg;                                          /* r6 = arg */
   sp[19] = slot;                                            /* r7 = slot */
   sp[24] = ((uint32_t)(uintptr_t)arm_task_trampoline) | 1u; /* pc */
 

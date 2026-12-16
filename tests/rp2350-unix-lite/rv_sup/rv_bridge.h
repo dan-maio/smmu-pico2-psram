@@ -66,7 +66,24 @@ typedef struct rv_task_slot
   volatile uint32_t state;     /* RV_TASK_IDLE / RUNNING / DONE */
   volatile int32_t  exit_code; /* set by Core 1 before state = DONE */
   volatile uint32_t stop_req;  /* Core 0 writes 1 to kill/stop */
+  /* C++ .ELF guests (arm_sup; rv_sup ignores them): the slot heap, the
+   * constructors/destructors and the ARM unwind table, set by Core 0. */
+  uint32_t          heap_lo;     /* [heap_lo, heap_hi): the app's heap */
+  uint32_t          heap_hi;
+  uint32_t          init_base;   /* .init_array: address, entries */
+  uint32_t          init_count;
+  uint32_t          fini_base;   /* .fini_array */
+  uint32_t          fini_count;
+  uint32_t          exidx_base;  /* sorted .ARM.exidx table, entries */
+  uint32_t          exidx_count;
 } rv_task_slot_t;
+/* rv_bridge.h (rv_sup, the ARM root) and guest_bridge.h (arm_sup) describe
+ * the same mailbox: keep both in step. */
+#ifdef __cplusplus
+static_assert (sizeof (rv_task_slot_t) == 64u, "rv_task_slot_t layout");
+#else
+_Static_assert (sizeof (rv_task_slot_t) == 64u, "rv_task_slot_t layout");
+#endif
 
 typedef struct rv_bridge
 {

@@ -1,0 +1,445 @@
+/*
+ * arm_rt.c - The C++ runtime of ARM .ELF guest apps, in arm_sup (Core 1).
+ *
+ * The same runtime the ARM root gives its native .ELF apps (main.cpp,
+ * ELF_NATIVE_RT), for the apps that run on Core 1 of the RISC-V root:
+ *   - malloc/free and new/delete on the slot heap (the rest of the app's
+ *     slot image, [heap_lo, heap_hi) from Core 0);
+ *   - atexit / __aeabi_atexit / __cxa_atexit, run when app_entry returns;
+ *   - __cxa_guard_* for function-local statics;
+ *   - the constructors (.init_array) before app_entry, the destructors
+ *     (.fini_array) after;
+ *   - C++ exceptions and RTTI (libsupc++ and the ARM EHABI unwinder).
+ * Core 1 runs one guest at a time and switches only when the guest calls
+ * yield/sleep (cooperative): no locks are needed. The task is g_cur_slot.
+ * The names are exported to the apps by arm_exports.c.
+ */
+
+#include "../../rp2350-unix-lite/unix_abi.h"
+#include "../shared/guest_bridge.h"
+
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+
+extern uint32_t         g_cur_slot;
+extern const unix_api_t g_arm_api;
+void                    arm_task_finish (uint32_t slot, int32_t rc);
+
+/* Per task: the heap bounds and the atexit list. */
+typedef struct
+{
+  uint8_t* heap_lo;
+  uint8_t* heap_hi;
+  uint32_t natx;
+  struct
+  {
+    void (*fn) (void*);
+    void* arg;
+  } atx[16];
+} arm_rt_task_t;
+
+static arm_rt_task_t g_rt[RV_MAX_TASKS];
+static uint32_t      g_eh[RV_MAX_TASKS][3]; /* C++ exception state (step 2, below) */
+
+/* A fatal error in the app (out of memory in new, pure virtual call): say
+ * so and end the task, as if it returned -1. */
+__attribute__ ((noreturn)) static void
+rt_fatal (const char* what)
+{
+  g_arm_api.puts ("\n[ARM guest] fatal: ");
+  g_arm_api.puts (what);
+  g_arm_api.puts ("\n");
+  arm_task_finish (g_cur_slot, -1);
+  for (;;)
+    ;
+}
+
+/* ---- slot heap: blocks of [8-byte header | payload], first fit; free
+ * neighbours merge while searching (as app_heap_* in main.cpp). ---- */
+
+typedef struct
+{
+  uint32_t size; /* payload bytes, a multiple of 8 */
+  uint32_t used;
+} blk_t;
+
+static void
+heap_init (arm_rt_task_t* r, uint32_t lo_addr, uint32_t hi_addr)
+{
+  uint8_t* lo = (uint8_t*)(uintptr_t)((lo_addr + 7u) & ~7u);
+  uint8_t* hi = (uint8_t*)(uintptr_t)hi_addr;
+  r->heap_lo  = lo;
+  r->heap_hi  = hi;
+  if (hi > lo && (uint32_t)(hi - lo) >= 2u * sizeof (blk_t))
+    {
+      blk_t* b = (blk_t*)lo;
+      b->size  = ((uint32_t)(hi - lo) - sizeof (blk_t)) & ~7u;
+      b->used  = 0u;
+    }
+  else
+    r->heap_hi = lo; /* no heap */
+}
+
+static blk_t*
+heap_block (arm_rt_task_t* r, void* ptr)
+{
+  uint8_t* q = (uint8_t*)ptr;
+  if (!ptr || q < r->heap_lo + sizeof (blk_t) || q >= r->heap_hi)
+    return NULL;
+  return (blk_t*)(q - sizeof (blk_t));
+}
+
+void*
+malloc (size_t n)
+{
+  arm_rt_task_t* r    = &g_rt[g_cur_slot];
+  uint32_t       want = ((uint32_t)n + 7u) & ~7u;
+  if (want == 0u)
+    want = 8u;
+  if (n > (size_t)(r->heap_hi - r->heap_lo))
+    return NULL;
+  uint8_t* at = r->heap_lo;
+  while (at + sizeof (blk_t) <= r->heap_hi)
+    {
+      blk_t* b = (blk_t*)at;
+      if (!b->used)
+        {
+          for (;;) /* merge the free blocks that follow */
+            {
+              uint8_t* nx = at + sizeof (blk_t) + b->size;
+              if (nx + sizeof (blk_t) > r->heap_hi)
+                break;
+              blk_t* nb = (blk_t*)nx;
+              if (nb->used)
+                break;
+              b->size += sizeof (blk_t) + nb->size;
+            }
+          if (b->size >= want)
+            {
+              if (b->size >= want + 2u * sizeof (blk_t))
+                {
+                  blk_t* rest = (blk_t*)(at + sizeof (blk_t) + want);
+                  rest->size  = b->size - want - sizeof (blk_t);
+                  rest->used  = 0u;
+                  b->size     = want;
+                }
+              b->used = 1u;
+              return at + sizeof (blk_t);
+            }
+        }
+      at += sizeof (blk_t) + b->size;
+    }
+  return NULL;
+}
+
+void
+free (void* ptr)
+{
+  blk_t* b = heap_block (&g_rt[g_cur_slot], ptr);
+  if (b)
+    b->used = 0u;
+}
+
+void*
+calloc (size_t n, size_t sz)
+{
+  if (sz && n > (size_t)-1 / sz)
+    return NULL;
+  void* q = malloc (n * sz);
+  if (q)
+    memset (q, 0, n * sz);
+  return q;
+}
+
+void*
+realloc (void* old, size_t n)
+{
+  if (!old)
+    return malloc (n);
+  if (n == 0u)
+    {
+      free (old);
+      return NULL;
+    }
+  blk_t* b = heap_block (&g_rt[g_cur_slot], old);
+  if (!b)
+    return NULL;
+  if (b->size >= n)
+    return old;
+  void* q = malloc (n);
+  if (q)
+    {
+      memcpy (q, old, b->size);
+      free (old);
+    }
+  return q;
+}
+
+/* ---- C++ allocation. operator new must not return null without
+ * exceptions: out of memory ends the app. The nothrow forms return null. */
+
+void*
+_Znwj (size_t n) /* operator new */
+{
+  void* q = malloc (n);
+  if (!q)
+    rt_fatal ("out of memory in operator new (the slot heap is full)");
+  return q;
+}
+void*
+_Znaj (size_t n) /* operator new[] */
+{
+  return _Znwj (n);
+}
+void*
+_ZnwjRKSt9nothrow_t (size_t n, const void* nt)
+{
+  (void)nt;
+  return malloc (n);
+}
+void*
+_ZnajRKSt9nothrow_t (size_t n, const void* nt)
+{
+  (void)nt;
+  return malloc (n);
+}
+void
+_ZdlPv (void* p) /* operator delete */
+{
+  free (p);
+}
+void
+_ZdaPv (void* p)
+{
+  free (p);
+}
+void
+_ZdlPvj (void* p, size_t n)
+{
+  (void)n;
+  free (p);
+}
+void
+_ZdaPvj (void* p, size_t n)
+{
+  (void)n;
+  free (p);
+}
+void
+_ZdlPvRKSt9nothrow_t (void* p, const void* nt)
+{
+  (void)nt;
+  free (p);
+}
+void
+_ZdaPvRKSt9nothrow_t (void* p, const void* nt)
+{
+  (void)nt;
+  free (p);
+}
+
+void
+__cxa_pure_virtual (void)
+{
+  rt_fatal ("pure virtual function called");
+}
+void
+__cxa_deleted_virtual (void)
+{
+  rt_fatal ("deleted virtual function called");
+}
+
+/* ---- global destructors: GCC registers them with __aeabi_atexit (ARM
+ * EABI), __cxa_atexit or atexit; they run in reverse order. ---- */
+
+static int
+atexit_add (void (*fn) (void*), void* arg)
+{
+  arm_rt_task_t* r = &g_rt[g_cur_slot];
+  if (r->natx >= sizeof (r->atx) / sizeof (r->atx[0]))
+    return -1;
+  r->atx[r->natx].fn  = fn;
+  r->atx[r->natx].arg = arg;
+  r->natx++;
+  return 0;
+}
+int
+__aeabi_atexit (void* arg, void (*fn) (void*), void* dso)
+{
+  (void)dso;
+  return atexit_add (fn, arg);
+}
+int
+__cxa_atexit (void (*fn) (void*), void* arg, void* dso)
+{
+  (void)dso;
+  return atexit_add (fn, arg);
+}
+int
+atexit (void (*fn) (void))
+{
+  return atexit_add ((void (*) (void*))fn, NULL);
+}
+uint32_t __dso_handle; /* only its address is used */
+
+/* ---- function-local statics: one task runs at a time on Core 1. ---- */
+
+int
+__cxa_guard_acquire (uint32_t* g)
+{
+  return (*g & 1u) ? 0 : 1; /* 1: the caller constructs, then release */
+}
+void
+__cxa_guard_release (uint32_t* g)
+{
+  *g = 1u;
+}
+void
+__cxa_guard_abort (uint32_t* g)
+{
+  (void)g;
+}
+
+/* ---- the task: constructors, app_entry, destructors ---- */
+
+static void
+run_array (uint32_t base, uint32_t count, int reverse)
+{
+  const uint32_t* a = (const uint32_t*)(uintptr_t)base;
+  for (uint32_t k = 0u; k < count; ++k)
+    {
+      uint32_t f = a[reverse ? count - 1u - k : k];
+      if (f != 0u && f != 0xFFFFFFFFu)
+        ((void (*) (void))(uintptr_t)f) ();
+    }
+}
+
+/* Called by arm_task_trampoline on the task's own stack; never returns. */
+void
+arm_task_run (uint32_t slot)
+{
+  rv_task_slot_t* t = &GUEST_BRIDGE->tasks[slot];
+  arm_rt_task_t*  r = &g_rt[slot];
+  r->natx           = 0u;
+  g_eh[slot][0] = g_eh[slot][1] = g_eh[slot][2] = 0u;
+  heap_init (r, t->heap_lo, t->heap_hi);
+
+  run_array (t->init_base, t->init_count, 0);
+  int32_t (*entry) (const unix_api_t*, uint32_t)
+      = (int32_t (*) (const unix_api_t*, uint32_t))(uintptr_t)((t->code_addr
+                                                                + t->entry_off)
+                                                               | 1u);
+  int32_t rc = entry (&g_arm_api, t->arg);
+  while (r->natx > 0u)
+    {
+      r->natx--;
+      r->atx[r->natx].fn (r->atx[r->natx].arg);
+    }
+  run_array (t->fini_base, t->fini_count, 1);
+  arm_task_finish (slot, rc);
+}
+
+/* ---- C++ exceptions and RTTI (step 2). arm_sup links the full libsupc++
+ * (the nano one has no unwind tables) and libgcc's ARM EHABI unwinder, and
+ * replaces the parts that would share state between tasks or use a heap
+ * of their own (as main.cpp does for native apps):
+ *   - __cxa_get_globals(_fast): one state per task;
+ *   - __cxa_allocate_exception / __cxa_free_exception: on the slot heap;
+ *   - the terminate handler: an uncaught exception ends the task;
+ *   - __gnu_Unwind_Find_exidx: the app's sorted .ARM.exidx table (from
+ *     Core 0, which the loader built) for a PC in its image, else
+ *     arm_sup's own (libsupc++'s __cxa_throw and friends). ---- */
+
+#include <unwind.h>
+
+/* libsupc++'s header before each exception object (ARM EHABI
+ * __cxa_refcounted_exception), 128 B as in main.cpp. */
+typedef struct
+{
+  int                   reference_count;
+  void*                 type;
+  void*                 destructor;
+  void*                 unexpected_handler;
+  void*                 terminate_handler;
+  void*                 next_exception;
+  int                   handler_count;
+  void*                 next_propagating;
+  int                   propagation_count;
+  _Unwind_Control_Block unwind_header;
+} cxa_header_t;
+_Static_assert (sizeof (cxa_header_t) == 128u, "C++ exception header: the ABI layout changed");
+
+/* g_eh (above): caught list, uncaught count, propagating list. */
+
+void*
+__cxa_get_globals_fast (void)
+{
+  return g_eh[g_cur_slot];
+}
+void*
+__cxa_get_globals (void)
+{
+  return g_eh[g_cur_slot];
+}
+
+void*
+__cxa_allocate_exception (size_t thrown_size)
+{
+  void* h = malloc (sizeof (cxa_header_t) + thrown_size);
+  if (!h)
+    rt_fatal ("out of memory for a C++ exception");
+  memset (h, 0, sizeof (cxa_header_t));
+  return (uint8_t*)h + sizeof (cxa_header_t);
+}
+void
+__cxa_free_exception (void* obj)
+{
+  free ((uint8_t*)obj - sizeof (cxa_header_t));
+}
+
+__attribute__ ((noreturn)) static void
+rt_terminate (void)
+{
+  rt_fatal ("uncaught C++ exception (std::terminate)");
+}
+/* libsupc++'s handler variable, __cxxabiv1::__terminate_handler (its
+ * default, the verbose handler, would pull in the demangler). */
+void (*rt_terminate_handler) (void) __asm__ ("_ZN10__cxxabiv119__terminate_handlerE")
+    = rt_terminate;
+
+/* __gnu_cxx::__verbose_terminate_handler: eh_terminate.o refers to it;
+ * libsupc++'s own prints with stdio and demangles (48 KB). Ours ends the
+ * task like the handler above. */
+__attribute__ ((noreturn)) void rt_verbose_terminate (void) __asm__ (
+    "_ZN9__gnu_cxx27__verbose_terminate_handlerEv");
+void
+rt_verbose_terminate (void)
+{
+  rt_terminate ();
+}
+
+void
+abort (void)
+{
+  rt_fatal ("abort");
+}
+
+typedef struct
+{
+  uint32_t w0, w1;
+} exidx_entry_t;
+extern exidx_entry_t __exidx_start[], __exidx_end[]; /* arm_sup.ld */
+
+uint32_t
+__gnu_Unwind_Find_exidx (uint32_t pc, int* pcount)
+{
+  rv_task_slot_t* t = &GUEST_BRIDGE->tasks[g_cur_slot];
+  if (t->exidx_count && pc - t->code_addr < t->heap_lo - t->code_addr)
+    {
+      *pcount = (int)t->exidx_count;
+      return t->exidx_base;
+    }
+  *pcount = (int)(__exidx_end - __exidx_start);
+  return (uint32_t)(uintptr_t)__exidx_start;
+}

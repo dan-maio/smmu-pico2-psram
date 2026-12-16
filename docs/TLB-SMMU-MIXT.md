@@ -105,7 +105,7 @@ reset the probe's internal UART ring buffer automatically on open (Section 6.5.8
 | `ARCHSEL` with a guest app running | `0x2` (Core 1 = RISC-V) | `0x1` (Core 1 = Arm) |
 | Native apps | ARM `.ELF` (`e_machine` 40) | RISC-V `.ELF` (`*-RV.ELF`, `e_machine` 243) |
 | Guest apps | RISC-V `.ELF` (`*-RV.ELF`) | ARM `.ELF` (`*.ELF`) |
-| Guest supervisor | `rv_sup.bin`, 2,884 B, at `0x2007E000` | `arm_sup.bin`, 4,044 B, at `0x2007C000` |
+| Guest supervisor | `rv_sup.bin`, 2,884 B, at `0x2007E000` | `arm_sup.bin`, 18,256 B (with the C++ runtime of ARM guests), at `0x2007A000` |
 | Wake-up between cores (IPI) | SIO FIFO interrupt | CLINT `msip` software interrupt |
 | Shell prompt | `rp2350-arm:/# ` | `rp2350-riscv:/# ` |
 | Banner line | `RP2350-UnixLite -- ARM ROOT (2x ARM Cortex-M33, 250 MHz)` | `RP2350-UnixLite -- RISC-V ROOT (2x Hazard3 RV32, 250 MHz)` |
@@ -124,9 +124,10 @@ The CMake images of this folder were flashed and used on the board with
 
 **SRAM use.** ARM root: ≈369 KB of its 504 KB (`367.2 KB` automated / `369.1 KB`
 interactive, stack top `0x2005D750`), plus the top 8 KB for the RISC-V guest.
-RISC-V root: `.data` 21.1 KB + `.bss` 336.8 KB (+ 16 KB stacks) of its 496 KB
+RISC-V root: `.data` 21.1 KB + `.bss` 336.8 KB (+ 16 KB stacks) of then 496 KB
 (the kernel code, 48.8 KB, stays in flash), plus 12 KB at `0x2007C000` for the
-Arm guest. These numbers are from before the `.ELF` loader. The four app
+Arm guest (now 488 KB, plus 20 KB at `0x2007A000`: `arm_sup` carries the C++
+runtime of ARM guests; its µOS++ heap is 48 KB). These numbers are from before the `.ELF` loader. The four app
 slots now take 186 KB (each: a 24 KB image area for the app's code, data and
 heap, `APP_IMAGE_KB`; 16 KB main stack; 4 KB second-thread stack); the ARM
 root then has 54,416 B free above its stack, and the RISC-V root's µOS++ heap
@@ -144,7 +145,7 @@ names:
 | `ROOT_NAME` | `"ARM"` | `"RISC-V"` |
 | `NATIVE_ARCH` / `GUEST_ARCH` | `"ARM"` / `"RV32"` | `"RV32"` / `"ARM"` |
 | `ARCHSEL_NATIVE` / `ARCHSEL_GUEST` | `0x0` / `0x2` | `0x3` / `0x1` |
-| `GUEST_SUP_BIN` / `GUEST_SUP_BASE` | `rv_sup` / `0x2007E000` | `arm_sup` / `0x2007C000` |
+| `GUEST_SUP_BIN` / `GUEST_SUP_BASE` | `rv_sup` / `0x2007E000` | `arm_sup` / `0x2007A000` |
 | `ENTRY_ISA_BIT` | `1` (Thumb bit for Arm entry points) | `0` |
 | `cpu_mb()` | `dmb` | `fence rw, rw` |
 | `cpu_sync_i()` (before running new code) | `dsb sy; isb` | `fence rw, rw; fence.i` |
@@ -400,7 +401,7 @@ build the apps into the image, and `main.cpp` writes them at every boot:
   standalone examples CALC (`CALC.ELF`), OPER (`OPER.ELF`, `OPER-RV.ELF`),
   TPC (`TPC.ELF`, `TPC-RV.ELF`) and TPC-SPLIT (`TSND.ELF`, `TRCV.ELF`,
   `TSND-RV.ELF`, `TRCV-RV.ELF`), and the C++ `.ELF` apps CPPDEMO and CPPEH
-  (`CPPDEMO.ELF`, `CPPEH.ELF`, ARM root only for now): 27 in all. `shell.sh`
+  (`CPPDEMO.ELF`, `CPPEH.ELF`: native on the ARM root, guests with `arm_sup`'s C++ runtime on the RISC-V root): 27 in all. `shell.sh`
   runs `make` in `tests/rp2350-unix-mixt/calc/`, `oper/`, `tpc/`,
   `tpc-split/`, `cppdemo/` and `cppeh/` first, then adds their `.ELF` files as with `--app`. Combined with `--app`, a file of the
   same name is refused as given twice.
@@ -483,9 +484,9 @@ in `run.log` next to the ELF. Two things to know:
 
 The RISC-V root has no `run.sh`: the xPack OpenOCD cannot debug the Hazard3
 cores over the Arm debug port. Use `./shell.sh --root riscv --apps all` and
-read the self-test result on the UART (the last lines are `Totals: checks 72
-pass / 0 fail / 4 skipped ...` and `RESULT: PASS`; the 4 skipped are the
-CPPDEMO and CPPEH `.ELF` checks, not possible on the RISC-V root yet).
+read the self-test result on the UART (the last lines are `Totals: checks ...
+pass / 0 fail ...` and `RESULT: PASS`; with `--all`, CPPDEMO and CPPEH run
+as ARM guests on Core 1, with `arm_sup`'s C++ runtime).
 
 ## 6.4 The shell
 

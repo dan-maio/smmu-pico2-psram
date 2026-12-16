@@ -65,6 +65,7 @@
 #endif
 #if ROOT_RV
 #include "seed_apps_rv.h"
+#include "../rp2350-unix-mixt/shared/arm_sup_exports.h"
 #else
 #include "seed_apps.h"
 #endif
@@ -81,7 +82,7 @@
 #define ARCHSEL_NATIVE   0x3u /* both cores Hazard3 */
 #define ARCHSEL_GUEST    0x1u /* Core 0 Hazard3, Core 1 Cortex-M33 */
 #define GUEST_SUP_BIN    g_seed_arm_sup_bin
-#define GUEST_SUP_BASE   0x2007C000u /* arm_sup.ld */
+#define GUEST_SUP_BASE   0x2007A000u /* arm_sup.ld */
 #define GUEST_SUP_MAGIC  0x41524D33u /* "ARM3" */
 #define relaunch_core1_native tlb_uos_smp_relaunch_core1_rv
 #else
@@ -946,6 +947,44 @@ app_no_import (void*, std::string_view name)
   return loader::unexpected (loader::error::SYMBOL_NOT_FOUND);
 }
 
+#if ROOT_RV
+/* An ARM .ELF guest on the RISC-V root imports its C++ runtime from
+ * arm_sup (Core 1): the names are in arm_sup_exports.h, the addresses in
+ * the table word 7 of arm_sup's vector table points at (the count, then
+ * the addresses in the same order). Read from the arm_sup image Core 0
+ * copies to Core 1, so it can be done before Core 1 is switched. */
+#define ARM_SUP_NAME(s) #s,
+static const char* const g_arm_sup_names[] = { ARM_SUP_EXPORTS (ARM_SUP_NAME) };
+#undef ARM_SUP_NAME
+
+static uint32_t
+arm_sup_word (uint32_t addr)
+{
+  const uint32_t off = addr - GUEST_SUP_BASE;
+  uint32_t       w   = 0u;
+  if (off <= sizeof (GUEST_SUP_BIN) - 4u)
+    std::memcpy (&w, GUEST_SUP_BIN + off, 4u);
+  return w;
+}
+
+/* SCL's unwind registry (unwind-find-exidx.c, plain C, also built for the
+ * RISC-V root): the loader records there the sorted .ARM.exidx table it
+ * builds for an ARM app. Core 0 asks for it and hands it to arm_sup, whose
+ * unwinder runs on Core 1. */
+extern "C" uint32_t __gnu_Unwind_Find_exidx (uint32_t pc, int* pcount);
+
+static loader::result<uint32_t>
+arm_sup_resolve (void*, std::string_view name)
+{
+  const uint32_t tab = arm_sup_word (GUEST_SUP_BASE + 4u * ARM_SUP_VEC_EXPORTS);
+  const uint32_t n   = arm_sup_word (tab);
+  for (uint32_t i = 0u; i < n && i < sizeof (g_arm_sup_names) / sizeof (g_arm_sup_names[0]); ++i)
+    if (name == g_arm_sup_names[i])
+      return arm_sup_word (tab + 4u + 4u * i);
+  return loader::unexpected (loader::error::SYMBOL_NOT_FOUND);
+}
+#endif /* ROOT_RV */
+
 static mutex_recursive s_scl_mtx{ "scl" };
 extern "C" void
 scl_log_puts (const char* s)
@@ -1028,12 +1067,13 @@ static int
 elf_load (proc_slot_t* p, const char* filename, const uint8_t* file, uint32_t flen,
           uint32_t* entry_off, const unix_api_t* sys, bool guest)
 {
-  /* Imports resolve against the OS only for a native app with the C++
-   * runtime behind it (the ARM root). */
+  /* Imports: a native app on the ARM root links against the OS's C++
+   * runtime, an ARM guest on the RISC-V root against arm_sup's (Core 1);
+   * RISC-V apps (C, libunix) import nothing. */
 #if ELF_NATIVE_RT
   auto resolve = guest ? app_no_import : app_export_resolve;
 #else
-  auto resolve = app_no_import;
+  auto resolve = guest ? arm_sup_resolve : app_no_import;
 #endif
   auto r = reloc::load_no_init (
       std::span<const std::byte> (reinterpret_cast<const std::byte*> (file), flen),
@@ -1064,7 +1104,7 @@ elf_load (proc_slot_t* p, const char* filename, const uint8_t* file, uint32_t fl
       dl_exidx_unregister (base);
       return -1;
     }
-  if (guest && (ni || nf))
+  if (!ROOT_RV && guest && (ni || nf))
     {
       shprintf ("exec: '%s': a guest app with constructors/destructors: not supported yet\n",
                 filename);
@@ -1083,6 +1123,17 @@ elf_load (proc_slot_t* p, const char* filename, const uint8_t* file, uint32_t fl
 #if ELF_NATIVE_RT
   if (!guest)
     app_heap_init (p, p->image + m.used, p->image + sizeof (p->image));
+#else
+  /* An ARM guest: libunix's __unix_sys is arm_sup's table (vector word 8);
+   * its heap is the rest of the image, run by arm_sup (Core 1). */
+  if (guest)
+    {
+      if (us)
+        *reinterpret_cast<uint32_t*> (us)
+            = arm_sup_word (GUEST_SUP_BASE + 4u * ARM_SUP_VEC_API);
+      p->heap_lo = p->image + m.used;
+      p->heap_hi = p->image + sizeof (p->image);
+    }
 #endif
   *entry_off = (entry & ~1u) - base;
   return 0;
@@ -2368,6 +2419,28 @@ proc_spawn (unsigned slot, const char* filename, int nargs, char* const* args)
       rt->arg       = p->arg;
       rt->stack_top = static_cast<uint32_t> (
           reinterpret_cast<uintptr_t> (p->stack0 + sizeof (p->stack0)));
+      /* C++ .ELF guests (arm_sup): heap, constructors, destructors. */
+      rt->heap_lo     = static_cast<uint32_t> (reinterpret_cast<uintptr_t> (p->heap_lo));
+      rt->heap_hi     = static_cast<uint32_t> (reinterpret_cast<uintptr_t> (p->heap_hi));
+      rt->init_base   = p->init_base;
+      rt->init_count  = p->init_count;
+      rt->fini_base   = p->fini_base;
+      rt->fini_count  = p->fini_count;
+      rt->exidx_base  = 0u;
+      rt->exidx_count = 0u;
+#if ROOT_RV
+      {
+        /* An ARM guest's sorted .ARM.exidx table, for arm_sup's unwinder. */
+        int            n  = 0;
+        const uint32_t tb = __gnu_Unwind_Find_exidx (
+            static_cast<uint32_t> (reinterpret_cast<uintptr_t> (p->image)), &n);
+        if (tb != 0u && n > 0)
+          {
+            rt->exidx_base  = tb;
+            rt->exidx_count = static_cast<uint32_t> (n);
+          }
+      }
+#endif
       rt->stop_req  = 0u;
       rt->exit_code = 0;
       rt->state     = RV_TASK_IDLE;
@@ -3994,8 +4067,8 @@ os_main (int argc, char* argv[])
   /* C++ .ELF apps (docs/cpp_apps_design.md): the loader, constructors and
    * destructors, new/delete, virtual calls (CPPDEMO, step 1); exceptions
    * and RTTI (CPPEH, step 2). Each app checks itself and returns the
-   * number of its failed checks. Native only: C++ guests come later. */
-#if ELF_NATIVE_RT
+   * number of its failed checks. Native on the ARM root; on the RISC-V
+   * root a guest on Core 1, with arm_sup's C++ runtime. */
   auto elf_app_test = [&] (const char* name, const char* what) {
     char cmd[32];
     std::snprintf (cmd, sizeof cmd, "exec %s", name);
@@ -4016,10 +4089,6 @@ os_main (int argc, char* argv[])
     elf_app_test ("CPPDEMO.ELF", "globals, new/delete, virtual");
   if (need (2, "C++ .ELF app CPPEH.ELF", { "CPPEH.ELF" }))
     elf_app_test ("CPPEH.ELF", "exceptions, RTTI");
-#else
-  s_skip += 4;
-  aprintf ("  [SKIP] C++ .ELF apps: native ARM only for now (4 checks)\n");
-#endif
   /* .ELF apps of both ISAs from one source (OPER, tests/rp2350-unix-mixt):
    * on either root, one runs natively and the other as a guest on Core 1,
    * each placed and linked by scl::reloc (ARM and RISC-V relocations).

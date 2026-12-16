@@ -783,7 +783,7 @@ When
 *Explanation: In the RISC-V boot, both Hazard3 cores run the RISC-V µOS++ SMP kernel, with the main code executing in place from QSPI Flash (XIP) while hot library code is copied to SRAM.*
 
 RISC-V apps run natively on both cores; Arm apps hot-switch
-  Core 1 to Cortex-M33 via the 4 KB `arm_sup.bin` supervisor (`0x2007C000`,
+  Core 1 to Cortex-M33 via the `arm_sup.bin` supervisor (`0x2007A000`, 20 KB with the C++ runtime of ARM guests;
   `ARCHSEL = 0x1`) and switch back automatically when done.
 
 *Codebase involved:*
@@ -793,7 +793,7 @@ RISC-V apps run natively on both cores; Arm apps hot-switch
 - `arm_sup.c`
 - `arm_sup.ld`
 - `shared/guest_bridge.h`
-- `root-rv/unix_rv.ld` (0x2007C000 supervisor + 0x2007F000 mailbox reservation)
+- `root-rv/unix_rv.ld` (0x2007A000 supervisor + 0x2007F000 mailbox reservation)
 
 *Explanation: Native RISC-V apps use both Hazard3 cores. An Arm app causes Core 1 to be taken offline, the Arm Cortex-M33 supervisor is loaded into top SRAM, ARCHSEL is set so Core 1 boots as Arm, and its MemManage/syscall traffic is proxied to Core 0. Afterwards Core 1 returns to RISC-V.*
 
@@ -1337,7 +1337,7 @@ guest supervisor + `0x2007F000` mailbox:
 /* ARM root (unix.ld) — RISC-V root (unix_rv.ld) differs only in sizes */
 MEMORY {
   FLASH (rx)  : ORIGIN = 0x10000000, LENGTH = 16M
-  RAM   (rwx) : ORIGIN = 0x20000000, LENGTH = 504K /* RV32 root: 496K */
+  RAM   (rwx) : ORIGIN = 0x20000000, LENGTH = 504K /* RV32 root: 488K */
   VRAM  (rw)  : ORIGIN = 0x60000000, LENGTH = 256M /* virtual window! */
 }
 
@@ -1424,15 +1424,15 @@ SECTIONS {
 *Explanation: The RP2350 boot ROM reads a small metadata block at the start of the image to choose CPU architecture and boot behavior before running any code. Keeping it in Flash ensures the ROM can find it.*
 
 - **Top-of-SRAM reservation:** `RAM` stops at `504K` (`0x2007E000`) on the ARM
-  root (leaving 8 KB for `rv_sup.bin`, mailbox, and stack) and at `496K`
-  (`0x2007C000`) on the RISC-V root (leaving 16 KB for `arm_sup.bin`, mailbox,
+  root (leaving 8 KB for `rv_sup.bin`, mailbox, and stack) and at `488K`
+  (`0x2007A000`) on the RISC-V root (leaving 24 KB for `arm_sup.bin`, mailbox,
   and stack).
 
 *Codebase involved:*
 
-- `unix.ld` (504K) and `unix_rv.ld` (496K)
+- `unix.ld` (504K) and `unix_rv.ld` (488K)
 - `rv_sup/rv_sup.ld`
-- `arm_sup/arm_sup.ld` (load addresses 0x2007E000/0x2007C000)
+- `arm_sup/arm_sup.ld` (load addresses 0x2007E000/0x2007A000)
 - `shared/guest_bridge.h` (`GUEST_BRIDGE` at 0x2007F000)
 
 *Explanation: The linker’s RAM limit ends before the reserved top-of-SRAM region so ordinary kernel allocations can never overwrite the guest supervisor image, RPC mailbox, or its stack. Arm root needs less space because the RISC-V supervisor is smaller than the Arm one.*

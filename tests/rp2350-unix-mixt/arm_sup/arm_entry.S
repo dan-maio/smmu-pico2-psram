@@ -20,7 +20,9 @@ arm_sup_vectors:
     .word arm_memmanage_entry + 1  /* 4: MemManage (0x60xxxxxx trap!) */
     .word arm_unhandled_entry + 1  /* 5: BusFault */
     .word arm_unhandled_entry + 1  /* 6: UsageFault */
-    .word 0, 0, 0, 0               /* 7..10 */
+    .word arm_sup_export_tab       /* 7: exports for ARM .ELF apps (arm_sup_exports.h) */
+    .word g_arm_api                /* 8: the unix_api_t of the apps */
+    .word 0, 0                     /* 9..10 */
     .word arm_unhandled_entry + 1  /* 11: SVCall */
     .word arm_unhandled_entry + 1  /* 12: DebugMon */
     .word 0                        /* 13 */
@@ -34,9 +36,9 @@ arm_sup_vectors:
 arm_sup_start:
     cpsid i
 
-    /* Point VTOR at our 0x2007C000 vector table. */
+    /* Point VTOR at our 0x2007A000 vector table (arm_sup.ld). */
     ldr  r0, =0xE000ED08
-    ldr  r1, =0x2007C000
+    ldr  r1, =0x2007A000
     str  r1, [r0]
 
     /* Enable hardware FPU (CPACR CP10/CP11 full access + FPCCR ASPEN|LSPEN). */
@@ -129,17 +131,14 @@ arm_ctx_switch:
     vldmia sp!, {s16-s31}
     pop  {r4-r11, pc}
 
-/* Initial entry trampoline for each newly launched ARM PIC app:
- * r4 = entry_fn|1, r5 = &g_arm_api, r6 = arg, r7 = slot */
+/* Initial entry of each newly launched ARM .ELF app: r7 = slot.
+ * arm_task_run (arm_rt.c) runs its constructors, app_entry and destructors,
+ * then ends the task. */
 .align 2
 .globl arm_task_trampoline
 .thumb_func
 arm_task_trampoline:
-    mov  r0, r5
-    mov  r1, r6
-    blx  r4
-    mov  r1, r0
     mov  r0, r7
-    bl   arm_task_finish
+    bl   arm_task_run
 1:
     b    1b

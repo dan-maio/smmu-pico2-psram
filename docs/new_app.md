@@ -873,19 +873,26 @@ the OS:
 - Apps link `libgcc-app-arm.a` (libunix): libgcc without its unwinder, so
   the app does not carry a second copy (CPPEH would be 17 KB).
 
-## 12.3 Why ARM only, native only
+## 12.3 ARM C++ apps on both roots; RISC-V C++ apps without the runtime
 
-The OS's C++ runtime is ARM code. A guest runs on Core 1, which cannot call
-it, and the RISC-V root has none: there, an import is refused, and a guest
-with constructors or destructors is refused too. A C++ app that uses none
-of it (as OPER) runs everywhere.
+The C++ runtime is ARM code, and it exists twice: in the ARM root's kernel
+for native apps, and in `arm_sup` for ARM apps run as guests on Core 1 of
+the RISC-V root (`arm_sup/arm_rt.c`: the heap, `new`/`delete`,
+constructors and destructors, `atexit`, exceptions and RTTI, with the same
+names; `docs/cpp_apps_design.md` Section 21). So an ARM C++ app such as
+CPPDEMO or CPPEH runs on either root without being rebuilt.
+
+A RISC-V app has no C++ runtime behind it, natively on the RISC-V root or
+as a guest on the ARM root: an import is refused, and a RISC-V guest with
+constructors or destructors is refused too. A C++ app that uses none of it
+(as OPER) runs everywhere.
 
 # 13. Your own app: the short version
 
 1. Make a folder next to the others, e.g. `tests/rp2350-unix-mixt/myapp/`.
 2. Copy a template into it: `oper/` (C++, both ISAs), `tpc/` (C, threads,
-   both ISAs), `calc/` (C, ARM only) or `cppdemo/` (C++ with `new`, ARM
-   only). Rename the source and the names in the Makefile (`OPER.ELF` ->
+   both ISAs), `calc/` (C, ARM only) or `cppdemo/` (C++ with `new`, an
+   ARM app: native on the ARM root, a guest on the RISC-V root). Rename the source and the names in the Makefile (`OPER.ELF` ->
    `MYAPP.ELF`, `OPER-RV.ELF` -> `MYAPP-RV.ELF`).
 3. Write `main (argc, argv)` with `#include "unix.h"`.
 4. `make`, then check it: `readelf -h` (REL), `nm -u` (nothing, unless it
@@ -900,8 +907,8 @@ of it (as OPER) runs everywhere.
 | `exec: 'X' is not an .ELF app` | not an ELF object: e.g. a `.BIN` of an older build (Section 15); `rm *.BIN` removes them |
 | `exec: 'X' is too big (an app file is at most 40959 bytes)` | the file itself is too big (it includes symbols and relocations) |
 | `exec: 'X' needs N bytes in the slot; with its M-byte file, K fit` | what the loader places, plus the file while it loads, does not fit in 40 KB (or placed > 24 KB): make it smaller, or move big data to `mmap` / `sys_vmalloc` |
-| `[scl] unresolved import: foo` + `an import the OS does not export` | the app uses something the OS does not give (`nm -u`): a libc / libstdc++ function. On the RISC-V root and for a guest, any import |
-| `a guest app with constructors/destructors: not supported yet` | a C++ app with global objects, run as a guest |
+| `[scl] unresolved import: foo` + `an import the OS does not export` | the app uses something the OS does not give (`nm -u`): a libc / libstdc++ function. The ARM root and `arm_sup` (ARM guests on the RISC-V root) export the same C++ runtime; native RISC-V apps and RISC-V guests: any import |
+| `a guest app with constructors/destructors: not supported yet` | a C++ app with global objects, run as a RISC-V guest on the ARM root (`rv_sup` has no C++ runtime). ARM C++ apps run as guests on the RISC-V root |
 | `not a relocatable object (build it with -r)` | linked as an executable: build with `-r` |
 | `[scl] riscv: unsupported relocation type NN` | a RISC-V object built without the flags of `elf-app.mk` (e.g. without `-mno-relax`, or with `-mcmodel=medlow` and TLS) |
 | `is an ELF file for neither ARM nor RISC-V` | built for another target |

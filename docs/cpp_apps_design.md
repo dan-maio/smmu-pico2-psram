@@ -861,3 +861,86 @@ done.
 | both roots, `APPS=all` | build | all 16 built-ins `.ELF`, no imports |
 
 **Not run yet: the board.** The self-test counts do not change.
+
+# 21. C++ apps as ARM guests on the RISC-V root
+
+Until now a C++ `.ELF` app ran only natively on the ARM root: its imports
+(`new`, `__cxa_throw`, ...) were linked against the C++ runtime inside the
+ARM kernel. On the RISC-V root an ARM app runs as a guest on Core 1, under
+`arm_sup`, and could not import anything; CPPDEMO and CPPEH were skipped
+(4 checks).
+
+## 21.1 Where the runtime lives
+
+On Core 1, in `arm_sup`. The other choice, sending each call to the RISC-V
+OS on Core 0, was rejected:
+
+- every `new` / `delete` would become a round trip between the cores, not a
+  function call;
+- the exception unwinder cannot run on Core 0 at all: it walks the ARM
+  app's registers and stack, and Core 0 is a RISC-V core.
+
+The scheduler cannot "choose" either: an ARM app can run only on Core 1
+switched to ARM, and µOS++ (RISC-V code) does not run there meanwhile.
+
+## 21.2 What `arm_sup` gives (`arm_sup/arm_rt.c`)
+
+The same runtime as the ARM root's (Section 7 of this document):
+
+| Part | How |
+|---|---|
+| `malloc`, `free`, `calloc`, `realloc`, `new`, `delete` | first-fit heap on the rest of the app's slot image (`[heap_lo, heap_hi)` from Core 0) |
+| global constructors / destructors | `arm_task_run`: `.init_array`, then `app_entry`, then the `atexit` list and `.fini_array` in reverse |
+| `atexit`, `__aeabi_atexit`, `__cxa_atexit` | 16 entries per task |
+| `__cxa_guard_*` | no lock: Core 1 switches tasks only when a task yields |
+| `__cxa_pure_virtual`, out of memory in `new` | the task ends with `-1` and `[ARM guest] fatal: ...` |
+| exceptions and RTTI | the full libsupc++ and libgcc's ARM EHABI unwinder, linked into `arm_sup` |
+| per-task exception state | `__cxa_get_globals(_fast)` returns the running task's 3 words |
+| exception objects | `__cxa_allocate_exception` on the slot heap |
+| uncaught exception | the terminate handler (and `__gnu_cxx::__verbose_terminate_handler`, which would pull in stdio and the demangler, 48 KB) end the task |
+| unwind tables | `__gnu_Unwind_Find_exidx`: the app's sorted `.ARM.exidx` for a PC in its image, else `arm_sup`'s own (`__cxa_throw` and friends) |
+
+## 21.3 How a guest is linked
+
+- One list of names, `tests/rp2350-unix-mixt/shared/arm_sup_exports.h`
+  (an X-macro), used twice:
+  - `arm_sup/arm_exports.c` builds the table: the number of entries, then
+    the addresses in that order. Word 7 of `arm_sup`'s vector table points
+    at it; word 8 is `&g_arm_api`.
+  - Core 0 (`main.cpp`, `arm_sup_resolve`) has the names. It reads the
+    addresses from the `arm_sup` image in its own flash
+    (`g_seed_arm_sup_bin`), so linking needs no running Core 1.
+- Core 0 writes word 8 into the app's `__unix_sys`, so a constructor can
+  already call `printf`.
+- Core 0 fills the task slot of the mailbox with the heap bounds,
+  `.init_array` / `.fini_array`, and the app's sorted unwind table. SCL's
+  loader builds that table and records it in its registry on Core 0; Core 0
+  reads it back with `__gnu_Unwind_Find_exidx (image base)`.
+- `rv_task_slot_t` gained these 8 words in both `rv_bridge.h` and
+  `guest_bridge.h` (they describe the same mailbox): 64 bytes, checked by a
+  `static_assert`. `rv_sup` ignores them.
+
+## 21.4 Memory
+
+| | Before | Now |
+|---|---|---|
+| `arm_sup.bin` | 4,044 B | 18,256 B (built with `-ffunction-sections -Wl,--gc-sections`) |
+| `arm_sup` area | 12 KB at `0x2007C000` | 20 KB at `0x2007A000` |
+| RISC-V root RAM (`unix_rv.ld`) | 496 KB | 488 KB |
+| RISC-V root µOS++ heap | 57 KB | 48 KB |
+
+The heap must stay well above what µOS++ allocates before `main` (the
+8 KB main and idle stacks): at 16.5 KB the RISC-V root did not boot at all
+(no output), see the `rx`/`tx` change in Section 20.
+
+## 21.5 Tested
+
+| What | Where | Result |
+|---|---|---|
+| CPPDEMO linked against `arm_sup`'s export table, run by `arm_task_run` | QEMU `mps2-an505`, `arm_rt.c` unchanged | 0 failed checks, both global destructors, slot heap fully free |
+| CPPEH, same way | same | 0 failed checks: throw/catch, 6-frame unwind with destructors, rethrow, `catch (...)`, exception in a constructor under `new`, `dynamic_cast`, `typeid` |
+| an app that throws and never catches | same | `[ARM guest] fatal: uncaught C++ exception (std::terminate)`, the task ends with `-1` |
+| both roots, `--all` | build | both link; `arm_sup` fits its 20 KB |
+
+**Not run yet: the board.** The RISC-V root's self-test with `--all` should
+now be 89, with nothing skipped.

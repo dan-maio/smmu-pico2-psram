@@ -2,9 +2,10 @@
  * unix_rv.ld - RP2350B Hazard3 RISC-V Root Kernel linker script (Option 1C).
  *
  *   FLASH  0x10000000 (16M)  : RISC-V IMAGE_DEF + kernel text/rodata
- *   RAM    0x20000000 (496K) : .psram_ram + hot libtlb_smmu (the tlb_smmu/src objects) + .data +
+ *   RAM    0x20000000 (488K) : .psram_ram + hot libtlb_smmu (the tlb_smmu/src objects) + .data +
  *                              .bss + stacks + heap
- *   RSVD   0x2007C000 (16K)  : ARM Cortex-M33 Core 1 guest supervisor (12 KB) +
+ *   RSVD   0x2007A000 (24K)  : ARM Cortex-M33 Core 1 guest supervisor (20 KB, with
+ *                              the C++ runtime of ARM guest apps) +
  *                              shared 0x2007F000 RPC mailbox (1 KB) + stack (3 KB)
  *   VRAM   0x60000000 (256M) : .vram_data / .vram_bss (0 B SRAM at boot!)
  */
@@ -15,7 +16,7 @@ ENTRY(_start)
 MEMORY
 {
   FLASH (rx)  : ORIGIN = 0x10000000, LENGTH = 16M
-  RAM   (rwx) : ORIGIN = 0x20000000, LENGTH = 496K
+  RAM   (rwx) : ORIGIN = 0x20000000, LENGTH = 488K
   VRAM  (rw)  : ORIGIN = 0x60000000, LENGTH = 256M
 }
 

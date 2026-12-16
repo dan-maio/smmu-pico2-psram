@@ -318,7 +318,7 @@ left (not an app, not a file on the card):
 | 7 Arm apps + `mat_arm` | `tests/rp2350-unix-lite/apps/*.c`, `tests/rp2350-unix-mixt/solver/mat_arm.c` | Cortex-M33, hard float, `-Os -fno-pic -mlong-calls`, `-r`, `apps/app_elf.ld` |
 | 7 RISC-V apps + `mat_rv` | `tests/rp2350-unix-lite/apps_rv/*.c`, `solver/mat_rv.c` (+ `-lgcc`, soft float) | `rv32imac_zba_zbb_zbs`, `-Os -mcmodel=medany -mno-relax`, `-r`, `apps/app_elf.ld` |
 | `rv_sup` (ARM root only) | `tests/rp2350-unix-lite/rv_sup/` | `rv_sup.ld`, at `0x2007E000` |
-| `arm_sup` (RISC-V root only) | `tests/rp2350-unix-mixt/arm_sup/` | `arm_sup.ld`, at `0x2007C000` |
+| `arm_sup` (RISC-V root only; with the C++ runtime of ARM guests) | `tests/rp2350-unix-mixt/arm_sup/` | `arm_sup.ld`, at `0x2007A000` (20 KB) |
 
 Only the apps chosen with `APPS` (default `all`) are built. The prebuilt
 files of `EXTRA_APPS` are added to them (Section 7.7). `cmake/seed-apps.py`
@@ -435,7 +435,7 @@ image is byte-identical whatever folder the project is in.
 
   | Image | ARM root | RISC-V root |
   |---|---|---|
-  | `--all` (27 apps; `--test` implies it) | 89 | 85, 4 skipped |
+  | `--all` (27 apps; `--test` implies it) | 89 | 89 |
   | 16 built-in apps (`--apps all`) | 72, 6 skipped | 72, 6 skipped |
   | no apps (the default) | 16, 46 skipped | 16, 46 skipped |
 
@@ -591,7 +591,7 @@ build the apps into the image, and `main.cpp` writes them at every boot:
   standalone examples CALC (`CALC.ELF`), OPER (`OPER.ELF`, `OPER-RV.ELF`),
   TPC (`TPC.ELF`, `TPC-RV.ELF`) and TPC-SPLIT (`TSND.ELF`, `TRCV.ELF`,
   `TSND-RV.ELF`, `TRCV-RV.ELF`), and the C++ apps CPPDEMO and CPPEH
-  (`CPPDEMO.ELF`, `CPPEH.ELF`, ARM root only for now): 27 in all. `shell.sh`
+  (`CPPDEMO.ELF`, `CPPEH.ELF`: native on the ARM root, guests with `arm_sup`'s C++ runtime on the RISC-V root): 27 in all. `shell.sh`
   runs `make` in `tests/rp2350-unix-mixt/calc/`, `oper/`, `tpc/`,
   `tpc-split/`, `cppdemo/` and `cppeh/` first, then adds their `.ELF` files as with `--app`. Combined with `--app`, a file of the
   same name is refused as given twice.

@@ -14,7 +14,7 @@
 
 /* Core 1 guest supervisor placement (top of 512 KB main SRAM, below Scratch X/Y):
  *   - Hazard3 RV32 supervisor (under ARM Root): 0x2007E000 (4 KB)
- *   - ARM Cortex-M33 supervisor (under RV32 Root): 0x2007C000 (12 KB)
+ *   - ARM Cortex-M33 supervisor (under RV32 Root): 0x2007A000 (20 KB)
  *   - Shared RPC mailbox (both roots):          0x2007F000 (1 KB)
  *   - Guest supervisor stack top (both roots):  0x20080000 (3 KB)
  */
@@ -22,7 +22,7 @@
 #define RV_SUP_ENTRY        0x2007E200u
 #define RV_SUP_ALIVE_MAGIC  0x52563332u /* "RV32" */
 
-#define ARM_SUP_BASE        0x2007C000u
+#define ARM_SUP_BASE        0x2007A000u
 #define ARM_SUP_ALIVE_MAGIC 0x41524D33u /* "ARM3" */
 
 #define GUEST_BRIDGE_ADDR   0x2007F000u
@@ -81,7 +81,24 @@ typedef struct rv_task_slot
   volatile uint32_t state;     /* RV_TASK_IDLE / RUNNING / DONE */
   volatile int32_t  exit_code; /* set by Core 1 before state = DONE */
   volatile uint32_t stop_req;  /* Core 0 writes 1 to kill/stop */
+  /* C++ .ELF guests (arm_sup; rv_sup ignores them): the slot heap, the
+   * constructors/destructors and the ARM unwind table, set by Core 0. */
+  uint32_t          heap_lo;     /* [heap_lo, heap_hi): the app's heap */
+  uint32_t          heap_hi;
+  uint32_t          init_base;   /* .init_array: address, entries */
+  uint32_t          init_count;
+  uint32_t          fini_base;   /* .fini_array */
+  uint32_t          fini_count;
+  uint32_t          exidx_base;  /* sorted .ARM.exidx table, entries */
+  uint32_t          exidx_count;
 } rv_task_slot_t;
+/* rv_bridge.h (rv_sup, the ARM root) and guest_bridge.h (arm_sup) describe
+ * the same mailbox: keep both in step. */
+#ifdef __cplusplus
+static_assert (sizeof (rv_task_slot_t) == 64u, "rv_task_slot_t layout");
+#else
+_Static_assert (sizeof (rv_task_slot_t) == 64u, "rv_task_slot_t layout");
+#endif
 
 typedef struct rv_bridge
 {
