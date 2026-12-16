@@ -1,6 +1,6 @@
 /*
  * unix.ld - Flash-XIP linker script for rp2350-unix-lite (Option 3: Native
- *           250 MHz Dual-Core µOS++ IIIe SMP + libtlb_smmu.a + FAT32 + PIC).
+ *           250 MHz Dual-Core µOS++ IIIe SMP + libtlb_smmu + FAT32 + PIC).
  */
 
 ENTRY(_entry_point)
@@ -16,8 +16,8 @@ SECTIONS {
         KEEP(*(.vectors))
         KEEP(*(.embedded_block))
         *(.reset)
-        *(EXCLUDE_FILE(*libtlb_smmu.a:*) .after_vectors)
-        *(EXCLUDE_FILE(*libtlb_smmu.a:*) .text*)
+        *(EXCLUDE_FILE(*/tlb_smmu/src/*) .after_vectors)
+        *(EXCLUDE_FILE(*/tlb_smmu/src/*) .text*)
         *(.rodata*)
         *(.srodata*)
         KEEP(*(.init))
@@ -60,8 +60,8 @@ SECTIONS {
         *(.sram_text)
         *(.sram_text*)
         *(.psram_ram)
-        *libtlb_smmu.a:(.after_vectors .after_vectors.*)
-        *libtlb_smmu.a:(.text .text.*)
+        */tlb_smmu/src/*(.after_vectors .after_vectors.*)
+        */tlb_smmu/src/*(.text .text.*)
         . = ALIGN(4);
         __data_end__ = .;
     } > RAM AT> FLASH

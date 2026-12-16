@@ -2,7 +2,7 @@
  * unix_rv.ld - RP2350B Hazard3 RISC-V Root Kernel linker script (Option 1C).
  *
  *   FLASH  0x10000000 (16M)  : RISC-V IMAGE_DEF + kernel text/rodata
- *   RAM    0x20000000 (496K) : .psram_ram + hot libtlb_smmu_rv.a + .data +
+ *   RAM    0x20000000 (496K) : .psram_ram + hot libtlb_smmu (the tlb_smmu/src objects) + .data +
  *                              .bss + stacks + heap
  *   RSVD   0x2007C000 (16K)  : ARM Cortex-M33 Core 1 guest supervisor (12 KB) +
  *                              shared 0x2007F000 RPC mailbox (1 KB) + stack (3 KB)
@@ -31,7 +31,7 @@ SECTIONS
     KEEP(*(.text.entry))
     *(.text.trap)
     *(.text.secondary)
-    *(EXCLUDE_FILE(*libtlb_smmu_rv.a:*) .text EXCLUDE_FILE(*libtlb_smmu_rv.a:*) .text.*)
+    *(EXCLUDE_FILE(*/tlb_smmu/src/*) .text EXCLUDE_FILE(*/tlb_smmu/src/*) .text.*)
     *(.gnu.linkonce.t.*)
   } > FLASH
 
@@ -89,11 +89,11 @@ SECTIONS
     . = ALIGN(4);
   } > RAM
 
-  /* Place libtlb_smmu_rv.a hot Soft-TLB/trap engine in zero-wait-state SRAM! */
+  /* Place the libtlb_smmu (the tlb_smmu/src objects) hot Soft-TLB/trap engine in zero-wait-state SRAM! */
   .data : ALIGN(16)
   {
     __data_start = .;
-    *libtlb_smmu_rv.a:(.text .text.*)
+    */tlb_smmu/src/*(.text .text.*)
     . = ALIGN(4);
     *(.data .data.*)
     *(.gnu.linkonce.d.*)
