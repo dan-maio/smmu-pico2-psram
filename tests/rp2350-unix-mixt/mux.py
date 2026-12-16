@@ -452,10 +452,16 @@ def run_test(dev: str) -> int:
         write_slow(fd, "kill all\r")
         r2k = read_mux_until(fd, parser, PROMPT, timeout=6.0, end_only=True)
         r2, op2, cl2 = merge_mux(r2a, r2b, r2k)
-        opened_chs = sorted(ch for ch, _ in op2)
-        closed_chs = sorted(ch for ch, _ in cl2)
-        chk(opened_chs == [1, 2, 3] and closed_chs == [1, 2, 3],
-            "3 concurrent apps dynamically opened & closed tty1, tty2, tty3 (> 2 CPUs!)",
+        # Each app opens its window with its first line and closes it when
+        # it ends. A quick app (HELLO) may end before a later one prints, and
+        # its channel is then reused (on the RISC-V root both guests share
+        # Core 1): check one window per app, that all were closed, and that
+        # no app ended with an error (a negative exit, 0xffff...).
+        opened_apps = sorted(name.split(":", 1)[-1] for _, name in op2)
+        chk(opened_apps == sorted(["HELLO.ELF", "VMEM.ELF", smp]) and len(cl2) == 3
+            and all(ch in (1, 2, 3) for ch, _ in op2 + cl2)
+            and not any("0xffff" in code for _, code in cl2),  # no app failed
+            "3 concurrent apps dynamically opened & closed a window each (tty1..tty3)",
             f"open={op2} close={cl2}")
 
         write_slow(fd, "free\r")
