@@ -898,6 +898,47 @@ as a guest on the ARM root: an import is refused, and a RISC-V guest with
 constructors or destructors is refused too. A C++ app that uses none of it
 (as OPER) runs everywhere.
 
+## 12.4 The µOS++ API: UOSAPI (ARM root, native only)
+
+A native app on the ARM root may use µOS++ itself: `#include
+<cmsis-plus/rtos/os.h>` (C++) or `<cmsis-plus/rtos/os-c-api.h>` (C).
+Build it with `ARM_UOS_APP_FLAGS` (from `elf-app.mk`) in place of
+`ARM_FLAGS`. Those flags hold the kernel's µOS++ include paths and
+defines; the headers need the hosted C++ headers, so `-ffreestanding` is
+dropped. `exec` links the µOS++ names against the kernel's generated
+table. Example: `tests/rp2350-unix-mixt/uosapi/`.
+
+```make
+UOSAPI.ELF: uosapi.cpp libunix
+	$(ARM_CXX) $(ARM_UOS_APP_FLAGS) -std=gnu++20 -fno-exceptions -fno-rtti \
+	    -fno-threadsafe-statics $< $(ARM_LIBS) -o $@.full
+```
+
+What to know:
+
+- **Threads.** The threads you create (`thread`, `thread_inclusive`,
+  `os_thread_new`, ...) belong to your process: `getpid`, `mmap` /
+  VRAM and exceptions work in them. You may have at most 2 at once
+  (`uos_threads_per_proc` in `os_config.json`). If you give no stack,
+  its 4 KB (or the size you ask for) comes from your heap (24 KB with
+  your globals).
+- **Memory.** `new` of µOS++ objects, `os_*_new` and queue storage come
+  from your heap too.
+- **At the end** the OS kills the threads you left (`[APP] thread 'x'
+  still running at exit: killed`) and stops your running timers. Still,
+  join your threads: a thread killed at the end stops wherever it is.
+- **Rules µOS++ enforces with an assert, which halts the OS:**
+  - end (or destroy) a thread's children before the thread;
+  - a thread must not destroy its own object.
+- **Timer callbacks** run in the clock interrupt: only post / raise
+  calls there, no `printf` or `sys_*`.
+- **The RISC-V root** (and guests) have no µOS++ API: `exec` reports
+  the µOS++ names as unresolved imports.
+- **Tied to the kernel build.** Rebuild the app when µOS++ or its
+  configuration changes.
+
+The design: `docs/psram_flash_apps_design.md`, "The µOS++ API for apps".
+
 # 13. Your own app: the short version
 
 1. Make a folder next to the others, e.g. `tests/rp2350-unix-mixt/myapp/`.
@@ -925,6 +966,8 @@ constructors or destructors is refused too. A C++ app that uses none of it
 | `not a relocatable object (build it with -r)` | linked as an executable: build with `-r` |
 | `[scl] riscv: unsupported relocation type NN` | a RISC-V object built without the flags of `elf-app.mk` (e.g. without `-mno-relax`, or with `-mcmodel=medlow` and TLS) |
 | `is an ELF file for neither ARM nor RISC-V` | built for another target |
+| `fatal: too many µOS++ threads (os_config.json: uos_threads_per_proc)` | the app has 2 µOS++ threads already: join and destroy one first |
+| `fatal: out of memory for a thread stack (the slot heap is full)` | a thread with no stack of its own, and no room left on the app's heap: give it a smaller (or static) stack |
 | `fatal: out of memory in operator new` | the process heap is full: the thread ends with -1. Use `sys_vmalloc` / `mmap` for big data |
 | `fatal: uncaught C++ exception (std::terminate)` | a `throw` that no `catch` takes: the thread ends with -1; the OS and the other apps go on |
 | `[TPC] received 0/10 FAIL`, exit negative | a side gave up after 2 s |

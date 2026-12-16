@@ -23,8 +23,8 @@
 # onto the card only with one of these (built into the image and written at
 # every boot), or with --push (copied once, no reflash):
 #   --all                              # all apps: the 16 built-in ones + the .ELF apps
-#                                      # CALC, OPER, TPC, TPC-SPLIT, CPPDEMO, CPPEH (make in
-#                                      # calc/, oper/, tpc/, tpc-split/, cppdemo/, cppeh/)
+#                                      # CALC, OPER, TPC, TPC-SPLIT, CPPDEMO, CPPEH, UOSAPI (make in
+#                                      # calc/, oper/, tpc/, tpc-split/, cppdemo/, cppeh/, uosapi/)
 #   --apps "HELLO MAT-ARM MAT-RV"      # only these built-in apps
 #   --app ~/x/MYAPP.ELF                # add your own prebuilt app (repeatable)
 #   e.g. ./shell.sh --root arm --apps "HELLO H-RV" --app ../MYAPP.ELF
@@ -189,7 +189,7 @@ if [ "$MODE" = "flash" ]; then
     # All apps: the built-in ones, plus the standalone examples (built here,
     # all .ELF).
     APPS="all"
-    for d in calc oper tpc tpc-split cppdemo cppeh; do
+    for d in calc oper tpc tpc-split cppdemo cppeh uosapi; do
       make -s -C "$TOOLS_DIR/$d"
       for f in "$(pwd)/$TOOLS_DIR/$d"/*.ELF; do
         [ -e "$f" ] || continue

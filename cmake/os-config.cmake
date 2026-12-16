@@ -54,7 +54,7 @@ foreach (_i RANGE ${_last})
 endforeach ()
 
 # The checks: what the code relies on.
-foreach (_k FRAMES_KB MAX_PROCS APP_IMAGE_KB DEFAULT_STACK_KB THREAD_STACK_KB DEFAULT_HEAP_KB
+foreach (_k FRAMES_KB MAX_PROCS APP_IMAGE_KB DEFAULT_STACK_KB THREAD_STACK_KB UOS_THREADS_PER_PROC DEFAULT_HEAP_KB
             SRAM_POOL_KB GUEST_MAX_TASKS APP_AREA_BASE APP_AREA_KB APP_AREA_ALIGN
             APP_AREA_BLOCKS FLASH_BASE FLASH_MB APP_STORE_BASE APP_STORE_MB)
   if (NOT DEFINED CFG_${_k})
@@ -75,6 +75,8 @@ _cfg_check ("guest_max_tasks must be >= max_procs (a guest uses the mailbox task
 foreach (_k APP_IMAGE_KB DEFAULT_STACK_KB THREAD_STACK_KB)
   _cfg_check ("${_k} must be at least 1" ${CFG_${_k}} GREATER_EQUAL 1)
 endforeach ()
+math (EXPR _tb "${CFG_MAX_PROCS} * (2 + ${CFG_UOS_THREADS_PER_PROC})")
+_cfg_check ("uos_threads_per_proc must be >= 0, and max_procs x (2 + uos_threads_per_proc) <= 16 (libtlb_smmu's thread binds; now ${_tb})" ${CFG_UOS_THREADS_PER_PROC} GREATER_EQUAL 0 AND ${_tb} LESS_EQUAL 16)
 math (EXPR _p2 "${CFG_APP_AREA_ALIGN} & (${CFG_APP_AREA_ALIGN} - 1)")
 _cfg_check ("app_area_align must be a power of two, at least 8" ${CFG_APP_AREA_ALIGN} GREATER_EQUAL 8 AND ${_p2} EQUAL 0)
 math (EXPR _ab "${CFG_APP_AREA_BASE} % ${CFG_APP_AREA_ALIGN}")

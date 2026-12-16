@@ -35,7 +35,7 @@ itself (no probe needed), and Section 12 the questions still open.
 | Fact | Where |
 |---|---|
 | Both roots run the kernel from flash (XIP): `main` and `proc_spawn` are at `0x1000xxxx`; only `libtlb_smmu` is copied to SRAM. (Some docs say the ARM root runs from SRAM: only true of the MMU code.) | `unix.ld`, `unix_rv.ld`; `nm` of both builds |
-| The kernel image takes about 460 KB of flash (`0x10000000`–`0x10073000`, all 27 apps built in). OpenOCD's `program` erases only the sectors it writes, so flash above the image survives a reflash. | `objdump -h`; `shell.sh` (`program $ELF verify`) |
+| The kernel image takes about 557 KB of flash on the ARM root (`0x10000000`–`0x1008B0A0`, all 28 apps built in, with the µOS++ export table; 496 KB on the RISC-V root). OpenOCD's `program` erases only the sectors it writes, so flash above the image survives a reflash. | `objdump -h`; `shell.sh` (`program $ELF verify`) |
 | PSRAM (8 MB, QMI chip select 1) is mapped at `0x11000000` (cached) and `0x15000000` (uncached). Used today: 0–512 KB the L2 page tables (cached alias), 1–8 MB the 7 MB swap tier (uncached alias, DMA). 512 KB–1 MB is free, except `sdbench`'s scratch at `0x150E0000`. | `tlb_smmu/src/ports/rp2350_uos_smp.cpp` |
 | Apps run privileged (ARM: MPU with `PRIVDEFENA`; RISC-V: M-mode, PMP entry 1 is RWX for all memory). Code may run from PSRAM or flash without protection changes. | `tlb_mpu.c`, `tlb_pmp_rv.c` |
 | VRAM (`0x60000000`) is emulated: every load / store traps (about 2 µs). It can hold data but never code. | `tlb_emulate.c`, `tlb_emulate_rv.c` |
@@ -420,7 +420,7 @@ image. Everything `flash_op` needs, the OS reads on the board itself:
 | Max processes | proposed: 8 |
 
 
-# Before step 2: libraries in flash, the µOS++ API, newlib (agreed design, not implemented)
+# Before step 2: libraries in flash, the µOS++ API, newlib (agreed design; the µOS++ API is implemented, the rest is not)
 
 Replaces the earlier mutex/semaphore proposal: apps get the whole µOS++
 API instead.
@@ -482,20 +482,132 @@ API instead.
   At run time, per slot in SRAM: the libraries loaded and their window
   offsets. `lib ls` shows both.
 
-## The µOS++ API for apps (native apps)
+## The µOS++ API for apps (native apps): implemented
 
-- **Export table:** generated at build time from the kernel ELF: every
-  global function and object of µOS++ (C and C++ names), so an app
-  resolves any of them by name. Apps are tied to the kernel build: the
-  build id is checked at `exec`.
-- **Guests (the other ISA on Core 1):** no µOS++ (it runs on Core 0, in
-  the root's ISA).
-- **Object tracking (`kill` drops objects):** the OS records each µOS++
-  object an app creates (thread, mutex, semaphore, queue, timer, ...) in
-  its slot; at the end or at `kill` it stops the app's threads, then
-  destroys its objects, before the slot memory is freed. (How: wrap the
-  constructors/creators the export table hands out, or a hook in µOS++:
-  to analyse.)
+Native `.ELF` apps on the ARM root use µOS++ directly: its C++ classes
+(`os::rtos::thread`, `mutex`, `semaphore`, `event_flags`,
+`message_queue`, `memory_pool`, `timer`, `condition_variable`, the
+clocks, `this_thread`) and its C API (`os_*`).
+
+- **The export table.** `cmake/gen-uos-exports.py` reads the global
+  symbols of the kernel's µOS++ objects (`src/rtos`, `src/libcpp`,
+  `src/memory`, `src/utils`) and writes `gen/uos_exports.S`: name and
+  address, sorted. That is 660 symbols on ARM. `exec` looks names up by
+  binary search, after the OS's own table (`g_app_exports`) and the
+  wrappers (below). The table keeps the whole API in the image: +72 KB
+  of flash on ARM. The RISC-V root builds the table but does not use it,
+  so the linker drops it.
+- **Building an app.** The app is compiled with the kernel's µOS++
+  headers and the definitions that set its object layouts:
+  `ARM_UOS_APP_FLAGS` in `tests/rp2350-unix-mixt/elf-app.mk`. That is
+  `ARM_FLAGS` without `-ffreestanding` (the µOS++ headers need the
+  hosted C++ headers), plus the defines and include paths of the kernel
+  build. The app is therefore tied to the kernel build it was compiled
+  against; a build-id check at `exec` is not done yet.
+- **Guests** (the other ISA on Core 1) have no µOS++ API: µOS++ runs on
+  Core 0, in the root's ISA.
+- **Test app:** `UOSAPI.ELF` (`tests/rp2350-unix-mixt/uosapi/`), in the
+  boot self-test on the ARM root (`--all`). It checks:
+  - the sync objects, the clock and the C API;
+  - four kinds of thread, each of which must answer `getpid` and
+    `sys_getasid` as the app does:
+    - a thread on the stack;
+    - a `thread_inclusive`;
+    - `new` / `delete`;
+    - `os_thread_new` / `os_thread_delete`;
+  - it exits with a thread and a periodic timer still running.
+
+  The self-test then checks that the OS heap holds the same bytes as
+  before, and that no process has a µOS++ thread left.
+
+## What the OS does for an app's µOS++ objects
+
+The agreed design was to record every object an app creates and destroy
+the records at `kill`. Reading µOS++ showed two problems with that:
+
+- **Records can go stale.** `thread`, `message_queue` and `memory_pool`
+  have virtual destructors. A `delete` of such an object goes through
+  the kernel's vtable, not through the app's imports, so a destructor
+  wrapper does not see it. The record would then point at freed memory.
+- **Records are not needed.** The objects live in the app's own memory:
+  on its stack, in its globals, or on its heap. After its threads are
+  gone, nothing in the OS points at an object, except running timers.
+
+So the OS keeps no record per object. It does three things instead; all
+of them are OS code, with no µOS++ patch.
+
+1. **The app's memory resource.** `s_app_uos_res` replaces µOS++'s
+   default memory resource at boot. Called from an app's thread, it
+   allocates from that app's slot heap. Otherwise it uses the OS heap,
+   as before. This covers `new` of µOS++ objects, `os_*_new`, the
+   storage of queues and pools, and thread stacks. A block is freed by
+   its address, so whatever the app allocates goes away with its slot.
+   Two exceptions:
+   - when the OS makes an object of its own from an app's thread (the
+     second thread of `thread_create`, `exec`), it marks the process
+     (`os_alloc_scope`), so the memory comes from the OS heap;
+   - if the slot heap is full, the allocation falls back to the OS heap.
+     That block is lost if the app ends without destroying the object.
+2. **Thread wrappers.** `exec` links the app's calls to the thread
+   constructors (C++ `thread (...)`, `internal_construct_` for
+   `thread_inclusive` and other templates, `os_thread_construct`,
+   `os_thread_new`) to OS functions. Each one:
+   - takes a stack from the slot heap if the app gives none (on failure
+     the app's thread ends with a message, not the OS);
+   - enters the thread in the process (`th[2..]`) and binds it to the
+     app's TLB space before the thread can run. So `sys_*` calls, VRAM
+     and the C++ runtime (per-thread exception state) treat it as the
+     app's;
+   - builds it as `app_thread`, a `thread` with no added member, whose
+     destructor takes it out of the process. A `delete` through the
+     vtable therefore also takes it out.
+
+   The destructors `~thread` (D0, D1, D2) are wrapped too, for objects
+   of the app's own thread classes.
+3. **The end of the app.** In its main thread, after its global
+   destructors (or after a fatal error in that thread), the OS kills the
+   threads the app left, newest first. A thread's children are newer
+   than it, and µOS++ refuses to kill a thread that still has children.
+   Each killed thread is unbound and its stack freed. Then the OS
+   unlinks every clock-list entry that lies in the app's image (its
+   running timers) from `sysclock`, `hrclock` and `rtclock`. It prints
+   `[APP] thread 'name' still running at exit: killed`.
+
+**Locks.** The µOS++ allocator calls the memory resource inside
+`scheduler::kernel_critical_section`, which is the SMP kernel lock and
+can nest. So the slot heaps now use that lock in place of their mutex
+(`app_malloc`, `app_free`, the resource). The sections are short: a heap
+walk of at most 24 KB.
+
+**Limits.**
+
+- **Thread count.** An app may have `uos_threads_per_proc` µOS++ threads
+  at once (`os_config.json`, default 2). libtlb_smmu has 16 thread binds,
+  and each process uses `2 + uos_threads_per_proc` of them, so
+  `max_procs × (2 + uos_threads_per_proc) ≤ 16`. Configure and compile
+  both check this. One thread more ends the app's thread with `too many
+  µOS++ threads`.
+- **The app can break the OS.** Apps run privileged and µOS++ trusts its
+  callers. An app that misuses the API can still stop the OS. µOS++
+  asserts (and the OS halts) when:
+  - a thread exits while it still has live children;
+  - a thread is destroyed while its children run;
+  - a thread destroys its own object.
+
+  `scheduler::lock`, interrupt masking and the clocks are open to apps.
+- **No replacing the OS's resources.** An app cannot replace the OS's
+  memory resources: `set_default_resource` and `set_resource_typed<T>`
+  return the resource in use and change nothing.
+- **Timer callbacks** run in the clock interrupt. They must use only the
+  calls µOS++ allows there (post, raise, ...), not `sys_*`.
+- **Objects in VRAM** (a timer in a `vmalloc` buffer) are not swept at
+  the end.
+- **Second thread.** If the second thread (`thread_create`) was started
+  from a µOS++ thread, it is that thread's child: it must end first.
+
+**What it costs.** ARM flash +7 KB (the wrappers and the resource); SRAM
++64 B a slot (`th`, `ustack`, `useq` and the exception state of 2 more
+threads). The RISC-V root keeps 2 threads a process: no change.
 
 ## newlib
 
@@ -505,7 +617,12 @@ API instead.
   its system calls: `_write` (the app's tty), `_read`, `_sbrk` (the app's
   heap), `_open` / `_close` / `_lseek` (FAT32).
 
-## Recording µOS++ objects per app: wrappers (chosen)
+## Recording µOS++ objects per app: wrappers (chosen; replaced, see above)
+
+As implemented, the OS records no object; see "What the OS does for an
+app's µOS++ objects". The thread constructors are still wrapped, so no
+µOS++ patch is needed. The comparison below is the one that chose
+wrappers over a hook.
 
 | | Wrappers in the export table | Hook inside µOS++ |
 |---|---|---|

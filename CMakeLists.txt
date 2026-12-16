@@ -92,13 +92,32 @@ else ()
   set (OS_LD "${LITE}/unix.ld")
 endif ()
 
-add_executable (${OS_NAME} "${LITE}/main.cpp" "${LITE}/fat32.cpp" "${SEED_HEADER}")
+# The kernel's objects are an OBJECT library, so the µOS++ export table can
+# be generated from them (cmake/gen-uos-exports.py) and linked with them.
+set (OS_OBJS ${OS_NAME}-objs)
+add_library (${OS_OBJS} OBJECT "${LITE}/main.cpp" "${LITE}/fat32.cpp" "${SEED_HEADER}")
+set (UOS_EXPORTS_S "${CMAKE_CURRENT_BINARY_DIR}/gen/uos_exports.S")
+add_custom_command (
+  OUTPUT "${UOS_EXPORTS_S}"
+  COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/cmake/gen-uos-exports.py"
+          "${CMAKE_NM}" "${UOS_EXPORTS_S}" "$<TARGET_OBJECTS:${OS_OBJS}>"
+  DEPENDS "$<TARGET_OBJECTS:${OS_OBJS}>" "${PROJECT_SOURCE_DIR}/cmake/gen-uos-exports.py"
+  COMMAND_EXPAND_LISTS
+  COMMENT "Generating the µOS++ export table for native apps"
+  VERBATIM)
+add_executable (${OS_NAME} "${UOS_EXPORTS_S}")
+if (CMAKE_SYSTEM_PROCESSOR STREQUAL "arm")
+  # The CPU flags reach the kernel objects through the board library; the
+  # table needs the same (the linker refuses mixed architectures).
+  set_source_files_properties ("${UOS_EXPORTS_S}" PROPERTIES COMPILE_OPTIONS "${ARM_CPU}")
+endif ()
+target_link_libraries (${OS_NAME} PRIVATE ${OS_OBJS})
 set_target_properties (${OS_NAME} PROPERTIES SUFFIX ".elf" LINK_DEPENDS "${OS_LD}")
 
-target_include_directories (${OS_NAME} PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/gen" "${LITE}")
+target_include_directories (${OS_OBJS} PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/gen" "${LITE}")
 
 target_compile_definitions (
-  ${OS_NAME}
+  ${OS_OBJS}
   PRIVATE "HW_BUILD"
           "OS_NCPU=2"
           "OS_USE_SMP_SCHEDULER=1"
@@ -110,7 +129,7 @@ target_compile_definitions (
 target_link_options (${OS_NAME} PRIVATE "LINKER:--defsym=__os_app_store_base=${CFG_APP_STORE_BASE}")
 
 target_compile_options (
-  ${OS_NAME}
+  ${OS_OBJS}
   PRIVATE -O2 -g3 -ffunction-sections -fdata-sections -Wall -Wextra
           -Wno-unused-parameter
           # __FILE__ (assert messages) relative to the project: the flash
@@ -127,9 +146,9 @@ target_link_options (
           "-T${OS_LD}" --specs=nano.specs -Wl,--no-warn-rwx-segments
 )
 
-target_link_libraries (${OS_NAME} PRIVATE tlb-smmu::tlb-smmu micro-os-plus::board m)
+target_link_libraries (${OS_OBJS} PRIVATE tlb-smmu::tlb-smmu micro-os-plus::board m)
 if (NOT CMAKE_SYSTEM_PROCESSOR STREQUAL "arm")
-  target_link_libraries (${OS_NAME} PRIVATE scl::reloc)
+  target_link_libraries (${OS_OBJS} PRIVATE scl::reloc)
 else ()
   # C++ exceptions for .ELF apps need the full libsupc++: the newlib nano
   # one (nano.specs) is built without unwind tables, so a throw could not
@@ -144,7 +163,7 @@ else ()
   if (NOT EXISTS "${LIBSUPCXX_FULL}")
     message (FATAL_ERROR "libsupc++.a not found (${LIBSUPCXX_FULL})")
   endif ()
-  target_link_libraries (${OS_NAME} PRIVATE scl::reloc "${LIBSUPCXX_FULL}")
+  target_link_libraries (${OS_OBJS} PRIVATE scl::reloc "${LIBSUPCXX_FULL}")
 endif ()
 
 add_custom_command (

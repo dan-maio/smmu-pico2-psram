@@ -324,12 +324,14 @@ is slower. `sys_vread` / `sys_vwrite` (one call per block) help most there.
 
 ## 8. What the self-test covers on each root
 
-- **ARM root: 89 checks.** They include `CPPDEMO.ELF` and `CPPEH.ELF`
-  (native), and `OPER.ELF` + `OPER-RV.ELF` (one native, one guest).
-- **RISC-V root: 89 checks expected, 0 skipped.** `CPPDEMO.ELF` and
-  `CPPEH.ELF` now run as guests on Core 1. Before this work it was 85
-  checks with 4 skipped. The new total still has to be confirmed on the
-  board.
+- **ARM root: 94 checks** with `--all` (board: 94 pass / 0 fail). They
+  include `CPPDEMO.ELF` and `CPPEH.ELF` (native), `OPER.ELF` +
+  `OPER-RV.ELF` (one native, one guest), and `UOSAPI.ELF`, the µOS++ API
+  (4 checks: the app, its exit, the OS heap unchanged, no thread left).
+- **RISC-V root: 90 checks** with `--all` (board: 90 pass / 0 fail, 0
+  skipped). `CPPDEMO.ELF` and `CPPEH.ELF` run as guests on Core 1.
+  `UOSAPI.ELF` is only installed (1 check): the RISC-V root has no µOS++
+  API for apps.
 
 ## 9. Limitations: why they exist, and how they could be removed
 

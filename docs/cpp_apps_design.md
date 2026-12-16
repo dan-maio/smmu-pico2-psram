@@ -387,7 +387,7 @@ borrow a free slot's 40 KB.
 
 | | ARM root | RISC-V root |
 |---|---|---|
-| boot self-test, `--all` (27 apps) | 89 pass / 0 fail | expected 89 pass / 0 fail, with CPPDEMO and CPPEH as guests (to be read on the UART) |
+| boot self-test, `--all` (27 apps) | 89 pass / 0 fail | 89 pass / 0 fail, with CPPDEMO and CPPEH as guests |
 | `mux.py --test` | 19 / 0 | 19 / 0 |
 | `test-shell.py` | 26 / 0 | 26 / 0 |
 

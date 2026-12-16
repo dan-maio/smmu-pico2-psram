@@ -15,6 +15,7 @@
     "app_image_kb":     { "value": 24,  "doc": "per-slot image area: the app's globals and heap (and its code without PSRAM)" },
     "default_stack_kb": { "value": 16,  "doc": "main-thread stack of an app" },
     "thread_stack_kb":  { "value": 4,   "doc": "second-thread stack of an app" },
+    "uos_threads_per_proc": { "value": 2, "doc": "threads an app may create through the µOS++ API (ARM root), besides its main and second threads; their stacks come from its heap. max_procs x (2 + this) must be <= 16 (the TLB's thread binds)" },
     "default_heap_kb":  { "value": 8,   "doc": "step 2: heap of an app that declares no needs" },
     "sram_pool_kb":     { "value": 184, "doc": "step 2: the SRAM pool that replaces the fixed slots" }
   },

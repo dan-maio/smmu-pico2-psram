@@ -38,6 +38,23 @@ RV_FLAGS   = -march=rv32imac_zicsr_zifencei_zba_zbb_zbs -mabi=ilp32 \
              -mcmodel=medany -mno-relax -msmall-data-limit=0 \
              -fno-asynchronous-unwind-tables -fno-unwind-tables $(ELF_COMMON)
 # C++ without a runtime on RISC-V (new, exceptions: only ARM apps, native).
+# The µOS++ API (ARM, native apps on the ARM root): the kernel's headers and
+# the definitions that set its object layouts. They must match the kernel's
+# build (CMakeLists.txt, cmake/board-rp2350-arm.cmake); the headers need the
+# hosted C++ library headers, so such an app is built without -ffreestanding
+# (ARM_UOS_APP_FLAGS: ARM_FLAGS without -ffreestanding, then these).
+UOS_PKGS   ?= $(ROOT)/build/xpacks/@micro-os-plus
+ARM_UOS_FLAGS = -DOS_USE_OS_APP_CONFIG_H -DOS_NCPU=2 -DOS_USE_SMP_SCHEDULER=1 \
+             -D__ARM_ARCH_8M_MAIN__ -DHW_BUILD \
+             -I$(UOS_PKGS)/micro-os-plus-iii/include \
+             -I$(UOS_PKGS)/micro-os-plus-iii-cortexm/include \
+             -I$(UOS_PKGS)/micro-os-plus-iii-cortexm/include-rp2350 \
+             -I$(UOS_PKGS)/micro-os-plus-iii-devices-rp2xxx/soc/rp2350/include \
+             -I$(UOS_PKGS)/micro-os-plus-iii-devices-rp2xxx/soc/rp2350/include/cmsis \
+             -I$(UOS_PKGS)/micro-os-plus-iii/tests/platforms/cortexm-pico2/include \
+             -Wno-unused-parameter -Wno-return-type
+ARM_UOS_APP_FLAGS = $(filter-out -ffreestanding,$(ARM_FLAGS)) $(ARM_UOS_FLAGS)
+
 CXX_FLAGS  = -std=gnu++20 -fno-exceptions -fno-rtti -fno-threadsafe-statics \
              -fno-use-cxa-atexit
 C_FLAGS    = -std=gnu11

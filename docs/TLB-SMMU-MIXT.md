@@ -112,7 +112,7 @@ reset the probe's internal UART ring buffer automatically on open (Section 6.5.8
 | CMake preset → build folder | `arm` → `build/arm/` | `riscv` → `build/riscv/` |
 | ELF | `rp2350-unix-lite.elf` | `rp2350-unix-mixt-rv.elf` |
 | Boot self-test with the 16 built-in apps (board, 250 MHz) | **71/71 PASS** (`0` SD err, `32/32` frames free) | **71/71 PASS** (`0` SD err, `32/32` frames free) |
-| Boot self-test with all 27 apps, `--all` (board, 250 MHz) | **89 pass / 0 fail** | expected 89 / 0 (CPPDEMO and CPPEH as ARM guests) |
+| Boot self-test with all 28 apps, `--all` (board, 250 MHz) | **94 pass / 0 fail** (with UOSAPI, the µOS++ API) | **90 pass / 0 fail** (CPPDEMO and CPPEH as ARM guests) |
 | `mux.py --test` / `test-shell.py` (board) | PASS / 26 of 26 | PASS / 26 of 26 |
 
 Both roots share the guest mailbox at `0x2007F000` (1 KB) and the guest
@@ -408,9 +408,9 @@ build the apps into the image, and `main.cpp` writes them at every boot:
   standalone examples CALC (`CALC.ELF`), OPER (`OPER.ELF`, `OPER-RV.ELF`),
   TPC (`TPC.ELF`, `TPC-RV.ELF`) and TPC-SPLIT (`TSND.ELF`, `TRCV.ELF`,
   `TSND-RV.ELF`, `TRCV-RV.ELF`), and the C++ `.ELF` apps CPPDEMO and CPPEH
-  (`CPPDEMO.ELF`, `CPPEH.ELF`: native on the ARM root, guests with `arm_sup`'s C++ runtime on the RISC-V root): 27 in all. `shell.sh`
+  (`CPPDEMO.ELF`, `CPPEH.ELF`: native on the ARM root, guests with `arm_sup`'s C++ runtime on the RISC-V root), and `UOSAPI.ELF` (the µOS++ API, ARM root): 28 in all. `shell.sh`
   runs `make` in `tests/rp2350-unix-mixt/calc/`, `oper/`, `tpc/`,
-  `tpc-split/`, `cppdemo/` and `cppeh/` first, then adds their `.ELF` files as with `--app`. Combined with `--app`, a file of the
+  `tpc-split/`, `cppdemo/`, `cppeh/` and `uosapi/` first, then adds their `.ELF` files as with `--app`. Combined with `--app`, a file of the
   same name is refused as given twice.
 - **`--test` with `--root` implies `--all`**: the board tests run the
   built-in apps. `--test` without `--root` builds nothing; it tests the

@@ -1,0 +1,219 @@
+/*
+ * uosapi.cpp - UOSAPI.ELF: a native ARM app that uses the µOS++ API
+ * directly (C++ classes and the C API), linked at exec against the
+ * kernel's µOS++ export table (cmake/gen-uos-exports.py).
+ *
+ * Checks, in the app's own thread (no thread of its own yet):
+ *   - sysclock: now (), sleep_for ();
+ *   - os::rtos::mutex: lock, try_lock (busy from a second, recursive
+ *     check), unlock, timed_lock;
+ *   - os::rtos::semaphore_counting: post, wait, try_wait, timed_wait;
+ *   - os::rtos::event_flags: raise, try_wait, clear;
+ *   - os::rtos::message_queue_inclusive (storage in the object): send, receive, try;
+ *   - the C API: os_mutex_*, os_sysclock_now ();
+ *   - threads, which the OS makes part of the app (its process and TLB
+ *     space: getpid () and sys_getasid () answer as in main): a thread
+ *     object on the stack (its stack from the slot heap), a
+ *     thread_inclusive (stack in the object), new / delete of a thread,
+ *     os_thread_new / os_thread_delete;
+ *   - left running at exit, for the OS to end: a thread and a periodic
+ *     timer (the OS kills the one and unlinks the other).
+ * Returns 0 when every check passed, else the number that failed.
+ */
+#include <cmsis-plus/rtos/os.h>
+#include <cmsis-plus/rtos/os-c-api.h>
+#include <unix.h>
+
+using namespace os;
+using namespace os::rtos;
+
+static int g_failed = 0;
+
+/* What a thread of the app reports. */
+struct th_arg
+{
+  semaphore_binary* done;
+  int               pid;
+  uint32_t          asid;
+  int               value;
+};
+
+static void*
+th_func (void* arg)
+{
+  th_arg* a = static_cast<th_arg*> (arg);
+  a->pid    = getpid ();      /* the OS finds the process by the thread */
+  a->asid   = sys_getasid (); /* the TLB space the thread is bound to */
+  int* h    = new int (41);   /* the app's heap, from this thread */
+  a->value  = *h + 1;
+  delete h;
+  a->done->post ();
+  return nullptr;
+}
+
+/* Left running at exit: the OS kills it. */
+static void*
+spin_func (void*)
+{
+  for (;;)
+    sysclock.sleep_for (10);
+  return nullptr;
+}
+
+/* A periodic timer left running at exit (the OS unlinks it). */
+static volatile int g_ticks = 0;
+static void
+tick_func (void*)
+{
+  g_ticks = g_ticks + 1;
+}
+
+static void
+check (bool ok, const char* what);
+
+/* Run fn's thread (made by make), check what it reported. */
+template <typename Make>
+static void
+thread_case (const char* what, Make make)
+{
+  semaphore_binary done{ "th-done", 0 };
+  th_arg           a{ &done, -1, 0u, 0 };
+  char             msg[80];
+  make (&a);
+  snprintf (msg, sizeof msg, "%s: ran", what);
+  check (done.timed_wait (200) == result::ok, msg);
+  snprintf (msg, sizeof msg, "%s: getpid / asid are the app's", what);
+  check (a.pid == getpid () && a.asid == sys_getasid (), msg);
+  snprintf (msg, sizeof msg, "%s: new / delete on the app's heap", what);
+  check (a.value == 42, msg);
+}
+
+static void
+check (bool ok, const char* what)
+{
+  printf ("uosapi: %s %s\n", ok ? "ok  " : "FAIL", what);
+  if (!ok)
+    ++g_failed;
+}
+
+int
+main (int argc, char** argv)
+{
+  (void)argc;
+  (void)argv;
+  printf ("uosapi: the µOS++ API from an app (pid %u)\n", (unsigned)getpid ());
+
+  /* The clock and sleeping. */
+  clock::timestamp_t t0 = sysclock.now ();
+  sysclock.sleep_for (20);
+  clock::timestamp_t t1 = sysclock.now ();
+  check (t1 - t0 >= 20 && t1 - t0 < 40, "sysclock.sleep_for (20) takes 20 ticks");
+  check (this_thread::thread ().name () != nullptr, "this_thread::thread (): the app's thread");
+
+  /* A normal mutex. */
+  {
+    mutex m{ "app-mx" };
+    check (m.lock () == result::ok, "mutex.lock ()");
+    check (m.owner () == &this_thread::thread (), "mutex owner is this thread");
+    check (m.try_lock () != result::ok, "mutex.try_lock () when held: refused");
+    check (m.unlock () == result::ok, "mutex.unlock ()");
+    check (m.try_lock () == result::ok, "mutex.try_lock () when free");
+    check (m.unlock () == result::ok, "mutex.unlock () again");
+    check (m.timed_lock (10) == result::ok && m.unlock () == result::ok, "mutex.timed_lock (10)");
+  }
+  /* A recursive mutex. */
+  {
+    mutex_recursive r{ "app-rmx" };
+    check (r.lock () == result::ok && r.lock () == result::ok, "mutex_recursive: locked twice");
+    check (r.unlock () == result::ok && r.unlock () == result::ok, "mutex_recursive: unlocked twice");
+  }
+  /* A counting semaphore. */
+  {
+    semaphore_counting s{ "app-sem", 3, 0 };
+    check (s.try_wait () != result::ok, "semaphore.try_wait () at 0: refused");
+    clock::timestamp_t a = sysclock.now ();
+    check (s.timed_wait (15) == ETIMEDOUT, "semaphore.timed_wait (15) at 0: ETIMEDOUT");
+    check (sysclock.now () - a >= 15, "semaphore.timed_wait waited 15 ticks");
+    check (s.post () == result::ok && s.post () == result::ok, "semaphore.post () twice");
+    check (s.value () == 2, "semaphore.value () == 2");
+    check (s.wait () == result::ok && s.try_wait () == result::ok, "semaphore.wait (), try_wait ()");
+    check (s.value () == 0, "semaphore back to 0");
+  }
+  /* Event flags. */
+  {
+    event_flags ef{ "app-ev" };
+    flags::mask_t got = 0;
+    check (ef.raise (0x5) == result::ok, "event_flags.raise (0x5)");
+    check (ef.try_wait (0x4, &got, flags::mode::all) == result::ok && (got & 0x4), "event_flags.try_wait (0x4)");
+    check (ef.get (0x1, flags::mode::clear) == 0x1, "event_flags.get (0x1), cleared");
+    check (ef.try_wait (0x1) != result::ok, "event_flags.try_wait (0x1) after clear: refused");
+  }
+  /* A message queue with its storage in the app. */
+  {
+    message_queue_inclusive<uint32_t, 4> q{ "app-q" };
+    uint32_t v = 0;
+    check (q.send (&v) == result::ok, "message_queue.send ()");
+    v = 0x1234;
+    check (q.try_send (&v) == result::ok, "message_queue.try_send ()");
+    uint32_t r = 99;
+    check (q.receive (&r) == result::ok && r == 0, "message_queue.receive () -> 0");
+    check (q.try_receive (&r) == result::ok && r == 0x1234, "message_queue.try_receive () -> 0x1234");
+    check (q.try_receive (&r) != result::ok, "message_queue.try_receive () empty: refused");
+  }
+  /* The C API. */
+  {
+    os_mutex_t cm;
+    os_mutex_construct (&cm, "app-cmx", nullptr);
+    check (os_mutex_lock (&cm) == os_ok && os_mutex_unlock (&cm) == os_ok, "os_mutex_lock / unlock (C API)");
+    os_mutex_destruct (&cm);
+    check (os_sysclock_now () >= t1, "os_sysclock_now () (C API)");
+  }
+
+  /* Threads. */
+  {
+    thread::attributes ta;
+    ta.th_stack_size_bytes = 2048;
+    thread_case ("thread on the stack (stack from the slot heap)", [&] (th_arg* a) {
+      thread t{ "app-th", th_func, a, ta };
+      a->done->wait ();
+      a->done->post ();
+      check (t.join () == result::ok, "thread.join ()");
+    });
+    thread_case ("thread_inclusive<1024> (stack in the object)", [&] (th_arg* a) {
+      auto* t = new thread_inclusive<1024>{ "app-ti", th_func, a };
+      a->done->wait ();
+      a->done->post ();
+      check (t->join () == result::ok, "thread_inclusive.join ()");
+      delete t;
+    });
+    thread_case ("new / delete thread", [&] (th_arg* a) {
+      thread* t = new thread{ "app-nth", th_func, a, ta };
+      a->done->wait ();
+      a->done->post ();
+      check (t->join () == result::ok, "new thread: join ()");
+      delete t;
+    });
+    thread_case ("os_thread_new / os_thread_delete (C API)", [&] (th_arg* a) {
+      os_thread_t* t = os_thread_new ("app-cth", th_func, a, nullptr);
+      a->done->wait ();
+      a->done->post ();
+      check (t && os_thread_join (t, nullptr) == os_ok, "os_thread_join ()");
+      os_thread_delete (t);
+    });
+  }
+
+  /* Left for the OS: a thread and a periodic timer, never destroyed. */
+  {
+    thread::attributes ta;
+    ta.th_stack_size_bytes = 1024;
+    thread* left = new thread{ "app-left", spin_func, nullptr, ta };
+    timer*  tm   = new timer{ "app-tmr", tick_func, nullptr, timer::periodic_initializer };
+    check (left != nullptr && tm->start (5) == result::ok, "a thread and a periodic timer left running");
+    sysclock.sleep_for (30);
+    check (g_ticks >= 3, "the timer ticks (every 5 ms)");
+    printf ("uosapi: exit with them running (the OS ends them)\n");
+  }
+
+  printf ("uosapi: failed checks = %d\n", g_failed);
+  return g_failed;
+}

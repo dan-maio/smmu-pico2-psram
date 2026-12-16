@@ -36,6 +36,7 @@
 #endif
 
 #include <cmsis-plus/rtos/os.h>
+#include <cmsis-plus/estd/memory_resource> /* the µOS++ API of apps */
 
 #if ROOT_RV
 #include <multicore.hpp>
@@ -348,7 +349,17 @@ need (int n, const char* what, std::initializer_list<const char*> apps)
 constexpr unsigned kMaxProcs          = MAX_PROCS; /* os_config.json */
 /* A guest runs in the mailbox task of its process slot's index. */
 static_assert (GUEST_MAX_TASKS >= MAX_PROCS, "os_config.json: guest_max_tasks must be >= max_procs");
+/* Threads of a process: [0] its main thread, [1] its second thread (sys
+ * thread_create), [2..] the threads it creates through the µOS++ API (ARM
+ * root, native .ELF apps; os_config.json uos_threads_per_proc). Each is
+ * bound to the process's TLB space: libtlb_smmu has 16 thread binds. */
+#if ROOT_RV
 constexpr unsigned kMaxThreadsPerProc = 2u;
+#else
+constexpr unsigned kMaxThreadsPerProc = 2u + UOS_THREADS_PER_PROC;
+#endif
+static_assert (MAX_PROCS * kMaxThreadsPerProc <= 16u,
+               "os_config.json: max_procs x (2 + uos_threads_per_proc) must be <= 16 (the TLB's thread binds)");
 constexpr unsigned kRxRingSize        = 64u;
 
 struct proc_slot_t
@@ -408,6 +419,15 @@ struct proc_slot_t
   /* C++ exceptions (step 2): libsupc++'s per-thread state (caught list,
    * uncaught count, propagating list: 12 B), one per thread of the app. */
   uint32_t       eh_globals[kMaxThreadsPerProc][3];
+  /* Threads made through the µOS++ API (th[2..]): the stack the OS took
+   * for each from the slot heap (null: the app gave one), and the order
+   * they were made in. */
+  void*          ustack[kMaxThreadsPerProc];
+  uint32_t       useq[kMaxThreadsPerProc];
+  uint32_t       useq_next;
+  /* True while the OS makes a µOS++ object of its own in this process's
+   * thread (its second thread): the memory then comes from the OS heap. */
+  volatile bool  kalloc;
 };
 
 static proc_slot_t      s_procs[kMaxProcs];
@@ -447,6 +467,23 @@ current_proc (void)
   return nullptr;
 }
 
+/* The OS makes a µOS++ object of its own in an app's thread (a sys call):
+ * its memory comes from the OS heap, not the app's (app_uos_resource). */
+struct os_alloc_scope
+{
+  proc_slot_t* p;
+  os_alloc_scope () : p (current_proc ())
+  {
+    if (p)
+      p->kalloc = true;
+  }
+  ~os_alloc_scope ()
+  {
+    if (p)
+      p->kalloc = false;
+  }
+};
+
 /* -------------------------------------------------------------------------
  * .ELF apps (docs/cpp_apps_design.md, step 1: native apps on the ARM root)
  *
@@ -464,8 +501,9 @@ current_proc (void)
 #define ELF_NATIVE_RT (!ROOT_RV)
 
 #if ELF_NATIVE_RT
-/* One lock for the slot heaps (short sections: a heap walk of <= 24 KB). */
-static mutex s_app_heap_mtx{ "app-heap" };
+/* The slot heaps are guarded by the µOS++ kernel lock (SMP, nests): the
+ * µOS++ allocator calls the app resource (app_uos_resource) inside it, so a
+ * mutex cannot be used. Short sections: a heap walk of <= 24 KB. */
 /* Function-local statics of apps (__cxa_guard_*): held while their
  * constructor runs, so recursive. */
 static mutex_recursive s_app_guard_mtx{ "app-guard" };
@@ -556,8 +594,13 @@ app_self (void)
   return (p && p->is_elf && !p->is_guest) ? p : nullptr;
 }
 
+static void uos_proc_end (proc_slot_t* p);
+
 /* A fatal error in an app (out of memory in new, pure virtual call): say
- * so and end the calling thread of the app, as if it returned -1. */
+ * so and end the calling thread of the app, as if it returned -1. In the
+ * main thread, the threads it made through the µOS++ API are ended first
+ * (its destructors do not run); in one of those, the app is asked to stop
+ * (stop_req) and the main thread ends it as usual. */
 [[noreturn]] static void
 app_fatal (const char* what)
 {
@@ -572,15 +615,38 @@ app_fatal (const char* what)
           cpu_mb ();
           p->worker_done = true;
         }
-      else
+      else if (cur == p->th[0])
         {
+          uos_proc_end (p);
           p->exit_code = -1;
           cpu_mb ();
           p->done = true;
         }
+      else
+        {
+          p->stop_req = true;
+          cpu_mb ();
+        }
     }
   for (;;)
     this_thread::exit (nullptr);
+}
+
+/* assert () and abort () in an app (µOS++'s inline header code asserts
+ * too): end the app, not the OS (the kernel's own __assert_func halts). */
+[[noreturn]] static void
+app_assert_func (const char* file, int line, const char* func, const char* expr)
+{
+  char msg[160];
+  std::snprintf (msg, sizeof msg, "assertion \"%s\" failed: %s:%d (%s)", expr ? expr : "?",
+                 file ? file : "?", line, func ? func : "?");
+  app_fatal (msg);
+}
+
+[[noreturn]] static void
+app_abort (void)
+{
+  app_fatal ("abort ()");
 }
 
 static void*
@@ -589,10 +655,8 @@ app_malloc (size_t n)
   proc_slot_t* p = app_self ();
   if (!p)
     return nullptr;
-  s_app_heap_mtx.lock ();
-  void* q = app_heap_alloc (p, n);
-  s_app_heap_mtx.unlock ();
-  return q;
+  scheduler::kernel_critical_section scs;
+  return app_heap_alloc (p, n);
 }
 
 static void
@@ -601,10 +665,9 @@ app_free (void* ptr)
   proc_slot_t* p = app_self ();
   if (!p || !ptr)
     return;
-  s_app_heap_mtx.lock ();
+  scheduler::kernel_critical_section scs;
   if (app_blk_t* b = app_heap_block (p, ptr))
     b->used = 0u;
-  s_app_heap_mtx.unlock ();
 }
 
 static void*
@@ -885,6 +948,8 @@ static const app_export_t g_app_exports[] = {
   /* C allocation, on the same heap. */
   APP_EXPORT ("malloc", app_malloc),
   APP_EXPORT ("free", app_free),
+  APP_EXPORT ("__assert_func", app_assert_func),
+  APP_EXPORT ("abort", app_abort),
   APP_EXPORT ("calloc", app_calloc),
   APP_EXPORT ("realloc", app_realloc),
   /* C++ ABI. */
@@ -923,12 +988,396 @@ static const app_export_t g_app_exports[] = {
 };
 #undef APP_EXPORT
 
+/* The µOS++ API (every global symbol of its rtos, libcpp, memory and utils
+ * objects), sorted by name: generated at build time from the kernel's
+ * objects (cmake/gen-uos-exports.py, gen/uos_exports.S). */
+struct uos_export_t
+{
+  const char* name;
+  uint32_t    addr;
+};
+extern "C" const uos_export_t g_uos_exports[];
+extern "C" const uint32_t     g_uos_exports_count;
+
+static const uos_export_t*
+uos_export_find (std::string_view name)
+{
+  uint32_t lo = 0u, hi = g_uos_exports_count;
+  while (lo < hi)
+    {
+      const uint32_t mid = lo + (hi - lo) / 2u;
+      const int      c   = name.compare (g_uos_exports[mid].name);
+      if (c == 0)
+        return &g_uos_exports[mid];
+      if (c < 0)
+        hi = mid;
+      else
+        lo = mid + 1u;
+    }
+  return nullptr;
+}
+
+/* -------------------------------------------------------------------------
+ * The µOS++ API of native apps: what the OS adds to the plain table
+ * (docs/psram_flash_apps_design.md, "The µOS++ API for apps").
+ *
+ *   - Memory: s_app_uos_res replaces µOS++'s default memory resource.
+ *     Called in an app's thread, it allocates from that app's slot heap
+ *     (new of µOS++ objects, os_*_new, queue and pool storage); else from
+ *     the OS heap, as before. A block is freed where its address is. So
+ *     what an app allocates goes away with its slot.
+ *   - Threads: the constructors are wrapped (by name, when the app is
+ *     linked). The new thread enters the process (th[2..]) and is bound
+ *     to its TLB space before it can run: sys calls, VRAM and the C++
+ *     runtime see it as the app's. Its stack, if the app gives none, comes
+ *     from the slot heap. Built as app_thread: a delete through the vtable
+ *     also takes it out of the process.
+ *   - The end of the app (its main thread, after its destructors): the
+ *     threads it left are killed, newest first, and the clock-list entries
+ *     in its memory (running timers) are unlinked.
+ *   - An app cannot replace the OS's memory resources (set_*_resource).
+ * ------------------------------------------------------------------------- */
+
+class app_uos_resource : public os::rtos::memory::memory_resource
+{
+public:
+  app_uos_resource () : memory_resource{ "app-uos" }
+  {
+  }
+  os::rtos::memory::memory_resource* os_res = nullptr; /* the OS heap */
+
+protected:
+  void*
+  do_allocate (std::size_t bytes, std::size_t alignment) override
+  {
+    proc_slot_t* p = app_self ();
+    if (p && !p->kalloc && alignment <= 8u)
+      {
+        scheduler::kernel_critical_section scs;
+        if (void* q = app_heap_alloc (p, bytes))
+          return q;
+      }
+    /* Not an app, or its heap is full: the OS heap (in the second case
+     * lost if the app ends without destroying the object). */
+    return os_res->allocate (bytes, alignment);
+  }
+
+  void
+  do_deallocate (void* addr, std::size_t bytes, std::size_t alignment) noexcept override
+  {
+    uint8_t* a = static_cast<uint8_t*> (addr);
+    for (proc_slot_t& q : s_procs)
+      if (a >= q.image && a < q.image + sizeof q.image)
+        {
+          scheduler::kernel_critical_section scs;
+          if (app_blk_t* b = app_heap_block (&q, addr))
+            b->used = 0u;
+          return;
+        }
+    os_res->deallocate (addr, bytes, alignment);
+  }
+};
+static app_uos_resource s_app_uos_res;
+
+/* A thread an app makes with a constructor or os_thread_new / construct:
+ * a thread (no member added) whose destructor takes it out of the
+ * process; a delete through the vtable gets here too. */
+class app_thread : public thread
+{
+public:
+  app_thread (const char* name, func_t f, func_args_t a, const attributes& at)
+      : thread{ name, f, a, at }
+  {
+  }
+  app_thread (func_t f, func_args_t a, const attributes& at) : thread{ f, a, at }
+  {
+  }
+  ~app_thread () override;
+};
+static_assert (sizeof (app_thread) == sizeof (thread), "app_thread adds no member");
+
+/* thread::internal_construct_ is protected: reached through a derived
+ * class (thread templates, e.g. thread_inclusive, call it). */
+struct thread_access : thread
+{
+  static void
+  construct (thread* t, func_t f, func_args_t a, const attributes& at, void* stack,
+             std::size_t bytes)
+  {
+    (t->*(&thread_access::internal_construct_)) (f, a, at, stack, bytes);
+  }
+};
+
+/* Enter thread object t (not built yet) in the calling app's process and
+ * bind it to the app's TLB space. stack: taken from the slot heap, or null. */
+static void
+uos_thread_enter (void* t, void* stack)
+{
+  proc_slot_t* p = app_self ();
+  if (!p)
+    app_fatal ("a µOS++ thread made outside an app's thread");
+  unsigned i = 2u;
+  {
+    scheduler::kernel_critical_section scs;
+    while (i < kMaxThreadsPerProc && p->th[i])
+      ++i;
+    if (i < kMaxThreadsPerProc)
+      {
+        p->th[i]     = static_cast<thread*> (t);
+        p->ustack[i] = stack;
+        p->useq[i]   = ++p->useq_next;
+        std::memset (p->eh_globals[i], 0, sizeof p->eh_globals[i]);
+      }
+  }
+  if (i == kMaxThreadsPerProc)
+    {
+      app_free (stack);
+      app_fatal ("too many µOS++ threads (os_config.json: uos_threads_per_proc)");
+    }
+  tlb_uos_bind_thread (t, &p->space);
+}
+
+/* Thread t leaves its process: killed if alive (kill waits until it is
+ * gone; a thread cannot kill itself, so not when t is the caller), unbound,
+ * its stack back to the slot heap. Nothing if t is not an app's thread. */
+static void
+uos_thread_leave (thread* t)
+{
+  for (proc_slot_t& q : s_procs)
+    for (unsigned i = 2u; i < kMaxThreadsPerProc; ++i)
+      if (q.th[i] == t)
+        {
+          if (t == &this_thread::thread ())
+            return;
+          t->kill ();
+          tlb_uos_unbind_thread (t);
+          scheduler::kernel_critical_section scs;
+          if (app_blk_t* b = app_heap_block (&q, q.ustack[i]))
+            b->used = 0u;
+          q.ustack[i] = nullptr;
+          q.th[i]     = nullptr;
+          return;
+        }
+}
+
+app_thread::~app_thread ()
+{
+  uos_thread_leave (this); /* then ~thread: already gone */
+}
+
+/* The attributes with a stack: the app's, or one from the slot heap
+ * (returned; the size asked for, or µOS++'s default). */
+static void*
+uos_stack_for (thread::attributes& a)
+{
+  if (a.th_stack_address != nullptr && a.th_stack_size_bytes > thread::stack::min_size ())
+    return nullptr;
+  std::size_t n = a.th_stack_size_bytes > thread::stack::min_size () ? a.th_stack_size_bytes
+                                                                     : thread::stack::default_size ();
+  n       = (n + 7u) & ~static_cast<std::size_t> (7u);
+  void* s = app_malloc (n);
+  if (!s)
+    app_fatal ("out of memory for a thread stack (the slot heap is full)");
+  a.th_stack_address    = s;
+  a.th_stack_size_bytes = n;
+  return s;
+}
+
+static void*
+uos_thread_build (void* self, const char* name, bool named, thread::func_t f,
+                  thread::func_args_t a, const thread::attributes& attr)
+{
+  thread::attributes at = attr;
+  uos_thread_enter (self, uos_stack_for (at));
+  if (named)
+    new (self) app_thread (name, f, a, at);
+  else
+    new (self) app_thread (f, a, at);
+  return self; /* ARM C++ ABI: a constructor returns this */
+}
+
+/* thread::thread (name, func, args, attr, allocator), C1 and C2. */
+static void*
+w_thread_ctor_named (void* self, const char* name, thread::func_t f, thread::func_args_t a,
+                     const thread::attributes& attr, const void*)
+{
+  return uos_thread_build (self, name, true, f, a, attr);
+}
+
+/* thread::thread (func, args, attr, allocator), C1 and C2. */
+static void*
+w_thread_ctor (void* self, thread::func_t f, thread::func_args_t a,
+               const thread::attributes& attr, const void*)
+{
+  return uos_thread_build (self, nullptr, false, f, a, attr);
+}
+
+/* thread::internal_construct_: thread templates, their stack given. */
+static void
+w_thread_internal_construct (thread* self, thread::func_t f, thread::func_args_t a,
+                             const thread::attributes& attr, void* stack, std::size_t bytes)
+{
+  uos_thread_enter (self, nullptr);
+  thread_access::construct (self, f, a, attr, stack, bytes);
+}
+
+/* thread::~thread: D1 and D2 (return this), D0 (and delete). */
+static void*
+w_thread_dtor (thread* self)
+{
+  uos_thread_leave (self);
+  self->thread::~thread ();
+  return self;
+}
+static void
+w_thread_dtor_delete (thread* self)
+{
+  uos_thread_leave (self);
+  self->thread::~thread ();
+  thread::operator delete (self, sizeof (thread));
+}
+
+/* The C API: os_thread_construct (th, name, func, args, attr), and
+ * os_thread_new (name, func, args, attr), its object from the slot heap.
+ * os_thread_destruct / os_thread_delete reach ~app_thread by the vtable. */
+static void
+w_os_thread_construct (void* th, const char* name, thread::func_t f, thread::func_args_t a,
+                       const thread::attributes* attr)
+{
+  uos_thread_build (th, name, true, f, a, attr ? *attr : thread::initializer);
+}
+static void*
+w_os_thread_new (const char* name, thread::func_t f, thread::func_args_t a,
+                 const thread::attributes* attr)
+{
+  void* mem = thread::operator new (sizeof (thread));
+  return uos_thread_build (mem, name, true, f, a, attr ? *attr : thread::initializer);
+}
+
+/* set_default_resource, set_resource_typed<T>: the OS keeps its own; the
+ * answer is the one in use. */
+static os::rtos::memory::memory_resource*
+w_set_rtos_resource (os::rtos::memory::memory_resource*)
+{
+  return os::rtos::memory::get_default_resource ();
+}
+static os::rtos::memory::memory_resource*
+w_set_estd_resource (os::rtos::memory::memory_resource*)
+{
+  return os::estd::pmr::get_default_resource ();
+}
+
+struct uos_wrap_t
+{
+  const char* name;
+  const void* fn;
+};
+#define UOS_ALLOC "RKNS0_6memory36allocator_stateless_default_resourceIyEE"
+#define UOS_SETRT(T) "_ZN2os4rtos6memory18set_resource_typedI" T "EEPNS1_15memory_resourceES5_"
+static const uos_wrap_t g_uos_wraps[] = {
+  { "_ZN2os4rtos6threadC1EPKcPFPvS4_ES4_RKNS1_10attributesE" UOS_ALLOC, (const void*)&w_thread_ctor_named },
+  { "_ZN2os4rtos6threadC2EPKcPFPvS4_ES4_RKNS1_10attributesE" UOS_ALLOC, (const void*)&w_thread_ctor_named },
+  { "_ZN2os4rtos6threadC1EPFPvS2_ES2_RKNS1_10attributesE" UOS_ALLOC, (const void*)&w_thread_ctor },
+  { "_ZN2os4rtos6threadC2EPFPvS2_ES2_RKNS1_10attributesE" UOS_ALLOC, (const void*)&w_thread_ctor },
+  { "_ZN2os4rtos6thread19internal_construct_EPFPvS2_ES2_RKNS1_10attributesES2_j",
+    (const void*)&w_thread_internal_construct },
+  { "_ZN2os4rtos6threadD0Ev", (const void*)&w_thread_dtor_delete },
+  { "_ZN2os4rtos6threadD1Ev", (const void*)&w_thread_dtor },
+  { "_ZN2os4rtos6threadD2Ev", (const void*)&w_thread_dtor },
+  { "os_thread_construct", (const void*)&w_os_thread_construct },
+  { "os_thread_new", (const void*)&w_os_thread_new },
+  { "_ZN2os4rtos6memory20set_default_resourceEPNS1_15memory_resourceE", (const void*)&w_set_rtos_resource },
+  { UOS_SETRT ("NS0_6threadE"), (const void*)&w_set_rtos_resource },
+  { UOS_SETRT ("NS0_18condition_variableE"), (const void*)&w_set_rtos_resource },
+  { UOS_SETRT ("NS0_11event_flagsE"), (const void*)&w_set_rtos_resource },
+  { UOS_SETRT ("NS0_11memory_poolE"), (const void*)&w_set_rtos_resource },
+  { UOS_SETRT ("NS0_13message_queueE"), (const void*)&w_set_rtos_resource },
+  { UOS_SETRT ("NS0_5mutexE"), (const void*)&w_set_rtos_resource },
+  { UOS_SETRT ("NS0_9semaphoreE"), (const void*)&w_set_rtos_resource },
+  { UOS_SETRT ("NS0_5timerE"), (const void*)&w_set_rtos_resource },
+  { "_ZN2os4estd3pmr20set_default_resourceEPNS_4rtos6memory15memory_resourceE",
+    (const void*)&w_set_estd_resource },
+};
+#undef UOS_ALLOC
+#undef UOS_SETRT
+
+/* At boot: the app resource in place, and every wrapped name still in the
+ * µOS++ table (a µOS++ update that renames one is reported here). */
+static void
+uos_api_init (void)
+{
+  s_app_uos_res.os_res = os::rtos::memory::get_default_resource ();
+  os::rtos::memory::set_default_resource (&s_app_uos_res);
+  for (const uos_wrap_t& w : g_uos_wraps)
+    if (!uos_export_find (w.name))
+      shprintf ("  !! µOS++ API: wrapped symbol not in the table: %s\n", w.name);
+}
+
+/* Unlink the entries of a clock list that lie in [lo, hi). */
+static void
+uos_clock_sweep (os::rtos::internal::clock_timestamps_list& l, const uint8_t* lo,
+                 const uint8_t* hi)
+{
+  interrupts::critical_section ics;
+  if (l.empty ())
+    return;
+  os::utils::static_double_list_links* n
+      = const_cast<os::rtos::internal::timestamp_node*> (l.head ());
+  os::utils::static_double_list_links* last
+      = const_cast<os::utils::static_double_list_links*> (l.tail ());
+  for (;;)
+    {
+      auto*      nx  = n->next ();
+      const bool end = (n == last);
+      const auto* b  = reinterpret_cast<const uint8_t*> (n);
+      if (b >= lo && b < hi)
+        n->unlink ();
+      if (end)
+        break;
+      n = nx;
+    }
+}
+
+/* The end of a native app, in its main thread after its destructors: kill
+ * the µOS++ threads it left, newest first (a thread's children are newer
+ * than it), and unlink the clock entries in its image (its running timers;
+ * the stacks of its main and second threads are not swept). */
+static void
+uos_proc_end (proc_slot_t* p)
+{
+  for (;;)
+    {
+      unsigned last = 0u;
+      for (unsigned i = 2u; i < kMaxThreadsPerProc; ++i)
+        if (p->th[i] && (last == 0u || p->useq[i] > p->useq[last]))
+          last = i;
+      if (last == 0u)
+        break;
+      const char* n = p->th[last]->name ();
+      shprintf ("[%s] thread '%s' still running at exit: killed\n", p->name, n ? n : "?");
+      uos_thread_leave (p->th[last]);
+    }
+  const uint8_t* lo = p->image;
+  const uint8_t* hi = p->image + sizeof p->image;
+  uos_clock_sweep (sysclock.steady_list (), lo, hi);
+  uos_clock_sweep (hrclock.steady_list (), lo, hi);
+  uos_clock_sweep (rtclock.steady_list (), lo, hi);
+}
+
+/* A native app's imports: the OS's own table first (the C++ runtime and
+ * the C allocator, on the app's heap), then the µOS++ wrappers, then the
+ * µOS++ API. */
 static loader::result<std::uint32_t>
 app_export_resolve (void*, std::string_view name)
 {
   for (const app_export_t& e : g_app_exports)
     if (name == e.name)
       return static_cast<std::uint32_t> (e.addr);
+  for (const uos_wrap_t& w : g_uos_wraps)
+    if (name == w.name)
+      return static_cast<std::uint32_t> (reinterpret_cast<uintptr_t> (w.fn));
+  if (const uos_export_t* u = uos_export_find (name))
+    return u->addr;
   return loader::unexpected (loader::error::SYMBOL_NOT_FOUND);
 }
 
@@ -1902,7 +2351,10 @@ sys_thread_create (upic_thread_fn fn, uint32_t arg)
   thread::attributes attr = thread::initializer;
   attr.th_stack_address    = p->stack1;
   attr.th_stack_size_bytes = sizeof (p->stack1);
-  p->th[1]                 = new thread ("upic-w", worker_trampoline, p, attr);
+  {
+    os_alloc_scope oas; /* the OS's object, in the app's thread */
+    p->th[1] = new thread ("upic-w", worker_trampoline, p, attr);
+  }
   tlb_uos_bind_thread (p->th[1], &p->space);
   cpu_mb ();
   p->worker_ready = true;
@@ -1951,6 +2403,10 @@ proc_trampoline (void* arg)
   int rc = entry (&g_unix_api, p->arg);
   if (p->is_elf)
     elf_run_fini (p); /* global destructors */
+#if ELF_NATIVE_RT
+  if (p->is_elf && !p->is_guest)
+    uos_proc_end (p); /* the threads and timers it left (µOS++ API) */
+#endif
   p->seen_cpu[port_cpu_id () & 1u] = 1u;
   p->exit_code                     = rc;
   cpu_mb ();
@@ -2538,6 +2994,11 @@ proc_spawn (unsigned slot, const char* filename, int nargs, char* const* args)
   p->fini_count = 0u;
   p->natx       = 0u;
   std::memset (p->eh_globals, 0, sizeof (p->eh_globals));
+  for (unsigned t = 2u; t < kMaxThreadsPerProc; ++t)
+    p->th[t] = nullptr;
+  std::memset (p->ustack, 0, sizeof (p->ustack));
+  p->useq_next  = 0u;
+  p->kalloc     = false;
   p->heap_lo    = nullptr;
   p->heap_hi    = nullptr;
   if (!is_elf)
@@ -2706,7 +3167,10 @@ proc_spawn (unsigned slot, const char* filename, int nargs, char* const* args)
   thread::attributes attr = thread::initializer;
   attr.th_stack_address    = p->stack0;
   attr.th_stack_size_bytes = sizeof (p->stack0);
-  p->th[0]                 = new thread (p->name, proc_trampoline, p, attr);
+  {
+    os_alloc_scope oas; /* exec may come from an app's thread */
+    p->th[0] = new thread (p->name, proc_trampoline, p, attr);
+  }
   tlb_uos_bind_thread (p->th[0], &p->space);
   cpu_mb ();
   p->ready = true;
@@ -4201,6 +4665,9 @@ os_main (int argc, char* argv[])
   aprintf ("================================================================\n");
 
   g_shell_thread = os::rtos::scheduler::current_thread_[port_cpu_id ()];
+#if ELF_NATIVE_RT
+  uos_api_init (); /* the µOS++ API of apps: their memory resource */
+#endif
 
   tlb_uos_cfg_t cfg;
   std::memset (&cfg, 0, sizeof (cfg));
@@ -4382,6 +4849,25 @@ os_main (int argc, char* argv[])
     elf_app_test ("CPPDEMO.ELF", "globals, new/delete, virtual");
   if (need (2, "C++ .ELF app CPPEH.ELF", { "CPPEH.ELF" }))
     elf_app_test ("CPPEH.ELF", "exceptions, RTTI");
+#if !ROOT_RV
+  /* The µOS++ API from an app (UOSAPI, ARM root, native only): mutexes,
+   * semaphores, event flags, a message queue, the clock, the C API and
+   * threads, linked at exec against the generated µOS++ export table. It
+   * exits with a thread and a timer running: the OS ends them, and its
+   * µOS++ objects were in its own memory, so the OS heap is as before. */
+  if (need (2, "µOS++ API app UOSAPI.ELF", { "UOSAPI.ELF" }))
+    {
+      const std::size_t os_heap = s_app_uos_res.os_res->allocated_bytes ();
+      elf_app_test ("UOSAPI.ELF", "the µOS++ API: sync objects, clock, C API, threads");
+      check (s_app_uos_res.os_res->allocated_bytes () == os_heap,
+             "UOSAPI.ELF: the OS heap is as before (its µOS++ objects and stacks were on its heap)");
+      bool left = false;
+      for (unsigned i = 0u; i < kMaxProcs; ++i)
+        for (unsigned t = 2u; t < kMaxThreadsPerProc; ++t)
+          left = left || s_procs[i].th[t] != nullptr;
+      check (!left, "UOSAPI.ELF: the thread it left running was killed and left the process");
+    }
+#endif
   /* .ELF apps of both ISAs from one source (OPER, tests/rp2350-unix-mixt):
    * on either root, one runs natively and the other as a guest on Core 1,
    * each placed and linked by scl::reloc (ARM and RISC-V relocations).

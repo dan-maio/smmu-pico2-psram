@@ -38,8 +38,9 @@ also carry apps, which it writes to the SD card at every boot. By default
 - the 16 built-in apps: 7 Arm and 7 RISC-V apps (`HELLO.ELF` …
   `QUIET-RV.ELF`), plus the two 1000x1000 solvers, `MAT-ARM.ELF` and
   `MAT-RV.ELF`;
-- the standalone examples CALC, OPER, TPC and TPC-SPLIT, and the C++ apps
-  CPPDEMO and CPPEH (`tests/rp2350-unix-mixt/`, `docs/new_app.md`).
+- the standalone examples CALC, OPER, TPC and TPC-SPLIT, the C++ apps
+  CPPDEMO and CPPEH, and UOSAPI, an app that uses the µOS++ API
+  (`tests/rp2350-unix-mixt/`, `docs/new_app.md`).
 
 **Tested on the board:** both images were flashed and used with
 `./shell.sh --root arm --mux` and `./shell.sh --root riscv --mux` (Waveshare
@@ -392,6 +393,7 @@ string; each key has a `doc` line.
 | `app_image_kb` | `24` | per-slot image area: the app's globals and heap (its code too without PSRAM; `docs/cpp_apps_design.md` §8) |
 | `default_stack_kb` | `16` | main-thread stack of an app |
 | `thread_stack_kb` | `4` | second-thread stack of an app |
+| `uos_threads_per_proc` | `2` | threads an app may create through the µOS++ API (ARM root), besides its main and second threads; their stacks come from its heap (`docs/psram_flash_apps_design.md`, "The µOS++ API for apps") |
 | `default_heap_kb` | `8` | step 2: heap of an app that declares no needs (not used yet) |
 | `sram_pool_kb` | `184` | step 2: the SRAM pool that replaces the fixed slots (not used yet) |
 | `guest_max_tasks` | `4` | mailbox task slots for guests on Core 1: a guest uses the one of its process slot's index, so at least `max_procs`; at most 14 (the 1 KB mailbox) |
@@ -410,18 +412,18 @@ run time that a value suits the apps:
 
 | When | What it refuses |
 |---|---|
-| configure (`cmake/os-config.cmake`) | a key missing or not a number; `frames_kb` not a multiple of 4 or above 2048 (`TLB_MAX_FRAMES` 512); `max_procs` 0; `guest_max_tasks` below `max_procs` or above 14; `app_area_align` not a power of two, or below 8; an app area outside PSRAM's free gap `0x11080000`–`0x110FFFFF`, or under 4 KB; an app store not 4 KB aligned or outside the flash |
-| compile | the mailbox above 1 KB; `guest_max_tasks` below `max_procs` |
+| configure (`cmake/os-config.cmake`) | a key missing or not a number; `frames_kb` not a multiple of 4 or above 2048 (`TLB_MAX_FRAMES` 512); `max_procs` 0; `max_procs × (2 + uos_threads_per_proc)` above 16 (libtlb_smmu's thread binds); `guest_max_tasks` below `max_procs` or above 14; `app_area_align` not a power of two, or below 8; an app area outside PSRAM's free gap `0x11080000`–`0x110FFFFF`, or under 4 KB; an app store not 4 KB aligned or outside the flash |
+| compile | the mailbox above 1 KB; `guest_max_tasks` below `max_procs`; more than 16 thread binds |
 | link | ARM root: SRAM overflow (`region 'RAM' overflowed`). RISC-V root: less than 16 KB of µOS++ heap left. Both: the kernel image running into the app store |
 
 **The SRAM budget.** Every SRAM key is paid `max_procs` times, except
 `frames_kb`. One slot is `app_image_kb + default_stack_kb +
-thread_stack_kb` plus 2,848 B of bookkeeping: 47,904 B today, 191,616 B for
-the 4 slots. What is left with today's values (the `--all` build):
+thread_stack_kb` plus the bookkeeping (2,912 B on ARM, 2,880 B on RISC-V):
+47,968 B on ARM today, 191,872 B for the 4 slots. What is left with today's values (the `--all` build):
 
 | Root | Spare SRAM | So |
 |---|---|---|
-| ARM | 67,512 B above the stack top (RAM ends at `0x2007E000`) | one more slot fits (`max_procs` 5 links, 6 overflows by 28 KB), or up to 16 KB more per slot over 4 slots, or 64 KB more frames |
+| ARM | 67,240 B above the stack top (RAM ends at `0x2007E000`) | one more slot fits (`max_procs` 5 links, with `uos_threads_per_proc` at most 1; 6 overflows by 28 KB), or up to 16 KB more per slot over 4 slots, or 64 KB more frames |
 | RISC-V | the µOS++ heap is the rest of RAM: 45,200 B; the link keeps 16 KB | about 28 KB to spend: no fifth slot (`max_procs` 5 is refused), up to 7 KB more per slot, or 28 KB more frames |
 
 The RISC-V heap is used at run time (µOS++, `new`): 16 KB is what the ARM
@@ -433,10 +435,11 @@ root runs with, but the RISC-V root has only been tested with its full
 | Key | Change freely? | What a change does |
 |---|---|---|
 | `frames_kb` | yes, within the SRAM budget | fewer frames: more VRAM pages swapped to PSRAM/SD (slower); more: less SRAM for the rest. The boot self-test follows the value, but `mux.py --test` and `test-shell.py` expect `32/32 frames`, so they fail when it is not 128 |
-| `max_procs` | 3 to 5 on ARM, 3 or 4 on RISC-V | raise `guest_max_tasks` with it (configure stops otherwise). The tests run 3 apps at once, so below 3 they fail. Only 4 has been tested |
+| `max_procs` | 3 to 5 on ARM, 3 or 4 on RISC-V | raise `guest_max_tasks` with it (configure stops otherwise). 5 needs `uos_threads_per_proc` 1 or 0 (the 16 thread binds). The tests run 3 apps at once, so below 3 they fail. Only 4 has been tested |
 | `app_image_kb` | with care | an app's globals + heap (+ its code without PSRAM). Smaller: apps with more globals or heap are refused by `exec` (with a message), and the seed / `rx` / `xfer.py` file limit (`app_image_kb + default_stack_kb`) shrinks with it: the build stops if a built-in app no longer fits. Bigger: `max_procs` KB of SRAM per KB |
 | `default_stack_kb` | with care | the main-thread stack of every app, native or guest; it is also part of the file buffer (above). The built-in apps are tested with 16 KB; a stack overflow is not caught at build time and can corrupt memory at run time |
 | `thread_stack_kb` | with care | the second thread of a native app (`TPC`, the two-thread tests); tested with 4 KB, same risk |
+| `uos_threads_per_proc` | yes, within the binds | 0 to 2 with 4 slots (configure checks `max_procs × (2 + n) ≤ 16`). Each costs 24 B of SRAM per slot; the threads' stacks come from the app's heap (`app_image_kb`), 4 KB each unless the app asks for another size. Only 2 has been tested |
 | `default_heap_kb`, `sram_pool_kb` | yes | no effect yet: step 2 |
 | `guest_max_tasks` | yes, from `max_procs` to 14 | above `max_procs` it only costs 64 B of mailbox and a few words in `rv_sup` / `arm_sup` per task, unused |
 | `app_area_base`, `app_area_kb` | yes, inside the gap | the largest app file and the code of all running apps share the area. Smaller: a file bigger than the largest free gap is refused (`is too big ... now`); when no 4 KB gap is left at all, `exec` loads the app into its slot instead (40,959 B file limit). `sdbench` needs a free 64 KB block, else it skips its PSRAM part. Below `0x11080000` are the L2 tables, from `0x11100000` the swap: configure refuses both |
@@ -444,7 +447,7 @@ root runs with, but the RISC-V root has only been tested with its full
 | `app_area_blocks` | yes | blocks in use at once: one per running app, one for a file while it loads, one for `sdbench`; keep at least `max_procs + 2`. When the table is full, `exec` loads into the slot instead |
 | `flash_base` | **no** | the hardware's XIP address |
 | `flash_mb` | only to match the chip | 16 MB on this board. Today only `free` uses it; from step 3 the flash writer will, and a value bigger than the chip would write past it. The build does not know the chip |
-| `app_store_base`, `app_store_mb` | yes today; with care from step 4 | must stay above the kernel image (the link checks it): the image ends at 462 KB (ARM) and 480 KB (RISC-V) with `--all`, so the 4 MB base leaves room. Not written until step 4; after that, moving or shrinking it loses what is stored there (cached code is rebuilt at the next `exec`, data files are gone) |
+| `app_store_base`, `app_store_mb` | yes today; with care from step 4 | must stay above the kernel image (the link checks it): the image ends at 557 KB (ARM, with the µOS++ export table) and 496 KB (RISC-V) with `--all`, so the 4 MB base leaves room. Not written until step 4; after that, moving or shrinking it loses what is stored there (cached code is rebuilt at the next `exec`, data files are gone) |
 
 **What the file does not set.** These are fixed in the code and the
 linker scripts, not in `os_config.json`: the PSRAM map (L2 tables
@@ -454,7 +457,7 @@ the mailbox (`0x2007A000` / `0x2007E000` up), the clock and SD options
 
 **After a change:** build both roots (`cmake --build --preset arm`,
 `--preset riscv`), which runs the three checks, then the boot self-test
-(`./shell.sh --root arm --all`, 89 pass / 0 fail) and `--test` on the board.
+(`./shell.sh --root arm --all`: 94 pass / 0 fail; `--root riscv`: 90) and `--test` on the board.
 
 ## 6.7 What a build leaves
 
@@ -537,12 +540,14 @@ image is byte-identical whatever folder the project is in.
 
   | Image | ARM root | RISC-V root |
   |---|---|---|
-  | `--all` (27 apps; `--test` implies it) | 89 | 89 |
-  | 16 built-in apps (`--apps all`) | 72, 6 skipped | 72, 6 skipped |
-  | no apps (the default) | 16, 46 skipped | 16, 46 skipped |
+  | `--all` (28 apps; `--test` implies it) | 94 | 90 |
+  | 16 built-in apps (`--apps all`) | 72, 8 skipped (expected) | 72, 6 skipped |
+  | no apps (the default) | 16, 48 skipped | 16, 46 skipped |
 
   Each app adds one install check. The 2 CPPDEMO checks and the 2 CPPEH
-  checks are skipped when the `.ELF` file is not in the image; on the
+  checks are skipped when the `.ELF` file is not in the image; so are the
+  4 UOSAPI checks of the ARM root (the app; the OS heap unchanged and no
+  thread left after it), which the RISC-V root does not have; on the
   RISC-V root they run as ARM guests on Core 1, with `arm_sup`'s C++
   runtime. The 2 OPER checks (`spawn OPER.ELF OPER-RV.ELF`,
   one native and one guest) need both files. The microSD swap check needs a VMEM app to have run
@@ -589,7 +594,12 @@ functions, exceptions and RTTI: CPPDEMO (`cppdemo/`) and CPPEH (`cppeh/`),
 in `new_app.md` §12. They are ARM apps and run on both roots (natively on
 the ARM root, as guests on the RISC-V root). The design is in
 `docs/cpp_apps_design.md`, the four ARM/RISC-V cases and the limits in
-`docs/elf_combinations.md`. The same C source also builds as a RISC-V
+`docs/elf_combinations.md`. On the ARM root a native app may also use
+µOS++ itself: threads, mutexes, semaphores, queues, timers, its C API.
+UOSAPI (`uosapi/`) is the example; it is built with `ARM_UOS_APP_FLAGS`
+from `elf-app.mk`. The threads it creates belong to its process, and
+what it leaves is cleaned up when it ends (`docs/psram_flash_apps_design.md`,
+"The µOS++ API for apps"). The same C source also builds as a RISC-V
 `.ELF` (`OPER-RV.ELF`, ...): `tests/rp2350-unix-mixt/elf-app.mk` holds
 the flags of both ISAs.
 In short:
@@ -698,9 +708,9 @@ build the apps into the image, and `main.cpp` writes them at every boot:
   standalone examples CALC (`CALC.ELF`), OPER (`OPER.ELF`, `OPER-RV.ELF`),
   TPC (`TPC.ELF`, `TPC-RV.ELF`) and TPC-SPLIT (`TSND.ELF`, `TRCV.ELF`,
   `TSND-RV.ELF`, `TRCV-RV.ELF`), and the C++ apps CPPDEMO and CPPEH
-  (`CPPDEMO.ELF`, `CPPEH.ELF`: native on the ARM root, guests with `arm_sup`'s C++ runtime on the RISC-V root): 27 in all. `shell.sh`
+  (`CPPDEMO.ELF`, `CPPEH.ELF`: native on the ARM root, guests with `arm_sup`'s C++ runtime on the RISC-V root), and `UOSAPI.ELF` (the µOS++ API: ARM root only; on the RISC-V root it is installed but refused at `exec`): 28 in all. `shell.sh`
   runs `make` in `tests/rp2350-unix-mixt/calc/`, `oper/`, `tpc/`,
-  `tpc-split/`, `cppdemo/` and `cppeh/` first, then adds their `.ELF` files as with `--app`. Combined with `--app`, a file of the
+  `tpc-split/`, `cppdemo/`, `cppeh/` and `uosapi/` first, then adds their `.ELF` files as with `--app`. Combined with `--app`, a file of the
   same name is refused as given twice.
 - **`--test` with `--root` implies `--all`**: the board tests run the
   built-in apps. `--test` without `--root` builds nothing; it tests the
