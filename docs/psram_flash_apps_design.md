@@ -441,3 +441,197 @@ image. Everything `flash_op` needs, the OS reads on the board itself:
 | Default needs of an app | proposed: main stack 16 KB, heap 8 KB, second-thread stack 4 KB |
 | Pool size | proposed: 184 KB on both roots (as today); more on the ARM root (67 KB free)? |
 | Max processes | proposed: 8 |
+
+
+# Before step 2: libraries in flash, the µOS++ API, newlib (agreed design, not implemented)
+
+Replaces the earlier mutex/semaphore proposal: apps get the whole µOS++
+API instead.
+
+## Ground rules (agreed)
+
+- The OS: code in flash (XIP), data in SRAM; it does not use VRAM.
+- Apps and libraries: code and constants in flash, each at its own flash
+  address (no MMU: code cannot run from VRAM). Same addresses are shared
+  only by VRAM data (per ASID).
+- Direct memory (SRAM, PSRAM at its cached address) holds `.data`, `.bss`,
+  stacks and the heap. VRAM (trapped, about 2 µs an access) only for what
+  an app asks for explicitly (`mmap`, `sys_vmalloc`, `.vram_bss`): data
+  bigger than its direct memory, or used rarely or in bulk (`sys_vread` /
+  `sys_vwrite`); a guide: above about 32 KB a buffer.
+- ARM first; RISC-V later (the design works for both).
+
+## Libraries: built `-r`, linked per slot
+
+- **Build:** like an app, `gcc -r` (`ET_REL`), `-mlong-calls`, no
+  `-fPIC`. A library is a `.LIB` file (8.3 name) with its exports
+  (global symbols) and its imports (kernel, other libraries).
+- **Why not `-fPIC`:** checked with GCC 15: ARM
+  `-msingle-pic-base -mpic-register=r9` reaches data through `r9`, but
+  calls and function pointers between libraries then need `r9` switched
+  by veneers (fragile with stack arguments and callbacks); RISC-V GCC has
+  no such option; `-mid-shared-library` does not exist for ARM.
+- **Per-process data (v2):** each process slot has a fixed **library data
+  window** of 64 KB in PSRAM (cached, direct). A library is linked once per
+  slot it is used in: code run address = its flash copy, data run address
+  = in that slot's window (SCL patch 0004: code and data in two areas,
+  each with its own run address). Each process thus has its own library
+  data; constants stay in flash; function pointers and calls between
+  libraries are plain addresses; no `r9`, no veneers; apps stay `-r`.
+- **Flash copies:** the slot-k copy of a library is written to the store
+  the first time the library is used in slot k (the flash code cache,
+  key: name + build id + ISA + slot); later uses only look it up. At most
+  `max_procs` copies of a library; the 12 MB store holds plenty.
+- **Libraries that use libraries:** linked for the same slot, so their
+  addresses are fixed too; the loader orders them by their imports and
+  refuses a cycle.
+
+## Deploying, loading, unloading
+
+- **Deploy (like now):** `shell.sh` puts the `.LIB` files on the SD card
+  (`--app`-style option); the OS writes the flash copies on first use
+  (`flash_op`, step 3). No probe at run time.
+- **At `exec`:** the app's imports are resolved in this order: the kernel
+  export table, the libraries already in this slot, then libraries on the
+  card (linked for the slot, written to flash on first use, with their own
+  imports, recursively). Then for each library, in import order: copy its
+  `.data` into the slot's window, zero its `.bss`, run its constructors.
+  Then the app.
+- **At reap / `kill`:** the app's destructors, then each library's in
+  reverse order; the window is free again. Flash copies stay until
+  `lib rm NAME` (drops every slot copy of it).
+- **Library table:** in the store directory (flash): one entry per slot
+  copy (name, build id, ISA, slot, flash extent, data size, export table).
+  At run time, per slot in SRAM: the libraries loaded and their window
+  offsets. `lib ls` shows both.
+
+## The µOS++ API for apps (native apps)
+
+- **Export table:** generated at build time from the kernel ELF: every
+  global function and object of µOS++ (C and C++ names), so an app
+  resolves any of them by name. Apps are tied to the kernel build: the
+  build id is checked at `exec`.
+- **Guests (the other ISA on Core 1):** no µOS++ (it runs on Core 0, in
+  the root's ISA).
+- **Object tracking (`kill` drops objects):** the OS records each µOS++
+  object an app creates (thread, mutex, semaphore, queue, timer, ...) in
+  its slot; at the end or at `kill` it stops the app's threads, then
+  destroys its objects, before the slot memory is freed. (How: wrap the
+  constructors/creators the export table hands out, or a hook in µOS++:
+  to analyse.)
+
+## newlib
+
+- Per process (stdout, `errno`, the `malloc` arena are per process).
+  With per-slot libraries, newlib-nano can be a library (`LIBC.LIB`):
+  one flash copy per slot, its data in the slot's window. libunix gives
+  its system calls: `_write` (the app's tty), `_read`, `_sbrk` (the app's
+  heap), `_open` / `_close` / `_lseek` (FAT32).
+
+## Recording µOS++ objects per app: wrappers (chosen)
+
+| | Wrappers in the export table | Hook inside µOS++ |
+|---|---|---|
+| How | the export table hands an app a small OS function for each creator / constructor and destructor (thread, mutex, semaphore, queue, timer, event flags, pool); it records the object in the slot, then calls µOS++ | a fourth µOS++ patch: a callback in every object constructor and destructor |
+| Speed | a few instructions more at create and destroy only (rare); lock, wait, post run straight into µOS++, unchanged | the same |
+| Memory | a table per slot, about 8 B an object (32 objects: 256 B a slot, 2 KB for 8 slots) | the same table; the hook code in the kernel |
+| Catches | everything the app creates through exported names, C and C++ (µOS++ constructors are out-of-line functions, so they go through the table) | also objects the kernel creates for itself: must then filter them out |
+| Cost to keep | OS code only | a patch on every µOS++ update |
+
+Both cost the same at run time; wrappers need no kernel patch and record
+only what apps create, so they are chosen. At the end or at `kill`: stop
+the app's threads, destroy its recorded objects in reverse order, then
+free the slot.
+
+## Memory map: general configuration and use
+
+Today's addresses (`--all` builds); *planned* marks what this design adds.
+
+### SRAM (512 KB at `0x20000000`): the OS's data, the process slots
+
+```text
+ ARM root                                   RISC-V root
+ 0x20000000 +--------------------------+    0x20000000 +--------------------------+
+            | .data/.bss of the OS     |               | .data/.bss of the OS     |
+ 0x20006000 | s_frames: TLB page       |    0x2000A380 | s_procs: 4 slots,        |
+            |   frames 128 KB          |               |   187 KB (24 KB image +  |
+ 0x20026000 | s_procs: 4 slots, 187 KB |               |   16 KB + 4 KB stacks    |
+            |   (24 KB image: globals  |               |   each)                  |
+            |   + heap; 16 KB + 4 KB   |    0x2003A000 | s_frames: 128 KB         |
+            |   stacks, each)          |               | rest of .bss             |
+            | rest of .bss             |    0x2006EF70 | µOS++ heap (45 KB),      |
+ 0x20067848 | µOS++ heap 16 KB         |               |   the rest of RAM        |
+ 0x2006B848 | boot stack 8 KB          |    0x2007A000 +--------------------------+
+ 0x2006D848 | free (67 KB)             |               | arm_sup (Core 1, ARM     |
+ 0x2007E000 +--------------------------+               |   guests, C++ runtime)   |
+            | rv_sup (Core 1) 4 KB     |    0x2007F000 | mailbox 1 KB, its stack  |
+ 0x2007F000 | mailbox 1 KB, its stack  |    0x20080000 +--------------------------+
+ 0x20080000 +--------------------------+
+```
+
+The OS's code runs from flash; only `libtlb_smmu`'s hot code is in SRAM.
+Step 2 replaces the 4 fixed slots by one pool (`sram_pool_kb`).
+
+### PSRAM (8 MB; `0x11000000` cached, `0x15000000` uncached)
+
+```text
+ offset   today                              planned (option A)
+ 0 KB     +------------------------------+   +------------------------------+
+          | L2 page tables 512 KB        |   | L2 page tables 512 KB        |
+ 512 KB   +------------------------------+   +------------------------------+
+          | app area 512 KB: app code,   |   | app area 512 KB              |
+          |   one block per app (cached) |   |                              |
+ 1 MB     +------------------------------+   +------------------------------+
+          | swap tier 7 MB (uncached,    |   | library data windows:        |
+          |   DMA): VRAM pages evicted   |   |   64 KB x max_procs (cached) |
+          |   from SRAM, before SD       |   | 512 KB with 8 (to 1.5 MB)    |
+          |                              |   +------------------------------+
+          |                              |   | swap tier 6.5 MB (uncached)  |
+ 8 MB     +------------------------------+   +------------------------------+
+```
+
+The swap base and size are `libtlb_smmu` port constants
+(`kPsramSwapOff`, `kPsramSwapBytes` in `rp2350_uos_smp*.cpp`): option A
+moves them to 1.5 MB / 6.5 MB and puts the window base and size in
+`os_config.json`.
+
+### Flash (16 MB at `0x10000000`, XIP through the 16 KB cache)
+
+```text
+ 0x10000000 +-------------------------------------------+
+            | kernel image (OpenOCD): 462 KB ARM,       |
+            |   480 KB RISC-V, with --all               |
+            | free, room for the kernel to grow         |
+ 0x10400000 +-------------------------------------------+
+            | app store 12 MB (planned, steps 4-5):     |
+            |   directory 2 x 16 KB (256 entries)       |
+            |   extents of 4 KB sectors:                |
+            |   - app code cache (one copy per app)     |
+            |   - library copies (one per slot used)    |
+            |   - data files (flash put)                |
+ 0x11000000 +-------------------------------------------+
+```
+
+### VRAM (256 MB window at `0x60000000`, trapped, per ASID)
+
+```text
+ 0x60000000 +-------------------------------------------+
+            | private to each process (its ASID):       |
+            |   mmap, sys_vmalloc, .vram_bss            |
+            |   (the self-test's 16 MB .vram_bss too)   |
+            |   flash data files mapped read-only or    |
+            |   copy-on-write (planned, sys_flash_mmap) |
+ 0x6FF00000 +-------------------------------------------+
+            | shared memory 1 MB (shm_open), all apps   |
+ 0x6FFFFFFF +-------------------------------------------+
+```
+
+Backed by the SRAM frames, then the PSRAM swap tier, then the SD card.
+Code never runs from VRAM.
+
+## Open points
+
+- `os_config.json`: `lib_window_kb` (64), the window base; the swap tier
+  constants follow (option A, agreed: swap 7 MB becomes 6.5 MB).
+- Order: libraries (and the µOS++ API, newlib) before step 2; step 2 must
+  keep a fixed window per slot index.
