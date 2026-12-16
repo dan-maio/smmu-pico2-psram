@@ -111,7 +111,9 @@ def main() -> int:
             ("write SH.TXT Interactive_FAT32_Test_OK!", "wrote 26 bytes", "write creates /SH.TXT on FAT32"),
             ("cat SH.TXT", "Interactive_FAT32_Test_OK!", "cat reads back /SH.TXT"),
             ("exec HELLO.ELF", "started [", "exec starts /HELLO.ELF in background & returns prompt"),
-            ("wait", "exit 0x10", "wait reaps finished /HELLO.ELF cleanly"),
+            # HELLO returns 0x100 + its ASID (0x121 for ASID 33); an error is
+            # negative (exit 0xffff...), so "(exit 0x1" with 3 digits is success.
+            ("wait", "HELLO.ELF  (exit 0x1", "wait reaps finished /HELLO.ELF cleanly"),
             ("cat HELLO.LOG", "OK", "cat verifies /HELLO.LOG written by PIC app"),
             ("exec SMPAPP.ELF", "started [", "exec starts /SMPAPP.ELF in background & returns prompt"),
             ("kill SMPAPP.ELF", "cpus=0+1", "kill SMPAPP.ELF stops dual-core app cleanly"),
