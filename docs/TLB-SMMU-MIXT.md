@@ -306,7 +306,7 @@ its own options:
 | `EXTRA_DEFS` | empty | extra definitions, a `;` list (e.g. `UNIX_SWAP_KIND=TLB_SWAP_SDCARD`) |
 | `UOS_XPACKS_DIR` | `build/xpacks` | where `@micro-os-plus/` is |
 | `ARM_GCC`, `RV_GCC` | `xpacks/.bin` | the compilers for the apps |
-| `APPS` | `all` | built-in apps in the image and on the card: `all`, `none`, or names (`--apps`, 6.2.1) |
+| `APPS` | `all` (`shell.sh`: `none`) | built-in apps in the image and on the card: `all`, `none`, or names (`--all`, `--apps`, 6.2.1) |
 | `EXTRA_APPS` | empty | your own prebuilt apps, absolute paths, a `;` list (`--app`, 6.2.1) |
 
 The image is made of µOS++-style INTERFACE libraries. Their sources are
@@ -373,22 +373,35 @@ switches to framed mode.
 Close your own serial terminal before using `--mux` or `--pty`: two programs
 reading the same port split the bytes between them.
 
-### 6.2.1 Choosing the apps on the SD card: `--apps`, `--app`
+### 6.2.1 Choosing the apps on the SD card: `--all`, `--apps`, `--app`
 
-Without `--apps`, all 16 built-in apps are put in the image and on the card.
-`--apps` chooses which, and `--app` adds your own prebuilt apps:
+**By default, `shell.sh` puts no app on the SD card.** An app gets there
+only when you ask for it: with `--push` (copied once over the serial line,
+no reflash, Section 7.6), or with one of these options at flash time. They
+build the apps into the image, and `main.cpp` writes them at every boot:
 
 ```sh
-./shell.sh --root arm                                   # all 16 built-in apps
-./shell.sh --root arm --apps "HELLO MAT-ARM MAT-RV"     # only these 3
-./shell.sh --root riscv --apps none --app ../MYAPP.BIN  # only your app
+./shell.sh --root arm                                   # no app
+./shell.sh --root arm --all                             # all apps (22)
+./shell.sh --root arm --apps "HELLO MAT-ARM MAT-RV"     # only these 3 built-in apps
+./shell.sh --root riscv --app ../MYAPP.BIN              # only your app
 ./shell.sh --root arm --apps "HELLO H-RV" --app ~/x/A.BIN --app ~/x/B.BIN
 ```
 
-- **`--apps "LIST"`** (CMake `APPS`, default `all`): names of built-in apps,
-  separated by spaces or commas. Case and `.BIN` do not matter. `none` means
-  no built-in app. The names are `HELLO VMEM SMPAPP PROD CONS QUIET CASE`
-  (ARM), `H-RV PROD-RV CONS-RV CASE-RV VMEM-RV SMP-RV QUIET-RV` (RISC-V) and
+- **`--all`**: all apps. These are the 16 built-in apps, plus the
+  standalone examples TPC (`TPC.BIN`, `TPC-RV.BIN`) and TPC-SPLIT
+  (`TSND.BIN`, `TRCV.BIN`, `TSND-RV.BIN`, `TRCV-RV.BIN`). `shell.sh` runs
+  `make` in `tests/rp2350-unix-mixt/tpc/` and `tpc-split/` first, then adds
+  their `.BIN` files as with `--app`. Combined with `--app`, a file of the
+  same name is refused as given twice.
+- **`--test` with `--root` implies `--all`**: the board tests run the
+  built-in apps. `--test` without `--root` builds nothing; it tests the
+  running board as it is.
+- **`--apps "LIST"`** (CMake `APPS`): names of built-in apps, separated by
+  spaces or commas. Case and `.BIN` do not matter. `all` means all 16, and
+  `none` (the `shell.sh` default) means none. The names are
+  `HELLO VMEM SMPAPP PROD CONS QUIET CASE` (ARM),
+  `H-RV PROD-RV CONS-RV CASE-RV VMEM-RV SMP-RV QUIET-RV` (RISC-V) and
   `MAT-ARM MAT-RV` (the solvers). An unknown name stops the configure step,
   which then lists the known names.
 - **`--app FILE`** (CMake `EXTRA_APPS`, a `;` list of absolute paths; can be
@@ -399,20 +412,21 @@ Without `--apps`, all 16 built-in apps are put in the image and on the card.
   size of an app slot). Otherwise the build stops with a message. The
   build doesn't check the app header: `exec` does (`UPIC` or `URV3`).
 - **Only the chosen apps are compiled** and put in flash. The boot log
-  lists them under `Installed apps (N):`.
-- **They are still rewritten at every boot**, as before. A file on the card
-  that is no longer chosen stays there until you `rm` it.
+  lists them under `Installed apps (N):` (`N = 0` by default).
+- **They are rewritten at every boot.** Building without them does not
+  delete anything: files already on the card (from an earlier `--all` or
+  `--push`) stay until you `rm` them.
+- **`README.TXT`** (a one-line banner) is still written by `main.cpp` at
+  every boot. It is not an app.
 - **The boot self-test** runs a group of checks only if all the apps it uses
   are in the image. Otherwise it prints `[SKIP] <group>: <APP> not in the
-  image (N checks)`. The summary line becomes `checks P pass / F fail / S
-  skipped`, and `RESULT: PASS` means no check failed. With all apps, nothing
-  is skipped.
-- **`--test` needs the 7 ARM apps** `HELLO VMEM SMPAPP PROD CONS QUIET CASE`
-  on both roots: `mux.py --test` and `test-shell.py` run them.
-- Without `--apps` / `--app`, `shell.sh` passes `-DAPPS=all -DEXTRA_APPS=`,
-  so a list from an earlier build does not stay in the CMake cache. When you
-  call `cmake --preset` yourself, the cached value stays until you give a
-  new one.
+  image (N checks)`. The summary line is `checks P pass / F fail / S
+  skipped`, and `RESULT: PASS` means no check failed. By default (no app),
+  most app checks are skipped; with `--all`, none is.
+- `shell.sh` always passes `-DAPPS=... -DEXTRA_APPS=...` (`none` and empty
+  by default), so a list from an earlier build does not stay in the CMake
+  cache. When you call `cmake --preset` yourself, the CMake default is
+  `APPS=all`, and the cached value stays until you give a new one.
 
 ## 6.3 Automated testing: `run.sh` (ARM root)
 
@@ -1254,8 +1268,8 @@ its own), but the same binary is a guest on the other root.
    71 self-test checks). `spawn` and `exec` load apps from the SD card into
    RAM, never from flash.
 
-The solvers are in the image only if `--apps` includes `MAT-ARM` / `MAT-RV`
-(without `--apps`, all apps are in it; 6.2.1). A new app can be built in
+The solvers are on the card only with `--all`, or with `--apps` naming
+`MAT-ARM` / `MAT-RV` (by default, `shell.sh` puts no app there; 6.2.1). A new app can be built in
 from source (one entry in `BUILTIN_APPS` of `cmake/guest-apps.cmake`), added
 prebuilt with `--app FILE.BIN`, or simply copied to a running board with
 `./shell.sh --push FILE.BIN`. `main.cpp` needs no change.

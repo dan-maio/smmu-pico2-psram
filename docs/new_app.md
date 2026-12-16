@@ -256,10 +256,16 @@ app.
                       --app tests/rp2350-unix-mixt/tpc/TPC-RV.BIN
 ```
 
-`shell.sh` passes the files to CMake (`EXTRA_APPS`). They go into the image
-next to the built-in apps, and `main.cpp` writes them to the SD card at
-every boot. The boot log lists them under `Installed apps (18):`. Use
-`--apps` as well to keep only some built-in apps (README §7.7).
+`shell.sh` passes the files to CMake (`EXTRA_APPS`). They go into the
+image, and `main.cpp` writes them to the SD card at every boot. The boot log
+lists them under `Installed apps (2):`. By default, `shell.sh` puts no app
+on the card, so these two are the only ones. Add `--apps` for some built-in
+apps too (README §7.7). Or use `--all`, which puts all apps there: the 16
+built-in ones plus TPC and TPC-SPLIT (it runs their `make` itself):
+
+```sh
+./shell.sh --root arm --all        # Installed apps (22)
+```
 
 To make TPC a built-in app compiled with the OS instead, add it to
 `BUILTIN_APPS` in `cmake/guest-apps.cmake`. That needs a few lines there,

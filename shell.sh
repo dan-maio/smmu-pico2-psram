@@ -19,11 +19,15 @@
 #   ./shell.sh --push <file> [REMOTE]  # upload binary/file over UART0 & stay in shell
 #   ./shell.sh --pull <REMOTE> [local] # download FAT32 file to host over UART0
 #
-# Apps built into the image and written to the SD card at every boot:
-#   (no --apps)                        # all built-in apps
-#   --apps "HELLO MAT-ARM MAT-RV"      # only these ("none" = no built-in app)
+# Apps on the SD card. By default shell.sh puts NO app there: an app gets
+# onto the card only with one of these (built into the image and written at
+# every boot), or with --push (copied once, no reflash):
+#   --all                              # all apps: the 16 built-in ones + TPC and
+#                                      # TPC-SPLIT (make in tpc/ and tpc-split/)
+#   --apps "HELLO MAT-ARM MAT-RV"      # only these built-in apps
 #   --app ~/x/MYAPP.BIN                # add your own prebuilt app (repeatable)
 #   e.g. ./shell.sh --root arm --apps "HELLO H-RV" --app ../MYAPP.BIN
+# --root ... --test implies --all (the board tests run the built-in apps).
 
 set -e
 CALLER_DIR="$(pwd)"   # --app paths are relative to where shell.sh is called
@@ -52,7 +56,8 @@ MODE="flash"
 EXTRA_ACTION=""
 ROOT_GIVEN=0
 PUSH_ARGS=""
-APPS="all"           # --apps; without it, all built-in apps
+APPS="none"          # --apps LIST / --all; without them, no built-in app
+ALL_APPS=0           # --all
 EXTRA_APPS=""        # --app FILE..., absolute paths separated by ';'
 
 OPENOCD=${OPENOCD:-$XP_BIN/openocd}     # xPack openocd (package.json)
@@ -92,6 +97,9 @@ while [ $# -gt 0 ]; do
     --cmd)
       shift
       exec "$TOOLS_DIR/xfer.py" cmd "$DEV" "$@" ;;
+    --all)
+      ALL_APPS=1
+      shift ;;
     --apps)
       shift
       APPS="${1:?--apps needs a list, e.g. --apps \"HELLO MAT-ARM\"}"
@@ -127,7 +135,7 @@ while [ $# -gt 0 ]; do
       DEV="${1#--dev=}"
       shift ;;
     -h|--help)
-      echo "Usage: $0 [--root arm|riscv] [--sdio|--spi] [--sd-mhz N] [--apps "LIST"|all|none] [--app FILE]... [--dev /dev/ttyACMx] [--attach | --mux | --pty | --test | --push <f> [R] | --pull <R> [l] | --cmd <c>]"
+      echo "Usage: $0 [--root arm|riscv] [--sdio|--spi] [--sd-mhz N] [--all | --apps "LIST"] [--app FILE]... [--dev /dev/ttyACMx] [--attach | --mux | --pty | --test | --push <f> [R] | --pull <R> [l] | --cmd <c>]"
       exit 0 ;;
     *)
       echo "Unknown option: $1 (try --help)"
@@ -164,6 +172,19 @@ if [ "$MODE" = "flash" ]; then
     ELF="$(pwd)/build/riscv/rp2350-unix-mixt-rv.elf"
   fi
   [ -f build/xpacks/@micro-os-plus/micro-os-plus-iii/CMakeLists.txt ] || scripts/clone-deps.sh
+  # --test needs the built-in apps on the card: it implies --all.
+  [ "$EXTRA_ACTION" = "test" ] && ALL_APPS=1
+  if [ "$ALL_APPS" = 1 ]; then
+    # All apps: the built-in ones, plus the standalone examples (built here).
+    APPS="all"
+    for d in tpc tpc-split; do
+      make -s -C "$TOOLS_DIR/$d"
+      for f in "$(pwd)/$TOOLS_DIR/$d"/*.BIN; do
+        EXTRA_APPS="${EXTRA_APPS:+$EXTRA_APPS;}$f"
+      done
+    done
+  fi
+  echo "==> Apps on the SD card: built-in '${APPS}'${EXTRA_APPS:+, extra: $(echo "$EXTRA_APPS" | tr ';' '\n' | xargs -n1 basename | tr '\n' ' ')}"
   cmake --preset "$ROOT_ISA" -DSYS_KHZ="$SYS_KHZ" -DSD_SPI_MHZ="$SD_SPI_MHZ" \
         -DSD_PIO_SDIO="$SD_PIO_SDIO" -DINTERACTIVE_SHELL=ON \
         -DAPPS="$APPS" -DEXTRA_APPS="$EXTRA_APPS" >/dev/null

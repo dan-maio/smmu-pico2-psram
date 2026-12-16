@@ -314,7 +314,7 @@ only what changed.
 | `FRAMES_KB` | `128` | SRAM page frames |
 | `INTERACTIVE_SHELL` | `ON` in the presets | `OFF` = the self-test image |
 | `EXTRA_DEFS` | empty | extra definitions, a `;` list, e.g. `UNIX_SWAP_KIND=TLB_SWAP_SDCARD` |
-| `APPS` | `all` | built-in apps in the image and on the card: `all`, `none`, or names (`--apps`, Section 7.7) |
+| `APPS` | `all` (`shell.sh`: `none`) | built-in apps in the image and on the card: `all`, `none`, or names (`--all`, `--apps`, Section 7.7) |
 | `EXTRA_APPS` | empty | your own prebuilt apps, absolute paths, a `;` list (`--app`, Section 7.7) |
 | `UOS_XPACKS_DIR` | `build/xpacks` | where `@micro-os-plus/` is |
 
@@ -348,7 +348,8 @@ image is byte-identical whatever folder the project is in.
 ./shell.sh --root arm --test       # build + flash, then the two board tests (Section 7.5)
 ./shell.sh --root arm --sdio       # SD over PIO0 4-bit SDIO (one USB power-cycle after SPI)
 ./shell.sh --root arm --sd-mhz 25  # SD clock
-./shell.sh --root arm --apps "HELLO MAT-ARM" --app MYAPP.BIN   # choose the apps (Section 7.7)
+./shell.sh --root arm --all        # with all apps on the SD card (default: none, Section 7.7)
+./shell.sh --root arm --apps "HELLO MAT-ARM" --app MYAPP.BIN   # some apps (Section 7.7)
 ./shell.sh --mux                   # attach to the running board, no build, no flash
 ./shell.sh --attach                # plain terminal on the running board
 ./shell.sh --test                  # the two board tests on the running board
@@ -444,8 +445,9 @@ The result is printed as `[PASS]` / `[FAIL]` lines per check, then a summary.
 | 1 | `mux.py --test` | It waits for the idle prompt (after a flash, the boot self-test runs first), then switches to framed mode (`mux on`). It checks that `exec SMPAPP.BIN` returns at once, that `ps` and `kill` work, and that three apps at once (`spawn HELLO.BIN VMEM.BIN SMPAPP.BIN`) open and close windows 1, 2 and 3. It also checks the cross-ISA shared-memory ring of `PROD.BIN` / `CONS.BIN` on `ipc0`, and `shm rm`. It checks that the headless `QUIET.BIN` opens no window and writes `/XXX.TXT`, then the keyboard input of a window (`CASE.BIN`), and that `free` shows 32/32 frames and 0 SD errors. At the end it switches back with `mux off`. |
 | 2 | `test-shell.py` | Plain mode. It checks the shell commands: `help`, `uname`, `echo`, `ls`, then `write` / `cat` / `rm` on FAT32. Then the apps: `exec HELLO.BIN` and `wait` (exit `0x10`, `/HELLO.LOG`), `kill SMPAPP.BIN` (both cores), `spawn PROD.BIN CONS.BIN` with `shm` and `kill`, three apps with `kill all`. Then `vtest` (16 MiB `new[]` / `delete[]` + 16 MiB `.vram_bss`), `ps`, `free`, an unknown command, and line editing (backspace, Left arrow, Up-arrow history). |
 
-Both tests use the 7 ARM apps `HELLO VMEM SMPAPP PROD CONS QUIET CASE`, so
-with `--apps` they must be in the list (Section 7.7).
+Both tests use the 7 ARM apps `HELLO VMEM SMPAPP PROD CONS QUIET CASE`.
+With `--root`, `--test` therefore implies `--all` (Section 7.7). Without
+`--root`, those apps must already be on the card.
 
 `mux.py --test` runs first because it waits for the end of the boot, and it
 leaves the shell in plain mode, which is what `test-shell.py` expects. Like
@@ -496,22 +498,35 @@ Rules for files on the card:
 - **One program on the serial port.** `xfer.py` needs the port for itself
   and the board in plain mode: quit `--mux` / `--pty` first.
 
-## 7.7 Choosing the apps on the SD card: `--apps`, `--app`
+## 7.7 Choosing the apps on the SD card: `--all`, `--apps`, `--app`
 
-Without `--apps`, all 16 built-in apps are put in the image and on the card.
-`--apps` chooses which, and `--app` adds your own prebuilt apps:
+**By default, `shell.sh` puts no app on the SD card.** An app gets there
+only when you ask for it: with `--push` (copied once over the serial line,
+no reflash, Section 7.6), or with one of these options at flash time. They
+build the apps into the image, and `main.cpp` writes them at every boot:
 
 ```sh
-./shell.sh --root arm                                   # all 16 built-in apps
-./shell.sh --root arm --apps "HELLO MAT-ARM MAT-RV"     # only these 3
-./shell.sh --root riscv --apps none --app ../MYAPP.BIN  # only your app
+./shell.sh --root arm                                   # no app
+./shell.sh --root arm --all                             # all apps (22)
+./shell.sh --root arm --apps "HELLO MAT-ARM MAT-RV"     # only these 3 built-in apps
+./shell.sh --root riscv --app ../MYAPP.BIN              # only your app
 ./shell.sh --root arm --apps "HELLO H-RV" --app ~/x/A.BIN --app ~/x/B.BIN
 ```
 
-- **`--apps "LIST"`** (CMake `APPS`, default `all`): names of built-in apps,
-  separated by spaces or commas. Case and `.BIN` do not matter. `none` means
-  no built-in app. The names are `HELLO VMEM SMPAPP PROD CONS QUIET CASE`
-  (ARM), `H-RV PROD-RV CONS-RV CASE-RV VMEM-RV SMP-RV QUIET-RV` (RISC-V) and
+- **`--all`**: all apps. These are the 16 built-in apps, plus the
+  standalone examples TPC (`TPC.BIN`, `TPC-RV.BIN`) and TPC-SPLIT
+  (`TSND.BIN`, `TRCV.BIN`, `TSND-RV.BIN`, `TRCV-RV.BIN`). `shell.sh` runs
+  `make` in `tests/rp2350-unix-mixt/tpc/` and `tpc-split/` first, then adds
+  their `.BIN` files as with `--app`. Combined with `--app`, a file of the
+  same name is refused as given twice.
+- **`--test` with `--root` implies `--all`**: the board tests run the
+  built-in apps. `--test` without `--root` builds nothing; it tests the
+  running board as it is.
+- **`--apps "LIST"`** (CMake `APPS`): names of built-in apps, separated by
+  spaces or commas. Case and `.BIN` do not matter. `all` means all 16, and
+  `none` (the `shell.sh` default) means none. The names are
+  `HELLO VMEM SMPAPP PROD CONS QUIET CASE` (ARM),
+  `H-RV PROD-RV CONS-RV CASE-RV VMEM-RV SMP-RV QUIET-RV` (RISC-V) and
   `MAT-ARM MAT-RV` (the solvers). An unknown name stops the configure step,
   which then lists the known names.
 - **`--app FILE`** (CMake `EXTRA_APPS`, a `;` list of absolute paths; can be
@@ -522,20 +537,21 @@ Without `--apps`, all 16 built-in apps are put in the image and on the card.
   size of an app slot). Otherwise the build stops with a message. The
   build doesn't check the app header: `exec` does (`UPIC` or `URV3`).
 - **Only the chosen apps are compiled** and put in flash. The boot log
-  lists them under `Installed apps (N):`.
-- **They are still rewritten at every boot**, as before. A file on the card
-  that is no longer chosen stays there until you `rm` it.
+  lists them under `Installed apps (N):` (`N = 0` by default).
+- **They are rewritten at every boot.** Building without them does not
+  delete anything: files already on the card (from an earlier `--all` or
+  `--push`) stay until you `rm` them.
+- **`README.TXT`** (a one-line banner) is still written by `main.cpp` at
+  every boot. It is not an app.
 - **The boot self-test** runs a group of checks only if all the apps it uses
   are in the image. Otherwise it prints `[SKIP] <group>: <APP> not in the
-  image (N checks)`. The summary line becomes `checks P pass / F fail / S
-  skipped`, and `RESULT: PASS` means no check failed. With all apps, nothing
-  is skipped.
-- **`--test` needs the 7 ARM apps** `HELLO VMEM SMPAPP PROD CONS QUIET CASE`
-  on both roots: `mux.py --test` and `test-shell.py` run them.
-- Without `--apps` / `--app`, `shell.sh` passes `-DAPPS=all -DEXTRA_APPS=`,
-  so a list from an earlier build does not stay in the CMake cache. When you
-  call `cmake --preset` yourself, the cached value stays until you give a
-  new one.
+  image (N checks)`. The summary line is `checks P pass / F fail / S
+  skipped`, and `RESULT: PASS` means no check failed. By default (no app),
+  most app checks are skipped; with `--all`, none is.
+- `shell.sh` always passes `-DAPPS=... -DEXTRA_APPS=...` (`none` and empty
+  by default), so a list from an earlier build does not stay in the CMake
+  cache. When you call `cmake --preset` yourself, the CMake default is
+  `APPS=all`, and the cached value stays until you give a new one.
 
 # 8. Folder layout
 
