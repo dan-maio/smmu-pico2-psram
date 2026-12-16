@@ -28,6 +28,12 @@
 #   --app ~/x/MYAPP.BIN                # add your own prebuilt app (repeatable)
 #   e.g. ./shell.sh --root arm --apps "HELLO H-RV" --app ../MYAPP.BIN
 # --root ... --test implies --all (the board tests run the built-in apps).
+#
+# Flashing: shell.sh flashes only when the built image differs from the one
+# it flashed last (root + SHA-256 of the ELF, kept in build/.flashed). If
+# nothing changed, it skips the flash and goes on to the terminal / tests.
+#   --flash                            # flash anyway (e.g. after run.sh or
+#                                      # another tool flashed the board)
 
 set -e
 CALLER_DIR="$(pwd)"   # --app paths are relative to where shell.sh is called
@@ -58,6 +64,7 @@ ROOT_GIVEN=0
 PUSH_ARGS=""
 APPS="none"          # --apps LIST / --all; without them, no built-in app
 ALL_APPS=0           # --all
+FORCE_FLASH=0        # --flash
 EXTRA_APPS=""        # --app FILE..., absolute paths separated by ';'
 
 OPENOCD=${OPENOCD:-$XP_BIN/openocd}     # xPack openocd (package.json)
@@ -97,6 +104,9 @@ while [ $# -gt 0 ]; do
     --cmd)
       shift
       exec "$TOOLS_DIR/xfer.py" cmd "$DEV" "$@" ;;
+    --flash)
+      FORCE_FLASH=1
+      shift ;;
     --all)
       ALL_APPS=1
       shift ;;
@@ -135,7 +145,7 @@ while [ $# -gt 0 ]; do
       DEV="${1#--dev=}"
       shift ;;
     -h|--help)
-      echo "Usage: $0 [--root arm|riscv] [--sdio|--spi] [--sd-mhz N] [--all | --apps "LIST"] [--app FILE]... [--dev /dev/ttyACMx] [--attach | --mux | --pty | --test | --push <f> [R] | --pull <R> [l] | --cmd <c>]"
+      echo "Usage: $0 [--root arm|riscv] [--sdio|--spi] [--sd-mhz N] [--all | --apps "LIST"] [--app FILE]... [--flash] [--dev /dev/ttyACMx] [--attach | --mux | --pty | --test | --push <f> [R] | --pull <R> [l] | --cmd <c>]"
       exit 0 ;;
     *)
       echo "Unknown option: $1 (try --help)"
@@ -190,42 +200,51 @@ if [ "$MODE" = "flash" ]; then
         -DAPPS="$APPS" -DEXTRA_APPS="$EXTRA_APPS" >/dev/null
   cmake --build --preset "$ROOT_ISA"
 
-  echo "==> Flashing ${ELF} (root=${ROOT_ISA}) to Waveshare RP2350-PiZero..."
-  # Step 1: Rescue reset brings RP2350 cleanly into ARM bootrom regardless of
-  #         whether the board was previously running ARM or Hazard3 RISC-V!
-  "$OPENOCD" \
-    -f interface/cmsis-dap.cfg -c "cmsis-dap vid_pid 0x0416 0x5951" \
-    -c "adapter speed 2000" -c "set FLASHSIZE 0x1000000" \
-    -c "set RESCUE 1" -c "gdb port disabled" -c "telnet port disabled" -c "tcl port disabled" \
-    -f target/rp2350.cfg -c "init; shutdown" >/dev/null 2>&1 || true
+  # Flash only when the image differs from the one flashed last.
+  FLASH_STAMP="build/.flashed"
+  IMG_ID="${ROOT_ISA} $(sha256sum "$ELF" | cut -d' ' -f1)"
+  if [ "$FORCE_FLASH" = 0 ] && [ -f "$FLASH_STAMP" ] && [ "$(cat "$FLASH_STAMP")" = "$IMG_ID" ]; then
+    echo "==> Image unchanged since the last flash (root=${ROOT_ISA}): not flashing (--flash forces it)."
+  else
+    rm -f "$FLASH_STAMP"   # kept only after a verified flash
+    echo "==> Flashing ${ELF} (root=${ROOT_ISA}) to Waveshare RP2350-PiZero..."
+    # Step 1: Rescue reset brings RP2350 cleanly into ARM bootrom regardless of
+    #         whether the board was previously running ARM or Hazard3 RISC-V!
+    "$OPENOCD" \
+      -f interface/cmsis-dap.cfg -c "cmsis-dap vid_pid 0x0416 0x5951" \
+      -c "adapter speed 2000" -c "set FLASHSIZE 0x1000000" \
+      -c "set RESCUE 1" -c "gdb port disabled" -c "telnet port disabled" -c "tcl port disabled" \
+      -f target/rp2350.cfg -c "init; shutdown" >/dev/null 2>&1 || true
 
-  # Step 2: Program ELF via ARM DAP (RP2350 bootrom reads IMAGE_DEF on reset
-  #         and boots either ARM Cortex-M33 or Hazard3 RISC-V automatically!).
-  # Success is "Verified OK", not OpenOCD's exit code: after "reset run" a
-  # RISC-V image takes the Cortex-M33 debug ports away, OpenOCD then reports
-  # "[rp2350.cm1] DP initialisation failed" and exits 1 although the board
-  # was flashed and is running.
-  OCD_LOG="${TMPDIR:-/tmp}/rp2350-flash.$$.log"
-  "$OPENOCD" \
-    -f interface/cmsis-dap.cfg -c "cmsis-dap vid_pid 0x0416 0x5951" \
-    -c "adapter speed 2000" -c "set FLASHSIZE 0x1000000" \
-    -c "set USE_CORE { cm0 cm1 }" -c "set USE_SMP 0" \
-    -c "gdb port disabled" -c "telnet port disabled" -c "tcl port disabled" \
-    -f target/rp2350.cfg \
-    -c "init" \
-    -c "targets rp2350.cm0; halt; mww 0x40120158 0; mww 0x40018004 0x01000000; mww 0x40018004 0; rp2350.cm1 arp_examine" \
-    -c "reset init" \
-    -c "program $ELF verify" \
-    -c "reset run" \
-    -c "shutdown" >"$OCD_LOG" 2>&1 || true
-  if ! grep -q "Verified OK" "$OCD_LOG"; then
-    echo "ERROR: flashing failed (OpenOCD log follows)"
-    cat "$OCD_LOG"
+    # Step 2: Program ELF via ARM DAP (RP2350 bootrom reads IMAGE_DEF on reset
+    #         and boots either ARM Cortex-M33 or Hazard3 RISC-V automatically!).
+    # Success is "Verified OK", not OpenOCD's exit code: after "reset run" a
+    # RISC-V image takes the Cortex-M33 debug ports away, OpenOCD then reports
+    # "[rp2350.cm1] DP initialisation failed" and exits 1 although the board
+    # was flashed and is running.
+    OCD_LOG="${TMPDIR:-/tmp}/rp2350-flash.$$.log"
+    "$OPENOCD" \
+      -f interface/cmsis-dap.cfg -c "cmsis-dap vid_pid 0x0416 0x5951" \
+      -c "adapter speed 2000" -c "set FLASHSIZE 0x1000000" \
+      -c "set USE_CORE { cm0 cm1 }" -c "set USE_SMP 0" \
+      -c "gdb port disabled" -c "telnet port disabled" -c "tcl port disabled" \
+      -f target/rp2350.cfg \
+      -c "init" \
+      -c "targets rp2350.cm0; halt; mww 0x40120158 0; mww 0x40018004 0x01000000; mww 0x40018004 0; rp2350.cm1 arp_examine" \
+      -c "reset init" \
+      -c "program $ELF verify" \
+      -c "reset run" \
+      -c "shutdown" >"$OCD_LOG" 2>&1 || true
+    if ! grep -q "Verified OK" "$OCD_LOG"; then
+      echo "ERROR: flashing failed (OpenOCD log follows)"
+      cat "$OCD_LOG"
+      rm -f "$OCD_LOG"
+      exit 1
+    fi
     rm -f "$OCD_LOG"
-    exit 1
+    echo "$IMG_ID" > "$FLASH_STAMP"
+    echo "==> Board running (${ROOT_ISA} root)!"
   fi
-  rm -f "$OCD_LOG"
-  echo "==> Board running (${ROOT_ISA} root)!"
 fi
 
 [ -e "$DEV" ] || { echo "ERROR: serial device $DEV not found"; exit 1; }

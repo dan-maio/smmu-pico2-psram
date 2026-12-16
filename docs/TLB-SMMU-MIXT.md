@@ -359,6 +359,10 @@ What `./shell.sh --root ...` does, in order:
    `build/arm` or `build/riscv`. If µOS++ is not there yet, it first runs
    `scripts/clone-deps.sh`. Changing `--sdio` or `--sd-mhz` reconfigures the
    same folder, and CMake recompiles what the change affects.
+   If the built image is the same as the one `shell.sh` flashed last (same
+   root, same SHA-256 of the ELF, kept in `build/.flashed`), steps 2 and 3
+   are skipped and the board keeps running; `--flash` forces them, e.g.
+   after `run.sh` flashed the board.
 2. **Rescue reset** through OpenOCD (`set RESCUE 1`): brings the chip back
    into a known state, whatever it was running (even RISC-V).
 3. **Flashes** the ELF (Section 7.2) and starts it.

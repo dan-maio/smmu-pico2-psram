@@ -368,6 +368,7 @@ image is byte-identical whatever folder the project is in.
 ./shell.sh --root arm --test       # build + flash, then the two board tests (Section 7.5)
 ./shell.sh --root arm --sdio       # SD over PIO0 4-bit SDIO (one USB power-cycle after SPI)
 ./shell.sh --root arm --spi        # SD over SPI1 (the default)
+./shell.sh --root arm --flash      # flash even if the image did not change
 ./shell.sh --root arm --sd-mhz 25  # SD clock
 ./shell.sh --root arm --all        # with all apps on the SD card (default: none, Section 7.7)
 ./shell.sh --root arm --apps "HELLO MAT-ARM" --app MYAPP.BIN   # some apps (Section 7.7)
@@ -389,6 +390,17 @@ image is byte-identical whatever folder the project is in.
 3. **Build:**
    `cmake --preset <root> -DSYS_KHZ=… -DSD_SPI_MHZ=… -DSD_PIO_SDIO=… -DINTERACTIVE_SHELL=ON -DAPPS=… -DEXTRA_APPS=…`,
    then `cmake --build --preset <root>`.
+   **If the image is unchanged, steps 4 and 5 are skipped.** `shell.sh`
+   keeps the root and a SHA-256 of the ELF it last flashed in
+   `build/.flashed`. When the new build has the same root and the same
+   hash, it prints `Image unchanged since the last flash ...: not flashing`
+   and goes on to step 6. The board is not reset either: it keeps running,
+   with what is on its SD card. Every change that matters changes the ELF:
+   sources, `--sdio` / `--sd-mhz`, `--all` / `--apps` / `--app`.
+   `--flash` flashes anyway; use it when something else flashed the board
+   since (`run.sh`, another tool, another copy of the project), because
+   `build/.flashed` cannot know that. The file is written only after a
+   verified flash.
 4. **Rescue reset** with OpenOCD (`set RESCUE 1`). This brings the chip back
    to its boot ROM, whatever it was running, RISC-V included.
 5. **Flash** with `xpacks/.bin/openocd`:
