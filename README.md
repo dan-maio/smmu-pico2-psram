@@ -554,7 +554,7 @@ There are three ways to get a file onto the board:
 
 | Way | Reflash? | Notes |
 |---|---|---|
-| `xfer.py push` (`./shell.sh --push FILE [NAME]`) | no | over the serial line; the card stays in the board; at most **40 KB** per file (the board's `s_xfer_buf`, `APP_IMAGE_KB` + 16 KB), as an app file |
+| `xfer.py push` (`./shell.sh --push FILE [NAME]`) | no | over the serial line; the card stays in the board; at most **40 KB** per file (the board receives into a free process slot's 40 KB, as an app file; one of the 4 slots must be free) |
 | SD card in a PC card reader | no | partition 1 is ordinary FAT32: copy the files, put the card back, reset the board; no size limit |
 | built into the firmware (`./shell.sh --root … --app FILE`, Section 7.7) | yes | the way `HELLO.ELF` … `MAT-RV.ELF` get there |
 

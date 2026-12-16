@@ -723,7 +723,7 @@ The OS keeps running meanwhile: a pushed app can be run with `exec` at once.
 
 | Way | Reflash? | Notes |
 |---|---|---|
-| `xfer.py push` (`./shell.sh --push FILE [NAME]`) | no | over the serial line; the card stays in the board; at most **40 KB** per file (the board's `s_xfer_buf`, `APP_IMAGE_KB` + 16 KB), enough for apps (at most 8 KB) |
+| `xfer.py push` (`./shell.sh --push FILE [NAME]`) | no | over the serial line; the card stays in the board; at most **40 KB** per file (the board receives into a free process slot's 40 KB, as an app file; one of the 4 slots must be free) |
 | SD card in a PC card reader | no | partition 1 is ordinary FAT32: copy the files, put the card back, reset the board; no size limit |
 | built into the firmware (`./shell.sh --root … --app FILE`, 6.2.1) | yes | the way `HELLO.ELF` … `MAT-RV.ELF` get there |
 

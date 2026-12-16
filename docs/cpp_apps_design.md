@@ -770,9 +770,14 @@ limit, so:
   adds up the placed size (`elf_placed_bytes`), which must stay below the
   file. The file is then dead: `stack0` becomes the thread's stack.
 - File limit 40,959 B: `exec`, `seed-apps.py` (`--max`, from CMake),
-  the `rx` buffer `s_xfer_buf` (now `APP_IMAGE_KB` KB + 16 KB, +24 KB
-  of SRAM on both roots) and `xfer.py`.
-- A `.BIN` is copied into the image as before (at most 24 KB).
+  the shell's `rx` / `tx` and `xfer.py`. `rx` / `tx` first had a static
+  40 KB buffer (`s_xfer_buf`, +24 KB of SRAM); on the RISC-V root that
+  took the heap from 41 KB to 16.5 KB, too little for µOS++'s 8 KB main
+  and idle stacks, and the root no longer booted (no output at all). Now
+  they borrow the image + main stack of a free process slot (the area
+  `exec` uses), and the static buffer is gone: the RISC-V root's heap is
+  57 KB, and both roots use 16 KB less SRAM than before the ELF work.
+  `rx` / `tx` refuse only when all 4 slots are busy.
 
 Rebuilding libgcc's soft float without relaxation would make the files
 about a third as big; not done (it means a second libgcc build).

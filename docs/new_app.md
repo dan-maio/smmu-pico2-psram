@@ -417,8 +417,9 @@ board runs and nothing else has the serial port open (quit `--mux` /
 
 `xfer.py` sends the file with the shell's `rx` command, in 64-byte chunks
 checked with CRC32. The board checks a CRC32 of the whole file, then
-writes it to FAT32 under the same name. The limit is 40,960 bytes per file
-(the board's buffer), more than any app.
+writes it to FAT32 under the same name. The limit is 40,960 bytes per file,
+the largest app file + 1: the board receives into the image area and main
+stack of a free process slot (so `rx` needs one of the 4 slots free).
 
 **With a card reader** (no reflash): power off, take the micro-SD card
 out, copy the files into the root folder of partition 1 (an ordinary FAT32

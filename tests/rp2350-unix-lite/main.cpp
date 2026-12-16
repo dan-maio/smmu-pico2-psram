@@ -2945,9 +2945,21 @@ cmd_arch (void)
  * UART0 raw helpers & CRC32-verified host<->RP2350 file transfer (rx / tx)
  * ------------------------------------------------------------------------- */
 
-/* As big as the largest app file + 1 (exec reads an app into the slot's
- * image area and main stack), so any app can be pushed. */
-static uint8_t s_xfer_buf[APP_IMAGE_KB * 1024 + 16384];
+/* rx / tx need a buffer as big as the largest app file + 1 (40 KB). There
+ * is no static one: they borrow the image area + main stack of a free
+ * process slot, the area exec reads an app into. The shell runs rx / tx
+ * itself, so no exec can take that slot meanwhile; a free slot is touched
+ * by nobody else. Returns nullptr when all slots are busy. */
+static uint8_t*
+xfer_area (uint32_t* size)
+{
+  int slot = proc_find_free_slot ();
+  if (slot < 0)
+    return nullptr;
+  proc_slot_t* p = &s_procs[slot];
+  *size          = static_cast<uint32_t> (sizeof (p->image) + sizeof (p->stack0));
+  return p->image; /* image and stack0 are contiguous (see proc_spawn) */
+}
 
 static int
 shell_rx_pop (void)
@@ -3061,11 +3073,19 @@ uart0_read_raw_line (char* out, unsigned max_len)
 static int
 cmd_rx (const char* fname, uint32_t expected_size)
 {
-  if (expected_size == 0u || expected_size > sizeof (s_xfer_buf))
+  uint32_t       xfer_sz    = 0u;
+  uint8_t* const xbuf = xfer_area (&xfer_sz);
+  if (!xbuf)
+    {
+      aprintf ("RX_ERR all %u process slots are busy (the transfer uses a free one)\n",
+               kMaxProcs);
+      return -1;
+    }
+  if (expected_size == 0u || expected_size > xfer_sz)
     {
       aprintf ("RX_ERR bad size %lu (max %u)\n",
                static_cast<unsigned long> (expected_size),
-               static_cast<unsigned> (sizeof (s_xfer_buf)));
+               static_cast<unsigned> (xfer_sz));
       return -1;
     }
 
@@ -3120,7 +3140,7 @@ cmd_rx (const char* fname, uint32_t expected_size)
               aprintf ("NAK\n");
               continue;
             }
-          std::memcpy (s_xfer_buf + got, chunk, clen);
+          std::memcpy (xbuf + got, chunk, clen);
           got += clen;
           aprintf ("OK\n");
           continue;
@@ -3135,7 +3155,7 @@ cmd_rx (const char* fname, uint32_t expected_size)
                        static_cast<unsigned long> (expected_size));
               return -2;
             }
-          uint32_t calc = crc32_ieee (s_xfer_buf, got);
+          uint32_t calc = crc32_ieee (xbuf, got);
           if (calc != full_crc)
             {
               aprintf ("RX_ERR crc mismatch 0x%08lx != 0x%08lx\n",
@@ -3143,7 +3163,7 @@ cmd_rx (const char* fname, uint32_t expected_size)
                        static_cast<unsigned long> (full_crc));
               return -3;
             }
-          int wr = fat32_write_file (&g_fs, fname, s_xfer_buf, got);
+          int wr = fat32_write_file (&g_fs, fname, xbuf, got);
           if (wr != 0)
             {
               aprintf ("RX_ERR fat32 write failed (%d)\n", wr);
@@ -3161,14 +3181,22 @@ cmd_rx (const char* fname, uint32_t expected_size)
 static int
 cmd_tx (const char* fname)
 {
-  uint32_t flen = 0u;
-  if (fat32_read_file (&g_fs, fname, s_xfer_buf, sizeof (s_xfer_buf), &flen)
+  uint32_t       flen       = 0u;
+  uint32_t       xfer_sz    = 0u;
+  uint8_t* const xbuf = xfer_area (&xfer_sz);
+  if (!xbuf)
+    {
+      aprintf ("TX_ERR all %u process slots are busy (the transfer uses a free one)\n",
+               kMaxProcs);
+      return -1;
+    }
+  if (fat32_read_file (&g_fs, fname, xbuf, xfer_sz, &flen)
       != 0)
     {
       aprintf ("TX_ERR cannot open '%s'\n", fname);
       return -1;
     }
-  uint32_t full_crc = crc32_ieee (s_xfer_buf, flen);
+  uint32_t full_crc = crc32_ieee (xbuf, flen);
   aprintf ("TX_BEGIN %lu %08lx\n", static_cast<unsigned long> (flen),
            static_cast<unsigned long> (full_crc));
 
@@ -3182,12 +3210,12 @@ cmd_tx (const char* fname)
         clen = 64u;
       for (uint32_t i = 0u; i < clen; ++i)
         {
-          uint8_t b         = s_xfer_buf[off + i];
+          uint8_t b         = xbuf[off + i];
           hbuf[2u * i]      = kHex[b >> 4];
           hbuf[2u * i + 1u] = kHex[b & 0x0Fu];
         }
       hbuf[2u * clen] = '\0';
-      uint32_t ccrc   = crc32_ieee (s_xfer_buf + off, clen);
+      uint32_t ccrc   = crc32_ieee (xbuf + off, clen);
       aprintf ("D %s %08lx\n", hbuf, static_cast<unsigned long> (ccrc));
       off += clen;
     }
