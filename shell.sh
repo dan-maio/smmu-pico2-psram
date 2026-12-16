@@ -12,6 +12,8 @@
 #   ./shell.sh --root riscv --mux      # RISC-V Root + dynamic split-screen TUI
 #   ./shell.sh --root arm --mux        # ARM Root + dynamic split-screen TUI
 #   ./shell.sh --root riscv --pty      # RISC-V Root + dynamic Linux PTYs
+#   ./shell.sh --root arm --test       # ARM Root, then the two board tests (mux.py --test, test-shell.py)
+#   ./shell.sh --test                  # the two board tests on the running board (no build, no flash)
 #   ./shell.sh --attach                # attach to already-running board (either root)
 #   ./shell.sh --mux                   # attach dynamic TUI to already-running board
 #   ./shell.sh --push <file> [REMOTE]  # upload binary/file over UART0 & stay in shell
@@ -67,6 +69,9 @@ while [ $# -gt 0 ]; do
     --pty)
       EXTRA_ACTION="pty"
       shift ;;
+    --test)
+      EXTRA_ACTION="test"
+      shift ;;
     --push)
       shift
       "$TOOLS_DIR/xfer.py" push "$DEV" "$@"
@@ -99,7 +104,7 @@ while [ $# -gt 0 ]; do
       DEV="${1#--dev=}"
       shift ;;
     -h|--help)
-      echo "Usage: $0 [--root arm|riscv] [--sdio|--spi] [--sd-mhz N] [--dev /dev/ttyACMx] [--attach | --mux | --pty | --push <f> [R] | --pull <R> [l] | --cmd <c>]"
+      echo "Usage: $0 [--root arm|riscv] [--sdio|--spi] [--sd-mhz N] [--dev /dev/ttyACMx] [--attach | --mux | --pty | --test | --push <f> [R] | --pull <R> [l] | --cmd <c>]"
       exit 0 ;;
     *)
       echo "Unknown option: $1 (try --help)"
@@ -107,7 +112,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-# --mux / --pty without --root: attach to the running board (no rebuild).
+# --mux / --pty / --test without --root: attach to the running board (no rebuild).
 if [ -n "$EXTRA_ACTION" ] && [ "$ROOT_GIVEN" = 0 ]; then
   MODE="attach"
 fi
@@ -185,6 +190,22 @@ if [ "$EXTRA_ACTION" = "mux" ]; then
 fi
 if [ "$EXTRA_ACTION" = "pty" ]; then
   exec "$TOOLS_DIR/mux.py" --pty "$DEV"
+fi
+if [ "$EXTRA_ACTION" = "test" ]; then
+  # mux.py --test first: it waits for the idle prompt (after a flash the boot
+  # self-test runs first) and switches mux mode off again when it ends; then
+  # test-shell.py, which expects the plain shell at its prompt.
+  TEST_RC=0
+  echo "==> Test 1/2: mux.py --test (windows per app, SHM, keyboard, kill)"
+  "$TOOLS_DIR/mux.py" --test "$DEV" || TEST_RC=1
+  echo "==> Test 2/2: test-shell.py (shell commands, FAT32, apps, line editing)"
+  "$TOOLS_DIR/test-shell.py" "$DEV" || TEST_RC=1
+  if [ "$TEST_RC" = 0 ]; then
+    echo "==> --test: both tests PASS"
+  else
+    echo "==> --test: FAIL (see the [FAIL] lines above)"
+  fi
+  exit "$TEST_RC"
 fi
 
 echo "==> Connected to ${DEV} (115200 8N1, root=${ROOT_ISA}). Type 'exit' or Ctrl-] to quit."

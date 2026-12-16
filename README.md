@@ -339,10 +339,12 @@ image is byte-identical whatever folder the project is in.
 ./shell.sh --root riscv --mux      # the same for the RISC-V root
 ./shell.sh --root arm              # plain terminal (full boot log)
 ./shell.sh --root riscv --pty      # Linux pseudo-terminals instead of split screen
+./shell.sh --root arm --test       # build + flash, then the two board tests (Section 7.5)
 ./shell.sh --root arm --sdio       # SD over PIO0 4-bit SDIO (one USB power-cycle after SPI)
 ./shell.sh --root arm --sd-mhz 25  # SD clock
 ./shell.sh --mux                   # attach to the running board, no build, no flash
 ./shell.sh --attach                # plain terminal on the running board
+./shell.sh --test                  # the two board tests on the running board
 ./shell.sh --push FILE.BIN         # copy a file to the SD card over UART0
 ./shell.sh --pull FILE [local]     # copy a file from the SD card to the PC
 ./shell.sh --cmd "ls"              # run one shell command, print the reply
@@ -371,6 +373,7 @@ image is byte-identical whatever folder the project is in.
    away, and OpenOCD then exits with 1 although the flash worked.
 6. **Terminal.** It opens the serial port with `term.py`, `mux.py` (split
    screen) or `mux.py --pty`. These tools are in `tests/rp2350-unix-mixt/`.
+   With `--test`, it runs the two board tests instead (Section 7.5).
 
 ## 7.3 After the flash
 
@@ -410,6 +413,33 @@ To build an app into the firmware instead:
 1. Add one `guest_bin()` line in `cmake/guest-apps.cmake`.
 2. Add one `fat32_write_file` line in `main.cpp`.
 
+## 7.5 Board tests: `--test`
+
+```sh
+./shell.sh --root arm --test       # build + flash the ARM root, then test it
+./shell.sh --root riscv --test     # the same for the RISC-V root
+./shell.sh --test                  # test the board that is already running
+```
+
+`--test` runs two automated tests over the serial line, one after the other.
+The result is printed as `[PASS]` / `[FAIL]` lines per check, then a summary.
+`shell.sh` exits with 0 only if both pass.
+
+| Order | Test | What it checks |
+|---|---|---|
+| 1 | `mux.py --test` | It waits for the idle prompt (after a flash, the boot self-test runs first), then switches to framed mode (`mux on`). It checks that `exec SMPAPP.BIN` returns at once, that `ps` and `kill` work, and that three apps at once (`spawn HELLO.BIN VMEM.BIN SMPAPP.BIN`) open and close windows 1, 2 and 3. It also checks the cross-ISA shared-memory ring of `PROD.BIN` / `CONS.BIN` on `ipc0`, and `shm rm`. It checks that the headless `QUIET.BIN` opens no window and writes `/XXX.TXT`, then the keyboard input of a window (`CASE.BIN`), and that `free` shows 32/32 frames and 0 SD errors. At the end it switches back with `mux off`. |
+| 2 | `test-shell.py` | Plain mode. It checks the shell commands: `help`, `uname`, `echo`, `ls`, then `write` / `cat` / `rm` on FAT32. Then the apps: `exec HELLO.BIN` and `wait` (exit `0x10`, `/HELLO.LOG`), `kill SMPAPP.BIN` (both cores), `spawn PROD.BIN CONS.BIN` with `shm` and `kill`, three apps with `kill all`. Then `vtest` (16 MiB `new[]` / `delete[]` + 16 MiB `.vram_bss`), `ps`, `free`, an unknown command, and line editing (backspace, Left arrow, Up-arrow history). |
+
+`mux.py --test` runs first because it waits for the end of the boot, and it
+leaves the shell in plain mode, which is what `test-shell.py` expects. Like
+`--mux`, the tests need the serial port for themselves: close any other
+terminal first. Each script can also be run alone:
+
+```sh
+tests/rp2350-unix-mixt/mux.py --test /dev/ttyACM0
+tests/rp2350-unix-mixt/test-shell.py /dev/ttyACM0
+```
+
 # 8. Folder layout
 
 ```
@@ -427,7 +457,7 @@ tests/rp2350-unix-lite/     main.cpp (the OS, both roots), fat32, unix_abi.h, un
                             apps/, apps_rv/, rv_sup/
 tests/rp2350-unix-mixt/     arm_sup/, shared/, solver/, root-rv/ (unix_rv.ld, include/),
                             mux.py, xfer.py, term.py, test-shell.py
-shell.sh                    build + flash + terminal
+shell.sh                    build + flash + terminal / board tests
 README.md, README.pdf       this document
 docs/                       ABSTRACT, ABSTRACT_explained, TLB-SMMU-MIXT (+ PDFs, build-pdf.sh)
 xpacks/                     (not in git) the linked tools
