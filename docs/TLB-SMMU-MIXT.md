@@ -38,6 +38,7 @@ You pick the root when you start it:
 
 ```sh
 cd micro-os-tlb-smmu
+xpm install                # once: compilers + OpenOCD (Section 6.1)
 scripts/clone-deps.sh      # once: fetch µOS++ (Section 6.1)
 ./shell.sh --root arm      # build, flash and talk to the ARM root
 ./shell.sh --root riscv    # build, flash and talk to the RISC-V root
@@ -234,17 +235,31 @@ two busy threads run one per core, and `SMPAPP.BIN`'s sleeping threads report
 
 | Tool | Where it comes from |
 |---|---|
-| Arm GCC (`arm-none-eabi-gcc`, 15.2.1 here) | `PATH`, or `ARM_TOOLCHAIN` = its `bin` folder |
-| RISC-V GCC (`riscv-none-elf-gcc`, 15.2.0 here) | `PATH`, or `RV_TOOLCHAIN` = its `bin` folder |
-| CMake ≥ 3.25, Ninja, Git | `PATH` |
-| OpenOCD with RP2350 support (xPack 0.12.0+dev) | `OPENOCD`, or `openocd` on `PATH` |
+| Arm GCC `15.2.1-1.1.1` | xPack `@xpack-dev-tools/arm-none-eabi-gcc`, in `xpacks/.bin/` |
+| RISC-V GCC `15.2.0-1.1` | xPack `@xpack-dev-tools/riscv-none-elf-gcc`, in `xpacks/.bin/` |
+| OpenOCD `0.12.0-7.1` (RP2350 support) | xPack `@xpack-dev-tools/openocd`, in `xpacks/.bin/` |
+| xpm, CMake ≥ 3.25, Ninja, Git | `PATH` |
 | Python 3 | `cmake/seed-apps.py`, `mux.py`, `xfer.py`, `term.py`, `test-shell.py` |
 | µOS++ IIIe SMP | cloned by `scripts/clone-deps.sh` (below) |
 
 Both roots need both compilers: each root also builds the other ISA's apps
-and guest supervisor. There is no path written into the project:
-`CMakePresets.json` and `shell.sh` put `ARM_TOOLCHAIN` and `RV_TOOLCHAIN`, when
-they are set, in front of `PATH`.
+and guest supervisor.
+
+**Installing the tools (once).** The three xPacks are pinned in
+`package.json`:
+
+```sh
+xpm install          # links them into xpacks/.bin/
+```
+
+`xpm` keeps xPacks in its global store (`~/.local/xPacks`), so a version
+already there is only linked, not downloaded.
+- **Builds:** the presets put `xpacks/.bin` first in `PATH`, and the
+  configure step stops if the compiler does not come from there.
+- **Flashing:** `shell.sh` uses `xpacks/.bin/openocd`, and runs
+  `xpm install` itself if the folder is incomplete.
+
+The project has no machine-specific paths.
 
 **Fetching µOS++ (once).** `scripts/clone-deps.sh` clones only the four
 packages the two roots use, from `https://github.com/dan-maio`. They go into
@@ -288,7 +303,7 @@ its own options:
 | `INTERACTIVE_SHELL` | `ON` in the presets | `OFF` = the self-test build (6.3) |
 | `EXTRA_DEFS` | empty | extra definitions, a `;` list (e.g. `UNIX_SWAP_KIND=TLB_SWAP_SDCARD`) |
 | `UOS_XPACKS_DIR` | `build/xpacks` | where `@micro-os-plus/` is |
-| `ARM_GCC`, `RV_GCC` | from `PATH` | the compilers for the apps |
+| `ARM_GCC`, `RV_GCC` | `xpacks/.bin` | the compilers for the apps |
 
 The image is made of µOS++-style INTERFACE libraries. Their sources are
 compiled into the one ELF, with its flags:
@@ -358,7 +373,7 @@ reading the same port split the bytes between them.
 ```sh
 cmake --preset arm -DINTERACTIVE_SHELL=OFF && cmake --build --preset arm   # self-test build
 UOS_TESTS=$PWD/build/xpacks/@micro-os-plus/micro-os-plus-iii/tests \
-OPENOCD=<RP2350-capable openocd> \
+OPENOCD=$PWD/xpacks/.bin/openocd \
   ../tlb_smmu/tests/rp2350-unix-lite/run.sh $PWD/build/arm/rp2350-unix-lite.elf
 ```
 
@@ -774,7 +789,7 @@ pipelined loop.
 All commands use the CMSIS-DAP probe and the RP2350 target script:
 
 ```sh
-OCD=${OPENOCD:-openocd}            # an RP2350-capable OpenOCD (xPack)
+OCD=xpacks/.bin/openocd             # the xPack OpenOCD (package.json)
 COMMON='-f interface/cmsis-dap.cfg -c "cmsis-dap vid_pid 0x0416 0x5951"
         -c "adapter speed 2000" -c "set FLASHSIZE 0x1000000"
         -c "gdb port disabled" -c "telnet port disabled" -c "tcl port disabled"'
@@ -1175,7 +1190,7 @@ copied to a running board with `./shell.sh --push FILE.BIN`.
 | Symptom | Likely cause | What to do |
 |---|---|---|
 | `cmake --preset`: `... is missing: run scripts/clone-deps.sh first.` | µOS++ not fetched yet | run `scripts/clone-deps.sh` |
-| `cmake --preset`: `Could not find RV_GCC` / `ARM_GCC`, or the compiler not found | that compiler is not on `PATH` | set `RV_TOOLCHAIN` / `ARM_TOOLCHAIN` to its `bin` folder |
+| `cmake --preset`: `xpacks/.bin/... is missing` or `The compiler is ..., not the xPack` | tools not installed, or an old build folder | run `xpm install`, then `cmake --fresh --preset <root>` |
 | `shell.sh` stops right after "Flashing..." (older versions) | RISC-V image: OpenOCD exit code 1 after `reset run` | fixed: `shell.sh` now checks `Verified OK` |
 | `--mux`: `ERROR: board did not respond` | your own serial terminal is also open on `/dev/ttyACM0` | close it and retry; `mux.py` waits up to 120 s for the idle prompt |
 | Nothing on `/dev/ttyACM0` during `run.sh` | the probe is busy with OpenOCD | expected; read `run.log` or `s_pass`/`s_fail` over SWD |
@@ -1203,6 +1218,7 @@ copied to a running board with `./shell.sh --push FILE.BIN`.
 | `tests/rp2350-unix-mixt/shared/guest_bridge.h` | mailbox layout used by `arm_sup` |
 | `CMakeLists.txt`, `CMakePresets.json` | the CMake build: options, the OS image, presets `arm` / `riscv` |
 | `cmake/` | toolchain files, `board-rp2350-arm.cmake` / `board-rp2350-riscv.cmake`, `guest-apps.cmake`, `seed-apps.py` |
+| `package.json`, `xpacks/.bin/` | the pinned xPack tools (`xpm install`; `xpacks/` not in git) |
 | `scripts/clone-deps.sh`, `patches/micro-os-plus-iii/` | fetching µOS++, the local kernel patches |
 | `build/xpacks/@micro-os-plus/` | the µOS++ clones (not in git) |
 | `tests/rp2350-unix-lite/unix.ld`, `tests/rp2350-unix-mixt/root-rv/unix_rv.ld` | memory maps of the ARM and RISC-V roots |

@@ -339,6 +339,7 @@ channels are completely decoupled from CPU count:
 
 ```sh
 cd micro-os-tlb-smmu
+xpm install                          # once: compilers + OpenOCD (Section 5.3)
 scripts/clone-deps.sh                # once: fetch µOS++ (Section 5.3)
 
 ./shell.sh --root arm --mux          # ARM root (PSRAM DMA + SPI1 42M)
@@ -406,9 +407,11 @@ from `github.com/dan-maio` into `build/xpacks/@micro-os-plus/`:
   `cpu_online()` and wake-placement patches of `patches/micro-os-plus-iii/`;
 - `micro-os-plus-iii-cortexm`, `-riscv` and `-devices-rp2xxx` (branch `smp`).
 
-The project has no absolute paths. The compilers come from `PATH`, or from
-`ARM_TOOLCHAIN` / `RV_TOOLCHAIN`. One preset per root selects the toolchain
-and the build folder:
+The compilers and OpenOCD are xPacks, pinned in `package.json`: Arm GCC
+`15.2.1-1.1.1`, RISC-V GCC `15.2.0-1.1` and OpenOCD `0.12.0-7.1`. `xpm
+install` links them into `xpacks/.bin/`, so the project has no
+machine-specific paths. One preset per root selects the toolchain and the
+build folder, with `xpacks/.bin` first in `PATH`:
 
 ```sh
 cmake --preset arm   && cmake --build --preset arm     # build/arm/rp2350-unix-lite.elf

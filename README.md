@@ -1,7 +1,8 @@
 # micro-os-tlb-smmu
 
 RP2350-UnixMixt, the OS of `tlb_smmu/tests/rp2350-unix-mixt`, built with CMake
-on µOS++ IIIe SMP. There are no absolute paths in the project. Both roots are
+on µOS++ IIIe SMP. The tools are xPacks installed into the project with
+`xpm`, so there are no machine-specific paths. Both roots are
 built from the same sources:
 
 | Root   | Preset  | Cores        | Guest ISA on Core 1          | Image                                  |
@@ -16,26 +17,33 @@ Each image carries in flash the apps it installs on the SD card at boot:
 
 ## What is needed
 
-- `arm-none-eabi-gcc` and `riscv-none-elf-gcc`. Both are needed for both roots,
-  because each root also builds apps for the other ISA.
-- `cmake` ≥ 3.25, `ninja`, `python3` and `git`.
-- For flashing, an RP2350-capable `openocd`, such as the xPack one.
+- `xpm` (Node.js), `cmake` ≥ 3.25, `ninja`, `python3` and `git`.
 
-The tools are looked up on `PATH`. The two compilers do not have to be on it:
-set `ARM_TOOLCHAIN` / `RV_TOOLCHAIN` to their `bin` folders instead.
-`CMakePresets.json` and `shell.sh` put those folders first in `PATH`:
+The three tools are xPacks, pinned in `package.json` and linked into
+`xpacks/.bin/` by `xpm install`:
+
+| Tool | xPack | Version |
+|---|---|---|
+| Arm GCC | `@xpack-dev-tools/arm-none-eabi-gcc` | `15.2.1-1.1.1` |
+| RISC-V GCC | `@xpack-dev-tools/riscv-none-elf-gcc` | `15.2.0-1.1` |
+| OpenOCD (RP2350) | `@xpack-dev-tools/openocd` | `0.12.0-7.1` |
+
+Both compilers are needed for both roots, because each root also builds apps
+for the other ISA.
+- **Builds:** the presets put `xpacks/.bin` first in `PATH`, and the
+  configure step stops if the compiler is not the one from there.
+- **Flashing:** `shell.sh` uses `xpacks/.bin/openocd`.
+- **Already installed versions:** `xpm` keeps the xPacks in its global store
+  (`~/.local/xPacks`), so a version already there is only linked.
+
+## 1. Install the tools and fetch µOS++ (once)
 
 ```sh
-export ARM_TOOLCHAIN=<...>/arm-none-eabi-gcc/<version>/.content/bin
-export RV_TOOLCHAIN=<...>/riscv-none-elf-gcc/<version>/.content/bin
-export OPENOCD=<...>/openocd/<version>/.content/bin/openocd   # shell.sh only
+xpm install                      # tools  -> xpacks/.bin/
+scripts/clone-deps.sh            # µOS++  -> build/xpacks/@micro-os-plus/
 ```
 
-## 1. Fetch µOS++ (once)
-
-```sh
-scripts/clone-deps.sh            # into build/xpacks/@micro-os-plus/
-```
+`shell.sh` does both by itself if they are missing.
 
 This clones only the packages the two roots use, from
 `https://github.com/dan-maio`:
@@ -78,7 +86,7 @@ variables):
 | `INTERACTIVE_SHELL` | `ON` in the presets | UART shell; `OFF` runs the self-test |
 | `EXTRA_DEFS`        | empty    | extra definitions, a `;` list                    |
 | `UOS_XPACKS_DIR`    | `build/xpacks` | where `@micro-os-plus/` is              |
-| `ARM_GCC`, `RV_GCC` | from `PATH` | the compilers for the guest apps            |
+| `ARM_GCC`, `RV_GCC` | `xpacks/.bin` | the compilers for the guest apps            |
 
 ## 3. Flash and run
 
@@ -95,6 +103,7 @@ CMake, fetches µOS++ first if `build/xpacks` is empty, and then flashes:
 ```
 CMakeLists.txt              the OS image, options, µOS++ packages
 CMakePresets.json           arm / riscv  ->  build/arm, build/riscv
+package.json                the pinned xPack tools  ->  xpacks/.bin (xpm install)
 cmake/toolchains/           arm-none-eabi-gcc / riscv-none-elf-gcc (from micro-os-plus-iii tests)
 cmake/board-rp2350-*.cmake  micro-os-plus::board for each root (kernel tests/platforms files)
 cmake/guest-apps.cmake      apps, solvers, rv_sup / arm_sup, seed_apps*.h

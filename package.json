@@ -1,0 +1,18 @@
+{
+  "name": "micro-os-tlb-smmu",
+  "version": "0.0.0",
+  "description": "RP2350-UnixMixt on µOS++ IIIe SMP and libtlb_smmu, built with CMake",
+  "private": true,
+  "xpack": {
+    "minimumXpmRequired": "0.23.2",
+    "dependencies": {},
+    "$devDependenciesComment": "The tools, linked into xpacks/.bin by `xpm install`; CMakePresets.json and shell.sh use that folder.",
+    "devDependencies": {
+      "@xpack-dev-tools/arm-none-eabi-gcc": "15.2.1-1.1.1",
+      "@xpack-dev-tools/riscv-none-elf-gcc": "15.2.0-1.1",
+      "@xpack-dev-tools/openocd": "0.12.0-7.1"
+    },
+    "properties": {},
+    "actions": {}
+  }
+}

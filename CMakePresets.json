@@ -7,7 +7,7 @@
       "hidden": true,
       "generator": "Ninja",
       "environment": {
-        "PATH": "$penv{ARM_TOOLCHAIN}:$penv{RV_TOOLCHAIN}:$penv{PATH}"
+        "PATH": "${sourceDir}/xpacks/.bin:$penv{PATH}"
       },
       "cacheVariables": {
         "INTERACTIVE_SHELL": "ON"

@@ -5,13 +5,20 @@
 #
 # They are freestanding position-independent binaries, no kernel, no libc,
 # and half of them are for the other ISA than the root, so they are built
-# with custom commands calling both compilers, found on PATH (or given with
-# -DARM_GCC=... -DRV_GCC=...).
+# with custom commands calling both compilers: the xPacks of package.json,
+# in xpacks/.bin (`xpm install`).
 
-find_program (ARM_GCC arm-none-eabi-gcc REQUIRED)
-find_program (ARM_OBJCOPY arm-none-eabi-objcopy REQUIRED)
-find_program (RV_GCC riscv-none-elf-gcc REQUIRED)
-find_program (RV_OBJCOPY riscv-none-elf-objcopy REQUIRED)
+set (XPACKS_BIN "${PROJECT_SOURCE_DIR}/xpacks/.bin")
+foreach (_tool ARM_GCC:arm-none-eabi-gcc ARM_OBJCOPY:arm-none-eabi-objcopy
+               RV_GCC:riscv-none-elf-gcc RV_OBJCOPY:riscv-none-elf-objcopy)
+  string (REPLACE ":" ";" _tool "${_tool}")
+  list (GET _tool 0 _var)
+  list (GET _tool 1 _name)
+  find_program (${_var} ${_name} PATHS "${XPACKS_BIN}" NO_DEFAULT_PATH)
+  if (NOT ${_var})
+    message (FATAL_ERROR "${XPACKS_BIN}/${_name} is missing: run 'xpm install' first.")
+  endif ()
+endforeach ()
 find_package (Python3 REQUIRED COMPONENTS Interpreter)
 
 set (LITE "${PROJECT_SOURCE_DIR}/tests/rp2350-unix-lite")

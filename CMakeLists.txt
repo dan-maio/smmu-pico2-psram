@@ -16,6 +16,16 @@ project (
   LANGUAGES C CXX ASM
 )
 
+# The cross compiler must be the xPack of package.json (xpacks/.bin, from
+# `xpm install`); the presets put that folder first in PATH.
+get_filename_component (_cc_dir "${CMAKE_C_COMPILER}" DIRECTORY)
+if (NOT _cc_dir STREQUAL "${PROJECT_SOURCE_DIR}/xpacks/.bin")
+  message (FATAL_ERROR
+    "The compiler is ${CMAKE_C_COMPILER}, not the xPack in "
+    "${PROJECT_SOURCE_DIR}/xpacks/.bin: run 'xpm install', then configure "
+    "with a preset (cmake --preset arm | riscv) in a fresh build folder.")
+endif ()
+
 if (NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(arm|riscv)$")
   message (FATAL_ERROR
     "Configure with a preset (cmake --preset arm | riscv) or with "

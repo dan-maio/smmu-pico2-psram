@@ -20,7 +20,14 @@
 set -e
 cd "$(dirname "$0")"
 
-PATH="${ARM_TOOLCHAIN:+$ARM_TOOLCHAIN:}${RV_TOOLCHAIN:+$RV_TOOLCHAIN:}$PATH"
+# The compilers and OpenOCD are the xPacks of package.json, linked into
+# xpacks/.bin by `xpm install` (run here if that folder is missing).
+XP_BIN="$(pwd)/xpacks/.bin"
+if [ ! -x "$XP_BIN/arm-none-eabi-gcc" ] || [ ! -x "$XP_BIN/riscv-none-elf-gcc" ] || [ ! -x "$XP_BIN/openocd" ]; then
+  echo "==> xpacks/.bin incomplete: running 'xpm install'..."
+  xpm install
+fi
+PATH="$XP_BIN:$PATH"
 export PATH
 
 if [ -z "${DEV:-}" ]; then
@@ -37,10 +44,7 @@ EXTRA_ACTION=""
 ROOT_GIVEN=0
 PUSH_ARGS=""
 
-# Tools come from PATH. ARM_TOOLCHAIN / RV_TOOLCHAIN, if set, are the bin
-# folders of the two compilers and go first in PATH (CMakePresets.json does
-# the same); OPENOCD is the RP2350-capable openocd (default: from PATH).
-OPENOCD=${OPENOCD:-openocd}
+OPENOCD=${OPENOCD:-$XP_BIN/openocd}     # xPack openocd (package.json)
 TOOLS_DIR="tests/rp2350-unix-mixt"   # mux.py, xfer.py, term.py, test-shell.py
 
 while [ $# -gt 0 ]; do
@@ -115,6 +119,10 @@ case "$ROOT_ISA" in
 esac
 
 if [ "$MODE" = "flash" ]; then
+  if ! command -v "$OPENOCD" >/dev/null 2>&1; then
+    echo "ERROR: OpenOCD not found ('$OPENOCD'): run 'xpm install'."
+    exit 1
+  fi
   if [ "$SD_PIO_SDIO" = "1" ]; then
     SD_MODE_NAME="PIO-SDIO 4-bit"
   else
