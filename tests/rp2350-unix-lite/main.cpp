@@ -320,11 +320,14 @@ check (bool cond, const char* msg)
     }
 }
 
+/* Set when a group that runs a VMEM app (heavy swap) has run. */
+static bool s_swap_apps_ran = false;
+
 /* Is NAME one of the apps built into this image (CMake APPS/EXTRA_APPS)? */
 static bool
 seed_has (const char* name)
 {
-  for (unsigned i = 0u; i < SEED_NAPPS; ++i)
+  for (unsigned i = 0u; i != SEED_NAPPS; ++i) /* != : no warning when 0 */
     if (std::strcmp (g_seed_apps[i].name, name) == 0)
       return true;
   return false;
@@ -3571,7 +3574,7 @@ os_main (int argc, char* argv[])
   /* The apps chosen at build time (CMake APPS / EXTRA_APPS, shell.sh
    * --apps / --app), rewritten at every boot. */
   aprintf ("Installed apps (%u):", SEED_NAPPS);
-  for (unsigned i = 0u; i < SEED_NAPPS; ++i)
+  for (unsigned i = 0u; i != SEED_NAPPS; ++i) /* != : no warning when 0 */
     {
       const seed_app_t& sa = g_seed_apps[i];
       bool ok = fat32_write_file (&g_fs, sa.name, sa.data, sa.size) == 0;
@@ -3675,6 +3678,7 @@ os_main (int argc, char* argv[])
     }
   if (need (3, "3-app spawn", { N_HELLO, N_VMEM, N_SMP }))
     {
+      s_swap_apps_ran = true;
       check (run_shell_cmd ("spawn " N_HELLO " " N_VMEM " " N_SMP) == 0,
              "cmd: 3-app concurrent background SMP spawn (4 threads on 2 cores)");
       sysclock.sleep_for (350);
@@ -3723,6 +3727,7 @@ os_main (int argc, char* argv[])
   /* 4-app mix: 2 native apps (Core 0) + 2 guest apps (Core 1). */
   if (need (6, "4-app mix", { N_PROD, G_CONS, N_CASE, G_VMEM }))
     {
+      s_swap_apps_ran = true;
       check (run_shell_cmd ("spawn " N_PROD " " G_CONS " " N_CASE " " G_VMEM) == 0,
              "hetero: 4-app mixed spawn (2x " NATIVE_ARCH " on Core 0 + 2x " GUEST_ARCH " on Core 1!)");
       sysclock.sleep_for (500);
@@ -3776,8 +3781,16 @@ os_main (int argc, char* argv[])
   tlb_sd_stats_get (&sds);
   check (sds.errors == 0u, "zero microSD I/O errors across FAT32 + swap");
   check (st.free_frames == (FRAMES_KB >> 2), "zero leaked SRAM frames");
-  check (st.swap_outs > 0u && st.swap_ins > 0u,
-         "live dual-core microSD swap exercised alongside FAT32");
+  /* Only the VMEM apps make the swap work (in the 3-app spawn and 4-app
+   * mix groups); without them there is nothing to check. */
+  if (s_swap_apps_ran)
+    check (st.swap_outs > 0u && st.swap_ins > 0u,
+           "live dual-core microSD swap exercised alongside FAT32");
+  else
+    {
+      s_skip++;
+      aprintf ("  [SKIP] microSD swap: no VMEM app ran (3-app spawn / 4-app mix) (1 check)\n");
+    }
 
   aprintf ("\nTotals: checks %d pass / %d fail / %d skipped | SD %lu rd / %lu wr (%lu err) | frames %lu/%lu free\n",
            s_pass, s_fail, s_skip, static_cast<unsigned long> (sds.read_pages),

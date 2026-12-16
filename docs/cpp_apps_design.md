@@ -443,6 +443,11 @@ folder `micro-os-tlb-smmu-elf`, branch `micro-os-tlb-smmu-elf`.
 - **SCL's `common-elf-reader` is a git submodule**
   (`dan-maio/elf32_read_parse-new`): the clone needs
   `--recurse-submodules`.
+- **The swap check failed on the board with no apps** (`./shell.sh --root
+  arm`, 15 pass / 1 fail). "live dual-core microSD swap exercised" needs a
+  VMEM app to have run, and was unconditional since the app selection
+  (`12ef7e5`). It now runs only after the "3-app spawn" or "4-app mix"
+  group, and is skipped otherwise. The same flaw is in `micro-os-tlb-smmu`.
 - **GCC 15 folds the comparison of a deleted pointer** (a first heap test,
   `a == b` after `delete[] a`, came out false). The heap is now tested by
   400 KB of 4 KB `new[]` / `delete[]` through a 23 KB heap.
@@ -478,5 +483,5 @@ folder `micro-os-tlb-smmu-elf`, branch `micro-os-tlb-smmu-elf`.
   |---|---|---|
   | `--all` | 83 | 81 + 2 skipped |
   | 16 built-in apps | 71 + 2 skipped | 71 + 2 skipped |
-  | no apps | 16, 41 skipped | 16, 41 skipped |
+  | no apps | 15, 42 skipped | 15, 42 skipped |
 

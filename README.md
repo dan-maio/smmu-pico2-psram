@@ -430,11 +430,12 @@ image is byte-identical whatever folder the project is in.
   |---|---|---|
   | `--all` (26 apps; `--test` implies it) | 83 | 81, 2 skipped |
   | 16 built-in apps (`--apps all`) | 71, 2 skipped | 71, 2 skipped |
-  | no apps (the default) | 16, 41 skipped | 16, 41 skipped |
+  | no apps (the default) | 15, 42 skipped | 15, 42 skipped |
 
   Each app adds one install check. The 2 CPPDEMO checks are skipped when
   `CPPDEMO.ELF` is not in the image, and always on the RISC-V root, which has
-  no `.ELF` loader yet.
+  no `.ELF` loader yet. The microSD swap check needs a VMEM app to have run
+  (the "3-app spawn" or "4-app mix" group); without one it is skipped.
 - **Prompt:** with `--mux`, `mux.py` waits for the idle prompt, then switches
   the line to framed mode. The prompt shows the root: `rp2350-arm:/#` or
   `rp2350-riscv:/#`.
