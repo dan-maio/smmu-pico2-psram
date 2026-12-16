@@ -1,31 +1,21 @@
-# Makefile - builds CALC.BIN (ARM only, hardware FPU) on its own, without
-# the OS build. CALC maps 8 MB at 0x60000000, does a float sum on the FPU
-# over 16 pages, writes /CALC.LOG and returns 0x300 + asid when right.
+# Makefile - builds CALC.ELF (ARM, hardware FPU) on its own, without the OS
+# build. CALC maps 8 MB at 0x60000000, does a float sum on the FPU over 16
+# pages, writes /CALC.LOG and returns 0x300 + asid when right. It is the
+# FPU sample, so ARM only. The flags are in ../elf-app.mk.
 #
-#   make            # CALC.BIN
+#   make            # CALC.ELF
 #   make clean
 
-ROOT       ?= ../../..
-XPACKS_BIN ?= $(ROOT)/xpacks/.bin
-SDK        ?= $(ROOT)/tests/rp2350-unix-lite
+include ../elf-app.mk
 
-ARM_CC  = $(XPACKS_BIN)/arm-none-eabi-gcc
-ARM_OBJ = $(XPACKS_BIN)/arm-none-eabi-objcopy
+all: CALC.ELF
 
-# The same flags the OS build uses for its own apps (cmake/guest-apps.cmake).
-ARM_FLAGS = -mcpu=cortex-m33 -mthumb -mfloat-abi=hard -mfpu=fpv5-sp-d16 \
-            -Os -ffreestanding -nostdlib -fPIC -std=gnu11 -Wall -Wextra \
-            -I$(SDK) -T$(SDK)/apps/app.ld -Wl,--build-id=none
-
-all: CALC.BIN
-
-CALC.elf: calc.c
-	$(ARM_CC) $(ARM_FLAGS) $< -o $@
-
-CALC.BIN: CALC.elf
-	$(ARM_OBJ) -O binary $< $@
+CALC.ELF: calc.c libunix
+	$(ARM_CC) $(ARM_FLAGS) $(C_FLAGS) $< $(ARM_LIBS) -o $@.full
+	$(ARM_OBJCOPY) $(ARM_STRIP) $@.full $@
+	rm -f $@.full
 
 clean:
-	rm -f *.elf *.BIN
+	rm -f *.ELF *.ELF.full *.elf *.BIN
 
 .PHONY: all clean

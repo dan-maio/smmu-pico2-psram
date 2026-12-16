@@ -2,7 +2,7 @@
  * cons_rv.c - Native Hazard3 RISC-V POSIX SHM Consumer (/CONS-RV.BIN).
  *
  * Attaches to the exact same 64 KB POSIX SHM segment "ipc0" (@ 0x6FF00000)
- * as ARM PROD.BIN! Reads & verifies every 1 KB frame published by ARM (or
+ * as ARM PROD.ELF! Reads & verifies every 1 KB frame published by ARM (or
  * RISC-V) using real RV32A AMOADD.W cross-architecture atomics until killed.
  */
 

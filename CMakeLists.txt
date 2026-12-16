@@ -65,17 +65,15 @@ foreach (_pkg IN LISTS _uos_packages)
   add_subdirectory ("${_dir}" "${CMAKE_BINARY_DIR}/xpacks/${_pkg}" EXCLUDE_FROM_ALL)
 endforeach ()
 
-# --- SCL, the .ELF app loader (scl::reloc; ARM root only for now) -------------
-# docs/cpp_apps_design.md: step 1 loads native ARM .ELF apps on the ARM root.
+# --- SCL, the .ELF app loader (scl::reloc) ------------------------------------
+# On both roots: native ARM .ELF apps on the ARM root, ARM .ELF guests on
+# Core 1 of the RISC-V root (the root places and links them).
 set (SCL_DIR "${UOS_XPACKS_DIR}/@dan-maio/SCL-shared-new")
-set (ELF_APPS OFF)
-if (CMAKE_SYSTEM_PROCESSOR STREQUAL "arm")
-  if (NOT EXISTS "${SCL_DIR}/CMakeLists.txt")
-    message (FATAL_ERROR "${SCL_DIR} is missing: run scripts/clone-deps.sh first.")
-  endif ()
-  add_subdirectory ("${SCL_DIR}" "${CMAKE_BINARY_DIR}/xpacks/SCL-shared-new" EXCLUDE_FROM_ALL)
-  set (ELF_APPS ON)
+if (NOT EXISTS "${SCL_DIR}/CMakeLists.txt")
+  message (FATAL_ERROR "${SCL_DIR} is missing: run scripts/clone-deps.sh first.")
 endif ()
+add_subdirectory ("${SCL_DIR}" "${CMAKE_BINARY_DIR}/xpacks/SCL-shared-new" EXCLUDE_FROM_ALL)
+set (ELF_APPS ON)
 
 # --- Libraries --------------------------------------------------------------
 if (CMAKE_SYSTEM_PROCESSOR STREQUAL "riscv")
@@ -131,7 +129,9 @@ target_link_options (
 )
 
 target_link_libraries (${OS_NAME} PRIVATE tlb-smmu::tlb-smmu micro-os-plus::board m)
-if (ELF_APPS)
+if (ELF_APPS AND NOT CMAKE_SYSTEM_PROCESSOR STREQUAL "arm")
+  target_link_libraries (${OS_NAME} PRIVATE scl::reloc)
+elseif (ELF_APPS)
   # C++ exceptions for .ELF apps need the full libsupc++: the newlib nano
   # one (nano.specs) is built without unwind tables, so a throw could not
   # leave __cxa_throw. Named by path, before the default libraries, it

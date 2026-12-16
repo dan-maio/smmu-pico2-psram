@@ -361,58 +361,58 @@ def run_test(dev: str) -> int:
         if not ok:
             return 1
 
-        # Test 1: Non-blocking `exec SMPAPP.BIN` -> prompt returns immediately, then `kill SMPAPP.BIN`!
-        write_slow(fd, "exec SMPAPP.BIN\r")
+        # Test 1: Non-blocking `exec SMPAPP.ELF` -> prompt returns immediately, then `kill SMPAPP.ELF`!
+        write_slow(fd, "exec SMPAPP.ELF\r")
         r1a = read_mux_until(fd, parser, PROMPT, timeout=4.0, end_only=True)
-        chk("started [" in r1a[0][0], "exec SMPAPP.BIN returned prompt immediately!", repr(r1a[0][0]))
+        chk("started [" in r1a[0][0], "exec SMPAPP.ELF returned prompt immediately!", repr(r1a[0][0]))
         r1b = collect_mux_for(fd, parser, 0.5)
         write_slow(fd, "ps\r")
         r1p = read_mux_until(fd, parser, PROMPT, timeout=4.0, end_only=True)
-        chk("SMPAPP.BIN" in r1p[0][0], "ps shows SMPAPP.BIN running live while prompt is active!", repr(r1p[0][0]))
-        write_slow(fd, "kill SMPAPP.BIN\r")
+        chk("SMPAPP.ELF" in r1p[0][0], "ps shows SMPAPP.ELF running live while prompt is active!", repr(r1p[0][0]))
+        write_slow(fd, "kill SMPAPP.ELF\r")
         r1k = read_mux_until(fd, parser, PROMPT, timeout=6.0, end_only=True)
         r1, op1, cl1 = merge_mux(r1a, r1b, r1p, r1k)
         chk("killed [" in r1k[0][0] and "cpus=0+1" in r1k[0][0] and "exit 0x4" in r1k[0][0],
-            "kill SMPAPP.BIN stopped dual-core app cleanly (`cpus=0+1`, `exit 0x4xx`)", repr(r1k[0][0]))
-        chk(len(op1) == 1 and op1[0][0] == 1 and "SMPAPP.BIN" in op1[0][1],
-            "dynamically opened ONLY tty1 for SMPAPP.BIN", repr(op1))
+            "kill SMPAPP.ELF stopped dual-core app cleanly (`cpus=0+1`, `exit 0x4xx`)", repr(r1k[0][0]))
+        chk(len(op1) == 1 and op1[0][0] == 1 and "SMPAPP.ELF" in op1[0][1],
+            "dynamically opened ONLY tty1 for SMPAPP.ELF", repr(op1))
         chk(len(cl1) == 1 and cl1[0][0] == 1 and "K:0x4" in cl1[0][1],
-            "dynamically closed & dismissed tty1 window on `kill SMPAPP.BIN`", repr(cl1))
+            "dynamically closed & dismissed tty1 window on `kill SMPAPP.ELF`", repr(cl1))
         chk("iter=0" in r1.get(1, "") and "iter=1" in r1.get(1, "")
             and "[SMPAPP] t0+t1 8MB OK" in r1.get(1, ""),
             "tty1 captured live infinite-loop iterations (iter=0, iter=1) + 8MB OK", repr(r1.get(1, "")))
         chk("[SMPAPP t0]" not in r1[0] and 2 not in r1,
             "root (ch 0) stayed clean & no unused PTYs opened", repr(list(r1.keys())))
 
-        # Test 2: Non-blocking `spawn PROD.BIN CONS.BIN` -> `shm` (REFS=2 LIVE!) -> `kill PROD.BIN CONS.BIN`!
-        write_slow(fd, "spawn PROD.BIN CONS.BIN\r")
+        # Test 2: Non-blocking `spawn PROD.ELF CONS.ELF` -> `shm` (REFS=2 LIVE!) -> `kill PROD.ELF CONS.ELF`!
+        write_slow(fd, "spawn PROD.ELF CONS.ELF\r")
         ri1 = read_mux_until(fd, parser, PROMPT, timeout=4.0, end_only=True)
-        chk("spawned 2 app(s)" in ri1[0][0], "spawn PROD.BIN CONS.BIN returned prompt immediately!", repr(ri1[0][0]))
+        chk("spawned 2 app(s)" in ri1[0][0], "spawn PROD.ELF CONS.ELF returned prompt immediately!", repr(ri1[0][0]))
         ri2 = collect_mux_for(fd, parser, 0.5)
         write_slow(fd, "shm\r")
         ri_shm = read_mux_until(fd, parser, PROMPT, timeout=4.0, end_only=True)
         chk("ipc0" in ri_shm[0][0] and "0x6ff00000" in ri_shm[0][0] and "64 KB" in ri_shm[0][0],
             "shm shows live 'ipc0' @ 0x6ff00000 (64 KB) while apps run!", repr(ri_shm[0][0]))
-        write_slow(fd, "kill PROD.BIN CONS.BIN\r")
+        write_slow(fd, "kill PROD.ELF CONS.ELF\r")
         ri_k = read_mux_until(fd, parser, PROMPT, timeout=6.0, end_only=True)
         r_ipc, op_ipc, _ = merge_mux(ri1, ri2, ri_shm, ri_k)
         chk("exit 0x5" in ri_k[0][0] and "exit 0x6" in ri_k[0][0],
-            "kill PROD.BIN CONS.BIN stopped both IPC apps in one command", repr(ri_k[0][0]))
+            "kill PROD.ELF CONS.ELF stopped both IPC apps in one command", repr(ri_k[0][0]))
         ipc_by = {info.split(":", 1)[1]: ch for ch, info in op_ipc if ":" in info}
-        p_ch = ipc_by.get("PROD.BIN", -1)
-        c_ch = ipc_by.get("CONS.BIN", -1)
+        p_ch = ipc_by.get("PROD.ELF", -1)
+        c_ch = ipc_by.get("CONS.ELF", -1)
         chk("[PROD] iter=0" in r_ipc.get(p_ch, "") and "0x6ff00000" in r_ipc.get(p_ch, ""),
-            f"PROD.BIN dynamic tty{p_ch} published to 0x6ff00000", repr(r_ipc.get(p_ch, "")))
+            f"PROD.ELF dynamic tty{p_ch} published to 0x6ff00000", repr(r_ipc.get(p_ch, "")))
         chk("[CONS] iter=0" in r_ipc.get(c_ch, "") and "OK" in r_ipc.get(c_ch, "")
             and "FA" not in r_ipc.get(c_ch, ""),
-            f"CONS.BIN dynamic tty{c_ch} verified IPC frames OK", repr(r_ipc.get(c_ch, "")))
+            f"CONS.ELF dynamic tty{c_ch} verified IPC frames OK", repr(r_ipc.get(c_ch, "")))
 
         write_slow(fd, "shm rm ipc0\r")
         r_rm, _, _ = read_mux_until(fd, parser, PROMPT, timeout=4.0, end_only=True)
         chk("unlinked 'ipc0'" in r_rm[0], "shm rm ipc0 unlinked cleanly", repr(r_rm[0]))
 
-        # Test 2b: Headless QUIET.BIN opens ZERO app PTYs while writing /XXX.TXT ("done!")!
-        write_slow(fd, "exec QUIET.BIN\r")
+        # Test 2b: Headless QUIET.ELF opens ZERO app PTYs while writing /XXX.TXT ("done!")!
+        write_slow(fd, "exec QUIET.ELF\r")
         rq1 = read_mux_until(fd, parser, PROMPT, timeout=4.0, end_only=True)
         write_slow(fd, "wait\r")
         rq2 = read_mux_until(fd, parser, PROMPT, timeout=4.0, end_only=True)
@@ -420,26 +420,26 @@ def run_test(dev: str) -> int:
         rq3 = read_mux_until(fd, parser, PROMPT, timeout=4.0, end_only=True)
         rq, op_q, cl_q = merge_mux(rq1, rq2, rq3)
         chk(len(op_q) == 0 and len(cl_q) == 0 and "done!" in rq3[0][0],
-            "headless QUIET.BIN opened ZERO windows/PTYs and wrote 'done!' to /XXX.TXT",
+            "headless QUIET.ELF opened ZERO windows/PTYs and wrote 'done!' to /XXX.TXT",
             f"open={op_q} cat={rq3[0][0]!r}")
 
-        # Test 2c: Interactive keyboard input into CASE.BIN window (`tty1`)!
-        write_slow(fd, "exec CASE.BIN\r")
+        # Test 2c: Interactive keyboard input into CASE.ELF window (`tty1`)!
+        write_slow(fd, "exec CASE.ELF\r")
         rc1 = read_mux_until(fd, parser, PROMPT, timeout=4.0, end_only=True)
         rc2 = collect_mux_for(fd, parser, 0.15)
         send_window_input(fd, 1, b"Hello_RP2350!\r")
         rc3 = collect_mux_for(fd, parser, 0.25)
-        write_slow(fd, "kill CASE.BIN\r")
+        write_slow(fd, "kill CASE.ELF\r")
         rc4 = read_mux_until(fd, parser, PROMPT, timeout=4.0, end_only=True)
         rc_all, op_c, cl_c = merge_mux(rc1, rc2, rc3, rc4)
         chk("hELLO_rp2350!" in rc_all.get(1, "") and "hELLO_rp2350!" not in rc_all[0],
-            "CASE.BIN received tty1 keyboard input ('Hello_RP2350!') -> printed 'hELLO_rp2350!'",
+            "CASE.ELF received tty1 keyboard input ('Hello_RP2350!') -> printed 'hELLO_rp2350!'",
             repr(rc_all.get(1, "")))
         chk(len(cl_c) == 1 and "K:0x8" in cl_c[0][1],
-            "kill CASE.BIN closed tty1 window cleanly", repr(cl_c))
+            "kill CASE.ELF closed tty1 window cleanly", repr(cl_c))
 
         # Test 3: 3 simultaneous apps -> 3 dynamic PTYs -> `kill all`!
-        write_slow(fd, "spawn HELLO.BIN VMEM.BIN SMPAPP.BIN\r")
+        write_slow(fd, "spawn HELLO.ELF VMEM.ELF SMPAPP.ELF\r")
         r2a = read_mux_until(fd, parser, PROMPT, timeout=5.0, end_only=True)
         r2b = collect_mux_for(fd, parser, 0.7)
         write_slow(fd, "kill all\r")
@@ -741,8 +741,8 @@ def run_tui(dev: str) -> int:
 
     root_pane = PaneBuf("Root Shell (tty0) | Ctrl-W/click focus | Ctrl-K clear | Ctrl-] quit")
     root_pane.feed("RP2350-UnixLite Interactive Multi-Window Shell + Dynamic App PTYs\n")
-    root_pane.feed("Try: exec CASE.BIN  (then Ctrl-W or click its window & type!)\n")
-    root_pane.feed("     spawn PROD.BIN CONS.BIN  |  exec QUIET.BIN  |  kill all\n")
+    root_pane.feed("Try: exec CASE.ELF  (then Ctrl-W or click its window & type!)\n")
+    root_pane.feed("     spawn PROD.ELF CONS.ELF  |  exec QUIET.ELF  |  kill all\n")
     root_pane.feed(SHELL_PROMPT)
 
     # Dynamic map of active/recent app PTY panes: ch -> PaneBuf (created on \x1eO!)

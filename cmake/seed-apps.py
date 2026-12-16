@@ -1,20 +1,25 @@
 #!/usr/bin/env python3
-"""seed-apps.py OUT [--sup NAME=FILE] [FAT.NAME=FILE...] -- write the C
+"""seed-apps.py OUT [--max BYTES] [--sup NAME=FILE] [FAT.NAME=FILE...] -- write the C
 header the OS installs its apps from:
 - `g_seed_<NAME>_bin[]`: the guest supervisor (not a file on the SD card);
 - `g_seed_apps[]` / `g_seed_napps`: the apps written to the SD card at
-  boot, name + bytes, in the order given."""
+  boot, name + bytes, in the order given.
+--max: the largest app file exec takes (it reads the file into the slot's
+image area + main stack, proc_slot_t in main.cpp); default 40959."""
 import pathlib
 import re
 import sys
 
-APP_MAX = 16383  # read into proc_slot_t::stack0 (16 KB) by exec, in main.cpp
+APP_MAX = 40959  # read into proc_slot_t::image + stack0 (24 + 16 KB) by exec
 
 def c_array(var, data):
     return (f"static const uint8_t {var}[{len(data)}] = {{ "
             + ", ".join(f"0x{b:02x}" for b in data) + " };")
 
 args = sys.argv[2:]
+if args[:1] == ["--max"]:
+    APP_MAX = int(args[1])
+    args = args[2:]
 out = ["#pragma once", "#include <stdint.h>"]
 if args[:1] == ["--sup"]:
     name, path = args[1].split("=", 1)

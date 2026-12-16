@@ -103,8 +103,8 @@ reset the probe's internal UART ring buffer automatically on open (Section 6.5.8
 | MMU library | `libtlb_smmu` for Arm (MPU trap window) | `libtlb_smmu` for RISC-V (locked PMP trap window) |
 | `ARCHSEL` normally | `0x0` (Arm + Arm) | `0x3` (RISC-V + RISC-V) |
 | `ARCHSEL` with a guest app running | `0x2` (Core 1 = RISC-V) | `0x1` (Core 1 = Arm) |
-| Native apps (header magic) | `UPIC` (`"UPIC"`, `0x43495055`) | `URV3` (`"URV3"`, `0x33565255`) |
-| Guest apps | `URV3` (`*-RV.BIN`) | `UPIC` (`*.BIN`) |
+| Native apps | ARM `.ELF` (or a `UPIC` flat binary, `0x43495055`) | RISC-V `.ELF` (`*-RV.ELF`), or a `URV3` flat binary (`"URV3"`, `0x33565255`) |
+| Guest apps | RISC-V `.ELF` (`*-RV.ELF`) or `URV3` (`*-RV.BIN`) | ARM `.ELF` (`*.ELF`; or `UPIC`) |
 | Guest supervisor | `rv_sup.bin`, 2,884 B, at `0x2007E000` | `arm_sup.bin`, 4,044 B, at `0x2007C000` |
 | Wake-up between cores (IPI) | SIO FIFO interrupt | CLINT `msip` software interrupt |
 | Shell prompt | `rp2350-arm:/# ` | `rp2350-riscv:/# ` |
@@ -164,7 +164,7 @@ Beyond that, only three places have a real `#if ROOT_RV`:
 
 The boot self-test names apps by **role**, not by file name: `N_HELLO`,
 `N_SMP`, `N_PROD` ... are the native apps; `G_HELLO`, `G_PROD`, `G_CASE` ...
-are the guest apps. On the ARM root `N_HELLO` is `HELLO.BIN` and `G_HELLO` is
+are the guest apps. On the ARM root `N_HELLO` is `HELLO.ELF` and `G_HELLO` is
 `H-RV.BIN`; on the RISC-V root it is the other way round. So the same
 checks test native apps natively and guest apps through the Core 1 switch on
 both roots.
@@ -232,7 +232,7 @@ nothing to do and grabbed the thread at once: Core 1 almost never got work,
 and light apps always printed `cpu=0`. The kernel now checks whether another
 online core allowed for that thread is idle; if so, it sends that core an
 IPI and lets it take the thread. Two self-test checks prove it on the board:
-two busy threads run one per core, and `SMPAPP.BIN`'s sleeping threads report
+two busy threads run one per core, and `SMPAPP.ELF`'s sleeping threads report
 `cpu=1` in 23 of 25 steps (5 of 25 before the change).
 
 # 6. Building, Flashing and Using It
@@ -398,9 +398,9 @@ build the apps into the image, and `main.cpp` writes them at every boot:
 ```
 
 - **`--all`**: all apps. These are the 16 built-in apps, plus the
-  standalone examples CALC (`CALC.BIN`), OPER (`OPER.BIN`, `OPER-RV.BIN`),
-  TPC (`TPC.BIN`, `TPC-RV.BIN`) and TPC-SPLIT (`TSND.BIN`, `TRCV.BIN`,
-  `TSND-RV.BIN`, `TRCV-RV.BIN`), and the C++ `.ELF` apps CPPDEMO and CPPEH
+  standalone examples CALC (`CALC.ELF`), OPER (`OPER.ELF`, `OPER-RV.ELF`),
+  TPC (`TPC.ELF`, `TPC-RV.ELF`) and TPC-SPLIT (`TSND.ELF`, `TRCV.ELF`,
+  `TSND-RV.ELF`, `TRCV-RV.ELF`), and the C++ `.ELF` apps CPPDEMO and CPPEH
   (`CPPDEMO.ELF`, `CPPEH.ELF`, ARM root only for now): 27 in all. `shell.sh`
   runs `make` in `tests/rp2350-unix-mixt/calc/`, `oper/`, `tpc/`,
   `tpc-split/`, `cppdemo/` and `cppeh/` first, then adds their `.BIN` and `.ELF` files as with `--app`. Combined with `--app`, a file of the
@@ -409,7 +409,7 @@ build the apps into the image, and `main.cpp` writes them at every boot:
   built-in apps. `--test` without `--root` builds nothing; it tests the
   running board as it is.
 - **`--apps "LIST"`** (CMake `APPS`): names of built-in apps, separated by
-  spaces or commas. Case and `.BIN` do not matter. `all` means all 16, and
+  spaces or commas. Case and `.BIN` / `.ELF` do not matter. `all` means all 16, and
   `none` (the `shell.sh` default) means none. The names are
   `HELLO VMEM SMPAPP PROD CONS QUIET CASE` (ARM),
   `H-RV PROD-RV CONS-RV CASE-RV VMEM-RV SMP-RV QUIET-RV` (RISC-V) and
@@ -419,10 +419,10 @@ build the apps into the image, and `main.cpp` writes them at every boot:
   repeated): a prebuilt app, written to the card under its file name in
   upper case. A relative path is taken from the folder `shell.sh` is called
   from. The name must be 8.3 (`MYAPP.BIN`, `MYAPP.ELF`), must not be one of
-  the chosen built-in apps or `README.TXT`, and the file must be 1 to 16,383
-  bytes (`exec` reads it into the slot's 16 KB main stack before the app
-  starts). Otherwise the build stops with a message. The build doesn't check
-  the app itself: `exec` does (`UPIC`, `URV3` or an ELF object).
+  the chosen built-in apps or `README.TXT`, and the file must be 1 to 40,959
+  bytes (`exec` reads it into the slot's image area and main stack before
+  the app starts). Otherwise the build stops with a message. The build doesn't check
+  the app itself: `exec` does (an ARM or RISC-V ELF object, or a `URV3` / `UPIC` flat binary).
 - **Only the chosen apps are compiled** and put in flash. The boot log
   lists them under `Installed apps (N):` (`N = 0` by default).
 - **They are rewritten at every boot.** Building without them does not
@@ -514,27 +514,27 @@ Prompt `rp2350-arm:/# ` (ARM root) or `rp2350-riscv:/# ` (RISC-V root), full lin
 The 16 built-in apps (both roots), on the SD card when built in with `--all`
 or `--apps` (Section 6.2.1):
 
-| Arm (`UPIC`) | RISC-V (`URV3`) | What it shows |
+| Arm (`.ELF`) | RISC-V (`URV3`) | What it shows |
 |---|---|---|
-| `HELLO.BIN` | `H-RV.BIN` | maps 4 MB of VRAM, checks it, writes `HELLO.LOG` / `HELLORV.LOG` |
-| `QUIET.BIN` | `QUIET-RV.BIN` | headless (never prints, gets no window), writes `/XXX.TXT` |
-| `CASE.BIN` | `CASE-RV.BIN` | keyboard: swaps the case of what you type in its window |
-| `SMPAPP.BIN` | `SMP-RV.BIN` | two threads verifying 8 MB of VRAM (threads only when native) |
-| `PROD.BIN` | `PROD-RV.BIN` | shared-memory producer on segment `ipc0` |
-| `CONS.BIN` | `CONS-RV.BIN` | shared-memory consumer on `ipc0` |
-| `VMEM.BIN` | `VMEM-RV.BIN` | 16 MB VRAM loop that forces SD swap traffic |
-| `MAT-ARM.BIN` | `MAT-RV.BIN` | 1000x1000 float linear solvers: block LU on the Arm FPU / SOR in software float (Section 8.9) |
+| `HELLO.ELF` | `H-RV.BIN` | maps 4 MB of VRAM, checks it, writes `HELLO.LOG` / `HELLORV.LOG` |
+| `QUIET.ELF` | `QUIET-RV.BIN` | headless (never prints, gets no window), writes `/XXX.TXT` |
+| `CASE.ELF` | `CASE-RV.BIN` | keyboard: swaps the case of what you type in its window |
+| `SMPAPP.ELF` | `SMP-RV.BIN` | two threads verifying 8 MB of VRAM (threads only when native) |
+| `PROD.ELF` | `PROD-RV.BIN` | shared-memory producer on segment `ipc0` |
+| `CONS.ELF` | `CONS-RV.BIN` | shared-memory consumer on `ipc0` |
+| `VMEM.ELF` | `VMEM-RV.BIN` | 16 MB VRAM loop that forces SD swap traffic |
+| `MAT-ARM.ELF` | `MAT-RV.ELF` | 1000x1000 float linear solvers: block LU on the Arm FPU / SOR in software float (Section 8.9) |
 
 Example session on either root (shown with the ARM root's prompt):
 
 ```text
 rp2350-arm:/# arch
 rp2350-arm:/# exec H-RV.BIN                      # native on the RISC-V root, guest on the ARM root
-rp2350-arm:/# spawn PROD.BIN CONS-RV.BIN         # Arm producer -> shared memory -> RISC-V consumer
+rp2350-arm:/# spawn PROD.ELF CONS-RV.BIN         # Arm producer -> shared memory -> RISC-V consumer
 rp2350-arm:/# ps
 rp2350-arm:/# kill all
 rp2350-arm:/# shm rm ipc0
-rp2350-arm:/# spawn MAT-ARM.BIN MAT-RV.BIN       # the two solvers together, one window each
+rp2350-arm:/# spawn MAT-ARM.ELF MAT-RV.ELF       # the two solvers together, one window each
 ```
 
 ## 6.5 Terminals per app: the serial line, multiplexing and `mux.py`
@@ -576,7 +576,7 @@ next tool.
 An app starts **without** a terminal. The kernel gives it the lowest free
 channel the **first time** the app prints (`puts`, `put_hex`, `put_dec`) or
 reads the keyboard (`getc`, `getc_nonblock`). An app that never does either
-(for example `QUIET.BIN`) never gets a channel and never opens a window. All
+(for example `QUIET.ELF`) never gets a channel and never opens a window. All
 threads of an app share its channel, on whichever core they run. A guest app
 gets its channel the same way: its `puts` goes through the mailbox to
 `guest-proxy` on Core 0, which writes it to the line.
@@ -596,7 +596,7 @@ and `mux.py` removes them from anything you type.
 | Frame | Meaning | Example (shown with `<RS>`/`<US>`) |
 |---|---|---|
 | `RS` *ch* *text* `US` | output *text* for channel *ch* (`0`..`8`) | `<RS>0rp2350-arm:/# <US>` |
-| `RS` `O` *ch* *pid*`:`*name* `US` | **open**: channel *ch* now belongs to app *name* with process id *pid* | `<RS>O13:MAT-ARM.BIN<US>` |
+| `RS` `O` *ch* *pid*`:`*name* `US` | **open**: channel *ch* now belongs to app *name* with process id *pid* | `<RS>O13:MAT-ARM.ELF<US>` |
 | `RS` `C` *ch* *code* `US` | **close**: the app on channel *ch* ended with exit code *code* (hex) | `<RS>C10x0<US>` |
 | `RS` `C` *ch* `K:`*code* `US` | **close, killed**: it was stopped by `kill` | `<RS>C2K:0x...<US>` |
 
@@ -638,7 +638,7 @@ int k = sys->getc_nonblock ();      /* a key, or -1 if none is waiting */
 
 There is no line editing or echo for apps: `getc` returns every byte as it
 is typed (`Enter` arrives as `\r`). If the app wants the user to see what
-was typed, it prints it back itself; `CASE.BIN` is the example (it echoes
+was typed, it prints it back itself; `CASE.ELF` is the example (it echoes
 each key with its case swapped).
 
 In plain mode (`mux off`) the same calls still work: output goes straight to
@@ -673,10 +673,10 @@ boot self-test runs first, up to 120 s), sends `mux on`, and draws:
 Example with the two solvers:
 
 ```text
-rp2350-arm:/# spawn MAT-ARM.BIN MAT-RV.BIN
+rp2350-arm:/# spawn MAT-ARM.ELF MAT-RV.ELF
 ```
 
-Two windows open on the right, `MAT-ARM.BIN` and `MAT-RV.BIN`, each showing
+Two windows open on the right, `MAT-ARM.ELF` and `MAT-RV.ELF`, each showing
 only its own progress lines, while the shell on the left stays usable (`ps`,
 `kill`, `ls` ...).
 
@@ -723,9 +723,9 @@ The OS keeps running meanwhile: a pushed app can be run with `exec` at once.
 
 | Way | Reflash? | Notes |
 |---|---|---|
-| `xfer.py push` (`./shell.sh --push FILE [NAME]`) | no | over the serial line; the card stays in the board; at most **16 KB** per file (the board's `s_xfer_buf[16384]`), enough for apps (at most 8 KB) |
+| `xfer.py push` (`./shell.sh --push FILE [NAME]`) | no | over the serial line; the card stays in the board; at most **40 KB** per file (the board's `s_xfer_buf`, `APP_IMAGE_KB` + 16 KB), enough for apps (at most 8 KB) |
 | SD card in a PC card reader | no | partition 1 is ordinary FAT32: copy the files, put the card back, reset the board; no size limit |
-| built into the firmware (`./shell.sh --root … --app FILE`, 6.2.1) | yes | the way `HELLO.BIN` … `MAT-RV.BIN` get there |
+| built into the firmware (`./shell.sh --root … --app FILE`, 6.2.1) | yes | the way `HELLO.ELF` … `MAT-RV.ELF` get there |
 
 - **Short names only.** The board's FAT32 code reads only 8.3 names in the
   root folder, and skips long-name entries. Use names like `MYAPP.BIN`.
@@ -990,8 +990,19 @@ cores, as the `micro-os-plus-iii-riscv` board tests do.
 
 ## 8.1 What an app is
 
-An app is a **flat binary file** (`.BIN`) on the FAT32 partition, at most
-**8,192 bytes**, built **position-independent** (it runs wherever the OS
+In this branch, **ARM apps are `.ELF` files**: the compiler's relocatable
+object, placed and linked by the OS (SCL's `scl::reloc`), written as a
+normal C program (`main (argc, argv)`, `printf`) with libunix, or in C++.
+That is described in `docs/new_app.md` and `docs/cpp_apps_design.md`
+§18. RISC-V apps can be `.ELF` objects too (the examples of
+`tests/rp2350-unix-mixt/`: `OPER-RV.ELF`, `TPC-RV.ELF`, `MAT-RV.ELF`,
+...), loaded by the same loader with its RISC-V relocations; an `.ELF` app
+file is at most 40,959 bytes (`new_app.md` §7). Only the seven RISC-V
+built-ins of `apps_rv/` (`H-RV.BIN` …) are still **flat `.BIN` files**,
+as below.
+
+A `.BIN` app is a **flat binary file** on the FAT32 partition, at most
+**24 KB** (the image area), built **position-independent** (it runs wherever the OS
 copies it) and **without any C library**. It starts with a 16-byte header:
 
 ```c
@@ -1009,10 +1020,12 @@ and has one entry function, which receives the system-call table:
 int app_entry (const unix_api_t* sys, uint32_t arg);
 ```
 
-The return value becomes the exit code shown by `ps`, `wait` and `kill`.
-**The same app runs on both roots**: on one root natively, on the other as a
-guest on Core 1. The OS decides by looking at `magic`; your app does not have
-to know.
+(an ARM `.ELF` app with libunix has it too: libunix's `crt0` defines it
+and calls `main`). `arg` is the address of the argument block of `exec NAME
+args` (`unix_args_t`). The return value becomes the exit code shown by `ps`,
+`wait` and `kill`. **The same app runs on both roots**: on one root
+natively, on the other as a guest on Core 1. The OS decides by the file
+(`magic`, or the ELF machine); your app does not have to know.
 
 ## 8.2 The rules (both ISAs)
 
@@ -1021,8 +1034,8 @@ to know.
   `sys->mmap()` / `sys->vmalloc()`. Constant tables (`const`) are fine.
 - **No C library.** No `printf`, `strlen`, `memcpy` from libc; write small
   helpers yourself (see `hello.c`), or let GCC inline them.
-- **Size limit 16,383 bytes** for the whole file, header included (`exec`
-  reads it into the slot's 16 KB main stack first).
+- **Size limit 24 KB** for the whole file, header included (the image
+  area it is copied into).
 - **Stack:** 16 KB for the app's main thread (on a guest too), 4 KB for the
   second thread of a native app. Bigger data goes to VRAM, not the stack.
 - **Float:** Arm apps have the hardware FPU (single precision,
@@ -1090,21 +1103,24 @@ memory, the same ASID and the same swap.
 
 | Folder | Apps | Shows |
 |---|---|---|
-| `oper/` | `OPER.BIN`, `OPER-RV.BIN` | the smallest app (C++): `add()` / `prod()` templates, ARM hard float vs RISC-V soft float |
-| `tpc/` | `TPC.BIN`, `TPC-RV.BIN` | two threads of one process, a mailbox in `mmap` memory |
-| `tpc-split/` | `TSND*.BIN`, `TRCV*.BIN` | two apps, any ISA pair, two mailboxes in named shared memory |
-| `calc/` | `CALC.BIN` | ARM only: an FPU sum over 8 MB of virtual memory |
+| `oper/` | `OPER.ELF`, `OPER-RV.ELF` | the smallest app (C++): `add()` / `prod()` templates, ARM hard float vs RISC-V soft float |
+| `tpc/` | `TPC.ELF`, `TPC-RV.ELF` | two threads of one process, a mailbox in `mmap` memory |
+| `tpc-split/` | `TSND.ELF`, `TRCV.ELF`, `TSND-RV.ELF`, `TRCV-RV.ELF` | two apps, any ISA pair, two mailboxes in named shared memory |
+| `calc/` | `CALC.ELF` | ARM only: a C program with `main` and `printf` (libunix); an FPU sum over 8 MB of virtual memory |
 
 In short: copy a folder, rename the source and the names in the Makefile,
 run `make` there (it uses the compilers in `xpacks/.bin` and the ABI of
-`tests/rp2350-unix-lite`), then `./shell.sh --push MYAPP.BIN` and
-`exec MYAPP.BIN`. Each `.BIN` must start with its 16-byte header, with
-`app_entry` at offset `0x10`, and be at most 16,383 bytes. A C++ `.ELF` app
-(ARM root) has no header: see `cppdemo/` and `new_app.md` §14.
+`tests/rp2350-unix-lite`), then `./shell.sh --push MYAPP.ELF` and
+`exec MYAPP.ELF`. A `.BIN` must start with its 16-byte header, with
+`app_entry` at offset `0x10`; an `.ELF` has no header. An `.ELF` file is
+at most 40,959 bytes, a `.BIN` 24 KB. See `new_app.md` (§3 to §13; §15
+for `.BIN`).
 
 ## 8.6 What the linker scripts do
 
-- **`apps/app.ld`** (Arm): puts `.upic_header` at offset 0, then
+- **`apps/app_elf.ld`** (Arm `.ELF`, with `-r`): merges the many sections
+  of a C/C++ object into a few, so the loader's section limit holds.
+- **`apps/app.ld`** (Arm flat binary, no longer used by the apps): puts `.upic_header` at offset 0, then
   `.text.app_entry`, then the rest of the code and constants; discards
   `.data`, `.bss`, `.ARM.*` and notes. With `-fPIC`, GCC reaches constants and
   functions PC-relative, so no relocation is needed.
@@ -1141,7 +1157,7 @@ fine for data that only one side writes.
 
 ## 8.9 Example: two 1000x1000 float solvers running together
 
-`MAT-ARM.BIN` and `MAT-RV.BIN` are two real number-crunching apps. Each one
+`MAT-ARM.ELF` and `MAT-RV.ELF` are two real number-crunching apps. Each one
 solves a system of **1000 linear equations in 1000 unknowns**, single
 precision `float`, with the matrix in the app's virtual memory (far bigger
 than the chip's SRAM, so it pages to the SD card). They are meant to run **at
@@ -1149,7 +1165,7 @@ the same time**, one Arm and one RISC-V, each in its own window:
 
 ```sh
 ./shell.sh --root arm --mux        # or: --root riscv --mux
-# rp2350-arm:/# spawn MAT-ARM.BIN MAT-RV.BIN
+# rp2350-arm:/# spawn MAT-ARM.ELF MAT-RV.ELF
 ```
 
 On the ARM root, `MAT-ARM` is native and `MAT-RV` runs on Core 1 as a
@@ -1157,7 +1173,7 @@ guest; on the RISC-V root it is the other way round. `kill <pid>` stops
 either one cleanly (both check `should_stop()`). Both call `sys->yield()`
 after every tile or row: guest apps share Core 1 **cooperatively**, so
 without it a guest solver would keep Core 1 to itself and a second guest app
-(for example `spawn MAT-RV.BIN MAT-RV.BIN` on the ARM root) would only start
+(for example `spawn MAT-RV.ELF MAT-RV.ELF` on the ARM root) would only start
 when the first one ends. Native apps do not need it (µOS++ switches them on
 its own), but the same binary is a guest on the other root.
 
@@ -1173,7 +1189,7 @@ its own), but the same binary is a guest on the other root.
 - `b = A x_true`, so at the end each app compares its `x` with `x_true` and
   prints the largest difference. **PASS** means it is below `1e-3`.
 
-**`MAT-ARM.BIN`: block LU, hardware FPU** (`solver/mat_arm.c`, 3,264 B)
+**`MAT-ARM.ELF`: block LU, hardware FPU** (`solver/mat_arm.c`; 3,264 B as a `.BIN`, 8,900 B as an `.ELF` with `printf`)
 
 - The matrix is cut into 40 x 40 **tiles** of 25 x 25 floats (2,500 B). Each
   tile sits in its own 4 KB virtual page: 1,600 pages = 6.4 MB, plus one page
@@ -1195,7 +1211,7 @@ its own), but the same binary is a guest on the other root.
   (10 sweeps, `max|x-x_true| = 4.172e-06 PASS`). When spawned concurrently
   (10.4 MB combined), pages above 7 MB spill transparently to microSD.
 
-**`MAT-RV.BIN`: iterative SOR with under-relaxation, software float**
+**`MAT-RV.ELF`: iterative SOR with under-relaxation, software float**
 (`solver/mat_rv.c`, 7,508 B, of which about 4 KB is libgcc's float code)
 
 - Each matrix row is in its own 4 KB virtual page: 1,000 floats, then
@@ -1228,13 +1244,13 @@ its own), but the same binary is a guest on the other root.
 3. `cmake/seed-apps.py` turns every app `.bin` into a C byte array in
    `build/arm/gen/seed_apps.h` (`build/riscv/gen/seed_apps_rv.h` for the
    RISC-V root), with the table `g_seed_apps[]` that names them
-   (`"MAT-ARM.BIN"`, `"MAT-RV.BIN"`, ...).
+   (`"MAT-ARM.ELF"`, `"MAT-RV.ELF"`, ...).
 4. `main.cpp` includes that header, so the apps become part of the firmware
    image, and `shell.sh` writes that image into the RP2350's **QSPI flash**
    with OpenOCD.
 5. When they are built in (`--all`, or `--apps` naming them), `main.cpp`
    copies them at every boot from flash onto the **FAT32 partition of the
-   SD card** as `/MAT-ARM.BIN` and `/MAT-RV.BIN` (two of the install
+   SD card** as `/MAT-ARM.ELF` and `/MAT-RV.ELF` (two of the install
    checks of the self-test). `spawn` and `exec` load apps from the SD card into
    RAM, never from flash.
 
@@ -1256,7 +1272,7 @@ prebuilt with `--app FILE.BIN`, or simply copied to a running board with
 | `run.sh` ends without `RESULT:` | the shell finished on Core 1 | read `s_fail`/`s_pass` over SWD (7.4) |
 | OpenOCD cannot flash after a RISC-V run | Arm debug ports unavailable | rescue reset (7.1), then flash |
 | RISC-V root hangs at SD initialisation | Hazard3 cycle counter stopped (`mcountinhibit`) | fixed in the RISC-V port (cleared on both harts) |
-| `exec: '...' invalid header` | wrong magic or `entry_offset` | check the 16-byte header; magic `UPIC` or `URV3` |
+| `exec: '...' invalid header` | a `.BIN` with a wrong magic or `entry_offset` | check the 16-byte header; magic `URV3` (or `UPIC`) |
 | `exec: all 4 process slots busy` | 4 apps already running | `ps`, then `kill` |
 | An app's thread call returns `-1` | it runs as a guest | threads exist only for native apps |
 | `tlb_sd_init` returns `-5` (`TLB_E_IO`) right after switching to `--sdio` | microSD card is still latched in SPI mode from an earlier `--spi` run (SD spec) | power-cycle the board once (unplug/replug USB or re-insert the microSD card); subsequent SDIO flashes need no power cycle |
@@ -1271,7 +1287,7 @@ prebuilt with `--app FILE.BIN`, or simply copied to a running board with
 | `tests/rp2350-unix-lite/main.cpp` | **the OS** (both roots) |
 | `tests/rp2350-unix-lite/unix_abi.h` | the app ABI |
 | `tests/rp2350-unix-lite/apps/`, `apps_rv/` | Arm and RISC-V apps + linker scripts |
-| `tests/rp2350-unix-mixt/solver/` | the two 1000x1000 float solver apps (`MAT-ARM.BIN`, `MAT-RV.BIN`) |
+| `tests/rp2350-unix-mixt/solver/` | the two 1000x1000 float solver apps (`MAT-ARM.ELF`, `MAT-RV.ELF`) |
 | `tests/rp2350-unix-lite/rv_sup/` | RISC-V guest supervisor (`rv_bridge.h` = mailbox) |
 | `tests/rp2350-unix-mixt/arm_sup/` | Arm guest supervisor |
 | `tests/rp2350-unix-mixt/shared/guest_bridge.h` | mailbox layout used by `arm_sup` |

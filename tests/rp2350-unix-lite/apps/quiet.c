@@ -1,54 +1,32 @@
 /*
- * quiet.c - Headless (no-terminal) Cortex-M33 PIC userland app (/QUIET.BIN).
+ * quiet.c - an app with no terminal (/QUIET.ELF).
  *
- * Demonstrates an app that does NOT need a terminal window:
- *   - Never calls sys->puts(), sys->put_hex(), or sys->put_dec(), so the
- *     kernel leaves TTY=none and mux.py opens ZERO terminal panes/PTYs!
- *   - Maps a private 1 MB virtual buffer @ 0x60000000 in its own ASID,
- *     verifies it, writes "done!\n" to /XXX.TXT on FAT32 Partition 1,
- *     unmaps cleanly, and exits with 0x700 + asid.
+ * It never prints, so the OS opens no terminal for it (and mux.py no pane).
+ * It maps a private 1 MB buffer at 0x60000000 in its own address space,
+ * checks it, writes "done!\n" to /XXX.TXT on the SD card, unmaps it, and
+ * exits with 0x700 + its ASID.
  */
+#include "unix.h"
 
-#include "../unix_abi.h"
-
-int app_entry (const unix_api_t* sys, uint32_t arg);
-
-__attribute__ ((section (".upic_header"), used))
-const upic_header_t g_hdr = {
-  UPIC_MAGIC,
-  16u,
-  0u,
-  7u
-};
-
-__attribute__ ((section (".text.app_entry"), used))
 int
-app_entry (const unix_api_t* sys, uint32_t arg)
+main (void)
 {
-  uint32_t asid = sys->getasid ();
+  uint32_t asid = sys_getasid ();
+  uint32_t tag  = 0x77000000u ^ (uint32_t)getpid () ^ asid;
 
-  void* p = sys->mmap ((void*)0x60000000u, 1u << 20, U_PROT_RW,
-                       U_MAP_ANON | U_MAP_FIXED);
-  if (p == U_MAP_FAILED)
+  void* p = mmap ((void*)0x60000000u, 1u << 20, PROT_READ | PROT_WRITE,
+                  MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+  if (p == MAP_FAILED)
     return -1;
 
   volatile uint32_t* buf = (volatile uint32_t*)p;
-  buf[0]                 = 0x77000000u ^ arg ^ asid;
+  buf[0]                 = tag;
   buf[262143]            = ~buf[0];
-  sys->sleep_ms (20u);
-  int ok = (buf[0] == (0x77000000u ^ arg ^ asid)) && (buf[262143] == ~buf[0]);
+  usleep (20000u);
+  int ok = (buf[0] == tag) && (buf[262143] == ~buf[0]);
 
-  /* Write "done!\n" to /XXX.TXT on FAT32 Partition 1 (stack-only PIC). */
-  char msg[8];
-  msg[0] = 'd'; msg[1] = 'o'; msg[2] = 'n'; msg[3] = 'e';
-  msg[4] = '!'; msg[5] = '\n'; msg[6] = '\0';
-
-  char fname[12];
-  fname[0] = 'X'; fname[1] = 'X'; fname[2] = 'X'; fname[3] = ' ';
-  fname[4] = ' '; fname[5] = ' '; fname[6] = ' '; fname[7] = ' ';
-  fname[8] = 'T'; fname[9] = 'X'; fname[10] = 'T'; fname[11] = '\0';
-
-  int wr = sys->write_file (fname, msg, 6u);
-  sys->munmap (p, 1u << 20);
+  /* The OS takes the 11-character 8.3 form: "XXX     TXT". */
+  int wr = sys_write_file ("XXX     TXT", "done!\n", 6u);
+  munmap (p, 1u << 20);
   return (ok && wr == 0) ? (int)(0x700u + asid) : -2;
 }

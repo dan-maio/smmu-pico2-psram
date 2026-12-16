@@ -15,19 +15,18 @@
  */
 #include <exception>
 #include <typeinfo>
-#include "unix_abi.h"
+#include "unix.h"
 
-static const unix_api_t* g_sys;
 static int s_fail;
 static int s_alive; /* objects constructed and not yet destroyed */
 
 static void
 check (bool ok, const char* what, uint32_t got)
 {
-  g_sys->put_dec (what, got);
+  printf ("%s%lu\n", what, (unsigned long)got);
   if (!ok)
     {
-      g_sys->puts ("  ^ FAIL\n");
+      printf ("  ^ FAIL\n");
       s_fail++;
     }
 }
@@ -85,16 +84,15 @@ rethrower ()
     }
 }
 
-extern "C" __attribute__ ((section (".text.app_entry"), used)) int
-app_entry (const unix_api_t* sys, uint32_t arg)
+int
+main (int argc, char**)
 {
-  g_sys = sys;
-  sys->puts ("cppeh: C++ exceptions and RTTI in an .ELF app\n");
+  printf ("cppeh: C++ exceptions and RTTI in an .ELF app\n");
 
   int got = 0;
   try
     {
-      if (arg == 0x42u)
+      if (argc >= 1) /* always: the compiler cannot drop the throw */
         throw 17;
     }
   catch (int v)
@@ -168,6 +166,6 @@ app_entry (const unix_api_t* sys, uint32_t arg)
   check (typeid (*b) == typeid (derived) && typeid (*b) != typeid (other),
          "typeid of the dynamic type: 1 = ", typeid (*b) == typeid (derived));
 
-  sys->put_dec ("cppeh: failed checks = ", s_fail);
+  printf ("cppeh: failed checks = %d\n", s_fail);
   return s_fail;
 }

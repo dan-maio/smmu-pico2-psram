@@ -1,6 +1,6 @@
 /*
  * mat_common.h - Shared pieces of the two 1000x1000 float solver apps
- *                (MAT-ARM.BIN and MAT-RV.BIN).
+ *                (MAT-ARM.ELF and MAT-RV.ELF).
  *
  * Both apps solve the same system A x = b:
  *   - off-diagonal a(r,c) = pseudo-random value in [-5, +5] (a hash of r, c);
@@ -12,8 +12,8 @@
  *   - b = A x_true, so each app checks max |x - x_true| at the end.
  *
  * Same generator as the 300x300 solver of tests/rp2350-smp-demo (Stage 6).
- * No libc: only the unix_api_t calls, plain C, and on RISC-V the libgcc
- * soft-float routines (Hazard3 has no FPU).
+ * Include unix.h (libunix) first. On RISC-V the float arithmetic is done
+ * by the libgcc soft-float routines (Hazard3 has no FPU).
  */
 
 #ifndef MAT_COMMON_H
@@ -47,7 +47,7 @@ mat_fabs (float v)
 
 /* ---- tiny text helpers (no libc) ---------------------------------------- */
 
-static unsigned
+__attribute__ ((unused)) static unsigned
 mat_cat (char* d, unsigned p, const char* s)
 {
   while (*s)
@@ -56,7 +56,7 @@ mat_cat (char* d, unsigned p, const char* s)
   return p;
 }
 
-static unsigned
+__attribute__ ((unused)) static unsigned
 mat_u32 (char* d, unsigned p, uint32_t v)
 {
   char     t[12];
@@ -74,7 +74,7 @@ mat_u32 (char* d, unsigned p, uint32_t v)
 }
 
 /* v as "-1.234e-05". */
-static unsigned
+__attribute__ ((unused)) static unsigned
 mat_sci (char* d, unsigned p, float v)
 {
   if (v < 0.0f)

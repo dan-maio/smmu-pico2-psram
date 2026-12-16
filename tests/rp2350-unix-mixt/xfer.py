@@ -115,8 +115,8 @@ def do_push(fd: int, local_path: str, remote_name: str) -> int:
     data = pathlib.Path(local_path).read_bytes()
     size = len(data)
     full_crc = zlib.crc32(data) & 0xFFFFFFFF
-    if size == 0 or size > 16384:
-        print(f"ERROR: file size {size} out of range (1..16384 B)")
+    if size == 0 or size > 40960:  # the board's rx buffer: an app file's limit + 1
+        print(f"ERROR: file size {size} out of range (1..40960 B)")
         return 1
 
     wake_prompt(fd)

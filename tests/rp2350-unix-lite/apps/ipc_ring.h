@@ -1,7 +1,7 @@
 /*
  * ipc_ring.h - Shared lock-free 1 KB-slot ring buffer placed inside a POSIX
  *              named SHM segment (`"ipc0"`, 64 KB @ 0x6FF00000) for cross-ASID,
- *              cross-core IPC between PROD.BIN and CONS.BIN.
+ *              cross-core IPC between PROD.ELF and CONS.ELF.
  */
 
 #ifndef RP2350_IPC_RING_H_

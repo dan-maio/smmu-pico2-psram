@@ -22,12 +22,12 @@
 # Apps on the SD card. By default shell.sh puts NO app there: an app gets
 # onto the card only with one of these (built into the image and written at
 # every boot), or with --push (copied once, no reflash):
-#   --all                              # all apps: the 16 built-in ones + CALC, OPER,
-#                                      # TPC, TPC-SPLIT, CPPDEMO.ELF (make in calc/, oper/,
-#                                      # tpc/, tpc-split/, cppdemo/, cppeh/)
+#   --all                              # all apps: the 16 built-in ones + the .ELF apps
+#                                      # CALC, OPER, TPC, TPC-SPLIT, CPPDEMO, CPPEH (make in
+#                                      # calc/, oper/, tpc/, tpc-split/, cppdemo/, cppeh/)
 #   --apps "HELLO MAT-ARM MAT-RV"      # only these built-in apps
-#   --app ~/x/MYAPP.BIN                # add your own prebuilt app (repeatable)
-#   e.g. ./shell.sh --root arm --apps "HELLO H-RV" --app ../MYAPP.BIN
+#   --app ~/x/MYAPP.ELF                # add your own prebuilt app (repeatable)
+#   e.g. ./shell.sh --root arm --apps "HELLO H-RV" --app ../MYAPP.ELF
 # --root ... --test implies --all (the board tests run the built-in apps).
 #
 # Flashing: shell.sh flashes only when the built image differs from the one
@@ -186,11 +186,12 @@ if [ "$MODE" = "flash" ]; then
   # --test needs the built-in apps on the card: it implies --all.
   [ "$EXTRA_ACTION" = "test" ] && ALL_APPS=1
   if [ "$ALL_APPS" = 1 ]; then
-    # All apps: the built-in ones, plus the standalone examples (built here).
+    # All apps: the built-in ones, plus the standalone examples (built here,
+    # all .ELF; a .BIN left over from an older build is not taken).
     APPS="all"
     for d in calc oper tpc tpc-split cppdemo cppeh; do
       make -s -C "$TOOLS_DIR/$d"
-      for f in "$(pwd)/$TOOLS_DIR/$d"/*.BIN "$(pwd)/$TOOLS_DIR/$d"/*.ELF; do
+      for f in "$(pwd)/$TOOLS_DIR/$d"/*.ELF; do
         [ -e "$f" ] || continue
         EXTRA_APPS="${EXTRA_APPS:+$EXTRA_APPS;}$f"
       done

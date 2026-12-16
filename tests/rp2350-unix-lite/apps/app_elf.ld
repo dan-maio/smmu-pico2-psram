@@ -8,6 +8,11 @@
  * into a few, whatever the size of the app. Link with
  *     -r -Wl,--force-group-allocation -T app_elf.ld
  * (--force-group-allocation dissolves the groups so their sections merge).
+ *
+ * The same script serves both ISAs: ARM apps have .ARM.extab / .ARM.exidx;
+ * RISC-V apps may get small-data sections from libgcc (.srodata, .sdata,
+ * .sbss), merged here into the normal ones, and .eh_frame, dropped (the
+ * apps have no exceptions, and nothing in the app refers to it).
  */
 SECTIONS {
     .text : {
@@ -16,6 +21,7 @@ SECTIONS {
     }
     .rodata : {
         *(.rodata .rodata.*)
+        *(.srodata .srodata.*)
     }
     .ARM.extab : {
         *(.ARM.extab .ARM.extab.*)
@@ -33,9 +39,14 @@ SECTIONS {
     }
     .data : {
         *(.data .data.*)
+        *(.sdata .sdata.*)
     }
     .bss : {
         *(.bss .bss.*)
+        *(.sbss .sbss.*)
         *(COMMON)
+    }
+    /DISCARD/ : {
+        *(.eh_frame)
     }
 }

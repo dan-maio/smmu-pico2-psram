@@ -84,6 +84,17 @@ typedef struct unix_api
 
 typedef int (*upic_entry_fn) (const unix_api_t* sys, uint32_t arg);
 
+/* The second argument of app_entry: the address of the process's command
+ * line, kept in its slot. libunix's crt0 turns it into main (argc, argv);
+ * a .BIN app gets the same address and may use it as a plain number. */
+#define UNIX_MAX_ARGS 8u
+typedef struct unix_args
+{
+  uint32_t argc;                        /* 1..UNIX_MAX_ARGS */
+  char*    argv[UNIX_MAX_ARGS + 1u];    /* argv[argc] = NULL */
+  char     str[128];                    /* the strings argv points into */
+} unix_args_t;
+
 /* 16-byte header at offset 0 of every .BIN app stored on FAT32. */
 typedef struct upic_header
 {

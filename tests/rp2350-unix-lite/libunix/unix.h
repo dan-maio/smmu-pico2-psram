@@ -1,0 +1,99 @@
+/*
+ * unix.h - the C API of an .ELF app (libunix).
+ *
+ * An app is a normal C/C++ program: int main (int argc, char** argv).
+ * libunix (linked into the app) starts it and turns these calls into the
+ * OS's system calls. Standard C / POSIX names are used where the meaning
+ * is the same; the calls with no standard equivalent start with sys_.
+ */
+#ifndef RP2350_UNIX_H_
+#define RP2350_UNIX_H_
+
+#include <stdarg.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* ---- stdio (output to the process's own terminal) ---------------------- */
+#ifndef EOF
+#define EOF (-1)
+#endif
+int printf (const char* fmt, ...) __attribute__ ((format (printf, 1, 2)));
+int vprintf (const char* fmt, va_list ap);
+int snprintf (char* buf, size_t size, const char* fmt, ...)
+    __attribute__ ((format (printf, 3, 4)));
+int vsnprintf (char* buf, size_t size, const char* fmt, va_list ap);
+int puts (const char* s);  /* adds a newline, as in C */
+int putchar (int c);
+int getchar (void);        /* blocking; EOF when the process is killed */
+
+/* ---- string.h ---------------------------------------------------------- */
+void*  memcpy (void* dst, const void* src, size_t n);
+void*  memmove (void* dst, const void* src, size_t n);
+void*  memset (void* dst, int c, size_t n);
+int    memcmp (const void* a, const void* b, size_t n);
+size_t strlen (const char* s);
+int    strcmp (const char* a, const char* b);
+int    strncmp (const char* a, const char* b, size_t n);
+char*  strcpy (char* dst, const char* src);
+char*  strncpy (char* dst, const char* src, size_t n);
+char*  strchr (const char* s, int c);
+
+/* ---- stdlib.h ---------------------------------------------------------- */
+int  atoi (const char* s);
+long strtol (const char* s, char** end, int base);
+int  abs (int v);
+
+/* ---- unistd.h / sched.h / time --------------------------------------- */
+int          getpid (void);
+int          usleep (unsigned int usec); /* in steps of 1 ms */
+unsigned int sleep (unsigned int sec);
+int          sched_yield (void);
+int          sched_getcpu (void);        /* 0 or 1 */
+
+/* ---- sys/mman.h (anonymous memory in the process's 256 MB space) ------ */
+#define PROT_NONE     0x0
+#define PROT_READ     0x1
+#define PROT_WRITE    0x2
+#define MAP_ANONYMOUS (1 << 0)
+#define MAP_ANON      MAP_ANONYMOUS
+#define MAP_PRIVATE   (1 << 1)
+#define MAP_SHARED    (1 << 2)
+#define MAP_FIXED     (1 << 3)
+#define MAP_GUARD     (1 << 6) /* not POSIX: a guard page below the region */
+#define MAP_FAILED    ((void*)(uintptr_t)-1)
+void* mmap (void* addr, size_t len, int prot, int flags, int fd, long off);
+int   munmap (void* addr, size_t len);
+int   mprotect (void* addr, size_t len, int prot);
+
+/* ---- this OS: no standard equivalent ------------------------------------ */
+void*    sys_vmalloc (size_t bytes);  /* in the 0x60000000 VRAM window */
+void     sys_vfree (void* ptr);
+uint32_t sys_getasid (void);
+uint32_t sys_cycles (void);           /* CPU cycle counter */
+int      sys_write_file (const char* name83, const void* data, uint32_t len);
+int      sys_read_file (const char* name83, void* dst, uint32_t max_len,
+                        uint32_t* out_len);
+/* A second thread in the same process: fn (arg). Returns a thread id. */
+int      sys_thread_create (int (*fn) (void* arg), void* arg);
+int      sys_thread_join (int tid);   /* fn's return value */
+int      sys_should_stop (void);      /* non-zero after kill / Ctrl-C */
+#define SHM_CREAT (1u << 0)
+#define SHM_EXCL  (1u << 1)
+#define SHM_TRUNC (1u << 2)
+void*    sys_shm_open (const char* name, size_t bytes, uint32_t flags);
+int      sys_shm_close (const char* name);
+int      sys_shm_unlink (const char* name);
+int      sys_getc_nonblock (void);    /* a key, or EOF if none */
+uint32_t sys_atomic_add (volatile uint32_t* addr, uint32_t delta);
+int      sys_vread (const void* va, void* dst, uint32_t len);
+int      sys_vwrite (void* va, const void* src, uint32_t len);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* RP2350_UNIX_H_ */

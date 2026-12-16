@@ -1,7 +1,7 @@
 /*
  * prod_rv.c - Native Hazard3 RISC-V POSIX SHM Producer (/PROD-RV.BIN).
  *
- * Publishes 1 KB checksummed frames into "ipc0" (@ 0x6FF00000) so ARM CONS.BIN
+ * Publishes 1 KB checksummed frames into "ipc0" (@ 0x6FF00000) so ARM CONS.ELF
  * or RISC-V CONS-RV.BIN can consume them live across Core 0 <-> Core 1!
  */
 

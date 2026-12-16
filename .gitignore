@@ -11,3 +11,10 @@ tests/rp2350-unix-mixt/calc/*.elf
 tests/rp2350-unix-mixt/calc/*.BIN
 tests/rp2350-unix-mixt/cppdemo/*.ELF
 tests/rp2350-unix-mixt/cppeh/*.ELF
+tests/rp2350-unix-mixt/tpc/*.ELF
+tests/rp2350-unix-mixt/tpc-split/*.ELF
+tests/rp2350-unix-mixt/oper/*.ELF
+tests/rp2350-unix-mixt/calc/*.ELF
+tests/rp2350-unix-lite/libunix/build-arm/
+tests/rp2350-unix-lite/libunix/build-rv/
+tests/rp2350-unix-mixt/*/*.ELF.full

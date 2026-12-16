@@ -1,0 +1,346 @@
+From 2b8e7545c19767cd13b8395fa6460818bbdc3636 Mon Sep 17 00:00:00 2001
+From: tlb-smmu <tlb-smmu@localhost>
+Date: Wed, 16 Dec 2026 13:38:17 +0200
+Subject: [PATCH] reloc: RISC-V (RV32) relocatable objects
+
+scl::reloc took only ARM objects. It now also takes EM_RISCV ET_REL
+objects (gcc -r with -mcmodel=medany -mno-relax): their SHT_RELA
+sections are applied by a new header-only applier, riscv-reloc.hpp:
+32, 32_PCREL, BRANCH, JAL, RVC_BRANCH, RVC_JUMP, CALL, CALL_PLT,
+PCREL_HI20, PCREL_LO12_I/S, HI20, LO12_I/S, ADD/SUB 8/16/32, SUB6,
+SET6/8/16/32. RELAX and ALIGN are ignored: nothing is relaxed, so the
+assembler's padding stays and nothing moves. A PCREL_LO12 names the
+auipc of its PCREL_HI20; that HI20 is looked up in the same section by
+its site address.
+
+The loader is pure data work, so either ISA can load either kind of
+object (an ARM OS placing a RISC-V guest, and the other way round).
+module::machine records which one it is.
+---
+ include/reloc/reloc-loader.hpp |   1 +
+ include/reloc/riscv-reloc.hpp  | 185 +++++++++++++++++++++++++++++++++
+ src/reloc/reloc-loader.cpp     |  66 +++++++++++-
+ 3 files changed, 249 insertions(+), 3 deletions(-)
+ create mode 100644 include/reloc/riscv-reloc.hpp
+
+diff --git a/include/reloc/reloc-loader.hpp b/include/reloc/reloc-loader.hpp
+index f886985..300cf76 100644
+--- a/include/reloc/reloc-loader.hpp
++++ b/include/reloc/reloc-loader.hpp
+@@ -49,6 +49,7 @@ struct module {
+     std::uint32_t shoff{};                    ///< Section-header table offset.
+     std::uint16_t shentsize{};                ///< Section-header entry size.
+     std::uint16_t symtab_idx{};               ///< Section index of `.symtab`.
++    std::uint16_t machine{};                  ///< e_machine: 40 = ARM, 243 = RISC-V.
+     bool valid{false};
+ 
+     explicit operator bool() const noexcept { return valid; }
+diff --git a/include/reloc/riscv-reloc.hpp b/include/reloc/riscv-reloc.hpp
+new file mode 100644
+index 0000000..a8d0157
+--- /dev/null
++++ b/include/reloc/riscv-reloc.hpp
+@@ -0,0 +1,185 @@
++/**
++ * @file riscv-reloc.hpp
++ * @brief RV32 relocation applier for scl::reloc (ET_REL objects, SHT_RELA).
++ *
++ * The objects come from `gcc -r` with `-mcmodel=medany -mno-relax`: code
++ * reaches everything PC-relative (`auipc` + `addi`/`lw`/`sw`/`jalr`), and
++ * no linker relaxation is expected, so R_RISCV_RELAX and R_RISCV_ALIGN are
++ * ignored (the padding the assembler wrote stays, and nothing moves).
++ *
++ * Header-only and freestanding, like the ARM applier: no allocation, no
++ * exceptions, every function noexcept. The loader gives the symbol value
++ * S, the explicit addend A (RELA) and the site P; apply() writes the
++ * instruction or the data word and reports an out-of-range value instead
++ * of truncating it.
++ *
++ * R_RISCV_PCREL_LO12_I / _S do not name the target: their symbol is the
++ * `auipc` that holds the high part. The loader finds that R_RISCV_PCREL_HI20
++ * and passes its full value (S + A - P of the auipc) as `hi_value`.
++ */
++#ifndef RELOC_RISCV_RELOC_HPP
++#define RELOC_RISCV_RELOC_HPP
++
++#include "loader/error.hpp"
++
++#include <cstddef>
++#include <cstdint>
++#include <cstring>
++
++namespace loader::riscv {
++
++enum : std::uint8_t {
++    R_32           = 1,
++    R_BRANCH       = 16,
++    R_JAL          = 17,
++    R_CALL         = 18,
++    R_CALL_PLT     = 19,
++    R_PCREL_HI20   = 23,
++    R_PCREL_LO12_I = 24,
++    R_PCREL_LO12_S = 25,
++    R_HI20         = 26,
++    R_LO12_I       = 27,
++    R_LO12_S       = 28,
++    R_ADD8         = 33,
++    R_ADD16        = 34,
++    R_ADD32        = 35,
++    R_SUB8         = 37,
++    R_SUB16        = 38,
++    R_SUB32        = 39,
++    R_ALIGN        = 43,
++    R_RVC_BRANCH   = 44,
++    R_RVC_JUMP     = 45,
++    R_RELAX        = 51,
++    R_SUB6         = 52,
++    R_SET6         = 53,
++    R_SET8         = 54,
++    R_SET16        = 55,
++    R_SET32        = 56,
++    R_32_PCREL     = 57,
++};
++
++struct context {
++    std::uint32_t S;        ///< Symbol value.
++    std::uint32_t A;        ///< Addend (RELA r_addend).
++    std::uint32_t P;        ///< Address of the relocation site.
++    std::uint32_t hi_value; ///< PCREL_LO12_*: S + A - P of the matching PCREL_HI20.
++};
++
++// ---- little-endian access (sites may be only 2-byte aligned, with RVC) ----
++inline std::uint32_t ld32(const std::byte* p) noexcept { std::uint32_t v; std::memcpy(&v, p, 4); return v; }
++inline std::uint16_t ld16(const std::byte* p) noexcept { std::uint16_t v; std::memcpy(&v, p, 2); return v; }
++inline void st32(std::byte* p, std::uint32_t v) noexcept { std::memcpy(p, &v, 4); }
++inline void st16(std::byte* p, std::uint16_t v) noexcept { std::memcpy(p, &v, 2); }
++
++inline bool fits_signed(std::int32_t v, unsigned bits) noexcept {
++    const std::int32_t lim = 1 << (bits - 1u);
++    return v >= -lim && v < lim;
++}
++
++/// High 20 bits for `lui` / `auipc`, rounded so the sign-extended low 12
++/// bits add back to @p v.
++inline std::uint32_t hi20(std::uint32_t v) noexcept { return (v + 0x800u) & 0xfffff000u; }
++inline std::uint32_t lo12(std::uint32_t v) noexcept { return v - hi20(v); }   // as a signed 12-bit
++
++inline void set_u(std::byte* p, std::uint32_t v) noexcept {           // U-type: imm[31:12]
++    st32(p, (ld32(p) & 0x00000fffu) | hi20(v));
++}
++inline void set_i(std::byte* p, std::uint32_t v) noexcept {           // I-type: imm[11:0] at 31:20
++    st32(p, (ld32(p) & 0x000fffffu) | (lo12(v) << 20));
++}
++inline void set_s(std::byte* p, std::uint32_t v) noexcept {           // S-type: imm[11:5] 31:25, [4:0] 11:7
++    const std::uint32_t l = lo12(v);
++    st32(p, (ld32(p) & 0x01fff07fu) | ((l & 0xfe0u) << 20) | ((l & 0x1fu) << 7));
++}
++inline void set_b(std::byte* p, std::uint32_t d) noexcept {           // B-type, 13-bit offset
++    std::uint32_t w = ld32(p) & 0x01fff07fu;
++    w |= ((d >> 12) & 1u) << 31 | ((d >> 5) & 0x3fu) << 25 |
++         ((d >> 1) & 0xfu) << 8 | ((d >> 11) & 1u) << 7;
++    st32(p, w);
++}
++inline void set_j(std::byte* p, std::uint32_t d) noexcept {           // J-type, 21-bit offset
++    std::uint32_t w = ld32(p) & 0x00000fffu;
++    w |= ((d >> 20) & 1u) << 31 | ((d >> 1) & 0x3ffu) << 21 |
++         ((d >> 11) & 1u) << 20 | ((d >> 12) & 0xffu) << 12;
++    st32(p, w);
++}
++inline void set_cb(std::byte* p, std::uint32_t d) noexcept {          // c.beqz / c.bnez, 9-bit offset
++    std::uint16_t h = ld16(p) & 0xe383u;
++    h |= ((d >> 8) & 1u) << 12 | ((d >> 3) & 3u) << 10 | ((d >> 6) & 3u) << 5 |
++         ((d >> 1) & 3u) << 3 | ((d >> 5) & 1u) << 2;
++    st16(p, h);
++}
++inline void set_cj(std::byte* p, std::uint32_t d) noexcept {          // c.j / c.jal, 12-bit offset
++    std::uint16_t h = ld16(p) & 0xe003u;
++    h |= ((d >> 11) & 1u) << 12 | ((d >> 4) & 1u) << 11 | ((d >> 8) & 3u) << 9 |
++         ((d >> 10) & 1u) << 8 | ((d >> 6) & 1u) << 7 | ((d >> 7) & 1u) << 6 |
++         ((d >> 1) & 7u) << 3 | ((d >> 5) & 1u) << 2;
++    st16(p, h);
++}
++
++/// @brief Apply one relocation at @p p.
++inline loader::error apply(std::uint8_t type, std::byte* p, const context& c) noexcept {
++    using loader::error;
++    const std::uint32_t v  = c.S + c.A;
++    const std::uint32_t pc = v - c.P;
++    const std::int32_t  d  = static_cast<std::int32_t>(pc);
++    switch (type) {
++    case R_32:       st32(p, v);  return error::OK;
++    case R_32_PCREL: st32(p, pc); return error::OK;
++
++    case R_BRANCH:
++        if ((d & 1) || !fits_signed(d, 13)) return error::RELOC_OVERFLOW;
++        set_b(p, pc); return error::OK;
++    case R_JAL:
++        if ((d & 1) || !fits_signed(d, 21)) return error::RELOC_OVERFLOW;
++        set_j(p, pc); return error::OK;
++    case R_RVC_BRANCH:
++        if ((d & 1) || !fits_signed(d, 9)) return error::RELOC_OVERFLOW;
++        set_cb(p, pc); return error::OK;
++    case R_RVC_JUMP:
++        if ((d & 1) || !fits_signed(d, 12)) return error::RELOC_OVERFLOW;
++        set_cj(p, pc); return error::OK;
++
++    case R_CALL:
++    case R_CALL_PLT:                     // auipc ra, hi ; jalr ra, lo(ra)
++        set_u(p, pc);
++        set_i(p + 4, pc);
++        return error::OK;
++
++    case R_PCREL_HI20: set_u(p, pc);         return error::OK;
++    case R_PCREL_LO12_I: set_i(p, c.hi_value); return error::OK;
++    case R_PCREL_LO12_S: set_s(p, c.hi_value); return error::OK;
++    case R_HI20:   set_u(p, v); return error::OK;
++    case R_LO12_I: set_i(p, v); return error::OK;
++    case R_LO12_S: set_s(p, v); return error::OK;
++
++    // Label differences (switch tables, .eh_frame): the word keeps what the
++    // assembler put there, plus or minus the symbol.
++    case R_ADD8:  *p = static_cast<std::byte>(std::to_integer<std::uint8_t>(*p) + v); return error::OK;
++    case R_SUB8:  *p = static_cast<std::byte>(std::to_integer<std::uint8_t>(*p) - v); return error::OK;
++    case R_ADD16: st16(p, static_cast<std::uint16_t>(ld16(p) + v)); return error::OK;
++    case R_SUB16: st16(p, static_cast<std::uint16_t>(ld16(p) - v)); return error::OK;
++    case R_ADD32: st32(p, ld32(p) + v); return error::OK;
++    case R_SUB32: st32(p, ld32(p) - v); return error::OK;
++    case R_SUB6:
++        *p = static_cast<std::byte>((std::to_integer<std::uint8_t>(*p) & 0xc0u) |
++                                    ((std::to_integer<std::uint8_t>(*p) - v) & 0x3fu));
++        return error::OK;
++    case R_SET6:
++        *p = static_cast<std::byte>((std::to_integer<std::uint8_t>(*p) & 0xc0u) | (v & 0x3fu));
++        return error::OK;
++    case R_SET8:  *p = static_cast<std::byte>(v); return error::OK;
++    case R_SET16: st16(p, static_cast<std::uint16_t>(v)); return error::OK;
++    case R_SET32: st32(p, v); return error::OK;
++
++    case R_ALIGN:   // no relaxation: the assembler's padding stays as it is
++    case R_RELAX:
++        return error::OK;
++    default:
++        return error::UNSUPPORTED_RELOC;
++    }
++}
++
++} // namespace loader::riscv
++
++#endif // RELOC_RISCV_RELOC_HPP
+diff --git a/src/reloc/reloc-loader.cpp b/src/reloc/reloc-loader.cpp
+index 394a4bd..16ae6ac 100644
+--- a/src/reloc/reloc-loader.cpp
++++ b/src/reloc/reloc-loader.cpp
+@@ -5,6 +5,7 @@
+  */
+ #include "reloc/reloc-loader.hpp"
+ #include "loader/arm-reloc.hpp"
++#include "reloc/riscv-reloc.hpp"
+ #include "loader/elf-types.hpp"
+ #include "loader/detail/bytes.hpp"     // load_word / name_at
+ #include "scl/os-hooks.h"
+@@ -32,6 +33,8 @@ using std::uint32_t;
+ // ---- ELF constants we need (ET_REL side; the rest live in elf-types.hpp) ----
+ constexpr uint16_t ET_REL   = 1;
+ constexpr uint16_t EM_ARM   = 40;
++constexpr uint16_t EM_RISCV = 243;
++constexpr uint32_t SHT_RELA       = 4;
+ constexpr uint32_t SHT_PROGBITS   = 1;
+ constexpr uint32_t SHT_SYMTAB     = 2;
+ constexpr uint32_t SHT_NOBITS     = 8;
+@@ -48,8 +51,8 @@ constexpr uint32_t SH_NAME = 0, SH_TYPE = 4, SH_FLAGS = 8, SH_OFFSET = 16,
+                    SH_SIZE = 20, SH_LINK = 24, SH_INFO = 28, SH_ADDRALIGN = 32,
+                    SH_ENTSIZE = 36;
+ constexpr uint32_t ST_NAME = 0, ST_VALUE = 4, ST_INFO = 12, ST_SHNDX = 14;
+-constexpr uint32_t REL_OFFSET = 0, REL_INFO = 4;
+-constexpr uint32_t SYMSZ = 16, RELSZ = 8;
++constexpr uint32_t REL_OFFSET = 0, REL_INFO = 4, RELA_ADDEND = 8;
++constexpr uint32_t SYMSZ = 16, RELSZ = 8, RELASZ = 12;
+ 
+ inline uint16_t load16(std::span<const std::byte> s, uint32_t off) noexcept {
+     if (off + 2u > s.size()) return 0;
+@@ -121,10 +124,12 @@ error place_module(std::span<const std::byte> image, std::span<std::byte> arena,
+     if (image.size() < 52) return error::NOT_ELF;
+     if (!(load8(image, 0) == 0x7f && load8(image, 1) == 'E' &&
+           load8(image, 2) == 'L' && load8(image, 3) == 'F')) return error::NOT_ELF;
+-    if (load16(image, EH_MACHINE) != EM_ARM) return error::NOT_ARM32;
++    const uint16_t machine = load16(image, EH_MACHINE);
++    if (machine != EM_ARM && machine != EM_RISCV) return error::NOT_ARM32;
+     if (load16(image, EH_TYPE)    != ET_REL) return error::BAD_SECTION;
+ 
+     m = module{};
++    m.machine = machine;
+     m.image = image; m.arena = arena;
+     m.shoff = load_word(image, EH_SHOFF);
+     m.shentsize = load16(image, EH_SHENTSIZE);
+@@ -154,6 +159,59 @@ error place_module(std::span<const std::byte> image, std::span<std::byte> arena,
+     return error::OK;
+ }
+ 
++// RISC-V: SHT_RELA sections (explicit addends). A PCREL_LO12_I/_S names the
++// auipc of its PCREL_HI20 (a label at that instruction), so the matching
++// HI20 is looked up in the same section by its site address.
++error apply_relocs_riscv(module& m, const sh_reader& sh, sym_env& env) noexcept {
++    for (uint16_t i = 0; i < m.shnum; ++i) {
++        if (sh.f(i, SH_TYPE) != SHT_RELA) continue;
++        const uint16_t tgt = static_cast<uint16_t>(sh.f(i, SH_INFO));
++        if (tgt >= m.shnum || m.sec_base[tgt] == 0) continue;   // reloc for a non-loaded section
++        const uint32_t tbase = m.sec_base[tgt], roff = sh.f(i, SH_OFFSET), rsz = sh.f(i, SH_SIZE);
++        for (uint32_t o = 0; o + RELASZ <= rsz; o += RELASZ) {
++            const uint32_t r_offset = load_word(m.image, roff + o + REL_OFFSET);
++            const uint32_t r_info   = load_word(m.image, roff + o + REL_INFO);
++            const uint32_t r_addend = load_word(m.image, roff + o + RELA_ADDEND);
++            const uint8_t  type     = static_cast<uint8_t>(r_info & 0xffu);
++            if (type == loader::riscv::R_ALIGN || type == loader::riscv::R_RELAX) continue;
++            const uint32_t P  = tbase + r_offset;
++            std::byte*     pp = reinterpret_cast<std::byte*>(static_cast<std::uintptr_t>(P));
++            const uint32_t S  = env.addr_of(r_info >> 8);
++            if (!env.ok) return error::SYMBOL_NOT_FOUND;
++            loader::riscv::context ctx{S, r_addend, P, 0};
++            if (type == loader::riscv::R_PCREL_LO12_I || type == loader::riscv::R_PCREL_LO12_S) {
++                const uint32_t auipc = S + r_addend;
++                bool found = false;
++                for (uint32_t q = 0; q + RELASZ <= rsz; q += RELASZ) {
++                    const uint32_t qi = load_word(m.image, roff + q + REL_INFO);
++                    if ((qi & 0xffu) != loader::riscv::R_PCREL_HI20) continue;
++                    const uint32_t qp = tbase + load_word(m.image, roff + q + REL_OFFSET);
++                    if (qp != auipc) continue;
++                    const uint32_t qs = env.addr_of(qi >> 8);
++                    if (!env.ok) return error::SYMBOL_NOT_FOUND;
++                    ctx.hi_value = qs + load_word(m.image, roff + q + RELA_ADDEND) - qp;
++                    found = true;
++                    break;
++                }
++                if (!found) {
++                    scl_log_puts("[scl] riscv: PCREL_LO12 without its PCREL_HI20\n");
++                    return error::BAD_SECTION;
++                }
++            }
++            if (auto e = loader::riscv::apply(type, pp, ctx); e != error::OK) {
++                if (e == error::UNSUPPORTED_RELOC) {
++                    scl_log_puts("[scl] riscv: unsupported relocation type ");
++                    scl_log_putc(static_cast<char>('0' + type / 10));
++                    scl_log_putc(static_cast<char>('0' + type % 10));
++                    scl_log_putc('\n');
++                }
++                return e;
++            }
++        }
++    }
++    return error::OK;
++}
++
+ // Apply @p m's relocations; UND symbols resolved through @p und.
+ error apply_relocs(module& m, loader::symbol_source und) noexcept {
+     sh_reader sh{m.image, m.shoff, m.shentsize};
+@@ -163,6 +221,8 @@ error apply_relocs(module& m, loader::symbol_source und) noexcept {
+     auto strtab = m.image.subspan(sh.f(strtab_idx, SH_OFFSET), sh.f(strtab_idx, SH_SIZE));
+     sym_env env{m, m.image, symtab_off, symtab_sz, strtab, und};
+ 
++    if (m.machine == EM_RISCV) return apply_relocs_riscv(m, sh, env);
++
+     for (uint16_t i = 0; i < m.shnum; ++i) {
+         if (sh.f(i, SH_TYPE) != SHT_REL) continue;
+         const uint16_t tgt = static_cast<uint16_t>(sh.f(i, SH_INFO));
+-- 
+2.56.1
+

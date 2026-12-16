@@ -5,7 +5,7 @@
  * Features:
  *   - Real FAT32 filesystem on MBR Partition 1 (29 GB) coexisting safely over
  *     SPI1 with 1 GB microSD swap on MBR Partition 2 (cleaned at boot!)
- *   - Dynamic PIC userland binary loader (reads /HELLO.BIN, /VMEM.BIN from
+ *   - Dynamic PIC userland binary loader (reads /HELLO.ELF, /VMEM.ELF from
  *     FAT32 into executable SRAM slots -> full 250 MHz native execution!)
  *   - Per-process isolated 256 MB virtual address spaces (distinct ASIDs)
  *     bound to µOS++ IIIe SMP threads across Core 0 and Core 1
@@ -107,14 +107,14 @@
 
 /* The same FAT32 app set on both roots; the tests name apps by role:
  * N_* run natively on the root's ISA, G_* on the Core 1 guest. */
-#define A_HELLO "HELLO.BIN"
+#define A_HELLO "HELLO.ELF"
 #define A_HELLO_LOG "HELLO.LOG"
-#define A_QUIET "QUIET.BIN"
-#define A_CASE "CASE.BIN"
-#define A_SMP "SMPAPP.BIN"
-#define A_PROD "PROD.BIN"
-#define A_CONS "CONS.BIN"
-#define A_VMEM "VMEM.BIN"
+#define A_QUIET "QUIET.ELF"
+#define A_CASE "CASE.ELF"
+#define A_SMP "SMPAPP.ELF"
+#define A_PROD "PROD.ELF"
+#define A_CONS "CONS.ELF"
+#define A_VMEM "VMEM.ELF"
 #define R_HELLO "H-RV.BIN"
 #define R_HELLO_LOG "HELLORV.LOG"
 #define R_QUIET "QUIET-RV.BIN"
@@ -372,7 +372,8 @@ struct proc_slot_t
   thread*        th[kMaxThreadsPerProc];
   char           name[16];
   uint32_t       pid;
-  uint32_t       arg;
+  uint32_t       arg;         /* = &args, passed to app_entry */
+  unix_args_t    args;        /* the command line: argv[0] = the file name */
   unsigned       slot_idx;
   uint8_t        tty_ch; /* 0 = headless (no terminal yet), 1..8 = dynamic PTY */
   bool           is_guest; /* true = guest-ISA app on Core 1 (not a µOS++ thread) */
@@ -460,7 +461,13 @@ current_proc (void)
  * and its destructors after. The rest of p->image is the process heap.
  * ------------------------------------------------------------------------- */
 
-#if ELF_APPS
+/* The C++ runtime of native .ELF apps (heap, new/delete, atexit, guards,
+ * exceptions) and their export table: the ARM root. The loader itself
+ * (further down) is on both roots: the RISC-V root uses it for ARM guests,
+ * which import nothing. */
+#define ELF_NATIVE_RT (ELF_APPS && !ROOT_RV)
+
+#if ELF_NATIVE_RT
 /* One lock for the slot heaps (short sections: a heap walk of <= 24 KB). */
 static mutex s_app_heap_mtx{ "app-heap" };
 /* Function-local statics of apps (__cxa_guard_*): held while their
@@ -550,7 +557,7 @@ static proc_slot_t*
 app_self (void)
 {
   proc_slot_t* p = current_proc ();
-  return (p && p->is_elf) ? p : nullptr;
+  return (p && p->is_elf && !p->is_guest) ? p : nullptr;
 }
 
 /* A fatal error in an app (out of memory in new, pure virtual call): say
@@ -931,6 +938,19 @@ app_export_resolve (void*, std::string_view name)
 
 /* SCL hooks: its messages (e.g. "[scl] unresolved import: foo") go to the
  * shell; loads are serialised (the lock must be recursive). */
+#endif /* ELF_NATIVE_RT */
+
+#if ELF_APPS
+/* For an app with no C++ runtime behind it (a guest on Core 1, or any app
+ * on the RISC-V root): an import is never found. Apps built with libunix
+ * import nothing; they call the OS through the table given to app_entry. */
+static loader::result<uint32_t>
+app_no_import (void*, std::string_view name)
+{
+  (void)name;
+  return loader::unexpected (loader::error::SYMBOL_NOT_FOUND);
+}
+
 static mutex_recursive s_scl_mtx{ "scl" };
 extern "C" void
 scl_log_puts (const char* s)
@@ -970,22 +990,67 @@ scl_error_name (loader::error e)
     }
 }
 
-/* Load the .ELF app already read into p->stack0 (flen bytes) into p->image.
- * Fills the slot's ELF fields; *entry_off = offset of app_entry in image. */
-static int
-elf_load (proc_slot_t* p, const char* filename, uint32_t flen, uint32_t* entry_off)
+/* What the loader will place in the slot image, from the section headers:
+ * every SHF_ALLOC section, aligned as SCL aligns it, plus the sorted copy
+ * of .ARM.exidx that SCL builds after them. The file sits at the end of
+ * the slot (image + stack0) while it loads, so this must stay below it. */
+static uint32_t
+elf_placed_bytes (const uint8_t* f, uint32_t flen)
 {
+  auto rd16 = [&] (uint32_t o) -> uint32_t {
+    return (o + 2u <= flen) ? static_cast<uint32_t> (f[o] | (f[o + 1u] << 8)) : 0u;
+  };
+  auto rd32 = [&] (uint32_t o) -> uint32_t {
+    uint32_t v = 0u;
+    if (o + 4u <= flen)
+      std::memcpy (&v, f + o, 4u);
+    return v;
+  };
+  const uint32_t shoff = rd32 (32u), shentsize = rd16 (46u), shnum = rd16 (48u);
+  uint32_t       used = 0u, exidx = 0u;
+  for (uint32_t i = 0u; i < shnum; ++i)
+    {
+      const uint32_t sh = shoff + i * shentsize;
+      if ((rd32 (sh + 8u) & 2u) == 0u) /* SHF_ALLOC */
+        continue;
+      uint32_t al = rd32 (sh + 32u);
+      al          = al ? al : 4u;
+      used        = (used + al - 1u) & ~(al - 1u);
+      used += rd32 (sh + 20u);
+      if (rd32 (sh + 4u) == 0x70000001u) /* SHT_ARM_EXIDX */
+        exidx += rd32 (sh + 20u);
+    }
+  if (exidx)
+    used = ((used + 7u) & ~7u) + exidx;
+  return used;
+}
+
+/* Load the .ELF app `file` (flen bytes, at the end of the slot) into
+ * p->image. Fills the slot's ELF fields; *entry_off = offset of app_entry
+ * in image. `guest`: an app of the other ISA, run on Core 1 (no imports,
+ * no constructors); `sys`: the table libunix's __unix_sys gets (native). */
+static int
+elf_load (proc_slot_t* p, const char* filename, const uint8_t* file, uint32_t flen,
+          uint32_t* entry_off, const unix_api_t* sys, bool guest)
+{
+  /* Imports resolve against the OS only for a native app with the C++
+   * runtime behind it (the ARM root). */
+#if ELF_NATIVE_RT
+  auto resolve = guest ? app_no_import : app_export_resolve;
+#else
+  auto resolve = app_no_import;
+#endif
   auto r = reloc::load_no_init (
-      std::span<const std::byte> (reinterpret_cast<const std::byte*> (p->stack0), flen),
+      std::span<const std::byte> (reinterpret_cast<const std::byte*> (file), flen),
       std::span<std::byte> (reinterpret_cast<std::byte*> (p->image), sizeof (p->image)),
-      loader::symbol_source{ app_export_resolve, nullptr });
+      loader::symbol_source{ resolve, nullptr });
   if (!r)
     {
       shprintf ("exec: '%s': %s\n", filename, scl_error_name (r.err ()));
       return -1;
     }
   const reloc::module& m = *r;
-  /* All these read the file's tables, still in stack0. */
+  /* All these read the file's tables, still at the end of the slot. */
   uint32_t entry = reloc::sym (m, "app_entry");
   uint32_t base  = static_cast<uint32_t> (reinterpret_cast<uintptr_t> (p->image));
   if (entry == 0u)
@@ -1004,11 +1069,26 @@ elf_load (proc_slot_t* p, const char* filename, uint32_t flen, uint32_t* entry_o
       dl_exidx_unregister (base);
       return -1;
     }
+  if (guest && (ni || nf))
+    {
+      shprintf ("exec: '%s': a guest app with constructors/destructors: not supported yet\n",
+                filename);
+      dl_exidx_unregister (base);
+      return -1;
+    }
   p->init_base  = ni ? ia.base : 0u;
   p->init_count = ni ? ia.size / 4u : 0u;
   p->fini_base  = nf ? fa.base : 0u;
   p->fini_count = nf ? fa.size / 4u : 0u;
-  app_heap_init (p, p->image + m.used, p->image + sizeof (p->image));
+  /* libunix's __unix_sys: set before the constructors run (crt0 sets it
+   * again at app_entry), so a constructor may already call printf. */
+  uint32_t us = reloc::sym (m, "__unix_sys");
+  if (us && sys)
+    *reinterpret_cast<const unix_api_t**> (us) = sys;
+#if ELF_NATIVE_RT
+  if (!guest)
+    app_heap_init (p, p->image + m.used, p->image + sizeof (p->image));
+#endif
   *entry_off = (entry & ~1u) - base;
   return 0;
 }
@@ -2142,35 +2222,40 @@ guest_proxy_func (void*)
 }
 
 static int
-proc_spawn (unsigned slot, const char* filename, uint32_t arg)
+proc_spawn (unsigned slot, const char* filename, int nargs, char* const* args)
 {
   if (slot >= kMaxProcs || s_procs[slot].active)
     return -1;
 
   proc_slot_t* p = &s_procs[slot];
-  std::memset (p->image, 0, sizeof (p->image));
 
-  /* The file goes into stack0 first: the thread has not started, and an
-   * .ELF app's file (symbols, relocations) is only needed while loading.
-   * fat32_read_file() stops at the buffer size, so a full buffer means the
-   * file may be longer: the limit is sizeof (stack0) - 1. */
-  uint32_t flen = 0u;
+  /* The file is read into the slot itself: the image area and the main
+   * stack together (40 KB with APP_IMAGE_KB = 24), as the thread has not
+   * started. An .ELF app's file (symbols, relocations) is only needed while
+   * loading: it is moved to the end of that area, and the loader places the
+   * sections from the start. fat32_read_file() stops at the buffer size, so
+   * a full buffer means the file may be longer: the limit is the area - 1. */
+  static_assert (offsetof (proc_slot_t, stack0) == offsetof (proc_slot_t, image) + sizeof (p->image),
+                 "exec reads the app file into image + stack0: they must be contiguous");
+  uint8_t* const area    = p->image;
+  const uint32_t area_sz = static_cast<uint32_t> (sizeof (p->image) + sizeof (p->stack0));
+  uint32_t       flen    = 0u;
   s_fs_mtx.lock ();
-  int fr = fat32_read_file (&g_fs, filename, p->stack0, sizeof (p->stack0), &flen);
+  int fr = fat32_read_file (&g_fs, filename, area, area_sz, &flen);
   s_fs_mtx.unlock ();
   if (fr != 0 || flen < sizeof (upic_header_t))
     {
       shprintf ("exec: cannot read '%s' from FAT32\n", filename);
       return -2;
     }
-  if (flen >= sizeof (p->stack0))
+  if (flen >= area_sz)
     {
       shprintf ("exec: '%s' is too big (an app file is at most %u bytes)\n", filename,
-                static_cast<unsigned> (sizeof (p->stack0) - 1u));
+                static_cast<unsigned> (area_sz - 1u));
       return -2;
     }
 
-  const uint8_t* f      = p->stack0;
+  const uint8_t* f      = area;
   const bool     is_elf = f[0] == 0x7Fu && f[1] == 'E' && f[2] == 'L' && f[3] == 'F';
   bool           is_guest_app = false;
   uint32_t       entry_off    = 0u;
@@ -2184,15 +2269,31 @@ proc_spawn (unsigned slot, const char* filename, uint32_t arg)
   if (is_elf)
     {
 #if ELF_APPS
+      /* An ARM or RISC-V .ELF: native when it is of the root's ISA, else a
+       * guest on Core 1. */
       const uint16_t machine = static_cast<uint16_t> (f[18] | (f[19] << 8));
-      if (machine != 40u /* EM_ARM */)
+      if (machine != 40u /* EM_ARM */ && machine != 243u /* EM_RISCV */)
         {
-          shprintf ("exec: '%s' is an ELF app for the other ISA (e_machine %u): "
-                    "not supported yet\n",
+          shprintf ("exec: '%s' is an ELF file for neither ARM nor RISC-V (e_machine %u)\n",
                     filename, static_cast<unsigned> (machine));
           return -3;
         }
-      if (elf_load (p, filename, flen, &entry_off) != 0)
+      is_guest_app = (machine == 243u) != (ROOT_RV != 0);
+      /* Move the file to the end of the area (4-byte aligned), and check
+       * that what the loader places from the start stays below it. */
+      const uint32_t at = (area_sz - flen) & ~3u;
+      std::memmove (area + at, area, flen);
+      const uint32_t need = elf_placed_bytes (area + at, flen);
+      if (need > at || need > sizeof (p->image))
+        {
+          shprintf ("exec: '%s' needs %u bytes in the slot; with its %u-byte file, %u fit\n",
+                    filename, static_cast<unsigned> (need), static_cast<unsigned> (flen),
+                    static_cast<unsigned> (at < sizeof (p->image) ? at : sizeof (p->image)));
+          return -3;
+        }
+      if (elf_load (p, filename, area + at, flen, &entry_off,
+                    is_guest_app ? nullptr : &g_unix_api, is_guest_app)
+          != 0)
         return -3;
       p->is_elf = true;
 #else
@@ -2208,7 +2309,8 @@ proc_spawn (unsigned slot, const char* filename, uint32_t arg)
                     static_cast<unsigned> (sizeof (p->image)));
           return -2;
         }
-      std::memcpy (p->image, p->stack0, flen);
+      /* A flat binary is already in place, at the start of the image. */
+      std::memset (p->image + flen, 0, sizeof (p->image) - flen);
       const upic_header_t* hdr = reinterpret_cast<const upic_header_t*> (p->image);
       is_guest_app             = (hdr->magic == GUEST_MAGIC);
       if ((hdr->magic != NATIVE_MAGIC && !is_guest_app) || hdr->entry_offset >= flen)
@@ -2222,7 +2324,32 @@ proc_spawn (unsigned slot, const char* filename, uint32_t arg)
 
   std::snprintf (p->name, sizeof (p->name), "%s", filename);
   p->pid           = s_next_pid++;
-  p->arg           = arg;
+  /* The command line, for main (argc, argv): the file name, then the
+   * arguments, copied into the slot. */
+  {
+    unix_args_t* a  = &p->args;
+    uint32_t     at = 0u;
+    a->argc         = 0u;
+    for (int i = -1; i < nargs && a->argc < UNIX_MAX_ARGS; ++i)
+      {
+        const char* s = (i < 0) ? filename : args[i];
+        uint32_t    n = static_cast<uint32_t> (std::strlen (s)) + 1u;
+        if (at + n > sizeof (a->str))
+          {
+            shprintf ("exec: '%s': the arguments are longer than %u bytes: the rest is left out\n",
+                      filename, static_cast<unsigned> (sizeof (a->str)));
+            break;
+          }
+        std::memcpy (a->str + at, s, n);
+        a->argv[a->argc++] = a->str + at;
+        at += n;
+      }
+    if (nargs + 1 > static_cast<int> (UNIX_MAX_ARGS))
+      shprintf ("exec: '%s': at most %u arguments (with the name): the rest is left out\n",
+                filename, static_cast<unsigned> (UNIX_MAX_ARGS));
+    a->argv[a->argc] = nullptr;
+    p->arg           = static_cast<uint32_t> (reinterpret_cast<uintptr_t> (a));
+  }
   p->slot_idx      = slot;
   p->tty_ch        = 0u; /* headless until the app actually writes to a terminal! */
   p->is_guest      = is_guest_app;
@@ -2260,6 +2387,7 @@ proc_spawn (unsigned slot, const char* filename, uint32_t arg)
       if (core1_enter_guest () != 0)
         {
           tlb_space_destroy (&p->space);
+          elf_release (p);
           p->active = false;
           return -5;
         }
@@ -2302,6 +2430,7 @@ proc_reap_slot (unsigned slot, uint8_t* out_cpu_mask = nullptr,
       int rc = p->exit_code;
       proc_release_tty (p, rc, killed);
       tlb_space_destroy (&p->space);
+      elf_release (p); /* an .ELF guest: its unwind tables, if any */
       GUEST_BRIDGE->tasks[slot].state    = RV_TASK_IDLE;
       GUEST_BRIDGE->tasks[slot].stop_req = 0u;
       p->active                       = false;
@@ -2372,7 +2501,8 @@ to_upper_ascii (char c)
 static bool
 proc_name_matches (const char* proc_name, const char* pat)
 {
-  /* Case-insensitive exact match OR match without trailing ".BIN". */
+  /* Case-insensitive exact match OR match without the extension (.BIN or
+   * .ELF): kill HELLO stops HELLO.ELF. */
   const char* a = proc_name;
   const char* b = pat;
   while (*a && *b)
@@ -2384,10 +2514,12 @@ proc_name_matches (const char* proc_name, const char* pat)
     }
   if (*a == '\0' && *b == '\0')
     return true;
-  if (*b == '\0' && a[0] == '.' && to_upper_ascii (a[1]) == 'B'
-      && to_upper_ascii (a[2]) == 'I' && to_upper_ascii (a[3]) == 'N'
-      && a[4] == '\0')
-    return true;
+  if (*b == '\0' && a[0] == '.' && a[1] && a[2] && a[3] && a[4] == '\0')
+    {
+      char e[4] = { to_upper_ascii (a[1]), to_upper_ascii (a[2]), to_upper_ascii (a[3]), 0 };
+      if ((e[0] == 'B' && e[1] == 'I' && e[2] == 'N') || (e[0] == 'E' && e[1] == 'L' && e[2] == 'F'))
+        return true;
+    }
   return false;
 }
 
@@ -2843,7 +2975,9 @@ cmd_arch (void)
  * UART0 raw helpers & CRC32-verified host<->RP2350 file transfer (rx / tx)
  * ------------------------------------------------------------------------- */
 
-static uint8_t s_xfer_buf[16384];
+/* As big as the largest app file + 1 (exec reads an app into the slot's
+ * image area and main stack), so any app can be pushed. */
+static uint8_t s_xfer_buf[APP_IMAGE_KB * 1024 + 16384];
 
 static int
 shell_rx_pop (void)
@@ -3113,7 +3247,7 @@ run_shell_cmd (const char* line, bool echo_prompt = true)
 
   if (std::strcmp (argv[0], "help") == 0)
     {
-      shprintf ("  Commands: uname, arch, ls, cat <f>, write <f> <txt>, rm <f|*.BIN>, echo <txt>,\n"
+      shprintf ("  Commands: uname, arch, ls, cat <f>, write <f> <txt>, rm <f|*.LOG>, echo <txt>,\n"
                 "            rx <f> <sz>, tx <f>, free, ps, shm [rm <n>|clear],\n"
                 "            exec <bin>, spawn <b1> [b2..b4], kill <pid|name|all> [...],\n"
                 "            wait, mux [on|off], vtest, sdbench, exit\n");
@@ -3240,7 +3374,8 @@ run_shell_cmd (const char* line, bool echo_prompt = true)
                     kMaxProcs);
           return -1;
         }
-      if (proc_spawn (static_cast<unsigned> (slot), argv[1], 0x42u) != 0)
+      /* exec NAME [args...]: they become argv[1..] of main (argc, argv). */
+      if (proc_spawn (static_cast<unsigned> (slot), argv[1], argc - 2, argv + 2) != 0)
         return -1;
       shprintf ("  started [pid=%lu arch=%s asid=%u] '%s' (running in background; 'kill %lu' to stop)\n",
                 static_cast<unsigned long> (s_procs[slot].pid),
@@ -3263,8 +3398,8 @@ run_shell_cmd (const char* line, bool echo_prompt = true)
                         kMaxProcs, launched);
               return (launched > 0u) ? 0 : -1;
             }
-          if (proc_spawn (static_cast<unsigned> (slot), argv[1u + i],
-                          0x101u * (i + 1u))
+          /* spawn A B C: each starts with argv[0] only. */
+          if (proc_spawn (static_cast<unsigned> (slot), argv[1u + i], 0, nullptr)
               != 0)
             return -1;
           shprintf ("  started [pid=%lu arch=%s asid=%u] '%s'\n",
@@ -3861,8 +3996,8 @@ os_main (int argc, char* argv[])
   /* C++ .ELF apps (docs/cpp_apps_design.md): the loader, constructors and
    * destructors, new/delete, virtual calls (CPPDEMO, step 1); exceptions
    * and RTTI (CPPEH, step 2). Each app checks itself and returns the
-   * number of its failed checks. */
-#if ELF_APPS
+   * number of its failed checks. Native only: C++ guests come later. */
+#if ELF_NATIVE_RT
   auto elf_app_test = [&] (const char* name, const char* what) {
     char cmd[32];
     std::snprintf (cmd, sizeof cmd, "exec %s", name);
@@ -3885,8 +4020,19 @@ os_main (int argc, char* argv[])
     elf_app_test ("CPPEH.ELF", "exceptions, RTTI");
 #else
   s_skip += 4;
-  aprintf ("  [SKIP] C++ .ELF apps: no ELF loader on this root yet (4 checks)\n");
+  aprintf ("  [SKIP] C++ .ELF apps: native ARM only for now (4 checks)\n");
 #endif
+  /* .ELF apps of both ISAs from one source (OPER, tests/rp2350-unix-mixt):
+   * on either root, one runs natively and the other as a guest on Core 1,
+   * each placed and linked by scl::reloc (ARM and RISC-V relocations).
+   * OPER returns -1 when one of its results is wrong, and wait then fails. */
+  if (need (2, ".ELF apps of both ISAs (OPER)", { "OPER.ELF", "OPER-RV.ELF" }))
+    {
+      check (run_shell_cmd ("spawn OPER.ELF OPER-RV.ELF") == 0,
+             "cmd: spawn OPER.ELF OPER-RV.ELF (an ARM and a RISC-V .ELF app: native + guest)");
+      check (run_shell_cmd ("wait") == 0,
+             "OPER.ELF + OPER-RV.ELF: wait (both exit 0: their int and float results are right)");
+    }
   if (need (4, "dual-core " N_SMP, { N_SMP }))
     {
       check (run_shell_cmd ("exec " N_SMP) == 0,

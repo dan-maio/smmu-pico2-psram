@@ -7,7 +7,10 @@ title: "Full C++ apps: an ELF loader in the OS (design note)"
 **Status: steps 1 and 2 are implemented** (Sections 16 and 17): native ARM
 `.ELF` apps on the ARM root, with exceptions and RTTI. Step 1 passed on the
 board (83 checks with 26 apps, CPPDEMO included); step 2 has been
-tested under QEMU, not yet on the board. Steps 3 to 5 are still design. Every number marked *measured*
+tested under QEMU, not yet on the board. Since then **every ARM app is an
+`.ELF`**, written as a normal C program (`main (argc, argv)`, `printf`)
+with libunix, and the RISC-V root loads ARM `.ELF` apps as guests (C only):
+Section 18, QEMU only so far. Steps 3 and 5 are still design. Every number marked *measured*
 comes from the code or from builds with the project's compilers
 (`xpacks/.bin`).
 
@@ -400,6 +403,8 @@ Proposed home: a `reloc-rv` model in SCL, with the same `place_module` /
 3. **RISC-V applier:** native apps on the RISC-V root, and RISC-V guests on
    the ARM root (supervisor export table, constructors on Core 1).
 4. **ARM guests on the RISC-V root** (SCL's ARM code built for RISC-V).
+   **Done for C apps** (Section 18): libunix apps import nothing, so they
+   need no supervisor export table. C++ guests still need it.
 5. **Guest exceptions**, if the supervisor regions are grown.
 
 # 15. Decisions
@@ -578,3 +583,221 @@ section headers. So stripping helps a little. A file over 16,383 B would
 need a larger load buffer (in PSRAM, for example) or loading the file
 section by section from the SD card; neither is done yet.
 
+# 18. Every ARM app an `.ELF`: `main (argc, argv)` and libunix
+
+The goal: an app is a normal program, built like one, and loaded by one
+loader (`scl::reloc`). The plan, in four steps:
+
+1. ARM apps become `.ELF`, with `main (argc, argv)` and a small C library
+   (this section);
+2. a RISC-V relocation applier (`R_RISCV_32`, `CALL_PLT`, `PCREL_HI20`,
+   `PCREL_LO12_I`, `PCREL_LO12_S`), as an SCL patch: RISC-V `.ELF` apps,
+   native and guest;
+3. C++ ARM guests on the RISC-V root (the supervisor export table,
+   Section 9);
+4. `.BIN` removed.
+
+**Why `scl::reloc`, and not one of SCL's other loaders** (each tried with
+the project's compilers):
+- `-fPIC -shared` (SCL's shared-library loaders): ARM C++ with exceptions
+  does not link (`R_ARM_REL32 against _ZTIi ... can not be used when making
+  a shared object`); RISC-V GCC here has no `-shared` or `-pie`, and
+  `-static-pie` gives a fixed-address executable with no relocations, on
+  both toolchains;
+- a linked executable must resolve every import at link time
+  (`undefined reference to __cxa_guard_acquire`);
+- `scl::static` needs `std::vector` / `std::string` and patches main's GOT.
+
+SCL loads libraries, not programs, as the user noted: the program part
+(`main`, `argc` / `argv`, the C library) is added on the app side, by
+libunix, so the loader itself stays as it is.
+
+## 18.1 libunix (`tests/rp2350-unix-lite/libunix/`)
+
+- `crt0.c` defines `app_entry (sys, arg)`, the symbol the loader looks
+  for. It keeps `sys` in `__unix_sys` and calls `main (argc, argv)` with
+  the block `arg` points to.
+- `stdio.c` (`printf` and family), `string.c`, `sys.c` (the OS calls, under
+  POSIX names where there is one: `getpid`, `usleep`, `sleep`,
+  `sched_yield`, `sched_getcpu`, `mmap`, `munmap`, `mprotect`; the others
+  as `sys_*`).
+- It calls the OS only through the `sys` table, so it **imports nothing**:
+  a C app is an `.ELF` with no undefined symbols. That is what lets the
+  RISC-V root run it as a guest with no export table: `arm_sup` passes its
+  own `sys`.
+- `%f` is computed in `float`: double would pull about 4 KB of libgcc
+  routines into every app that prints a float. Only `__aeabi_d2f` comes in
+  (varargs pass floats as double). A half rounds up (`%.0f` of 2.5 gives
+  3; glibc gives 2).
+- `libgcc-app-arm.a`: libgcc without its ARM unwinder (`unwind-arm.o`,
+  `libunwind.o`, `pr-support.o`, `unwind-c.o`). With the full libgcc, CPPEH
+  grew from 7.6 to 17.1 KB with a second unwinder; the OS has one and
+  exports it (Section 17).
+- Built by `make` in its folder (for the standalone Makefiles) and by
+  `cmake/guest-apps.cmake` (for the built-in apps).
+
+## 18.2 `argc` / `argv`
+
+`exec NAME a b c` puts `NAME a b c` into the slot (`proc_slot_t::args`,
+`unix_args_t` in `unix_abi.h`: `argc`, `argv[9]`, 128 bytes of strings)
+and passes its address as `arg`. At most 8 words and 128 bytes: the rest
+is cut, with a warning. `spawn` passes only the name. Old `app_entry`
+apps get the address too (they used to get `0x42`); the ones that use
+`arg` use it only as a seed for their own test patterns.
+
+## 18.3 The apps
+
+| App | Source | API | File |
+|---|---|---|---|
+| HELLO, VMEM, SMPAPP, PROD, CONS, QUIET, CASE | `tests/rp2350-unix-lite/apps/*.c` | `main`, libunix | 3.3 to 6.4 KB (`.ELF`, CMake) |
+| MAT-ARM | `solver/mat_arm.c` | `main`, libunix | 8.9 KB |
+| CALC | `calc/calc.c` | `main`, libunix | 5.8 KB |
+| CPPDEMO, CPPEH | `cppdemo/`, `cppeh/` | `main`, libunix, C++ | 6.3 KB, 7.6 KB |
+| OPER, TPC, TSND, TRCV | `oper/`, `tpc/`, `tpc-split/` | `main`, libunix, on both ISAs (Section 19) | 4.8 to 7.1 KB |
+
+The loader finds `app_entry` by name in both kinds. Exit codes are as
+before.
+
+## 18.4 OS changes (`main.cpp`)
+
+- `proc_spawn (slot, filename, nargs, args)` builds the argument block.
+- The loader (`elf_load`) is on both roots; the C++ runtime of native
+  apps (heap, `new`, `atexit`, guards, exceptions, the export table) only
+  on the ARM root (`ELF_NATIVE_RT`). On the RISC-V root an import is never
+  found.
+- An ARM `.ELF` on the RISC-V root is a guest: placed by `elf_load`, then
+  started on Core 1 like a `.BIN` guest (`code_addr` = the slot image,
+  `entry_off` = `app_entry`). A guest with constructors / destructors is
+  refused for now; its unwind tables, if any, are dropped when it is
+  reaped.
+- The loader sets libunix's `__unix_sys` before the constructors run, so
+  a C++ global constructor may call `printf`.
+- `kill HELLO` matches `HELLO.ELF` as it matched `HELLO.BIN`.
+- CMake: SCL is built for both roots (`scl::reloc` on RISC-V; it accepts
+  only `EM_ARM` files, whatever the CPU it runs on, and writes with
+  `memcpy`, so alignment is no issue on Hazard3).
+
+## 18.5 An SCL bug found on the way
+
+The ARM applier treated `R_ARM_THM_JUMP24` to a Thumb function as an
+interworking branch and refused it (`an ARM/Thumb branch that needs a
+veneer`); the check was inverted. GCC emits `THM_JUMP24` for tail calls
+(`b.w`), which libunix has. Fixed in SCL's `common-elf-reader` submodule
+(`(S & ~1) + A - P`), with a unit test; the patch is
+`patches/elf32_read_parse-new/0001-...`, applied by
+`scripts/clone-deps.sh`. SCL's host tests pass (36/36).
+
+## 18.6 Tested
+
+| What | Where | Result |
+|---|---|---|
+| `printf` against glibc, 12 cases | PC | equal, except `%.0f` of 2.5 (see above) |
+| an app with `argc` / `argv`, `snprintf`, `%f`, globals | QEMU `mps2-an505`, `main.cpp`'s loader | right output, returns 25, slot heap fully free after |
+| the same app, loaded as a guest (no `sys` at load, no C++ runtime) | QEMU | same output |
+| `OPER.ELF` (old API), native and guest | QEMU | the four results, returns 0 |
+| CPPDEMO, CPPEH with `main` | QEMU | 0 failed checks |
+| CPPDEMO as a guest | QEMU | refused: constructors |
+| ARM root, RISC-V root, `APPS=all` | build | both link; every ARM app `.ELF` with no imports |
+
+**Not run yet: the board.** With Section 19, the self-test has 2 more
+checks: ARM `--all` 89; RISC-V `--all` 85 + 4 skipped.
+
+# 19. The RISC-V apps of `rp2350-unix-mixt` as `.ELF` too
+
+Every app of `tests/rp2350-unix-mixt/` is now an `.ELF`, on both ISAs,
+built from one source with `main (argc, argv)` and libunix:
+
+| Folder | ARM | RISC-V |
+|---|---|---|
+| `oper/` | `OPER.ELF` | `OPER-RV.ELF` |
+| `tpc/` | `TPC.ELF` | `TPC-RV.ELF` |
+| `tpc-split/` | `TSND.ELF`, `TRCV.ELF` | `TSND-RV.ELF`, `TRCV-RV.ELF` |
+| `solver/` (built-in, CMake) | `MAT-ARM.ELF` | `MAT-RV.ELF` |
+| `calc/`, `cppdemo/`, `cppeh/` | `CALC.ELF`, `CPPDEMO.ELF`, `CPPEH.ELF` | (ARM only: FPU, C++ runtime) |
+
+The seven RISC-V built-ins of `rp2350-unix-lite/apps_rv/` (H-RV, ...) stay
+`.BIN`.
+
+## 19.1 The RISC-V applier (SCL)
+
+`include/reloc/riscv-reloc.hpp` (new, header only) and
+`apply_relocs_riscv()` in `reloc-loader.cpp`; the patch is
+`patches/SCL-shared-new/0003-reloc-RISC-V-RV32-relocatable-objects.patch`.
+
+- `place_module` takes `EM_RISCV` as well as `EM_ARM` and records it in
+  `module::machine`; `apply_relocs` then takes `SHT_RELA` (12-byte
+  entries, explicit addend) for RISC-V and `SHT_REL` for ARM.
+- Types: `32`, `32_PCREL`, `BRANCH`, `JAL`, `RVC_BRANCH`, `RVC_JUMP`,
+  `CALL`, `CALL_PLT`, `PCREL_HI20`, `PCREL_LO12_I` / `_S`, `HI20`,
+  `LO12_I` / `_S`, `ADD8/16/32`, `SUB6/8/16/32`, `SET6/8/16/32`. Branch
+  ranges are checked. `RELAX` and `ALIGN` are ignored: nothing is relaxed,
+  so the code stays as the assembler made it.
+- A `PCREL_LO12` names the `auipc` (its symbol is the label of the
+  `auipc`); its value is that of the `PCREL_HI20` at that site, looked up
+  in the same section.
+- What Section 10 expected, minus `GOT_HI20` / TLS: apps are not PIC and
+  have no thread-locals; an unknown type is logged and refused.
+- SCL's host tests still pass (symtab / link context; common-elf-reader
+  78/78 and arm-reloc 36/36). `scripts/clone-deps.sh` now applies only the
+  patches not yet on the local branch (by subject), so a clone patched
+  before gets 0003 alone.
+
+## 19.2 Build
+
+- libunix builds for both ISAs (`libunix/Makefile`: `build-arm/`,
+  `build-rv/`; `cmake/guest-apps.cmake`: `libunix-arm/`, `libunix-rv/`).
+- RISC-V flags: `-mcmodel=medany -mno-relax -msmall-data-limit=0
+  -fno-asynchronous-unwind-tables -fno-unwind-tables`; `app_elf.ld` puts
+  `.sdata` / `.sbss` / `.srodata` into `.data` / `.bss` / `.rodata` and
+  drops `.eh_frame`. libgcc's soft float comes from the toolchain's
+  `-lgcc`.
+- The standalone Makefiles include `tests/rp2350-unix-mixt/elf-app.mk`
+  (the tools and the flags of both ISAs). CMake builds MAT-RV with
+  `app_elf(... RV ...)`.
+
+## 19.3 The size issue, and the 40 KB read area
+
+A RISC-V `.ELF` file is 3 to 4 times its placed size: OPER-RV is 20,976 B
+for 7,940 B placed; MAT-RV 29,580 B for 10,856 B. The toolchain's libgcc
+was built with relaxation, so every branch in its soft-float routines
+carries a `BRANCH` / `RVC_*` / `RELAX` relocation and a local symbol, and
+`--strip-unneeded` must keep them. That broke the old 16,383-byte file
+limit, so:
+
+- `exec` reads the file into `p->image` + `p->stack0` together (40 KB,
+  contiguous in `proc_slot_t`, checked by a `static_assert`), moves it to
+  the end, and lets the loader place the sections from the start; it first
+  adds up the placed size (`elf_placed_bytes`), which must stay below the
+  file. The file is then dead: `stack0` becomes the thread's stack.
+- File limit 40,959 B: `exec`, `seed-apps.py` (`--max`, from CMake),
+  the `rx` buffer `s_xfer_buf` (now `APP_IMAGE_KB` KB + 16 KB, +24 KB
+  of SRAM on both roots) and `xfer.py`.
+- A `.BIN` is copied into the image as before (at most 24 KB).
+
+Rebuilding libgcc's soft float without relaxation would make the files
+about a third as big; not done (it means a second libgcc build).
+
+## 19.4 Native or guest
+
+`e_machine` against the root: 40 on the ARM root and 243 on the RISC-V root
+run natively, the other one as a guest on Core 1. Only a native app on the
+ARM root resolves imports (the C++ runtime); every other case uses a
+resolver that refuses all imports, so a guest that needs the OS's C++
+runtime fails at load with a clear message.
+
+## 19.5 Tested
+
+| What | Where | Result |
+|---|---|---|
+| `OPER-RV.ELF` native | QEMU riscv32 `virt` (Hazard3-like `-cpu`, no F/D), `main.cpp`'s `elf_load` with `ROOT_RV = 1` | 7, 12, 3.750, 3.375; returns 0 |
+| an argument test app (`argc`, `argv`, `%f`) | same | argc 3, right argv, returns 7 |
+| `TPC-RV.ELF` (no threads in the harness) | same | 10/10 OK in one thread, returns `0x2a` |
+| `MAT-RV.ELF` (29,580 B file) | same | 10 sweeps, `max|x-x_true| = 4.172e-06` PASS |
+| `TSND-RV.ELF` alone | same | 0/10 after the timeout, returns -2 (no partner, as meant) |
+| `OPER.ELF`, `CPPEH.ELF` native | QEMU `mps2-an505` | right results; 0 failed checks, heap clean |
+| `OPER-RV.ELF`, `MAT-RV.ELF` as guests placed on the ARM root | QEMU `mps2-an505` | loaded; the placed image of OPER-RV is byte-equal (hash) to the one the RISC-V harness places and runs |
+| both roots, `APPS=all` + the 11 mixt `.ELF` (27 apps) | build | both link; no app has imports |
+
+New self-test group (2 checks, when both files are in the image):
+`spawn OPER.ELF OPER-RV.ELF`, then `wait` must succeed (OPER returns -1 on
+a wrong result). **Not run yet: the board.**

@@ -9,24 +9,21 @@
  *   - virtual functions (an abstract class, three shapes);
  *   - new / delete, new[] / delete[] (the process heap in the slot);
  *   - a function-local static (its guard: __cxa_guard_acquire/release);
- *   - sys kept in a global, so any function can print.
+ *   - printf from anywhere, even a global destructor (libunix).
  *
  * Returns 0 if every check passes, else the number of failed checks.
  */
-#include "unix_abi.h"
+#include "unix.h"
 
-static const unix_api_t* g_sys; /* set first thing in app_entry */
-
-/* A global object: its constructor runs before app_entry (.init_array),
- * its destructor after app_entry returns (registered with __aeabi_atexit). */
+/* A global object: its constructor runs before main (.init_array), its
+ * destructor after main returns (registered with __aeabi_atexit). */
 struct tracer
 {
   int value;
   tracer () : value (42) {}
   ~tracer ()
   {
-    if (g_sys)
-      g_sys->puts ("cppdemo: global destructor ran\n");
+    printf ("cppdemo: global destructor ran\n");
   }
 };
 static tracer g_tracer;
@@ -75,20 +72,18 @@ static int s_fail;
 static void
 check (bool ok, const char* what, uint32_t got)
 {
-  g_sys->put_dec (what, got);
+  printf ("%s%lu\n", what, (unsigned long)got);
   if (!ok)
     {
-      g_sys->puts ("  ^ FAIL\n");
+      printf ("  ^ FAIL\n");
       s_fail++;
     }
 }
 
-extern "C" __attribute__ ((section (".text.app_entry"), used)) int
-app_entry (const unix_api_t* sys, uint32_t arg)
+int
+main ()
 {
-  (void) arg;
-  g_sys = sys;
-  sys->puts ("cppdemo: C++ .ELF app\n");
+  printf ("cppdemo: C++ .ELF app\n");
 
   check (g_tracer.value == 42, "global constructor: value = ", g_tracer.value);
   check (g_table[2] == 30, ".data: g_table[2] = ", g_table[2]);
@@ -100,8 +95,7 @@ app_entry (const unix_api_t* sys, uint32_t arg)
   int total = 0;
   for (shape* s : shapes)
     {
-      sys->puts (s->name ());
-      sys->put_dec (" area = ", s->area ());
+      printf ("%s area = %d\n", s->name (), s->area ());
       total += s->area ();
     }
   check (total == 16 + 15 + 12, "virtual: total area = ", total);
@@ -134,6 +128,6 @@ app_entry (const unix_api_t* sys, uint32_t arg)
   int id1 = next_id ();
   check (id0 == 42 && id1 == 43, "function-local static: second id = ", id1);
 
-  sys->put_dec ("cppdemo: failed checks = ", s_fail);
+  printf ("cppdemo: failed checks = %d\n", s_fail);
   return s_fail;
 }

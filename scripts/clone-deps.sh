@@ -17,7 +17,8 @@
 #
 #     <build>/xpacks/@dan-maio/SCL-shared-new
 #
-# with the patches in patches/SCL-shared-new/, the same way.
+# with the patches in patches/SCL-shared-new/, the same way, and its
+# common-elf-reader submodule with those in patches/elf32_read_parse-new/.
 #
 # Usage:
 #   scripts/clone-deps.sh [build-folder]       (default: build)
@@ -62,16 +63,35 @@ clone() { # <repo> <branch> [<base-url> [<parent-folder>]]
 }
 
 patch_clone() { # <clone-folder> <patches-folder> <what, for messages>
+  # The patches not yet on the local branch (compared by subject), so a
+  # clone patched by an earlier run gets only the new ones.
+  local p subj todo=()
+  local have=""
   if git -C "$1" rev-parse --verify -q "refs/heads/$LOCAL_BRANCH" >/dev/null; then
+    have=$(git -C "$1" log --format=%s "$LOCAL_BRANCH")
+  fi
+  for p in "$2"/*.patch; do
+    subj=$(git -C "$1" mailinfo /dev/null /dev/null <"$p" | sed -n 's/^Subject: //p')
+    printf '%s\n' "$have" | grep -qxF -- "$subj" || todo+=("$p")
+  done
+  if [ ${#todo[@]} -eq 0 ]; then
     echo "==> $3: patches already on branch $LOCAL_BRANCH"
     return
   fi
-  echo "==> $3: applying $2/*.patch on branch $LOCAL_BRANCH"
-  git -C "$1" switch -c "$LOCAL_BRANCH"
-  if ! git -C "$1" am "$2"/*.patch; then
+  local created=0
+  if [ -z "$have" ]; then
+    git -C "$1" switch -c "$LOCAL_BRANCH"
+    created=1
+  else
+    git -C "$1" switch -q "$LOCAL_BRANCH"
+  fi
+  echo "==> $3: applying ${#todo[@]} patch(es) from $2 on branch $LOCAL_BRANCH"
+  if ! git -C "$1" am "${todo[@]}"; then
     git -C "$1" am --abort || true
-    git -C "$1" switch -q -
-    git -C "$1" branch -D "$LOCAL_BRANCH"
+    if [ $created -eq 1 ]; then
+      git -C "$1" switch -q -
+      git -C "$1" branch -D "$LOCAL_BRANCH"
+    fi
     echo "ERROR: the patches in $2 do not apply" >&2
     exit 1
   fi
@@ -87,12 +107,16 @@ clone micro-os-plus-iii-devices-rp2xxx "$UOS_RP2XXX_BRANCH"
 SCL_XP="$BUILD/xpacks/@dan-maio"
 mkdir -p "$SCL_XP"
 clone SCL-shared-new "$SCL_BRANCH" "$SCL_GIT_BASE" "$SCL_XP"
-# A clone made before submodules were fetched: fetch them now.
-git -C "$SCL_XP/SCL-shared-new" submodule update --init --recursive
+# A clone made before submodules were fetched: fetch them now (only then:
+# an update would move a patched submodule back to its recorded commit).
+[ -e "$SCL_XP/SCL-shared-new/common-elf-reader/.git" ] ||
+  git -C "$SCL_XP/SCL-shared-new" submodule update --init --recursive
 
 # --- Local patches ------------------------------------------------------------
 patch_clone "$XP/micro-os-plus-iii" "$HERE/patches/micro-os-plus-iii" micro-os-plus-iii
 patch_clone "$SCL_XP/SCL-shared-new" "$HERE/patches/SCL-shared-new" SCL-shared-new
+patch_clone "$SCL_XP/SCL-shared-new/common-elf-reader" \
+  "$HERE/patches/elf32_read_parse-new" "SCL's common-elf-reader"
 
 echo
 echo "Done. Packages in $BUILD/xpacks:"

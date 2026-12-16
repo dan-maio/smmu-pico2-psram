@@ -29,7 +29,7 @@ typedef struct fat32_vol
 
 typedef struct fat32_dirent_info
 {
-  char     name[13]; /* "HELLO.BIN\0" */
+  char     name[13]; /* "HELLO.ELF\0" */
   uint32_t size;
   uint32_t first_clus;
   uint8_t  attr;

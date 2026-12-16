@@ -1,0 +1,52 @@
+From f7f8819f26649e23b3dd05848534895dcefba9af Mon Sep 17 00:00:00 2001
+From: tlb-smmu <tlb-smmu@localhost>
+Date: Wed, 16 Dec 2026 13:00:48 +0200
+Subject: [PATCH] arm-reloc: THM_JUMP24 to a Thumb function is not interworking
+
+A Thumb B.W (a tail call) to a Thumb function has S with the Thumb bit
+set (S | T). apply() returned RELOC_INTERWORK for exactly that case, the
+normal one, as for an ARM B (JUMP24). Mask the bit and write the branch.
+Test added in test/arm-reloc-test.cpp.
+---
+ include/loader/arm-reloc.hpp | 7 +++++--
+ test/arm-reloc-test.cpp      | 6 ++++++
+ 2 files changed, 11 insertions(+), 2 deletions(-)
+
+diff --git a/include/loader/arm-reloc.hpp b/include/loader/arm-reloc.hpp
+index 3feb98d..21d14fb 100644
+--- a/include/loader/arm-reloc.hpp
++++ b/include/loader/arm-reloc.hpp
+@@ -297,8 +297,11 @@ inline error apply(std::uint8_t type, std::byte* p, const context& c) noexcept {
+                                   blx ? 1u : 0u);
+     }
+     case rt::THM_JUMP24:
+-        if (c.S & 1u) return error::RELOC_INTERWORK;
+-        return thumb_write_branch(p, static_cast<std::int32_t>(c.S + c.A - c.P), 2u);
++        // A Thumb B.W to a Thumb function: S has the Thumb bit set (S | T),
++        // the normal case (a tail call), not an interworking one. Only an
++        // ARM target would need a veneer, and an even S cannot tell an ARM
++        // function from a section symbol, so it is written as before.
++        return thumb_write_branch(p, static_cast<std::int32_t>((c.S & ~1u) + c.A - c.P), 2u);
+ 
+     case rt::THM_MOVW_ABS_NC:
+         thumb_set_movw_imm16(p, c.S + c.A);
+diff --git a/test/arm-reloc-test.cpp b/test/arm-reloc-test.cpp
+index 1e41ceb..5b47c97 100644
+--- a/test/arm-reloc-test.cpp
++++ b/test/arm-reloc-test.cpp
+@@ -56,6 +56,12 @@ int main(){
+   { uint16_t h2; std::memcpy(&h2,(std::byte*)b+2,2); CHECK((h2 & 0xD000u)==0xC000u); }
+   CHECK(thumb_branch_addend(b)==0xF00u);
+ 
++  // Thumb B.W (THM_JUMP24) to a Thumb function: S has the Thumb bit set
++  { const uint16_t hw[2] = {0xF000u, 0x9000u}; std::memcpy(b, hw, 4); }
++  CHECK(apply((uint8_t)elf::rel_type::THM_JUMP24,b,{0x1001,0,0x100,isa::thumb})==error::OK);
++  CHECK(thumb_branch_addend(b)==0xF00u);
++  { uint16_t h2; std::memcpy(&h2,(std::byte*)b+2,2); CHECK((h2 & 0xD000u)==0x9000u); }
++
+   // Thumb MOVW/MOVT
+   put16(0xF240); put16(0x0000);
+   CHECK(apply((uint8_t)elf::rel_type::THM_MOVW_ABS_NC,b,{0x1234,0,0,isa::thumb})==error::OK);
+-- 
+2.56.1
+
