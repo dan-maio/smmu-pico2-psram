@@ -117,7 +117,9 @@ stack top at `0x20080000`.
 
 The self-test results in the table and the SRAM figures below were
 measured with the Makefile builds of `mmu/tlb_smmu/tests/rp2350-unix-mixt`.
-The CMake images of this folder have not been run on the board yet.
+The CMake images of this folder were flashed and used on the board with
+`./shell.sh --root arm --mux` and `./shell.sh --root riscv --mux`
+(16 December 2026).
 
 **SRAM use.** ARM root: ≈369 KB of its 504 KB (`367.2 KB` automated / `369.1 KB`
 interactive, stack top `0x2005D750`), plus the top 8 KB for the RISC-V guest.

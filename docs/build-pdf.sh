@@ -7,3 +7,7 @@ for doc in ABSTRACT ABSTRACT_explained TLB-SMMU-MIXT; do
     -V papersize=a4 -V margin.x=2cm -V margin.y=2cm -V fontsize=10pt \
     -V mainfont="DejaVu Sans" -V codefont="DejaVu Sans Mono" -H pdf-style.typ
 done
+# The project README, next to it.
+pandoc ../README.md -o ../README.pdf --pdf-engine=typst --toc \
+  -V papersize=a4 -V margin.x=2cm -V margin.y=2cm -V fontsize=10pt \
+  -V mainfont="DejaVu Sans" -V codefont="DejaVu Sans Mono" -H pdf-style.typ

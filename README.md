@@ -1,142 +1,463 @@
-# micro-os-tlb-smmu
+---
+title: "micro-os-tlb-smmu"
+subtitle: "How it is built: xpm tools, cloning µOS++, patching, building with CMake, flashing and running"
+date: "16 December 2026"
+---
 
-RP2350-UnixMixt, the OS of `tlb_smmu/tests/rp2350-unix-mixt`, built with CMake
-on µOS++ IIIe SMP. The tools are xPacks installed into the project with
-`xpm`, so there are no machine-specific paths. Both roots are
-built from the same sources:
+# 1. What this is
 
-| Root   | Preset  | Cores        | Guest ISA on Core 1          | Image                                  |
-|--------|---------|--------------|------------------------------|----------------------------------------|
-| ARM    | `arm`   | 2x Cortex-M33 | Hazard3 (RISC-V apps, `rv_sup`) | `build/arm/rp2350-unix-lite.elf`     |
-| RISC-V | `riscv` | 2x Hazard3   | Cortex-M33 (ARM apps, `arm_sup`) | `build/riscv/rp2350-unix-mixt-rv.elf` |
+`micro-os-tlb-smmu` is a self-contained, portable copy of **RP2350-UnixMixt**,
+the OS of `tlb_smmu/tests/rp2350-unix-mixt`. It runs on µOS++ IIIe SMP with
+the software MMU library `libtlb_smmu`, and is built with CMake. One set of
+sources gives two firmware images, called *roots*:
+
+| Root   | CMake preset | Kernel cores  | Core 1 for apps of the other ISA  | Image |
+|--------|--------------|---------------|-----------------------------------|-------|
+| ARM    | `arm`        | 2x Cortex-M33 | Hazard3, for RISC-V apps (`rv_sup`) | `build/arm/rp2350-unix-lite.elf` |
+| RISC-V | `riscv`      | 2x Hazard3    | Cortex-M33, for Arm apps (`arm_sup`) | `build/riscv/rp2350-unix-mixt-rv.elf` |
 
 Each image carries in flash the apps it installs on the SD card at boot:
-- the ARM apps (`HELLO` … `CASE`) and the RISC-V apps (`HELLO_RV` … `QUIET_RV`);
-- the two solvers, `MAT-ARM.BIN` and `MAT-RV.BIN`;
+- 8 Arm and 8 RISC-V apps (`HELLO.BIN` … `QUIET-RV.BIN`);
+- the two 1000x1000 solvers, `MAT-ARM.BIN` and `MAT-RV.BIN`;
 - the guest supervisor for the other ISA.
 
-## What is needed
+**Tested on the board:** both images were flashed and used with
+`./shell.sh --root arm --mux` and `./shell.sh --root riscv --mux` (Waveshare
+RP2350-PiZero, 16 December 2026).
 
-- `xpm` (Node.js), `cmake` ≥ 3.25, `ninja`, `python3` and `git`.
+The four steps, each described below:
 
-The three tools are xPacks, pinned in `package.json` and linked into
-`xpacks/.bin/` by `xpm install`:
+```
+ 1. xpm install            compilers + OpenOCD      -> xpacks/.bin/
+ 2. scripts/clone-deps.sh  µOS++ IIIe SMP (git)     -> build/xpacks/@micro-os-plus/
+    (+ patches)            cpu_online(), wake placement, on branch tlb-smmu-local
+ 3. cmake --preset <root>  configure + build        -> build/<root>/*.elf
+ 4. ./shell.sh --root <root> [--mux]   build, flash with OpenOCD, open the terminal
+```
 
-| Tool | xPack | Version |
+`./shell.sh` does steps 1 to 3 by itself when something is missing. Nothing
+in the project depends on a path of one machine: everything is relative to
+this folder.
+
+# 2. What you need on the PC
+
+| Tool | Used for |
+|---|---|
+| `xpm` (Node.js package manager for xPacks), 0.23.2 or newer | installing the compilers and OpenOCD (Section 3) |
+| `git` | cloning µOS++ (Section 4) |
+| `cmake` ≥ 3.25, `ninja` | building (Section 6) |
+| `python3` | `cmake/seed-apps.py`, and the host tools `mux.py`, `xfer.py`, `term.py` |
+| a CMSIS-DAP probe (`0416:5951`, XV-Link) on the board's SWD and UART0 | flashing, and the serial terminal |
+
+The compilers and OpenOCD are **not** taken from the system: xpm installs
+them (Section 3).
+
+# 3. The tools, with xpm
+
+## 3.1 What xpm does here
+
+xPacks are binary tool packages: GCC, OpenOCD, QEMU, CMake and others. `xpm`
+installs them by version, the way `npm` installs JavaScript packages:
+- **`package.json`** lists the versions a project needs;
+- **`xpm install`** makes them available inside the project.
+
+`package.json` pins the three tools both roots need:
+
+```json
+"xpack": {
+  "minimumXpmRequired": "0.23.2",
+  "devDependencies": {
+    "@xpack-dev-tools/arm-none-eabi-gcc": "15.2.1-1.1.1",
+    "@xpack-dev-tools/riscv-none-elf-gcc": "15.2.0-1.1",
+    "@xpack-dev-tools/openocd": "0.12.0-7.1"
+  }
+}
+```
+
+| Tool | Why |
+|---|---|
+| Arm GCC `15.2.1-1.1.1` | the ARM root, and the Arm apps and `arm_sup` of the RISC-V root |
+| RISC-V GCC `15.2.0-1.1` | the RISC-V root, and the RISC-V apps and `rv_sup` of the ARM root |
+| OpenOCD `0.12.0-7.1` | flashing; it has the RP2350 target (`target/rp2350.cfg`) |
+
+Each root needs **both** compilers: it also builds the apps of the other ISA.
+
+## 3.2 Installing
+
+```sh
+cd micro-os-tlb-smmu
+xpm install
+```
+
+`xpm install` works in two places:
+1. **The global store `~/.local/xPacks/`.** It downloads each tool version
+   that is not there yet. A version already there, for example installed for
+   another project, is reused and not downloaded again.
+2. **The project.** It links each tool into `xpacks/@xpack-dev-tools/<tool>`,
+   and every executable into **`xpacks/.bin/`**:
+
+```
+xpacks/.bin/arm-none-eabi-gcc   -> ../@xpack-dev-tools/arm-none-eabi-gcc/.content/bin/arm-none-eabi-gcc
+xpacks/.bin/riscv-none-elf-gcc  -> ../@xpack-dev-tools/riscv-none-elf-gcc/.content/bin/riscv-none-elf-gcc
+xpacks/.bin/openocd             -> ../@xpack-dev-tools/openocd/.content/bin/openocd
+```
+
+`xpacks/` is in `.gitignore`: each machine creates it with `xpm install`.
+
+## 3.3 Who uses `xpacks/.bin`
+
+- **`CMakePresets.json`** puts `${sourceDir}/xpacks/.bin` first in `PATH`, so
+  the toolchain files find `arm-none-eabi-gcc` / `riscv-none-elf-gcc` there.
+  CMake stores the full path of the compiler it found.
+- **`CMakeLists.txt`** stops configuring if that compiler is not in
+  `xpacks/.bin`, so a system compiler is never used by mistake.
+- **`cmake/guest-apps.cmake`** finds the compilers for the apps
+  (`ARM_GCC`, `RV_GCC` and the two `objcopy`) only in `xpacks/.bin`.
+- **`shell.sh`** puts `xpacks/.bin` first in `PATH`, runs `xpm install` if
+  one of the three tools is missing there, and flashes with
+  `xpacks/.bin/openocd`. `OPENOCD=<file>` overrides it.
+
+## 3.4 Changing a tool version
+
+1. Edit the version in `package.json`.
+2. Run `xpm install` again.
+3. Start the builds from scratch, so CMake takes the new compiler:
+
+```sh
+cmake --fresh --preset arm
+cmake --fresh --preset riscv
+```
+
+To rebuild the links from nothing, run `rm -rf xpacks && xpm install`. This
+deletes only the links; the global store keeps the tools.
+
+# 4. Cloning µOS++ IIIe SMP
+
+## 4.1 The procedure: `scripts/clone-deps.sh`
+
+```sh
+scripts/clone-deps.sh            # default folder: build
+```
+
+It clones **only the packages the two roots use**, from
+`https://github.com/dan-maio`. They go into `build/xpacks/@micro-os-plus/`:
+
+| Package (git repository) | Branch | Gives (CMake INTERFACE target) | Used by |
+|---|---|---|---|
+| `micro-os-plus-iii` | `smp-2026-11-27` | `micro-os-plus::iii`: the kernel; plus the board files in its `tests/platforms/` | both roots |
+| `micro-os-plus-iii-cortexm` | `smp` | `micro-os-plus::cortexm-rp2350`: the Cortex-M33 port, RP2350 variant | ARM root |
+| `micro-os-plus-iii-devices-rp2xxx` | `smp` | `micro-os-plus::soc-rp2350`: the RP2350 CMSIS device headers, `system_rp2350.c` | ARM root |
+| `micro-os-plus-iii-riscv` | `smp` | `micro-os-plus::riscv`: the RISC-V port | RISC-V root |
+
+The `build/xpacks/@micro-os-plus/<package>` folder layout is the one that
+`xpm run link-deps` creates in the µOS++ tests. Each package keeps its own
+`CMakeLists.txt`, and the project uses it as it is (Section 6.2).
+
+## 4.2 Details
+
+- **Real clones:** these are full git clones of their branches, so
+  `git log`, `git diff` and `git pull` work in them.
+- **Re-running:** running the script again is safe. A package already cloned
+  is left alone, and the patches are not applied twice (Section 5).
+- **Other branches or a mirror:** set them from the environment:
+
+```sh
+UOS_GIT_BASE=https://github.com/dan-maio \
+UOS_KERNEL_BRANCH=smp-2026-11-27 UOS_CORTEXM_BRANCH=smp \
+UOS_RISCV_BRANCH=smp UOS_RP2XXX_BRANCH=smp  scripts/clone-deps.sh
+```
+
+- **Starting over:** `rm -rf build/xpacks`, then run the script again. The
+  build folders `build/arm` and `build/riscv` can stay.
+
+# 5. Patching the kernel
+
+## 5.1 The two patches
+
+`main.cpp` needs two kernel changes that are not on the dan-maio branch. They
+are kept as `git format-patch` files in `patches/micro-os-plus-iii/`:
+
+| Patch | Files | What it does |
 |---|---|---|
-| Arm GCC | `@xpack-dev-tools/arm-none-eabi-gcc` | `15.2.1-1.1.1` |
-| RISC-V GCC | `@xpack-dev-tools/riscv-none-elf-gcc` | `15.2.0-1.1` |
-| OpenOCD (RP2350) | `@xpack-dev-tools/openocd` | `0.12.0-7.1` |
+| `0001-rtos-SMP-CPU-hot-plug-scheduler-cpu_online.patch` | `include/cmsis-plus/rtos/os-sched.h`, `src/rtos/os-core.cpp`, `src/rtos/os-thread.cpp` | `scheduler::cpu_online (cpu, false/true)` takes a CPU out of thread scheduling and brings it back, without touching any thread's affinity. An offline CPU runs only its idle thread. `cpu_online (cpu)` reads the state. |
+| `0002-rtos-SMP-wake-placement-a-woken-thread-goes-to-an-id.patch` | `src/rtos/os-thread.cpp` | In `thread::resume()`, a woken thread is offered first to another online CPU that is idle (an IPI to it). Without this, every woken thread lands on the CPU that runs the clock. |
 
-Both compilers are needed for both roots, because each root also builds apps
-for the other ISA.
-- **Builds:** the presets put `xpacks/.bin` first in `PATH`, and the
-  configure step stops if the compiler is not the one from there.
-- **Flashing:** `shell.sh` uses `xpacks/.bin/openocd`.
-- **Already installed versions:** `xpm` keeps the xPacks in its global store
-  (`~/.local/xPacks`), so a version already there is only linked.
+`main.cpp` calls `cpu_online (1, false)` before Core 1 switches ISA to run a
+guest app, and `cpu_online (1, true)` when Core 1 comes back. Meanwhile
+Core 0 runs every thread.
 
-## 1. Install the tools and fetch µOS++ (once)
+## 5.2 How they are applied
+
+After cloning, `clone-deps.sh` does this in the kernel clone:
 
 ```sh
-xpm install                      # tools  -> xpacks/.bin/
-scripts/clone-deps.sh            # µOS++  -> build/xpacks/@micro-os-plus/
+git switch -c tlb-smmu-local               # a local branch on smp-2026-11-27
+git am patches/micro-os-plus-iii/*.patch   # two commits, author and message kept
 ```
 
-`shell.sh` does both by itself if they are missing.
-
-This clones only the packages the two roots use, from
-`https://github.com/dan-maio`:
-
-| Package                            | Branch           | Used as                                             |
-|------------------------------------|------------------|-----------------------------------------------------|
-| `micro-os-plus-iii`                | `smp-2026-11-27` | `micro-os-plus::iii` (kernel) + its `tests/platforms` board files |
-| `micro-os-plus-iii-cortexm`        | `smp`            | `micro-os-plus::cortexm-rp2350`                     |
-| `micro-os-plus-iii-devices-rp2xxx` | `smp`            | `micro-os-plus::soc-rp2350`                         |
-| `micro-os-plus-iii-riscv`          | `smp`            | `micro-os-plus::riscv`                              |
-
-The script then commits the local kernel patches in
-`patches/micro-os-plus-iii/` on a branch named `tlb-smmu-local`:
-- `scheduler::cpu_online()`: CPU hot-plug, used by `main.cpp` when Core 1
-  leaves to run the other ISA;
-- SMP wake placement: a woken thread goes to an idle CPU.
-
-The same layout is used by the suite's `xpm run link-deps`. Each package is
-added with `add_subdirectory()` and used through its INTERFACE targets. Running
-the script again does nothing that is already done. To use other branches or a
-mirror, set `UOS_GIT_BASE`, `UOS_KERNEL_BRANCH`, `UOS_CORTEXM_BRANCH`,
-`UOS_RISCV_BRANCH` or `UOS_RP2XXX_BRANCH`.
-
-## 2. Build
+- **If a patch does not apply:** the script undoes the `git am`, deletes the
+  branch and stops with an error.
+- **Already patched:** if the branch `tlb-smmu-local` exists, the patches are
+  already there and nothing is done.
+- **To see them:**
 
 ```sh
-cmake --preset arm   && cmake --build --preset arm
-cmake --preset riscv && cmake --build --preset riscv
+git -C build/xpacks/@micro-os-plus/micro-os-plus-iii log --oneline -3
 ```
 
-Options, given as `-D` at configure time (they replace the old Makefile
-variables):
+## 5.3 Where the patches come from
 
-| Option              | Default  | Meaning                                         |
-|---------------------|----------|-------------------------------------------------|
-| `SYS_KHZ`           | `250000` | system clock                                    |
-| `SD_SPI_MHZ`        | `42`     | SD clock                                        |
-| `SD_PIO_SDIO`       | `OFF`    | PIO0 4-bit SDIO instead of SPI1                 |
-| `FRAMES_KB`         | `128`    | SRAM page frames                                |
-| `INTERACTIVE_SHELL` | `ON` in the presets | UART shell; `OFF` runs the self-test |
-| `EXTRA_DEFS`        | empty    | extra definitions, a `;` list                    |
-| `UOS_XPACKS_DIR`    | `build/xpacks` | where `@micro-os-plus/` is              |
-| `ARM_GCC`, `RV_GCC` | `xpacks/.bin` | the compilers for the guest apps            |
+They are the commits `94f3ae66` (`cpu_online()`) and `aa8d0247` (wake
+placement) of the local µOS++ work tree, rebased onto `smp-2026-11-27`.
+- **Patch 1** applied as it was.
+- **Patch 2** had one moved context line. The code change is the same.
 
-## 3. Flash and run
+To refresh them after changing the kernel branch:
+1. Apply them there, fixing any conflict by hand.
+2. Run `git format-patch <branch>..tlb-smmu-local` again into
+   `patches/micro-os-plus-iii/`.
 
-`shell.sh` keeps the options of the `rp2350-unix-mixt` one. It builds with
-CMake, fetches µOS++ first if `build/xpacks` is empty, and then flashes:
+# 6. Building with CMake
+
+## 6.1 The commands
 
 ```sh
-./shell.sh --root arm --mux
-./shell.sh --root riscv --mux
+cmake --preset arm   && cmake --build --preset arm     # -> build/arm/rp2350-unix-lite.elf
+cmake --preset riscv && cmake --build --preset riscv   # -> build/riscv/rp2350-unix-mixt-rv.elf
 ```
 
-## Layout
+`CMakePresets.json` defines, for each root:
+- the generator, Ninja;
+- the build folder, `build/arm` or `build/riscv`;
+- the toolchain file: `cmake/toolchains/arm-none-eabi-gcc.cmake` or
+  `riscv-none-elf-gcc.cmake`, copied from the µOS++ tests;
+- `PATH`, with `xpacks/.bin` first;
+- `INTERACTIVE_SHELL=ON`.
+
+The ISA of a build is the toolchain's: `CMAKE_SYSTEM_PROCESSOR` is `arm` or
+`riscv`.
+
+## 6.2 What the configure step does (`CMakeLists.txt`)
+
+1. **Checks** that the compiler is the xPack in `xpacks/.bin` (Section 3.3).
+2. **Reads the options** (Section 6.5).
+3. **Adds the µOS++ clones** with `add_subdirectory()`. The ARM root adds
+   `micro-os-plus-iii`, `-cortexm` and `-devices-rp2xxx`; the RISC-V root
+   adds `micro-os-plus-iii` and `-riscv`. If one is missing, configuring
+   stops: "run scripts/clone-deps.sh first".
+4. **Defines the board** `micro-os-plus::board` with
+   `cmake/board-rp2350-arm.cmake` or `cmake/board-rp2350-riscv.cmake`.
+5. **Adds the MMU library** `tlb-smmu::tlb-smmu` (`tlb_smmu/CMakeLists.txt`).
+6. **Adds the apps** and the seed header (`cmake/guest-apps.cmake`).
+7. **Defines the OS image** (`add_executable`): `main.cpp` and `fat32.cpp`,
+   linked with `tlb-smmu::tlb-smmu`, `micro-os-plus::board` and `-lm`.
+
+## 6.3 The libraries: µOS++-style INTERFACE targets
+
+Everything is an **INTERFACE library**, as in µOS++. A target only lists its
+sources, include folders, definitions and flags. Its sources are compiled
+into the image that links it, with the image's flags (`-O2 -g3`, `gnu11` /
+`gnu++20`, `-ffunction-sections`, ...), so there is no static library.
+
+| Target | Defined in | Contents |
+|---|---|---|
+| `micro-os-plus::iii` | the kernel clone | the µOS++ IIIe SMP kernel, with the patches |
+| `micro-os-plus::cortexm-rp2350` | `micro-os-plus-iii-cortexm` | Cortex-M33 port (`os-core-rp2350.cpp`, `semihosting-exit.cpp`) |
+| `micro-os-plus::soc-rp2350` | `micro-os-plus-iii-devices-rp2xxx` | RP2350 device headers, `system_rp2350.c` |
+| `micro-os-plus::riscv` | `micro-os-plus-iii-riscv` | RISC-V port (startup, trap, CLINT, ...) |
+| `micro-os-plus::board` (ARM) | `cmake/board-rp2350-arm.cmake` | the kernel's `tests/platforms/cortexm-pico2` files (multicore, PSRAM, UART, clocks, LED, `boot.S`, vectors), the pins, the clock (`PICO2_SYS_CLK_KHZ`), `-mcpu=cortex-m33 -mfloat-abi=hard` |
+| `micro-os-plus::board` (RISC-V) | `cmake/board-rp2350-riscv.cmake` | the kernel's `tests/platforms/riscv-pico2` files, `tests/rp2350-unix-mixt/root-rv/include` (`os-app-config.h`), the pins, the clock, `-march=rv32ima_..._zcmp` |
+| `tlb-smmu::tlb-smmu` | `tlb_smmu/CMakeLists.txt` | `libtlb_smmu`: the core, the VMA and SHM code, plus `tlb_mpu.c` / `tlb_fault_m33.S` (Arm) or `tlb_pmp_rv.c` (RISC-V), the tiered swap, and the SD backend chosen by `SD_PIO_SDIO` |
+
+**SRAM placement.** The linker scripts keep the MMU code in SRAM:
+- `tests/rp2350-unix-lite/unix.ld` for the ARM root;
+- `tests/rp2350-unix-mixt/root-rv/unix_rv.ld` for the RISC-V root.
+
+They select its objects by path, `*/tlb_smmu/src/*`, in place of the old
+archive name `libtlb_smmu.a`.
+
+## 6.4 The apps and the seed header (`cmake/guest-apps.cmake`)
+
+The apps are freestanding, position-independent binaries: no kernel, no libc,
+at most 8 KB each. Half of them are for the other ISA, so they are built with
+custom commands that call both compilers from `xpacks/.bin`. The `guest_bin()`
+function compiles and links each one, then makes a raw `.bin` with `objcopy`:
+
+| Built | From | Flags |
+|---|---|---|
+| 7 Arm apps + `mat_arm` | `tests/rp2350-unix-lite/apps/*.c`, `tests/rp2350-unix-mixt/solver/mat_arm.c` | Cortex-M33, hard float, `-fPIC -Os`, `apps/app.ld` |
+| 7 RISC-V apps + `mat_rv` | `tests/rp2350-unix-lite/apps_rv/*.c`, `solver/mat_rv.c` (+ `-lgcc`, soft float) | `rv32imac_zba_zbb_zbs`, `-fPIC -Os`, `apps_rv/app_rv.ld` |
+| `rv_sup` (ARM root only) | `tests/rp2350-unix-lite/rv_sup/` | `rv_sup.ld`, at `0x2007E000` |
+| `arm_sup` (RISC-V root only) | `tests/rp2350-unix-mixt/arm_sup/` | `arm_sup.ld`, at `0x2007C000` |
+
+`cmake/seed-apps.py` then packs every `.bin` into
+`build/arm/gen/seed_apps.h` (`build/riscv/gen/seed_apps_rv.h` for the RISC-V
+root), one array per app (`g_seed_mat_arm_bin[]`, ...). `main.cpp` includes
+it, so the apps are inside the firmware. At every boot, `main.cpp` writes
+them to the FAT32 partition of the SD card.
+
+## 6.5 Options
+
+Give them with `-D` when configuring. `shell.sh` passes its own options this
+way. Changing one reconfigures the same build folder, and Ninja recompiles
+only what changed.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `SYS_KHZ` | `250000` | system clock, kHz |
+| `SD_SPI_MHZ` | `42` | SD clock, MHz (`shell.sh --sd-mhz`) |
+| `SD_PIO_SDIO` | `OFF` | `ON` = PIO0 4-bit SDIO instead of SPI1 (`--sdio`) |
+| `FRAMES_KB` | `128` | SRAM page frames |
+| `INTERACTIVE_SHELL` | `ON` in the presets | `OFF` = the self-test image |
+| `EXTRA_DEFS` | empty | extra definitions, a `;` list, e.g. `UNIX_SWAP_KIND=TLB_SWAP_SDCARD` |
+| `UOS_XPACKS_DIR` | `build/xpacks` | where `@micro-os-plus/` is |
+
+Example, an SDIO image at 25 MHz:
+
+```sh
+cmake --preset arm -DSD_PIO_SDIO=ON -DSD_SPI_MHZ=25 && cmake --build --preset arm
+```
+
+## 6.6 What a build leaves
+
+| File | What |
+|---|---|
+| `build/<root>/*.elf` | the image to flash (`rp2350-unix-lite.elf` / `rp2350-unix-mixt-rv.elf`) |
+| `build/<root>/*.map` | the linker map |
+| `build/<root>/apps/*.elf`, `*.bin` | every app and the guest supervisor |
+| `build/<root>/gen/seed_apps*.h` | the seed header |
+
+`__FILE__` is relative to the project (`-fmacro-prefix-map`), so the flash
+image is byte-identical whatever folder the project is in.
+
+# 7. Flashing and running
+
+## 7.1 `shell.sh`
+
+```sh
+./shell.sh --root arm --mux        # build + flash the ARM root, then the split-screen terminal
+./shell.sh --root riscv --mux      # the same for the RISC-V root
+./shell.sh --root arm              # plain terminal (full boot log)
+./shell.sh --root riscv --pty      # Linux pseudo-terminals instead of split screen
+./shell.sh --root arm --sdio       # SD over PIO0 4-bit SDIO (one USB power-cycle after SPI)
+./shell.sh --root arm --sd-mhz 25  # SD clock
+./shell.sh --mux                   # attach to the running board, no build, no flash
+./shell.sh --attach                # plain terminal on the running board
+./shell.sh --push FILE.BIN         # copy a file to the SD card over UART0
+./shell.sh --pull FILE [local]     # copy a file from the SD card to the PC
+./shell.sh --cmd "ls"              # run one shell command, print the reply
+./shell.sh --dev /dev/ttyACM1 ...  # serial port (default: /dev/serial/by-id/*XV-Link*)
+```
+
+## 7.2 What `./shell.sh --root <root>` does, in order
+
+1. **Tools.** If `xpacks/.bin` lacks a compiler or OpenOCD, it runs
+   `xpm install`. If OpenOCD is still missing, it stops.
+2. **µOS++.** If `build/xpacks/@micro-os-plus/micro-os-plus-iii` is missing,
+   it runs `scripts/clone-deps.sh` (clone + patches).
+3. **Build:**
+   `cmake --preset <root> -DSYS_KHZ=… -DSD_SPI_MHZ=… -DSD_PIO_SDIO=… -DINTERACTIVE_SHELL=ON`,
+   then `cmake --build --preset <root>`.
+4. **Rescue reset** with OpenOCD (`set RESCUE 1`). This brings the chip back
+   to its boot ROM, whatever it was running, RISC-V included.
+5. **Flash** with `xpacks/.bin/openocd`:
+   - halt Core 0;
+   - set `ARCHSEL = 0` (both cores Arm), and pulse the Core 1 reset;
+   - `reset init`, then `program <ELF> verify`, then `reset run`.
+
+   The boot ROM reads the image's `IMAGE_DEF` and starts it as Arm or as
+   RISC-V. The result is judged by the `Verified OK` line, not by OpenOCD's
+   exit code: after `reset run`, a RISC-V image takes the Arm debug port
+   away, and OpenOCD then exits with 1 although the flash worked.
+6. **Terminal.** It opens the serial port with `term.py`, `mux.py` (split
+   screen) or `mux.py --pty`. These tools are in `tests/rp2350-unix-mixt/`.
+
+## 7.3 After the flash
+
+- **Boot self-test:** the board first runs its 71-check self-test, about 6 s,
+  then prints `Interactive shell ready on UART0`.
+- **Prompt:** with `--mux`, `mux.py` waits for the idle prompt, then switches
+  the line to framed mode. The prompt shows the root: `rp2350-arm:/#` or
+  `rp2350-riscv:/#`.
+- **Running the two solvers together**, each in its own window:
 
 ```
-CMakeLists.txt              the OS image, options, µOS++ packages
-CMakePresets.json           arm / riscv  ->  build/arm, build/riscv
-package.json                the pinned xPack tools  ->  xpacks/.bin (xpm install)
-cmake/toolchains/           arm-none-eabi-gcc / riscv-none-elf-gcc (from micro-os-plus-iii tests)
-cmake/board-rp2350-*.cmake  micro-os-plus::board for each root (kernel tests/platforms files)
-cmake/guest-apps.cmake      apps, solvers, rv_sup / arm_sup, seed_apps*.h
+rp2350-arm:/# spawn MAT-ARM.BIN MAT-RV.BIN
+rp2350-arm:/# wait
+```
+
+  One solver runs natively. The other runs as a guest on Core 1, which
+  switches ISA for it.
+- **`wait`** blocks until every running app has finished. It reaps each one
+  with a `done [pid=… cpus=… asid=…] NAME (exit 0x…)` line. Ctrl-C asks
+  every app to stop: the apps that check `should_stop()` end, and `wait`
+  reaps them. Without `wait`, finished apps are reaped later by `ps`,
+  `free`, or the next `exec` / `spawn`.
+  - **Input is lost meanwhile:** while `wait` runs, it reads the UART
+    directly to catch Ctrl-C, so keyboard input to an app window is lost.
+- **Close other terminals first:** close any other program that has the
+  serial port open before `--mux` or `--pty`. Two readers split the bytes
+  between them.
+
+## 7.4 A new app without reflashing
+
+1. Build the `.BIN` with the commands of `docs/TLB-SMMU-MIXT.md` §8.5, using
+   `xpacks/.bin/arm-none-eabi-gcc` or `xpacks/.bin/riscv-none-elf-gcc`.
+2. Copy it to the board with `./shell.sh --push MYAPP.BIN`.
+3. Run `exec MYAPP.BIN` or `spawn MYAPP.BIN` in the shell.
+
+To build an app into the firmware instead:
+1. Add one `guest_bin()` line in `cmake/guest-apps.cmake`.
+2. Add one `fat32_write_file` line in `main.cpp`.
+
+# 8. Folder layout
+
+```
+package.json                pinned xPack tools  ->  xpacks/.bin  (xpm install)
+CMakeLists.txt              options, µOS++ packages, the OS image
+CMakePresets.json           presets arm / riscv  ->  build/arm, build/riscv
+cmake/toolchains/           arm-none-eabi-gcc.cmake, riscv-none-elf-gcc.cmake (from the µOS++ tests)
+cmake/board-rp2350-*.cmake  micro-os-plus::board of each root
+cmake/guest-apps.cmake      apps, solvers, rv_sup / arm_sup, seed header
 cmake/seed-apps.py          writes seed_apps*.h
-scripts/clone-deps.sh       the clone + patch procedure
-patches/micro-os-plus-iii/  local kernel patches
-tlb_smmu/                   libtlb_smmu sources + CMakeLists.txt (tlb-smmu::tlb-smmu, INTERFACE)
-tests/rp2350-unix-lite/     main.cpp, fat32, ARM apps, RISC-V apps, rv_sup, unix.ld
-tests/rp2350-unix-mixt/     arm_sup, shared/, solver/, root-rv/ (unix_rv.ld, os-app-config.h), mux.py, xfer.py, term.py
-shell.sh                    build + flash + terminal / mux
+scripts/clone-deps.sh       clone + patch procedure
+patches/micro-os-plus-iii/  the two kernel patches
+tlb_smmu/                   libtlb_smmu (include/, src/, CMakeLists.txt)
+tests/rp2350-unix-lite/     main.cpp (the OS, both roots), fat32, unix_abi.h, unix.ld,
+                            apps/, apps_rv/, rv_sup/
+tests/rp2350-unix-mixt/     arm_sup/, shared/, solver/, root-rv/ (unix_rv.ld, include/),
+                            mux.py, xfer.py, term.py, test-shell.py
+shell.sh                    build + flash + terminal
+README.md, README.pdf       this document
+docs/                       ABSTRACT, ABSTRACT_explained, TLB-SMMU-MIXT (+ PDFs, build-pdf.sh)
+xpacks/                     (not in git) the linked tools
+build/xpacks/               (not in git) the µOS++ clones
+build/arm, build/riscv      (not in git) the two builds
 ```
 
-## Differences from the Makefile build
+# 9. Differences from the Makefile build in `tlb_smmu/tests/`
 
-- The kernel, the ports and the board files are dan-maio's, not the copies on
-  the Desktop. The Cortex-M33 board files were already identical. Two RISC-V
-  board files are newer:
-  - `clocks.cpp` releases both cores from PSM `FRCE_OFF` after a reboot;
-  - `uart.hpp` adds `write_uart_only()` and `uart1`.
-- The RISC-V root no longer needs `-D__ARM_EABI__` and `riscv-eabi-compat.h`.
-  The newer kernel turns on its bare-metal code for RISC-V by itself
-  (`OS_BARE_METAL`, `cmsis-plus/os-bare-metal.h`).
-- `__FILE__` is relative to the project (`-fmacro-prefix-map`), so the flash
-  image is the same whatever folder the project is in.
-- The libtlb_smmu sources are compiled into the image, not into a static
-  library. The linker scripts used to put that code in SRAM by archive name
-  (`*libtlb_smmu.a:`). They now match the object path (`*/tlb_smmu/src/*`),
-  so the code is still placed in SRAM, and `.data` is the same size as in the
-  Makefile builds.
+| | Makefile build | This build |
+|---|---|---|
+| Kernel and ports | local copies (Desktop), the cortexm and rp2xxx copies via xpacks symlinks | dan-maio's branches, cloned, and the two patches |
+| Board files | Desktop kernel, and the old riscv `test/boards/pico2` | the dan-maio kernel's `tests/platforms/cortexm-pico2`, `riscv-pico2` (the Arm ones identical; on RISC-V, `clocks.cpp` and `uart.hpp` are newer) |
+| RISC-V `__ARM_EABI__` workaround | `-D__ARM_EABI__` + `riscv-eabi-compat.h` | not needed: the kernel sets `OS_BARE_METAL` for RISC-V |
+| `libtlb_smmu` | `libtlb_smmu.a` / `libtlb_smmu_rv.a`, `--whole-archive` | INTERFACE target, compiled into the image; placed in SRAM by object path |
+| Tools | absolute paths in the Makefiles and `shell.sh` | xPacks of `package.json`, in `xpacks/.bin` |
+| Build folders | one per clock / SD mode (`build-arm-interactive-250000-spi42`, ...) | one per root; the options reconfigure it |
+| Apps, solvers, supervisors | — | byte-identical to the Makefile build |
 
-## Documentation
+# 10. When something goes wrong
 
-`docs/` holds updated copies of `ABSTRACT.md`, `ABSTRACT_explained.md` and
-`TLB-SMMU-MIXT.md`, with their PDFs (`docs/build-pdf.sh`). Paths in them are
-relative to this folder, and they describe this CMake build. The other
-documents are in the parent `mmu/docs/`.
+| Message | Cause | Fix |
+|---|---|---|
+| `xpacks/.bin/... is missing: run 'xpm install' first.` | tools not installed | `xpm install` |
+| `The compiler is ..., not the xPack in .../xpacks/.bin` | an old build folder, or no preset | `cmake --fresh --preset <root>` |
+| `... micro-os-plus-iii is missing: run scripts/clone-deps.sh first.` | µOS++ not cloned | `scripts/clone-deps.sh` |
+| `ERROR: the kernel patches do not apply` | another kernel branch | refresh the patches (Section 5.3) |
+| `ERROR: OpenOCD not found` | `xpm install` failed, or a wrong `OPENOCD` | `xpm install`; unset `OPENOCD` |
+| `ERROR: flashing failed` + OpenOCD log | probe not connected, or the chip is locked up | check the cable; a rescue reset is part of the next attempt |
+| `--mux`: `board did not respond` | another program has the serial port open | close it and try again |
+
+The full handbook of the OS (shell, terminals, OpenOCD, writing apps) is
+`docs/TLB-SMMU-MIXT.md`. The overview is `docs/ABSTRACT.md`.
