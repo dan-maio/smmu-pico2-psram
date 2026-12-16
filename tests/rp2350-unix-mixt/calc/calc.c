@@ -1,7 +1,7 @@
 /*
  * calc.c - a standalone app (not built into the OS), compiled on the PC and
- *          copied to the SD card (./shell.sh --push CALC.ELF), then run with
- *          exec CALC.ELF or spawn CALC.ELF VMEM.ELF.
+ *          copied to the SD card (./shell.sh --push calc-arm.elf), then run with
+ *          exec calc-arm.elf or spawn calc-arm.elf vmem-arm.elf.
  *
  * Maps a private 8 MB float array at 0x60000000 in its own address space,
  * does a float sum on the hardware FPU over 16 pages, writes /CALC.LOG to

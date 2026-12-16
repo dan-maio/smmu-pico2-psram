@@ -422,7 +422,7 @@ image. Everything `flash_op` needs, the OS reads on the board itself:
 
 # Before step 2: libraries in flash, the µOS++ API, newlib (agreed design; the µOS++ API and stage A of the libraries are implemented)
 
-**Libraries, stage A (implemented, `libraries.md`):** `.LIB` files on the
+**Libraries, stage A (implemented, `libraries.md`):** `.lib` files on the
 SD card, loaded at each exec. Their code comes after the app's code in
 its PSRAM app-area block (not flash yet), and their globals go in the
 slot's 64 KB PSRAM window. Stage B (`flash_op`) and stage C (code in the
@@ -454,7 +454,7 @@ API instead.
 ## Libraries: built `-r`, linked per slot
 
 - **Build:** like an app, `gcc -r` (`ET_REL`), `-mlong-calls`, no
-  `-fPIC`. A library is a `.LIB` file (8.3 name) with its exports
+  `-fPIC`. A library is a `.lib` file (`name-arm.lib`, `name-riscv.lib`) with its exports
   (global symbols) and its imports (kernel, other libraries).
 - **Why not `-fPIC`:** checked with GCC 15: ARM
   `-msingle-pic-base -mpic-register=r9` reaches data through `r9`, but
@@ -478,7 +478,7 @@ API instead.
 
 ## Deploying, loading, unloading
 
-- **Deploy (like now):** `shell.sh` puts the `.LIB` files on the SD card
+- **Deploy (like now):** `shell.sh` puts the `.lib` files on the SD card
   (`--app`-style option); the OS writes the flash copies on first use
   (`flash_op`, step 3). No probe at run time.
 - **At `exec`:** the app's imports are resolved in this order: the kernel
@@ -519,7 +519,7 @@ clocks, `this_thread`) and its C API (`os_*`).
   against; a build-id check at `exec` is not done yet.
 - **Guests** (the other ISA on Core 1) have no µOS++ API: µOS++ runs on
   Core 0, in the root's ISA.
-- **Test app:** `UOSAPI.ELF` (`tests/rp2350-unix-mixt/uosapi/`), in the
+- **Test app:** `uosapi-arm.elf` (`tests/rp2350-unix-mixt/uosapi/`), in the
   boot self-test on the ARM root (`--all`). It checks:
   - the sync objects, the clock and the C API;
   - four kinds of thread, each of which must answer `getpid` and
@@ -625,7 +625,7 @@ threads). The RISC-V root keeps 2 threads a process: no change.
 ## newlib
 
 - Per process (stdout, `errno`, the `malloc` arena are per process).
-  With per-slot libraries, newlib-nano can be a library (`LIBC.LIB`):
+  With per-slot libraries, newlib-nano can be a library (`libc-arm.lib`):
   one flash copy per slot, its data in the slot's window. libunix gives
   its system calls: `_write` (the app's tty), `_read`, `_sbrk` (the app's
   heap), `_open` / `_close` / `_lseek` (FAT32).

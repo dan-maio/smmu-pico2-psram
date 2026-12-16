@@ -6,8 +6,11 @@
 # it in the process slot and applies the relocations at exec. The same
 # source builds for both ISAs:
 #
-#   NAME.ELF      ARM Cortex-M33, hardware FPU
-#   NAME-RV.ELF   Hazard3 RISC-V, floats in libgcc (no FPU)
+#   name-arm.elf     ARM Cortex-M33, hardware FPU
+#   name-riscv.elf   Hazard3 RISC-V, floats in libgcc (no FPU)
+#
+# An app that uses libraries lists them in its name, before the ISA:
+# name-lib1-lib2-arm.elf uses lib1-arm.lib and lib2-arm.lib (libs/).
 #
 # An app Makefile sets its paths if needed, includes this file, and writes
 # its rules with $(ARM_CC) / $(RV_CC) (or the C++ ones) and the flags below.

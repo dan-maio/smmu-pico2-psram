@@ -1,6 +1,6 @@
 /*
  * cppdemo.cpp - an .ELF app (docs/cpp_apps_design.md, step 1): C++ with
- * what a flat .BIN cannot have. Built with -r into CPPDEMO.ELF; the OS
+ * what a flat .BIN cannot have. Built with -r into cppdemo-arm.elf; the OS
  * loader places it in the slot and links its imports (new, delete,
  * __aeabi_atexit, __cxa_guard_*, ...) against the OS.
  *

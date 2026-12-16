@@ -92,8 +92,8 @@ memory** (`0x6FF00000`–`0x6FFFFFFF`), a **FAT32 filesystem**, and its own
 | Virtual address window | 256 MB (`0x60000000`–`0x6FFFFFFF`), 4 KB pages | 255 MB private / ASID + 1 MB global SHM |
 | Page tables & Soft-TLB | 2-level demand `L1 → L2` (PSRAM) + per-core 32-entry 2-way ASID TLB | `~2.12 µs` TLB hit (`2.13×` vs 1-entry cache), `0 B` SRAM for L2 |
 | 3-tier memory backing | 128 KB SRAM cache + **6.5 MB PSRAM DMA (125 MHz)** + **1 GB microSD** | PSRAM **56.3 / 44.9 MB/s** (ARM), **54.1 / 43.5 MB/s** (RV32); SD **3.44 MB/s** SPI1 (default) / **4.93 MB/s** opt-in PIO 4-bit SDIO |
-| Dual-root SMP + cross-ISA | Unpinned µOS++ IIIe SMP; live `ARCHSEL` Core 1 switch | boot self-test **115 pass / 0 fail** with all 30 apps and 16 libraries (`--all`, ARM root; 111 / 0 on the RISC-V root); `mux.py` and `test-shell.py` pass on both roots |
-| Real 1000×1000 float solvers | `MAT-ARM.ELF` (6.4 MB, hw FPU) & `MAT-RV.ELF` (4.0 MB, soft-float) | **23.6 s** (`MAT-ARM`) & **13.4 s** (`MAT-RV`), `max\|x-x_true\| < 5e-6 PASS`, `0` SD wear |
+| Dual-root SMP + cross-ISA | Unpinned µOS++ IIIe SMP; live `ARCHSEL` Core 1 switch | boot self-test with all 35 apps and 16 libraries: **132 checks** (`--all`, ARM root; 119 on the RISC-V root); `mux.py` and `test-shell.py` pass on both roots |
+| Real 1000×1000 float solvers | `mat-arm.elf` (6.4 MB, hw FPU) & `mat-riscv.elf` (4.0 MB, soft-float) | **23.6 s** (`mat-arm`) & **13.4 s** (`mat-riscv`), `max\|x-x_true\| < 5e-6 PASS`, `0` SD wear |
 
 *Codebase involved:*
 
@@ -444,7 +444,7 @@ Clock-LRU eviction, zero-IPI shootdown, and 3-tier swapping:
 
 *Explanation: The handler now performs the original memory operation against the real SRAM frame plus offset, including FPU or exclusive/atomic instructions, releases the spinlock, advances PC past the faulting instruction, and returns to user code as if nothing happened.*
 
-**Real worked example (`MAT-ARM.ELF`, `ASID = 3`, Core 0, `va = 0x60205028`):**
+**Real worked example (`mat-arm.elf`, `ASID = 3`, Core 0, `va = 0x60205028`):**
 
 1. **Bit split:** `rel = 0x00205028` → `VPN = 0x0205` (page 517), `L1 = 2`,
    `L2 = 5`, `offset = 0x028` (byte 40), `tag = 0x00030205`,
@@ -508,7 +508,7 @@ Clock-LRU eviction, zero-IPI shootdown, and 3-tier swapping:
 
 *Explanation: The requested page is read from PSRAM into the freed frame, its PTE is marked resident, the new translation is cached in the TLB, and the original instruction is completed. PSRAM makes this roughly twenty times faster than SD swap.*
 
-   - When `MAT-ARM.ELF` calls `sys->vread(0x60205000, stack_tile, 2500)`, this
+   - When `mat-arm.elf` calls `sys->vread(0x60205000, stack_tile, 2500)`, this
      lookup runs **once** for the whole 2,500-byte tile instead of 625 traps.
 
 *Codebase involved:*
@@ -522,7 +522,7 @@ Clock-LRU eviction, zero-IPI shootdown, and 3-tier swapping:
 ## 2.7 How the 1 GB microSD Swap Works
 
 When total swapped-out memory exceeds the 6.5 MB PSRAM fast tier (for example
-during `vtest` 16 MiB or `VMEM.ELF` 16 MB), `libtlb_smmu` seamlessly spills
+during `vtest` 16 MiB or `vmem-arm.elf` 16 MB), `libtlb_smmu` seamlessly spills
 cold 4 KB pages onto a dedicated raw partition on the onboard microSD card:
 
 *Codebase involved:*
@@ -829,7 +829,7 @@ channels are completely decoupled from CPU count:
 
 - **Channels `1..8`:** assigned lazily on the **first** `puts`/`getc` call of
   an app (ARM or RISC-V) and closed automatically on exit or `kill`. Headless
-  apps (like `QUIET.ELF`) open **zero** windows.
+  apps (like `quiet-arm.elf`) open **zero** windows.
 
 *Codebase involved:*
 
@@ -954,7 +954,7 @@ scripts/clone-deps.sh                # once: fetch µOS++ (Section 5.3)
 ./shell.sh --root arm                # plain terminal (full boot log)
 ./shell.sh --root arm --sdio         # opt-in PIO 4-bit SDIO @ 41.66M
 ./shell.sh --mux                     # attach split-screen UI (no flash)
-./shell.sh --push MYAPP.ELF          # upload custom app over UART0
+./shell.sh --push myapp-arm.elf          # upload custom app over UART0
 ```
 
 *Codebase involved:*
@@ -1231,7 +1231,7 @@ folder, and CMake recompiles only what the change affects:
 
 **Standalone app iteration without reflashing:** once the board shell is
 running, you only rebuild your app (Section 6.4) and upload its `.ELF` live
-over UART0 with `./shell.sh --push MYAPP.ELF`, then run `exec MYAPP.ELF`
+over UART0 with `./shell.sh --push myapp-arm.elf`, then run `exec myapp-arm.elf`
 immediately in the shell.
 
 *Codebase involved:*
@@ -1318,7 +1318,7 @@ SECTIONS {
 - `tlb_smmu/src/tlb_core.c`
 - `tlb_emulate.c`
 - `backend_memory.c`
-- `MAT-ARM`/fault timing notes in `../docs/TLB-SMMU.md`
+- `mat-arm`/fault timing notes in `../docs/TLB-SMMU.md`
 
 *Explanation: Initialized data is stored in Flash but copied to SRAM at startup. The hot trap handler, soft-TLB code, and PSRAM init helper are deliberately linked into this copied region so they execute without Flash XIP latency.*
 
@@ -1556,11 +1556,11 @@ ISAs; CMake builds the built-in apps the same way. The main points:
 
 ```sh
 cd tests/rp2350-unix-mixt/oper     # an example: one C++ source, both ISAs
-make                               # OPER.ELF (ARM) + OPER-RV.ELF (RISC-V)
+make                               # oper-arm.elf (ARM) + oper-riscv.elf (RISC-V)
 cd ../../..                        # back to micro-os-tlb-smmu-elf-opt
-./shell.sh --push tests/rp2350-unix-mixt/oper/OPER.ELF
-./shell.sh --push tests/rp2350-unix-mixt/oper/OPER-RV.ELF
-# rp2350-arm:/# spawn OPER.ELF OPER-RV.ELF
+./shell.sh --push tests/rp2350-unix-mixt/oper/oper-arm.elf
+./shell.sh --push tests/rp2350-unix-mixt/oper/oper-riscv.elf
+# rp2350-arm:/# spawn oper-arm.elf oper-riscv.elf
 ```
 
 *Codebase involved:*
@@ -1576,8 +1576,8 @@ cd ../../..                        # back to micro-os-tlb-smmu-elf-opt
 
 When built in (`shell.sh --all`, or `--apps`), every boot seeds these apps
 onto FAT32 Partition 1: 8 ARM + 8 RISC-V from `rp2350-unix-lite`, and 11
-from `rp2350-unix-mixt` (`OPER`/`OPER-RV`, `TPC`/`TPC-RV`, `TSND`+`TRCV` /
-`TSND-RV`+`TRCV-RV`, `CALC`, `CPPDEMO`, `CPPEH`; see `docs/TLB-SMMU-MIXT.md`
+from `rp2350-unix-mixt` (`oper-arm`/`oper-riscv`, `tpc-arm`/`tpc-riscv`, `tsnd-arm`+`trcv-arm` /
+`tsnd-riscv`+`trcv-riscv`, `calc-arm`, `cppdemo-arm`, `cppeh-arm`; see `docs/TLB-SMMU-MIXT.md`
 §8.5).
 
 *Codebase involved:*
@@ -1589,7 +1589,7 @@ from `rp2350-unix-mixt` (`OPER`/`OPER-RV`, `TPC`/`TPC-RV`, `TSND`+`TRCV` /
 
 *Explanation: The OS image can embed both architectures' example apps; during boot it writes the embedded ones into the SD card's FAT32 partition so they are available to the shell immediately. Which ones are embedded is chosen at build time (`shell.sh`: none by default, `--all`, `--apps`, `--app`).*
 
-`HELLO`/`H-RV` (4 MB VRAM + file I/O)
+`hello-arm`/`hello-riscv` (4 MB VRAM + file I/O)
 
 *Codebase involved:*
 
@@ -1599,7 +1599,7 @@ from `rp2350-unix-mixt` (`OPER`/`OPER-RV`, `TPC`/`TPC-RV`, `TSND`+`TRCV` /
 
 *Explanation: The hello demo uses a 4 MB virtual-memory buffer and demonstrates FAT32 file reads/writes.*
 
-, `QUIET`/`QUIET-RV`
+, `quiet-arm`/`quiet-riscv`
 (headless, zero windows)
 
 *Codebase involved:*
@@ -1611,7 +1611,7 @@ from `rp2350-unix-mixt` (`OPER`/`OPER-RV`, `TPC`/`TPC-RV`, `TSND`+`TRCV` /
 
 *Explanation: This app performs work without touching the terminal syscalls, so it is assigned no multiplexer window pane.*
 
-, `CASE`/`CASE-RV` (interactive per-window keyboard
+, `case-arm`/`case-riscv` (interactive per-window keyboard
 case-swap)
 
 *Codebase involved:*
@@ -1623,7 +1623,7 @@ case-swap)
 
 *Explanation: These demo apps read keys from their own terminal window and swap character case, testing per-process terminal input routing.*
 
-, `SMPAPP`/`SMP-RV` (8 MB SMP verifier; two threads when native)
+, `smp-arm`/`smp-riscv` (8 MB SMP verifier; two threads when native)
 
 *Codebase involved:*
 
@@ -1633,8 +1633,8 @@ case-swap)
 
 *Explanation: A concurrency test that creates two threads sharing an 8 MB virtual buffer and verifies correct shared-memory/thread behavior across both cores. As a guest on Core 1 it has no second thread and does the work in one.*
 
-, `PROD`+`CONS` /
-`PROD-RV`+`CONS-RV` (cross-ISA lock-free POSIX SHM ring on `ipc0`)
+, `prod-arm`+`cons-arm` /
+`prod-riscv`+`cons-riscv` (cross-ISA lock-free POSIX SHM ring on `ipc0`)
 
 *Codebase involved:*
 
@@ -1651,7 +1651,7 @@ case-swap)
 *Explanation: A producer and consumer pair communicate through a ring buffer in named shared memory; the app can mix Arm and RISC-V producer/consumer builds because the shared region is coherent across ISAs.*
 
 ,
-`VMEM`/`VMEM-RV` (16 MB swap stress)
+`vmem-arm`/`vmem-riscv` (16 MB swap stress)
 
 *Codebase involved:*
 
@@ -1665,8 +1665,8 @@ case-swap)
 
 *Explanation: This test touches 16 MB of virtual memory, deliberately exceeding the 6.5 MB PSRAM swap tier to exercise SD cold swap, PSRAM DMA, Clock-LRU eviction, and reclamation.*
 
-, and `MAT-ARM.ELF` (6.4 MB tiled Block LU
-on Cortex-M33 FPU, **23.6 s**) + `MAT-RV.ELF` (4.0 MB SOR on Hazard3 soft-float,
+, and `mat-arm.elf` (6.4 MB tiled Block LU
+on Cortex-M33 FPU, **23.6 s**) + `mat-riscv.elf` (4.0 MB SOR on Hazard3 soft-float,
 **13.4 s**)
 
 *Codebase involved:*
@@ -1703,7 +1703,7 @@ optimized step by step:
 | **Bulk VRAM copy (`vread`/`vwrite`) + Arm hw FPU** | 1 fault trap per `float` → 1 page lookup per 4 KB tile/row | Orders of magnitude fewer traps |
 | **2-tier swap (`TLB_SWAP_TIERED`: 6.5 MB PSRAM + 1 GB SD)** | ~40 s boot, minutes/solver → **~6 s boot**, `0` SD wear `<= 6.5 MB` | **6.5×** faster boot |
 | **Auto-tuned 125 MHz QMI PSRAM + 32-bit DMA CH0** | ARM `199/258 µs` → **`71/89 µs` (`56.3 / 44.9 MB/s`)**; RV32 `271/358 µs` → **`74/92 µs` (`54.1 / 43.5 MB/s`)** | **2.8–2.9×** ARM / **3.7–3.9×** RV32 (**36×** vs 25 MHz SD) |
-| **1000×1000 float solvers (`MAT-ARM` / `MAT-RV`)** | `33.7 s` / `15.2 s` (@ 62.5 MHz) → **`23.63 s` / `13.44 s`** (@ 125 MHz DMA) | **-30%** (`MAT-ARM`), `0` SD wear |
+| **1000×1000 float solvers (`mat-arm` / `mat-riscv`)** | `33.7 s` / `15.2 s` (@ 62.5 MHz) → **`23.63 s` / `13.44 s`** (@ 125 MHz DMA) | **-30%** (`mat-arm`), `0` SD wear |
 | **microSD `SPI1` 41.66 MHz (default) & opt-in `PIO0` 4-bit SDIO** | `2.23 MB/s` rd (@ 25 MHz SPI1) → **`3.44 MB/s`** SPI1 / **`4.93 MB/s`** PIO-SDIO | **1.54×** default / **2.21×** opt-in SDIO |
 | **XV-Link `9600 → 115200` baud bounce + 2 s pause + auto-detect** | 1 KB CDC ring lag on fast 6 s boots → **0-byte lag** on `--mux` / `--pty` / plain | Reliable every flash & attach |
 | **32-entry ASID Soft-TLB + PSRAM L2 pool + zero-IPI shootdown** | `4.52 µs` (1-entry), 64 KB SRAM flat PT → **`2.12 µs` hit**, `0 B` SRAM for L2 | **2.13×** faster hit; full 256 MB window |
@@ -1784,7 +1784,7 @@ optimized step by step:
 **Engineering notes from hardware testing:**
 
 - **Why `SPI1` 41.66 MHz is default (with `--sdio` opt-in):** for any workload
-  `<= 6.5 MB` (boot, `MAT-ARM`, `MAT-RV`, normal apps), 100% of swap stays in the
+  `<= 6.5 MB` (boot, `mat-arm`, `mat-riscv`, normal apps), 100% of swap stays in the
   **56 MB/s** PSRAM tier so SD speed makes no difference; for `> 6.5 MB` cold
   spill, 41.66 MHz SPI1 delivers `3.44 MB/s` reads with zero power-cycle
   quirks, while `--sdio` remains available whenever `4.93 MB/s` cold SD reads

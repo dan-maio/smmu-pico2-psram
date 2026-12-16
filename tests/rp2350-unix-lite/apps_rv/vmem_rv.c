@@ -1,5 +1,5 @@
 /*
- * vmem_rv.c - 16 MB of virtual memory in a loop (/VMEM-RV.ELF), RISC-V.
+ * vmem_rv.c - 16 MB of virtual memory in a loop (/vmem-riscv.elf), RISC-V.
  *
  * Maps 16 MB at 0x60000000 and, until killed, writes and checks 36 pages
  * across it each round (more than the SRAM frames, so pages are swapped).

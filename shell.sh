@@ -22,12 +22,12 @@
 # Apps on the SD card. By default shell.sh puts NO app there: an app gets
 # onto the card only with one of these (built into the image and written at
 # every boot), or with --push (copied once, no reflash):
-#   --all                              # all apps: the 16 built-in ones + the .ELF apps
+#   --all                              # all apps: the 16 built-in ones + the other apps and libraries
 #                                      # CALC, OPER, TPC, TPC-SPLIT, CPPDEMO, CPPEH, UOSAPI (make in
 #                                      # calc/, oper/, tpc/, tpc-split/, cppdemo/, cppeh/, uosapi/)
-#   --apps "HELLO MAT-ARM MAT-RV"      # only these built-in apps
-#   --app ~/x/MYAPP.ELF                # add your own prebuilt app (repeatable)
-#   e.g. ./shell.sh --root arm --apps "HELLO H-RV" --app ../MYAPP.ELF
+#   --apps "hello-arm mat-arm mat-riscv"  # only these built-in apps
+#   --app ~/x/myapp-arm.elf            # add your own prebuilt app or library (repeatable)
+#   e.g. ./shell.sh --root arm --apps "hello-arm hello-riscv" --app ../myapp-arm.elf
 # --root ... --test implies --all (the board tests run the built-in apps).
 #
 # Flashing: shell.sh flashes only when the built image differs from the one
@@ -113,7 +113,7 @@ while [ $# -gt 0 ]; do
       shift ;;
     --apps)
       shift
-      APPS="${1:?--apps needs a list, e.g. --apps \"HELLO MAT-ARM\"}"
+      APPS="${1:?--apps needs a list, e.g. --apps \"hello-arm mat-arm\"}"
       shift ;;
     --apps=*)
       APPS="${1#--apps=}"
@@ -187,11 +187,11 @@ if [ "$MODE" = "flash" ]; then
   [ "$EXTRA_ACTION" = "test" ] && ALL_APPS=1
   if [ "$ALL_APPS" = 1 ]; then
     # All apps: the built-in ones, plus the standalone examples (built here,
-    # .ELF apps) and the libraries (libs/: .LIB files and their test app).
+    # .elf apps) and the libraries (libs/: .lib files and their test apps).
     APPS="all"
     for d in calc oper tpc tpc-split cppdemo cppeh uosapi libs; do
       make -s -C "$TOOLS_DIR/$d"
-      for f in "$(pwd)/$TOOLS_DIR/$d"/*.ELF "$(pwd)/$TOOLS_DIR/$d"/*.LIB; do
+      for f in "$(pwd)/$TOOLS_DIR/$d"/*.elf "$(pwd)/$TOOLS_DIR/$d"/*.lib; do
         [ -e "$f" ] || continue
         EXTRA_APPS="${EXTRA_APPS:+$EXTRA_APPS;}$f"
       done

@@ -1,5 +1,5 @@
 /*
- * smpapp_rv.c - two threads over 8 MB (/SMP-RV.ELF), RISC-V.
+ * smpapp_rv.c - two threads over 8 MB (/smp-riscv.elf), RISC-V.
  *
  * Maps 8 MB; the main thread writes and checks the lower 4 MB, a worker
  * thread the upper 4 MB, until killed. Natively the two threads may run on

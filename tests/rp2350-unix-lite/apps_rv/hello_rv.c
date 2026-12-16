@@ -1,5 +1,5 @@
 /*
- * hello_rv.c - the first RISC-V app (/H-RV.ELF).
+ * hello_rv.c - the first RISC-V app (/hello-riscv.elf).
  *
  * Maps 4 MB at 0x60000000 in its own address space, touches 12 pages of it,
  * checks them, prints a status line and writes it to /HELLORV.LOG on the SD

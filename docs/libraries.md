@@ -1,8 +1,8 @@
-# Libraries (.LIB files)
+# Libraries (.lib files)
 
 A library is code that several apps share without each one linking it in.
-It is a file on the SD card, `NAME.LIB` (ARM) or `NAME-RV.LIB` (RISC-V),
-next to the apps. An app uses a library by calling its functions or using
+It is a file on the SD card, `name-arm.lib` or `name-riscv.lib`, next to
+the apps. An app uses a library by calling its functions or using
 its data: nothing else is declared. This is stage A of "libraries in flash"
 (`psram_flash_apps_design.md`): library code still comes from the SD card
 on each exec. Stage C will keep it in the flash store.
@@ -18,15 +18,30 @@ without crt0, because it has no `main`.
   libraries.
 
 ```make
-X.LIB: x.c libunix
+x-arm.lib: x.c libunix
 	$(ARM_CC) $(ARM_FLAGS) $(C_FLAGS) $< \
 	    $(LIBUNIX)/build-arm/libunix-arm.a $(LIBUNIX)/build-arm/libgcc-app-arm.a -o $@.full
 	$(ARM_OBJCOPY) $(ARM_STRIP) $@.full $@
 ```
 
 For RISC-V, use `$(RV_CC) $(RV_FLAGS)` and `libunix-rv.a -lgcc`, and name
-the file `X-RV.LIB`. A file name has at most 8 characters before the dot,
-so a library name that needs a RISC-V copy has at most 5 (`NAME-RV`).
+the file `x-riscv.lib`.
+
+## Names
+
+Every app and library file is named `name-ISA.ext` (FAT32 long names, at
+most 63 characters, any case):
+
+| File | Is |
+|---|---|
+| `name-arm.elf`, `name-riscv.elf` | an app |
+| `name-arm.lib`, `name-riscv.lib` | a library |
+| `name-lib1-lib2-arm.elf` | an app that uses `lib1-arm.lib` and `lib2-arm.lib` |
+
+The libraries in an app's name are for people: exec finds an app's
+libraries by its undefined symbols, not by its name. A test app lists
+every library it loads, including the ones another library pulls in
+(`pc-prov-cons-arm.elf`: the app calls cons, cons calls prov).
 
 What the OS gives libraries and native apps:
 
@@ -45,7 +60,8 @@ Only for native apps, and only with PSRAM (the app area).
 
 1. **What the OS lacks.** The app's undefined symbols that the OS doesn't
    export. If there are none, nothing more is done.
-2. **Candidates.** The `.LIB` files of the root's ISA on the SD root, at
+2. **Candidates.** The library files of the root's ISA on the SD root
+   (`*-arm.lib` or `*-riscv.lib`), at
    most 24. They are read into the app's app-area gap, below the app file.
    A file that isn't an ELF relocatable object of the ISA is skipped, with
    a message.
@@ -55,7 +71,7 @@ Only for native apps, and only with PSRAM (the app area).
    no library exports is left for the loader, which names it.
 4. **Load.** The libraries are loaded as one group, with SCL's
    `reloc::load_split_set_no_init()` (patch 0005). Libraries may import
-   each other, cycles included (C1 → C2 → CPP3 → C2 …).
+   each other, cycles included (c1 → c2 → cpp3 → c2 …).
    - Their code goes right after the app's code, in the app's own app-area
      block.
    - Their globals go in the slot's **library window**: `lib_window_base +
@@ -99,15 +115,25 @@ fixtures-src`), unchanged. `fmiface/` defines what SCL's test programs
 
 | Library | ISAs | Shows |
 |---|---|---|
-| `FMIF` | both | main's symbols: `fm_var`, `fm_info`, `fm_callback`, `trace_*`, `AA`, `BB`, `s1`, `f`, `w` |
-| `MYL1`, `MYL2` | both | constructors, `printf` in a library, `log`, `strcat`; they import from FMIF |
-| `PROV`, `CONS` | both | a library that imports from another |
-| `C1`, `C2`, `CPP3` | ARM | a cycle; C++, hard float, `malloc` and `new` from the OS |
-| `CPPEH`, `EHX` | ARM | an exception thrown in CPPEH and caught in EHX |
-| `CPPSH` | ARM | a C++ constructor, a vtable, `new`/`delete` |
+| `fmif` | both | main's symbols: `fm_var`, `fm_info`, `fm_callback`, `trace_*`, `AA`, `BB`, `s1`, `f`, `w` |
+| `myl1`, `myl2` | both | constructors, `printf` in a library, `log`, `strcat`; they import from fmif |
+| `prov`, `cons` | both | a library that imports from another |
+| `c1`, `c2`, `cpp3` | ARM | a cycle; C++, hard float, `malloc` and `new` from the OS |
+| `cppeh`, `ehx` | ARM | an exception thrown in cppeh and caught in ehx |
+| `cppsh` | ARM | a C++ constructor, a vtable, `new`/`delete` |
 
-`LIBT.ELF` / `LIBT-RV.ELF` (`libt.c`) call them all and check the results.
-The expected values come from the sources, in LIBT's call order: they were
-checked by building the same sources for the PC and running them. The boot
-self-test runs LIBT. `shell.sh --all` builds `libs/` and puts its `.LIB`
-and `.ELF` files on the card.
+The test apps (`check.h`: each returns its number of failed checks):
+
+| App | Source | Checks |
+|---|---|---|
+| `myl-fmif-myl1-myl2-arm.elf`, `-riscv.elf` | `myl.c` | 8 |
+| `pc-prov-cons-arm.elf`, `-riscv.elf` | `pc.c` | 1 |
+| `cyc-fmif-c1-c2-cpp3-arm.elf` | `cyc.c` | 10 |
+| `eh-cppeh-ehx-arm.elf` | `eh.c` | 3 |
+| `sh-cppsh-arm.elf` | `sh.c` | 3 |
+
+The expected values come from the sources, in each app's call order: they
+were checked by building the same sources for the PC and running them. The
+boot self-test runs each test app of the root's ISA (3 checks each: exec,
+its checks pass, the app area is as before). `shell.sh --all` builds
+`libs/` and puts its `.lib` and `.elf` files on the card.

@@ -1,5 +1,5 @@
 /*
- * uosapi.cpp - UOSAPI.ELF: a native ARM app that uses the µOS++ API
+ * uosapi.cpp - uosapi-arm.elf: a native ARM app that uses the µOS++ API
  * directly (C++ classes and the C API), linked at exec against the
  * kernel's µOS++ export table (cmake/gen-uos-exports.py).
  *

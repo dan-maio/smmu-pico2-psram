@@ -1,5 +1,5 @@
 /*
- * cons_rv.c - SHM consumer (/CONS-RV.ELF), RISC-V.
+ * cons_rv.c - SHM consumer (/cons-riscv.elf), RISC-V.
  *
  * Opens the shared region "ipc0" (ipc_ring.h) and, until killed, reads and
  * checks each frame the producer writes, counting the good ones with a

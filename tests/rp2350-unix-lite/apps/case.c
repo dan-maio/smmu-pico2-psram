@@ -1,5 +1,5 @@
 /*
- * case.c - interactive keyboard app (/CASE.ELF).
+ * case.c - interactive keyboard app (/case-arm.elf).
  *
  * Opens its own terminal window, reads every key from it with getchar(),
  * flips the case of letters (a-z <-> A-Z) and prints them, until killed.

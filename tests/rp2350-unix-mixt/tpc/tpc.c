@@ -1,5 +1,5 @@
 /*
- * tpc.c - Thread producer/consumer test app: TPC.ELF (ARM) and TPC-RV.ELF
+ * tpc.c - Thread producer/consumer test app: tpc-arm.elf (ARM) and tpc-riscv.elf
  *         (Hazard3 RISC-V), from this one source.
  *
  * Two threads of one process talk through a mailbox in the process's own
@@ -12,8 +12,8 @@
  * The mailbox flag `full` is changed only with sys_atomic_add(), which is
  * coherent across both cores (and both ISAs).
  *
- * Threads exist only for apps of the root's ISA (TPC.ELF on the ARM root,
- * TPC-RV.ELF on the RISC-V root). Run as a guest on Core 1,
+ * Threads exist only for apps of the root's ISA (tpc-arm.elf on the ARM root,
+ * tpc-riscv.elf on the RISC-V root). Run as a guest on Core 1,
  * sys_thread_create() returns -1: the app then alternates producer and
  * consumer in one thread, so the same file still runs and checks the
  * mailbox.

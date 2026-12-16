@@ -1,5 +1,5 @@
 /*
- * quiet_rv.c - a headless RISC-V app (/QUIET-RV.ELF).
+ * quiet_rv.c - a headless RISC-V app (/quiet-riscv.elf).
  *
  * Prints nothing (so no window opens for it in --mux): maps 1 MB, checks
  * two words of it and writes "done!" to /XXX.TXT.

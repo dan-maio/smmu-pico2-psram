@@ -1,9 +1,9 @@
 /*
- * prod_rv.c - SHM producer (/PROD-RV.ELF), RISC-V.
+ * prod_rv.c - SHM producer (/prod-riscv.elf), RISC-V.
  *
  * Opens the shared region "ipc0" (ipc_ring.h) and, until killed, writes one
- * checked frame into the ring every ~90 ms. Pairs with CONS.ELF or
- * CONS-RV.ELF, of either ISA.
+ * checked frame into the ring every ~90 ms. Pairs with cons-arm.elf or
+ * cons-riscv.elf, of either ISA.
  */
 #include "unix.h"
 #include "../apps/ipc_ring.h"

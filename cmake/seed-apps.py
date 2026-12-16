@@ -30,11 +30,13 @@ if args[:1] == ["--sup"]:
 rows, seen = [], set()
 for i, arg in enumerate(args):
     fat, path = arg.split("=", 1)
-    if not re.fullmatch(r"[A-Z0-9_\-]{1,8}(\.[A-Z0-9_\-]{1,3})?", fat):
-        sys.exit(f"seed-apps.py: '{fat}' ({path}) is not an 8.3 name like MYAPP.ELF")
-    if fat in seen or fat == "README.TXT":
+    # FAT32 long names (fat32.cpp: FAT32_NAME_MAX = 64 with the NUL).
+    if not re.fullmatch(r"[A-Za-z0-9_\-]+(\.[A-Za-z0-9_\-]+)?", fat) or len(fat) > 63:
+        sys.exit(f"seed-apps.py: '{fat}' ({path}) is not a name like myapp-arm.elf"
+                 " (letters, digits, - and _, one dot, at most 63 characters)")
+    if fat.lower() in seen or fat.upper() == "README.TXT":
         sys.exit(f"seed-apps.py: '{fat}' is given twice (or is README.TXT)")
-    seen.add(fat)
+    seen.add(fat.lower())
     data = pathlib.Path(path).read_bytes()
     if not 0 < len(data) <= APP_MAX:
         sys.exit(f"seed-apps.py: {path} is {len(data)} bytes; an app is 1..{APP_MAX}")

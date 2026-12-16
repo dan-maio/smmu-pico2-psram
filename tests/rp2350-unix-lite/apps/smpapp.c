@@ -1,5 +1,5 @@
 /*
- * smpapp.c - two-thread app (/SMPAPP.ELF), runs until killed.
+ * smpapp.c - two-thread app (/smp-arm.elf), runs until killed.
  *
  * Its two threads run unpinned on both cores, in one private 8 MB region of
  * its address space (0x60000000):

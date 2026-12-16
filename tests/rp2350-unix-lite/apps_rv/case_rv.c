@@ -1,5 +1,5 @@
 /*
- * case_rv.c - keyboard echo with swapped case (/CASE-RV.ELF), RISC-V.
+ * case_rv.c - keyboard echo with swapped case (/case-riscv.elf), RISC-V.
  *
  * Reads keys from its own window and prints them with the case swapped,
  * until killed. Shows that a RISC-V app gets keyboard input, natively and

@@ -1,0 +1,34 @@
+/*
+ * check.h - the library test apps' check helper. Each test app is named
+ * after the libraries it uses (name-lib1-lib2-ISA.elf, ../elf-app.mk) and
+ * returns its number of failed checks (0 = all pass).
+ *
+ * The expected values follow from the fixture sources (SCL's, unchanged),
+ * in each app's call order: the calls change the libraries' state. They
+ * were checked by building the same sources for the PC and running them.
+ */
+#ifndef LIBS_CHECK_H_
+#define LIBS_CHECK_H_
+
+#include "unix.h"
+#include <stdint.h>
+
+static int s_fail;
+
+static void
+check (const char* what, uint32_t got, uint32_t want)
+{
+  printf ("  [%s] %s = %u (want %u)\n", got == want ? "PASS" : "FAIL", what,
+          (unsigned)got, (unsigned)want);
+  if (got != want)
+    s_fail++;
+}
+
+static int
+check_end (const char* app)
+{
+  printf ("%s: %d check(s) failed\n", app, s_fail);
+  return s_fail;
+}
+
+#endif /* LIBS_CHECK_H_ */

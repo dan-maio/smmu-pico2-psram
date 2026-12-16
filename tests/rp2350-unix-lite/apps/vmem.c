@@ -1,5 +1,5 @@
 /*
- * vmem.c - virtual-memory app (/VMEM.ELF), runs until killed.
+ * vmem.c - virtual-memory app (/vmem-arm.elf), runs until killed.
  *
  * Maps a private 16 MB region at 0x60000000 (the same address as HELLO and
  * SMPAPP, in its own address space), then, in a loop:

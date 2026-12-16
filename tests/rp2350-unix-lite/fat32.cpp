@@ -12,6 +12,7 @@
 #include <tlb_smmu/port.h>
 
 #include <cctype>
+#include <cstdio>
 #include <cstring>
 
 namespace
@@ -177,60 +178,128 @@ namespace
     out[pos] = '\0';
   }
 
-  /* Find a directory entry in root directory by 11-byte 8.3 name.
-   * If found: fills out_lba, out_idx (0..15), out_entry (32 B) and returns 1.
-   * Also records first free slot in free_lba/free_idx if free_lba != nullptr. */
-  int
-  find_root_entry (const fat32_vol_t* v, const char name11[11],
-                   uint32_t* out_lba, uint32_t* out_idx, uint8_t out_entry[32],
-                   uint32_t* free_lba, uint32_t* free_idx)
-  {
-    uint8_t sec[512];
-    bool    got_free = false;
-    uint32_t clus    = v->root_clus;
+  /* Long file names (VFAT): up to FAT32_NAME_MAX - 1 characters, ASCII.
+   * A long name is stored in LFN entries (13 characters each) right
+   * before its 8.3 entry, the last part first. */
+  constexpr unsigned kLfnChars = 13u;
+  constexpr unsigned kLfnMax   = (FAT32_NAME_MAX - 1u + kLfnChars - 1u) / kLfnChars;
+  /* Where the 13 characters of an LFN entry are. */
+  constexpr uint8_t kLfnOff[kLfnChars] = { 1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30 };
 
+  struct dir_pos
+  {
+    uint32_t lba;
+    uint32_t idx; /* 0..15 */
+  };
+
+  /* A file's directory entries: its 8.3 entry and its LFN entries. */
+  struct dir_hit
+  {
+    dir_pos  sfn;
+    dir_pos  lfn[kLfnMax];
+    unsigned nlfn;
+    uint8_t  e[32];
+    char     name[FAT32_NAME_MAX]; /* the long name, else the 8.3 one */
+  };
+
+  uint8_t
+  lfn_checksum (const uint8_t* sfn)
+  {
+    uint8_t sum = 0u;
+    for (unsigned i = 0u; i < 11u; ++i)
+      sum = static_cast<uint8_t> (((sum & 1u) << 7) + (sum >> 1) + sfn[i]);
+    return sum;
+  }
+
+  bool
+  name_eq (const char* a, const char* b)
+  {
+    for (; *a && *b; ++a, ++b)
+      if (std::toupper (static_cast<unsigned char> (*a))
+          != std::toupper (static_cast<unsigned char> (*b)))
+        return false;
+    return *a == *b;
+  }
+
+  /* Calls fn (hit) for each file and folder of the root directory (not
+   * the volume label); fn returns true to stop. 1: stopped, 0: the end,
+   * < 0: a read error. */
+  template <class F>
+  int
+  dir_walk (const fat32_vol_t* v, F fn)
+  {
+    uint8_t  sec[512];
+    uint32_t clus = v->root_clus;
+    dir_hit  h{};
+    unsigned want = 0u; /* the LFN part expected next, 0: none */
+    uint8_t  sum  = 0u;
+    bool     lok  = false;
     while (clus >= 2u && clus < kEocMark)
       {
-        uint32_t base_lba = clus_to_lba (v, clus);
+        const uint32_t base = clus_to_lba (v, clus);
         for (uint32_t s = 0u; s < v->secs_per_clus; ++s)
           {
-            if (sd_read_locked (base_lba + s, 1u, sec) != 0)
+            if (sd_read_locked (base + s, 1u, sec) != 0)
               return -1;
             for (uint32_t i = 0u; i < 16u; ++i)
               {
                 const uint8_t* e = sec + i * 32u;
                 if (e[0] == 0x00u)
-                  {
-                    if (free_lba && !got_free)
-                      {
-                        *free_lba = base_lba + s;
-                        *free_idx = i;
-                        got_free  = true;
-                      }
-                    return 0; /* end of directory */
-                  }
+                  return 0;
                 if (e[0] == 0xE5u)
                   {
-                    if (free_lba && !got_free)
-                      {
-                        *free_lba = base_lba + s;
-                        *free_idx = i;
-                        got_free  = true;
-                      }
+                    want = 0u;
                     continue;
                   }
-                if ((e[11] & 0x0Fu) == 0x0Fu || (e[11] & 0x08u))
-                  continue; /* LFN or volume label */
-                if (std::memcmp (e, name11, 11u) == 0)
+                if ((e[11] & 0x3Fu) == 0x0Fu) /* an LFN part */
                   {
-                    if (out_lba)
-                      *out_lba = base_lba + s;
-                    if (out_idx)
-                      *out_idx = i;
-                    if (out_entry)
-                      std::memcpy (out_entry, e, 32u);
-                    return 1;
+                    const unsigned n = e[0] & 0x1Fu;
+                    if (e[0] & 0x40u)
+                      {
+                        want   = n;
+                        sum    = e[13];
+                        h.nlfn = 0u;
+                        lok    = n >= 1u && n <= kLfnMax;
+                        if (lok)
+                          std::memset (h.name, 0, sizeof h.name);
+                      }
+                    if (want == 0u || n != want || e[13] != sum)
+                      {
+                        want = 0u;
+                        continue;
+                      }
+                    if (lok)
+                      {
+                        h.lfn[h.nlfn++] = { base + s, i };
+                        for (unsigned k = 0u; k < kLfnChars; ++k)
+                          {
+                            const unsigned at = (n - 1u) * kLfnChars + k;
+                            const uint16_t c  = le16 (e + kLfnOff[k]);
+                            if (at < FAT32_NAME_MAX - 1u && c != 0u && c != 0xFFFFu)
+                              h.name[at] = (c < 0x80u) ? static_cast<char> (c) : '?';
+                          }
+                      }
+                    want--;
+                    if (want == 0u)
+                      want = 0x100u; /* all parts: the 8.3 entry comes next */
+                    continue;
                   }
+                if (e[11] & 0x08u) /* the volume label */
+                  {
+                    want = 0u;
+                    continue;
+                  }
+                const bool has_lfn = want == 0x100u && lok && sum == lfn_checksum (e);
+                want               = 0u;
+                if (!has_lfn)
+                  {
+                    h.nlfn = 0u;
+                    format_83_pretty (e, h.name);
+                  }
+                h.sfn = { base + s, i };
+                std::memcpy (h.e, e, 32u);
+                if (fn (static_cast<const dir_hit&> (h)))
+                  return 1;
               }
           }
         uint32_t next = 0u;
@@ -239,6 +308,165 @@ namespace
         clus = next;
       }
     return 0;
+  }
+
+  /* A name as given to the API, as a file name: without leading '/'; an
+   * 11-character name without a dot is the padded 8.3 form apps pass to
+   * sys_write_file / sys_read_file ("HELLO   LOG": HELLO.LOG). */
+  const char*
+  norm_name (const char* name, char out[FAT32_NAME_MAX])
+  {
+    while (*name == '/')
+      name++;
+    if (std::strlen (name) != 11u || std::strchr (name, '.') != nullptr)
+      return name;
+    uint8_t raw[11];
+    for (unsigned i = 0u; i < 11u; ++i)
+      raw[i] = static_cast<uint8_t> (std::toupper (static_cast<unsigned char> (name[i])));
+    format_83_pretty (raw, out);
+    return out;
+  }
+
+  /* The root entry of `name` (its long or its 8.3 name, any case). 1:
+   * found (*out filled), 0: not found, < 0: an error. */
+  int
+  find_name (const fat32_vol_t* v, const char* name, dir_hit* out)
+  {
+    char nb[FAT32_NAME_MAX];
+    name = norm_name (name, nb);
+    char sn[13];
+    return dir_walk (v, [&] (const dir_hit& h) {
+      format_83_pretty (h.e, sn);
+      if (!name_eq (h.name, name) && !name_eq (sn, name))
+        return false;
+      *out = h;
+      return true;
+    });
+  }
+
+  /* `need` consecutive free entries of the root directory, in order. 0:
+   * found, -3: not enough room (the directory is not extended). */
+  int
+  find_free_run (const fat32_vol_t* v, unsigned need, dir_pos* run)
+  {
+    uint8_t  sec[512];
+    uint32_t clus = v->root_clus;
+    unsigned got  = 0u;
+    bool     end  = false; /* past the end marker: all free */
+    while (clus >= 2u && clus < kEocMark)
+      {
+        const uint32_t base = clus_to_lba (v, clus);
+        for (uint32_t s = 0u; s < v->secs_per_clus; ++s)
+          {
+            if (!end && sd_read_locked (base + s, 1u, sec) != 0)
+              return -1;
+            for (uint32_t i = 0u; i < 16u; ++i)
+              {
+                const uint8_t c = sec[i * 32u];
+                end             = end || c == 0x00u;
+                if (end || c == 0xE5u)
+                  {
+                    run[got++] = { base + s, i };
+                    if (got == need)
+                      return 0;
+                  }
+                else
+                  got = 0u;
+              }
+          }
+        uint32_t next = 0u;
+        if (fat_get (v, clus, &next) != 0)
+          return -2;
+        clus = next;
+      }
+    return -3;
+  }
+
+  /* Writes one 32-byte directory entry at p. */
+  int
+  dir_put (dir_pos p, const uint8_t* e)
+  {
+    uint8_t sec[512];
+    if (sd_read_locked (p.lba, 1u, sec) != 0)
+      return -1;
+    std::memcpy (sec + p.idx * 32u, e, 32u);
+    return sd_write_locked (p.lba, 1u, sec) == 0 ? 0 : -1;
+  }
+
+  /* Marks one directory entry deleted. */
+  int
+  dir_delete (dir_pos p)
+  {
+    uint8_t sec[512];
+    if (sd_read_locked (p.lba, 1u, sec) != 0)
+      return -1;
+    sec[p.idx * 32u] = 0xE5u;
+    return sd_write_locked (p.lba, 1u, sec) == 0 ? 0 : -1;
+  }
+
+  /* Whether `name` is its own 8.3 name: 1-8 characters, maybe a dot and
+   * 1-3 more, upper case, no character 8.3 refuses. Then no LFN. */
+  bool
+  is_plain_83 (const char* name)
+  {
+    const char* dot = std::strchr (name, '.');
+    const size_t n  = std::strlen (name);
+    const size_t b  = dot ? static_cast<size_t> (dot - name) : n;
+    if (b == 0u || b > 8u || (dot && (n - b - 1u == 0u || n - b - 1u > 3u)))
+      return false;
+    for (const char* c = name; *c; ++c)
+      {
+        if (c == dot)
+          continue;
+        const unsigned char u = static_cast<unsigned char> (*c);
+        if (u < 0x21u || u >= 0x7Fu || std::islower (u) || std::strchr ("\"*+,./:;<=>?[\\]|", u))
+          return false;
+      }
+    return true;
+  }
+
+  /* A unique 8.3 name for the long name `name`: BASE~N.EXT (N 1..999). */
+  int
+  make_short (const fat32_vol_t* v, const char* name, uint8_t out11[11])
+  {
+    std::memset (out11, ' ', 11u);
+    const char* dot = std::strrchr (name, '.');
+    char        base[9];
+    unsigned    nb = 0u;
+    for (const char* c = name; *c && c != dot && nb < 8u; ++c)
+      {
+        const unsigned char u = static_cast<unsigned char> (std::toupper (static_cast<unsigned char> (*c)));
+        if (std::isalnum (u) || u == '-' || u == '_')
+          base[nb++] = static_cast<char> (u);
+      }
+    if (nb == 0u)
+      base[nb++] = '_';
+    unsigned ne = 0u;
+    for (const char* c = dot ? dot + 1 : ""; *c && ne < 3u; ++c)
+      {
+        const unsigned char u = static_cast<unsigned char> (std::toupper (static_cast<unsigned char> (*c)));
+        if (std::isalnum (u) || u == '-' || u == '_')
+          out11[8u + ne++] = u;
+      }
+    for (unsigned n = 1u; n <= 999u; ++n)
+      {
+        char tail[6];
+        const int tl = std::snprintf (tail, sizeof tail, "~%u", n);
+        const unsigned keep = (nb + static_cast<unsigned> (tl) > 8u) ? 8u - static_cast<unsigned> (tl) : nb;
+        std::memset (out11, ' ', 8u);
+        std::memcpy (out11, base, keep);
+        std::memcpy (out11 + keep, tail, static_cast<size_t> (tl));
+        bool used = false;
+        const int r = dir_walk (v, [&] (const dir_hit& h) {
+          used = std::memcmp (h.e, out11, 11u) == 0;
+          return used;
+        });
+        if (r < 0)
+          return r;
+        if (!used)
+          return 0;
+      }
+    return -4;
   }
 } // namespace
 
@@ -338,42 +566,18 @@ extern "C"
   {
     if (!vol || !vol->mounted || !cb)
       return -1;
-    uint8_t  sec[512];
-    uint32_t clus  = vol->root_clus;
-    int      count = 0;
-
-    while (clus >= 2u && clus < kEocMark)
-      {
-        uint32_t base = clus_to_lba (vol, clus);
-        for (uint32_t s = 0u; s < vol->secs_per_clus; ++s)
-          {
-            if (sd_read_locked (base + s, 1u, sec) != 0)
-              return -2;
-            for (uint32_t i = 0u; i < 16u; ++i)
-              {
-                const uint8_t* e = sec + i * 32u;
-                if (e[0] == 0x00u)
-                  return count;
-                if (e[0] == 0xE5u)
-                  continue;
-                if ((e[11] & 0x0Fu) == 0x0Fu || (e[11] & 0x08u))
-                  continue;
-                fat32_dirent_info_t info;
-                format_83_pretty (e, info.name);
-                info.attr       = e[11];
-                info.first_clus = (static_cast<uint32_t> (le16 (e + 20)) << 16)
-                                  | le16 (e + 26);
-                info.size = le32 (e + 28);
-                cb (&info, ctx);
-                count++;
-              }
-          }
-        uint32_t next = 0u;
-        if (fat_get (vol, clus, &next) != 0)
-          return -3;
-        clus = next;
-      }
-    return count;
+    int count = 0;
+    int r     = dir_walk (vol, [&] (const dir_hit& h) {
+      fat32_dirent_info_t info;
+      std::memcpy (info.name, h.name, sizeof info.name);
+      info.attr       = h.e[11];
+      info.first_clus = (static_cast<uint32_t> (le16 (h.e + 20)) << 16) | le16 (h.e + 26);
+      info.size       = le32 (h.e + 28);
+      cb (&info, ctx);
+      count++;
+      return false;
+    });
+    return r < 0 ? -2 : count;
   }
 
   int
@@ -382,14 +586,10 @@ extern "C"
   {
     if (!vol || !vol->mounted || !name || !dst)
       return -1;
-    char name11[11];
-    fat32_to_83 (name, name11);
-
-    uint8_t entry[32];
-    int     f = find_root_entry (vol, name11, nullptr, nullptr, entry, nullptr,
-                                 nullptr);
-    if (f <= 0)
+    dir_hit h;
+    if (find_name (vol, name, &h) <= 0)
       return -2;
+    const uint8_t* entry = h.e;
 
     uint32_t fsize = le32 (entry + 28);
     uint32_t clus  = (static_cast<uint32_t> (le16 (entry + 20)) << 16)
@@ -430,29 +630,40 @@ extern "C"
   {
     if (!vol || !vol->mounted || !name || (len > 0u && !src))
       return -1;
-    char name11[11];
-    fat32_to_83 (name, name11);
+    char nb[FAT32_NAME_MAX];
+    name = norm_name (name, nb);
+    if (*name == '\0' || std::strlen (name) >= FAT32_NAME_MAX)
+      return -1;
 
-    uint32_t dir_lba = 0u, dir_idx = 0u, free_lba = 0u, free_idx = 0u;
-    uint8_t  entry[32];
-    int      f = find_root_entry (vol, name11, &dir_lba, &dir_idx, entry,
-                                  &free_lba, &free_idx);
+    /* An existing file keeps its entries (its long name too); a new one
+     * gets them now, after its data. */
+    dir_hit  h;
+    int      f    = find_name (vol, name, &h);
+    uint8_t  sfn[11];
+    dir_pos  run[kLfnMax + 1u];
+    unsigned nlfn = 0u;
     if (f < 0)
       return -2;
-
     if (f == 1)
       {
-        uint32_t old_clus = (static_cast<uint32_t> (le16 (entry + 20)) << 16)
-                            | le16 (entry + 26);
+        uint32_t old_clus = (static_cast<uint32_t> (le16 (h.e + 20)) << 16)
+                            | le16 (h.e + 26);
         if (old_clus >= 2u)
           fat_free_chain (vol, old_clus);
+        std::memcpy (sfn, h.e, 11u);
       }
     else
       {
-        if (free_lba == 0u)
+        if (is_plain_83 (name))
+          fat32_to_83 (name, reinterpret_cast<char*> (sfn));
+        else
+          {
+            if (make_short (vol, name, sfn) != 0)
+              return -3;
+            nlfn = static_cast<unsigned> ((std::strlen (name) + kLfnChars - 1u) / kLfnChars);
+          }
+        if (find_free_run (vol, nlfn + 1u, run) != 0)
           return -3; /* root dir cluster full */
-        dir_lba = free_lba;
-        dir_idx = free_idx;
       }
 
     /* Allocate cluster chain and write file bytes. */
@@ -494,17 +705,37 @@ extern "C"
           }
       }
 
-    /* Write/update 32-byte directory entry. */
-    if (sd_read_locked (dir_lba, 1u, sec) != 0)
-      return -6;
-    uint8_t* e = sec + dir_idx * 32u;
+    /* The LFN entries (last part first), then the 8.3 entry. */
+    uint8_t e[32];
+    if (f != 1)
+      {
+        const uint8_t sum = lfn_checksum (sfn);
+        const size_t  nl  = std::strlen (name);
+        for (unsigned k = 0u; k < nlfn; ++k)
+          {
+            const unsigned part = nlfn - k; /* 1-based */
+            std::memset (e, 0, 32u);
+            e[0]  = static_cast<uint8_t> (part | (k == 0u ? 0x40u : 0u));
+            e[11] = 0x0Fu;
+            e[13] = sum;
+            for (unsigned c = 0u; c < kLfnChars; ++c)
+              {
+                const size_t at = (part - 1u) * kLfnChars + c;
+                const uint16_t ch = at < nl ? static_cast<uint8_t> (name[at]) : (at == nl ? 0u : 0xFFFFu);
+                put_le16 (e + kLfnOff[c], ch);
+              }
+            if (dir_put (run[k], e) != 0)
+              return -6;
+          }
+        h.sfn = run[nlfn];
+      }
     std::memset (e, 0, 32u);
-    std::memcpy (e, name11, 11u);
+    std::memcpy (e, sfn, 11u);
     e[11] = 0x20u; /* ARCHIVE */
     put_le16 (e + 20, static_cast<uint16_t> (first_clus >> 16));
     put_le16 (e + 26, static_cast<uint16_t> (first_clus & 0xFFFFu));
     put_le32 (e + 28, len);
-    if (sd_write_locked (dir_lba, 1u, sec) != 0)
+    if (dir_put (h.sfn, e) != 0)
       return -7;
 
     return 0;
@@ -515,25 +746,18 @@ extern "C"
   {
     if (!vol || !vol->mounted || !name)
       return -1;
-    char name11[11];
-    fat32_to_83 (name, name11);
-
-    uint32_t dir_lba = 0u, dir_idx = 0u;
-    uint8_t  entry[32];
-    int      f = find_root_entry (vol, name11, &dir_lba, &dir_idx, entry,
-                                  nullptr, nullptr);
-    if (f <= 0)
+    dir_hit h;
+    if (find_name (vol, name, &h) <= 0)
       return -2;
 
-    uint32_t first_clus = (static_cast<uint32_t> (le16 (entry + 20)) << 16)
-                          | le16 (entry + 26);
+    uint32_t first_clus = (static_cast<uint32_t> (le16 (h.e + 20)) << 16)
+                          | le16 (h.e + 26);
     if (first_clus >= 2u)
       fat_free_chain (vol, first_clus);
 
-    uint8_t sec[512];
-    if (sd_read_locked (dir_lba, 1u, sec) != 0)
-      return -3;
-    sec[dir_idx * 32u] = 0xE5u;
-    return sd_write_locked (dir_lba, 1u, sec);
+    for (unsigned k = 0u; k < h.nlfn; ++k)
+      if (dir_delete (h.lfn[k]) != 0)
+        return -3;
+    return dir_delete (h.sfn);
   }
 }

@@ -114,7 +114,7 @@ built-in apps the same way.
 | common | `-Os -ffreestanding -fno-pic -nostdlib`, `-r -Wl,--force-group-allocation -T apps/app_elf.ld` | same, plus `-fno-asynchronous-unwind-tables -fno-unwind-tables` |
 | libraries | libunix-arm (`crt0.o`, `libunix-arm.a`, `libgcc-app-arm.a`) | libunix-rv (`crt0.o`, `libunix-rv.a`), the toolchain's `-lgcc` (soft float) |
 | after the link | `objcopy --strip-unneeded -R .comment -R .ARM.attributes` | same |
-| file | `MYAPP.ELF` (8.3 name) | `MYAPP-RV.ELF` |
+| file | `myapp-arm.elf` | `myapp-riscv.elf` |
 
 - **`-mlong-calls`** (ARM): a call to an imported function goes through a
   literal word (`R_ARM_ABS32`), so it reaches any address.
@@ -162,12 +162,12 @@ cut, with a warning. `spawn` passes only the name.
 
 | App | File | Placed |
 |---|---|---|
-| `OPER.ELF` / `OPER-RV.ELF` | 4,808 / 20,976 B | 3,068 / 7,940 B |
-| `TPC.ELF` / `TPC-RV.ELF` | 6,728 / 23,888 B | 3,312 / 8,888 B |
-| `MAT-ARM.ELF` / `MAT-RV.ELF` | 8,900 / 29,580 B | 5,440 / 10,856 B |
-| `CPPDEMO.ELF` | 6,268 B | 3,000 B |
-| `CPPEH.ELF` | 7,608 B | 3,592 B |
-| `QUIET-RV.ELF` (no `printf`) | 3,592 B | 824 B |
+| `oper-arm.elf` / `oper-riscv.elf` | 4,808 / 20,976 B | 3,068 / 7,940 B |
+| `tpc-arm.elf` / `tpc-riscv.elf` | 6,728 / 23,888 B | 3,312 / 8,888 B |
+| `mat-arm.elf` / `mat-riscv.elf` | 8,900 / 29,580 B | 5,440 / 10,856 B |
+| `cppdemo-arm.elf` | 6,268 B | 3,000 B |
+| `cppeh-arm.elf` | 7,608 B | 3,592 B |
+| `quiet-riscv.elf` (no `printf`) | 3,592 B | 824 B |
 
 A RISC-V file is 3 to 4 times its placed size: the toolchain's libgcc was
 built with relaxation, so every branch in its soft-float routines carries a
@@ -391,8 +391,8 @@ borrow a free slot's 40 KB.
 | `mux.py --test` | 19 / 0 | 19 / 0 |
 | `test-shell.py` | 26 / 0 | 26 / 0 |
 
-The self-test's C++ group (2 checks per app): `exec CPPDEMO.ELF` /
-`CPPEH.ELF`, then `wait`; the app returns the number of its failed checks,
+The self-test's C++ group (2 checks per app): `exec cppdemo-arm.elf` /
+`cppeh-arm.elf`, then `wait`; the app returns the number of its failed checks,
 so exit 0 is a pass.
 
 # 14. What C++ allows
@@ -415,7 +415,7 @@ library: they need parts of libstdc++ that are not exported.
 
 | Question | Decision |
 |---|---|
-| file format | the compiler's relocatable object, `.ELF`, 8.3 names (`NAME.ELF`, `NAME-RV.ELF`) |
+| file format | the compiler's relocatable object, `.elf`, long names (`name-arm.elf`, `name-riscv.elf`) |
 | loader | SCL's `scl::reloc`, cloned and patched by `scripts/clone-deps.sh` |
 | program support | on the app side, libunix (`crt0`: `main (argc, argv)`) |
 | slot image | 24 KB, `app_image_kb` in `os_config.json`: globals and heap (and the code without PSRAM) |

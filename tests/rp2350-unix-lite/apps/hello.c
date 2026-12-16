@@ -1,9 +1,9 @@
 /*
- * hello.c - the first app (/HELLO.ELF).
+ * hello.c - the first app (/hello-arm.elf).
  *
  * Maps 4 MB at 0x60000000 in its own address space, touches 12 pages of
  * it, checks them, prints a status line and writes it to /HELLO.LOG on the
- * SD card. With arguments, it prints them too: exec HELLO.ELF a b c.
+ * SD card. With arguments, it prints them too: exec hello-arm.elf a b c.
  */
 #include "unix.h"
 

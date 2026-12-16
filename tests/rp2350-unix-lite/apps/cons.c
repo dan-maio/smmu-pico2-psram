@@ -1,5 +1,5 @@
 /*
- * cons.c - shared-memory consumer (/CONS.ELF), runs until killed.
+ * cons.c - shared-memory consumer (/cons-arm.elf), runs until killed.
  *
  * Attaches to the 64 KB named shared-memory segment "ipc0" (at 0x6FF00000),
  * receives every 1 KB frame PROD publishes (lock-free, across cores and

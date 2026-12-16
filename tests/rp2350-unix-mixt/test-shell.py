@@ -110,28 +110,28 @@ def main() -> int:
         print("[OK] Connected to the live shell prompt!\n")
 
         # The two-thread demo must run natively (a guest on Core 1 gets no
-        # threads): SMPAPP.ELF on the ARM root, SMP-RV.ELF on the RISC-V root.
-        smp = "SMP-RV.ELF" if "rp2350-riscv" in boot else "SMPAPP.ELF"
+        # threads): smp-arm.elf on the ARM root, smp-riscv.elf on the RISC-V root.
+        smp = "smp-riscv.elf" if "rp2350-riscv" in boot else "smp-arm.elf"
 
         tests = [
             ("help", "Commands:", "help lists commands"),
             ("uname", "RP2350-UnixLite", "uname identifies 2-core SMP OS"),
             ("echo Hello_Interactive_Shell!", "Hello_Interactive_Shell!", "echo prints args"),
-            ("ls", "HELLO.ELF", "ls shows FAT32 PIC binaries"),
+            ("ls", "hello-arm.elf", "ls shows FAT32 PIC binaries"),
             ("write SH.TXT Interactive_FAT32_Test_OK!", "wrote 26 bytes", "write creates /SH.TXT on FAT32"),
             ("cat SH.TXT", "Interactive_FAT32_Test_OK!", "cat reads back /SH.TXT"),
-            ("exec HELLO.ELF", "started [", "exec starts /HELLO.ELF in background & returns prompt"),
+            ("exec hello-arm.elf", "started [", "exec starts /hello-arm.elf in background & returns prompt"),
             # HELLO returns 0x100 + its ASID (0x121 for ASID 33); an error is
             # negative (exit 0xffff...), so "(exit 0x1" with 3 digits is success.
-            ("wait", "HELLO.ELF  (exit 0x1", "wait reaps finished /HELLO.ELF cleanly"),
+            ("wait", "hello-arm.elf  (exit 0x1", "wait reaps finished /hello-arm.elf cleanly"),
             ("cat HELLO.LOG", "OK", "cat verifies /HELLO.LOG written by PIC app"),
             (f"exec {smp}", "started [", f"exec starts /{smp} in background & returns prompt"),
             (f"kill {smp}", "cpus=0+1", f"kill {smp} stops dual-core app cleanly"),
-            ("spawn PROD.ELF CONS.ELF", "spawned 2 app(s)", "spawn starts PROD + CONS in background"),
+            ("spawn prod-arm.elf cons-arm.elf", "spawned 2 app(s)", "spawn starts PROD + CONS in background"),
             ("shm", "0x6ff00000", "shm shows live 'ipc0' @ 0x6ff00000"),
-            ("kill PROD.ELF CONS.ELF", "exit 0x6", "kill stops both PROD.ELF and CONS.ELF"),
+            ("kill prod-arm.elf cons-arm.elf", "exit 0x6", "kill stops both prod-arm.elf and cons-arm.elf"),
             ("shm rm ipc0", "unlinked 'ipc0'", "shm rm ipc0 reclaims shared frames"),
-            (f"spawn HELLO.ELF VMEM.ELF {smp}", "spawned 3 app(s)", "spawn starts 3 concurrent apps in background"),
+            (f"spawn hello-arm.elf vmem-arm.elf {smp}", "spawned 3 app(s)", "spawn starts 3 concurrent apps in background"),
             ("kill all", "killed [", "kill all stops all running apps cleanly"),
             ("vtest", "vtest: 16 MiB new float[4M]/delete[] + 16 MiB .vram_bss: OK", "vtest passes 16 MiB new[]/delete[] + 16 MiB .vram_bss"),
             ("ps", "kernel/shell", "ps reports kernel/shell"),

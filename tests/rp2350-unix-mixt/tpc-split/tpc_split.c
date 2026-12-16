@@ -3,13 +3,13 @@
  *               processes) talking through two mailboxes in a named shared
  *               memory region. One source, four .ELF apps:
  *
- *     TSND.ELF     sender,   ARM        (-DTPCS_SENDER)
- *     TRCV.ELF     receiver, ARM
- *     TSND-RV.ELF  sender,   RISC-V     (-DTPCS_SENDER)
- *     TRCV-RV.ELF  receiver, RISC-V
+ *     tsnd-arm.elf     sender,   ARM        (-DTPCS_SENDER)
+ *     trcv-arm.elf     receiver, ARM
+ *     tsnd-riscv.elf  sender,   RISC-V     (-DTPCS_SENDER)
+ *     trcv-riscv.elf  receiver, RISC-V
  *
  * Any pair works: 2 ARM, 2 RISC-V, or 1 ARM + 1 RISC-V, on either root,
- * e.g. `spawn TSND.ELF TRCV-RV.ELF`. A guest app (the other ISA than the
+ * e.g. `spawn tsnd-arm.elf trcv-riscv.elf`. A guest app (the other ISA than the
  * root's) runs on Core 1; shared memory works across ISAs.
  *
  * The region "tpcs" (4 KB, sys_shm_open) holds two mailboxes:

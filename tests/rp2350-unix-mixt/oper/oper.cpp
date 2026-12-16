@@ -3,8 +3,8 @@
  *            functions, add() and prod(), used for int and for float.
  *            One source, two .ELF apps:
  *
- *     OPER.ELF     ARM Cortex-M33: floats on the FPU (hard float)
- *     OPER-RV.ELF  Hazard3 RISC-V: no FPU, floats in libgcc (soft float)
+ *     oper-arm.elf     ARM Cortex-M33: floats on the FPU (hard float)
+ *     oper-riscv.elf  Hazard3 RISC-V: no FPU, floats in libgcc (soft float)
  */
 #include "unix.h"
 

@@ -1,5 +1,5 @@
 /*
- * prod.c - shared-memory producer (/PROD.ELF), runs until killed.
+ * prod.c - shared-memory producer (/prod-arm.elf), runs until killed.
  *
  * Opens the 64 KB named shared-memory segment "ipc0" (in the 1 MB global
  * IPC window at 0x6FF00000) and streams 1 KB checksummed frames through a

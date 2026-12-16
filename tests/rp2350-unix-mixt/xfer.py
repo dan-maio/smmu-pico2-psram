@@ -252,7 +252,7 @@ def main() -> int:
     try:
         if action == "push":
             local = sys.argv[3]
-            remote = sys.argv[4] if len(sys.argv) >= 5 else pathlib.Path(local).name.upper()
+            remote = sys.argv[4] if len(sys.argv) >= 5 else pathlib.Path(local).name
             return do_push(fd, local, remote)
         if action == "pull":
             remote = sys.argv[3]

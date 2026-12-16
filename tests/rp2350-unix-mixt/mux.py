@@ -362,9 +362,9 @@ def run_test(dev: str) -> int:
             return 1
 
         # The two-thread demo must run natively (a guest on Core 1 gets no
-        # threads): SMPAPP.ELF on the ARM root, SMP-RV.ELF on the RISC-V root.
+        # threads): smp-arm.elf on the ARM root, smp-riscv.elf on the RISC-V root.
         rv = "riscv" in SHELL_PROMPT
-        smp = "SMP-RV.ELF" if rv else "SMPAPP.ELF"
+        smp = "smp-riscv.elf" if rv else "smp-arm.elf"
         smp_tag = "SMP-RV" if rv else "SMPAPP"
         smp_rc = "0xe" if rv else "0x4"  # exit 0xE00 / 0x400 + asid
 
@@ -391,35 +391,35 @@ def run_test(dev: str) -> int:
         chk(f"[{smp_tag} t0]" not in r1[0] and 2 not in r1,
             "root (ch 0) stayed clean & no unused PTYs opened", repr(list(r1.keys())))
 
-        # Test 2: Non-blocking `spawn PROD.ELF CONS.ELF` -> `shm` (REFS=2 LIVE!) -> `kill PROD.ELF CONS.ELF`!
-        write_slow(fd, "spawn PROD.ELF CONS.ELF\r")
+        # Test 2: Non-blocking `spawn prod-arm.elf cons-arm.elf` -> `shm` (REFS=2 LIVE!) -> `kill prod-arm.elf cons-arm.elf`!
+        write_slow(fd, "spawn prod-arm.elf cons-arm.elf\r")
         ri1 = read_mux_until(fd, parser, PROMPT, timeout=4.0, end_only=True)
-        chk("spawned 2 app(s)" in ri1[0][0], "spawn PROD.ELF CONS.ELF returned prompt immediately!", repr(ri1[0][0]))
+        chk("spawned 2 app(s)" in ri1[0][0], "spawn prod-arm.elf cons-arm.elf returned prompt immediately!", repr(ri1[0][0]))
         ri2 = collect_mux_for(fd, parser, 0.5)
         write_slow(fd, "shm\r")
         ri_shm = read_mux_until(fd, parser, PROMPT, timeout=4.0, end_only=True)
         chk("ipc0" in ri_shm[0][0] and "0x6ff00000" in ri_shm[0][0] and "64 KB" in ri_shm[0][0],
             "shm shows live 'ipc0' @ 0x6ff00000 (64 KB) while apps run!", repr(ri_shm[0][0]))
-        write_slow(fd, "kill PROD.ELF CONS.ELF\r")
+        write_slow(fd, "kill prod-arm.elf cons-arm.elf\r")
         ri_k = read_mux_until(fd, parser, PROMPT, timeout=6.0, end_only=True)
         r_ipc, op_ipc, _ = merge_mux(ri1, ri2, ri_shm, ri_k)
         chk("exit 0x5" in ri_k[0][0] and "exit 0x6" in ri_k[0][0],
-            "kill PROD.ELF CONS.ELF stopped both IPC apps in one command", repr(ri_k[0][0]))
+            "kill prod-arm.elf cons-arm.elf stopped both IPC apps in one command", repr(ri_k[0][0]))
         ipc_by = {info.split(":", 1)[1]: ch for ch, info in op_ipc if ":" in info}
-        p_ch = ipc_by.get("PROD.ELF", -1)
-        c_ch = ipc_by.get("CONS.ELF", -1)
+        p_ch = ipc_by.get("prod-arm.elf", -1)
+        c_ch = ipc_by.get("cons-arm.elf", -1)
         chk("[PROD] iter=0" in r_ipc.get(p_ch, "") and "0x6ff00000" in r_ipc.get(p_ch, ""),
-            f"PROD.ELF dynamic tty{p_ch} published to 0x6ff00000", repr(r_ipc.get(p_ch, "")))
+            f"prod-arm.elf dynamic tty{p_ch} published to 0x6ff00000", repr(r_ipc.get(p_ch, "")))
         chk("[CONS] iter=0" in r_ipc.get(c_ch, "") and "OK" in r_ipc.get(c_ch, "")
             and "FA" not in r_ipc.get(c_ch, ""),
-            f"CONS.ELF dynamic tty{c_ch} verified IPC frames OK", repr(r_ipc.get(c_ch, "")))
+            f"cons-arm.elf dynamic tty{c_ch} verified IPC frames OK", repr(r_ipc.get(c_ch, "")))
 
         write_slow(fd, "shm rm ipc0\r")
         r_rm, _, _ = read_mux_until(fd, parser, PROMPT, timeout=4.0, end_only=True)
         chk("unlinked 'ipc0'" in r_rm[0], "shm rm ipc0 unlinked cleanly", repr(r_rm[0]))
 
-        # Test 2b: Headless QUIET.ELF opens ZERO app PTYs while writing /XXX.TXT ("done!")!
-        write_slow(fd, "exec QUIET.ELF\r")
+        # Test 2b: Headless quiet-arm.elf opens ZERO app PTYs while writing /XXX.TXT ("done!")!
+        write_slow(fd, "exec quiet-arm.elf\r")
         rq1 = read_mux_until(fd, parser, PROMPT, timeout=4.0, end_only=True)
         write_slow(fd, "wait\r")
         rq2 = read_mux_until(fd, parser, PROMPT, timeout=4.0, end_only=True)
@@ -427,26 +427,26 @@ def run_test(dev: str) -> int:
         rq3 = read_mux_until(fd, parser, PROMPT, timeout=4.0, end_only=True)
         rq, op_q, cl_q = merge_mux(rq1, rq2, rq3)
         chk(len(op_q) == 0 and len(cl_q) == 0 and "done!" in rq3[0][0],
-            "headless QUIET.ELF opened ZERO windows/PTYs and wrote 'done!' to /XXX.TXT",
+            "headless quiet-arm.elf opened ZERO windows/PTYs and wrote 'done!' to /XXX.TXT",
             f"open={op_q} cat={rq3[0][0]!r}")
 
-        # Test 2c: Interactive keyboard input into CASE.ELF window (`tty1`)!
-        write_slow(fd, "exec CASE.ELF\r")
+        # Test 2c: Interactive keyboard input into case-arm.elf window (`tty1`)!
+        write_slow(fd, "exec case-arm.elf\r")
         rc1 = read_mux_until(fd, parser, PROMPT, timeout=4.0, end_only=True)
         rc2 = collect_mux_for(fd, parser, 0.15)
         send_window_input(fd, 1, b"Hello_RP2350!\r")
         rc3 = collect_mux_for(fd, parser, 0.25)
-        write_slow(fd, "kill CASE.ELF\r")
+        write_slow(fd, "kill case-arm.elf\r")
         rc4 = read_mux_until(fd, parser, PROMPT, timeout=4.0, end_only=True)
         rc_all, op_c, cl_c = merge_mux(rc1, rc2, rc3, rc4)
         chk("hELLO_rp2350!" in rc_all.get(1, "") and "hELLO_rp2350!" not in rc_all[0],
-            "CASE.ELF received tty1 keyboard input ('Hello_RP2350!') -> printed 'hELLO_rp2350!'",
+            "case-arm.elf received tty1 keyboard input ('Hello_RP2350!') -> printed 'hELLO_rp2350!'",
             repr(rc_all.get(1, "")))
         chk(len(cl_c) == 1 and "K:0x8" in cl_c[0][1],
-            "kill CASE.ELF closed tty1 window cleanly", repr(cl_c))
+            "kill case-arm.elf closed tty1 window cleanly", repr(cl_c))
 
         # Test 3: 3 simultaneous apps -> 3 dynamic PTYs -> `kill all`!
-        write_slow(fd, f"spawn HELLO.ELF VMEM.ELF {smp}\r")
+        write_slow(fd, f"spawn hello-arm.elf vmem-arm.elf {smp}\r")
         r2a = read_mux_until(fd, parser, PROMPT, timeout=5.0, end_only=True)
         r2b = collect_mux_for(fd, parser, 0.7)
         write_slow(fd, "kill all\r")
@@ -458,7 +458,7 @@ def run_test(dev: str) -> int:
         # Core 1): check one window per app, that all were closed, and that
         # no app ended with an error (a negative exit, 0xffff...).
         opened_apps = sorted(name.split(":", 1)[-1] for _, name in op2)
-        chk(opened_apps == sorted(["HELLO.ELF", "VMEM.ELF", smp]) and len(cl2) == 3
+        chk(opened_apps == sorted(["hello-arm.elf", "vmem-arm.elf", smp]) and len(cl2) == 3
             and all(ch in (1, 2, 3) for ch, _ in op2 + cl2)
             and not any("0xffff" in code for _, code in cl2),  # no app failed
             "3 concurrent apps dynamically opened & closed a window each (tty1..tty3)",
@@ -754,8 +754,8 @@ def run_tui(dev: str) -> int:
 
     root_pane = PaneBuf("Root Shell (tty0) | Ctrl-W/click focus | Ctrl-K clear | Ctrl-] quit")
     root_pane.feed("RP2350-UnixLite Interactive Multi-Window Shell + Dynamic App PTYs\n")
-    root_pane.feed("Try: exec CASE.ELF  (then Ctrl-W or click its window & type!)\n")
-    root_pane.feed("     spawn PROD.ELF CONS.ELF  |  exec QUIET.ELF  |  kill all\n")
+    root_pane.feed("Try: exec case-arm.elf  (then Ctrl-W or click its window & type!)\n")
+    root_pane.feed("     spawn prod-arm.elf cons-arm.elf  |  exec quiet-arm.elf  |  kill all\n")
     root_pane.feed(SHELL_PROMPT)
 
     # Dynamic map of active/recent app PTY panes: ch -> PaneBuf (created on \x1eO!)

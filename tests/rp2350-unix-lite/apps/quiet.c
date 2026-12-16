@@ -1,5 +1,5 @@
 /*
- * quiet.c - an app with no terminal (/QUIET.ELF).
+ * quiet.c - an app with no terminal (/quiet-arm.elf).
  *
  * It never prints, so the OS opens no terminal for it (and mux.py no pane).
  * It maps a private 1 MB buffer at 0x60000000 in its own address space,

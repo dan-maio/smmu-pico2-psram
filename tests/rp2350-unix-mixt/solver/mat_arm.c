@@ -1,5 +1,5 @@
 /*
- * mat_arm.c - /MAT-ARM.ELF: 1000x1000 single-precision float linear solver,
+ * mat_arm.c - /mat-arm.elf: 1000x1000 single-precision float linear solver,
  *             Cortex-M33 .ELF app (main, libunix), hardware FPU (FPv5-SP).
  *
  * Method: blocked Gaussian elimination (block LU), the same algorithm as the
@@ -16,7 +16,7 @@
  * Runs natively on the ARM root and on Core 1 (Cortex-M33) on the RISC-V
  * root. Prints its progress, so it gets its own mux window.
  * It calls sched_yield() after every tile: guest apps share Core 1
- * cooperatively, so this lets other guest apps (e.g. a second MAT-ARM.ELF)
+ * cooperatively, so this lets other guest apps (e.g. a second mat-arm.elf)
  * run at the same time.
  */
 

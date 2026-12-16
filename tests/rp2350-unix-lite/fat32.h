@@ -27,9 +27,13 @@ typedef struct fat32_vol
   uint8_t  mounted;
 } fat32_vol_t;
 
+/* The longest name, with its NUL: long file names (VFAT) are read and
+ * written; a name that is not plain upper-case 8.3 gets one. */
+#define FAT32_NAME_MAX 64u
+
 typedef struct fat32_dirent_info
 {
-  char     name[13]; /* "HELLO.ELF\0" */
+  char     name[FAT32_NAME_MAX]; /* "hello-arm.elf\0" (the long name, else 8.3) */
   uint32_t size;
   uint32_t first_clus;
   uint8_t  attr;

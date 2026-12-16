@@ -1,5 +1,5 @@
 /*
- * mat_rv.c - /MAT-RV.ELF: 1000x1000 single-precision float linear solver,
+ * mat_rv.c - /mat-riscv.elf: 1000x1000 single-precision float linear solver,
  *            Hazard3 RV32IMAC .ELF app (main, libunix).
  *
  * Hazard3 has no FPU: the float arithmetic is done by the libgcc soft-float
@@ -13,12 +13,12 @@
  *     float 1000. 1000 pages = 4 MB of tlb-smmu virtual memory, paged to SD;
  *   - each sweep copies every row onto the stack with sys_vread
  *     (one call per row), x stays on the stack.
- * Same system as MAT-ARM.ELF, so the two results can be compared.
+ * Same system as mat-arm.elf, so the two results can be compared.
  *
  * Runs on Core 1 (Hazard3) on the ARM root and natively on the RISC-V root.
  * Prints its progress, so it gets its own mux window.
  * It calls sched_yield() after every row: guest apps share Core 1
- * cooperatively, so this lets other guest apps (e.g. a second MAT-RV.ELF)
+ * cooperatively, so this lets other guest apps (e.g. a second mat-riscv.elf)
  * run at the same time.
  */
 

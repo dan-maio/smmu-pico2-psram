@@ -1,6 +1,6 @@
 ---
 title: "Writing a new app for RP2350-UnixMixt"
-subtitle: "Step by step: OPER (add/prod templates, C++), TPC (producer/consumer between two threads), TPC-SPLIT (sender/receiver between two apps), CALC, and C++ with new and exceptions; each a normal C/C++ program with main (argc, argv), built on its own as an .ELF file for ARM and RISC-V and put on the SD card"
+subtitle: "Step by step: oper-arm (add/prod templates, C++), tpc-arm (producer/consumer between two threads), TPC-SPLIT (sender/receiver between two apps), calc-arm, and C++ with new and exceptions; each a normal C/C++ program with main (argc, argv), built on its own as an .ELF file for ARM and RISC-V and put on the SD card"
 date: "16 December 2026"
 ---
 
@@ -30,8 +30,8 @@ code and data in a process slot, links it to where it landed, and starts
 
 | File | ISA | Floats | Runs |
 |---|---|---|---|
-| `NAME.ELF` | ARM Cortex-M33 | on the FPU | natively on the ARM root, as a guest on Core 1 of the RISC-V root |
-| `NAME-RV.ELF` | Hazard3 RISC-V | in libgcc (no FPU) | natively on the RISC-V root, as a guest on Core 1 of the ARM root |
+| `name-arm.elf` | ARM Cortex-M33 | on the FPU | natively on the ARM root, as a guest on Core 1 of the RISC-V root |
+| `name-riscv.elf` | Hazard3 RISC-V | in libgcc (no FPU) | natively on the RISC-V root, as a guest on Core 1 of the ARM root |
 
 The shell tells them apart by the file, not by the name: the ELF header
 says ARM or RISC-V, and an app of the root's ISA runs natively, the other
@@ -42,22 +42,22 @@ simplest to the most involved:
 
 | Example | Apps | What it shows | Section |
 |---|---|---|---|
-| **OPER** (C++) | `OPER.ELF`, `OPER-RV.ELF` | the smallest app: `add()` and `prod()` templates for `int` and `float`; ARM hard float vs RISC-V soft float | 3 |
-| **TPC** (C) | `TPC.ELF`, `TPC-RV.ELF` | two threads of one process: producer/consumer through a mailbox | 5, 8 |
-| **TPC-SPLIT** (C) | `TSND.ELF`, `TRCV.ELF`, `TSND-RV.ELF`, `TRCV-RV.ELF` | two processes, any ISA pair: ping-pong through two mailboxes in shared memory | 10 |
-| **CALC** (C) | `CALC.ELF` | ARM build only (runs on both roots): a float sum on the FPU over 8 MB of virtual memory | 11 |
-| **CPPDEMO**, **CPPEH** (C++) | `CPPDEMO.ELF`, `CPPEH.ELF` | ARM build only (runs on both roots): global objects, `new` / `delete`, virtual functions; exceptions and RTTI | 12 |
+| **OPER** (C++) | `oper-arm.elf`, `oper-riscv.elf` | the smallest app: `add()` and `prod()` templates for `int` and `float`; ARM hard float vs RISC-V soft float | 3 |
+| **TPC** (C) | `tpc-arm.elf`, `tpc-riscv.elf` | two threads of one process: producer/consumer through a mailbox | 5, 8 |
+| **TPC-SPLIT** (C) | `tsnd-arm.elf`, `trcv-arm.elf`, `tsnd-riscv.elf`, `trcv-riscv.elf` | two processes, any ISA pair: ping-pong through two mailboxes in shared memory | 10 |
+| **CALC** (C) | `calc-arm.elf` | ARM build only (runs on both roots): a float sum on the FPU over 8 MB of virtual memory | 11 |
+| **CPPDEMO**, **CPPEH** (C++) | `cppdemo-arm.elf`, `cppeh-arm.elf` | ARM build only (runs on both roots): global objects, `new` / `delete`, virtual functions; exceptions and RTTI | 12 |
 
 ```
 tests/rp2350-unix-mixt/
   elf-app.mk   the flags every app Makefile here includes
-  oper/        oper.cpp, Makefile        (OPER.ELF, OPER-RV.ELF)
-  tpc/         tpc.c, Makefile           (TPC.ELF, TPC-RV.ELF)
-  tpc-split/   tpc_split.c, Makefile     (TSND.ELF, TRCV.ELF, TSND-RV.ELF, TRCV-RV.ELF)
-  calc/        calc.c, Makefile          (CALC.ELF)
-  cppdemo/     cppdemo.cpp, Makefile     (CPPDEMO.ELF)
-  cppeh/       cppeh.cpp, Makefile       (CPPEH.ELF)
-  solver/      mat_arm.c, mat_rv.c       (MAT-ARM.ELF, MAT-RV.ELF: built-in, by CMake)
+  oper/        oper.cpp, Makefile        (oper-arm.elf, oper-riscv.elf)
+  tpc/         tpc.c, Makefile           (tpc-arm.elf, tpc-riscv.elf)
+  tpc-split/   tpc_split.c, Makefile     (tsnd-arm.elf, trcv-arm.elf, tsnd-riscv.elf, trcv-riscv.elf)
+  calc/        calc.c, Makefile          (calc-arm.elf)
+  cppdemo/     cppdemo.cpp, Makefile     (cppdemo-arm.elf)
+  cppeh/       cppeh.cpp, Makefile       (cppeh-arm.elf)
+  solver/      mat_arm.c, mat_rv.c       (mat-arm.elf, mat-riscv.elf: built-in, by CMake)
 tests/rp2350-unix-lite/libunix/          the C library of the apps (Section 4)
 ```
 
@@ -79,7 +79,7 @@ unless a step says otherwise.
 | Global and static variables are fine | `.data` and `.bss` are placed in the slot with the code |
 | C or C++. C++ without a runtime on RISC-V: no `new`, no exceptions, no RTTI, no global objects with constructors | the C++ runtime (`new`, `__cxa_*`, the unwinder) is in the ARM root's OS, for native ARM apps only (Section 12) |
 | With PSRAM: the file fits in the largest free gap of the 512 KB PSRAM app area (`free`), and the globals (`.data`, `.bss`) in **24 KB**. Without PSRAM: the file is at most **40,959 bytes**, and the file plus what the loader places must fit in **40 KB** (24 KB at most placed). Built-in and pushed apps keep the 40,959 B limit | `exec` reads the file into the app area (or the slot's image area and main stack, 24 + 16 KB) and places the sections from the start (Section 7) |
-| An 8.3 file name in upper case, e.g. `TPC-RV.ELF` | the board's FAT32 code reads only short names in the root folder |
+| A file name `name-arm.elf` / `name-riscv.elf` (at most 63 characters; with libraries `name-lib1-lib2-arm.elf`), e.g. `tpc-riscv.elf` | the convention for every app (`libraries.md`); the board's FAT32 code reads long names in the root folder |
 | Check `sys_should_stop()` in long loops | that is how `kill` and Ctrl-C stop an app |
 
 **Threads exist only for apps of the root's ISA.** A guest app runs on
@@ -100,9 +100,9 @@ a call into libgcc.
 #include "unix.h"
 
 #ifdef __riscv
-#define TAG "[OPER-RV] "
+#define TAG "[oper-riscv] "
 #else
-#define TAG "[OPER] "
+#define TAG "[oper-arm] "
 #endif
 
 template <typename T> T add  (T a, T b) { return a + b; }
@@ -151,11 +151,11 @@ the two files:
 ```make
 include ../elf-app.mk
 
-OPER.ELF: oper.cpp libunix
+oper-arm.elf: oper.cpp libunix
 	$(ARM_CXX) $(ARM_FLAGS) $(CXX_FLAGS) $< $(ARM_LIBS) -o $@.full
 	$(ARM_OBJCOPY) $(ARM_STRIP) $@.full $@
 
-OPER-RV.ELF: oper.cpp libunix
+oper-riscv.elf: oper.cpp libunix
 	$(RV_CXX) $(RV_FLAGS) $(CXX_FLAGS) $< $(RV_LIBS) -o $@.full
 	$(RV_OBJCOPY) $(RV_STRIP) $@.full $@
 ```
@@ -179,15 +179,15 @@ In `tests/rp2350-unix-mixt/oper`:
 
 ```sh
 B=../../../xpacks/.bin
-ls -l OPER.ELF OPER-RV.ELF
-$B/arm-none-eabi-readelf -h OPER.ELF | grep -E "Type|Machine"   # REL, ARM
-$B/riscv-none-elf-readelf -h OPER-RV.ELF | grep -E "Type|Machine" # REL, RISC-V
-$B/arm-none-eabi-nm -u OPER.ELF ; $B/riscv-none-elf-nm -u OPER-RV.ELF   # nothing
-$B/arm-none-eabi-objdump -d OPER.ELF | grep -E "vadd.f32|vmul.f32"
-$B/riscv-none-elf-objdump -d OPER-RV.ELF | grep -E "<__(addsf3|mulsf3)>:"
+ls -l oper-arm.elf oper-riscv.elf
+$B/arm-none-eabi-readelf -h oper-arm.elf | grep -E "Type|Machine"   # REL, ARM
+$B/riscv-none-elf-readelf -h oper-riscv.elf | grep -E "Type|Machine" # REL, RISC-V
+$B/arm-none-eabi-nm -u oper-arm.elf ; $B/riscv-none-elf-nm -u oper-riscv.elf   # nothing
+$B/arm-none-eabi-objdump -d oper-arm.elf | grep -E "vadd.f32|vmul.f32"
+$B/riscv-none-elf-objdump -d oper-riscv.elf | grep -E "<__(addsf3|mulsf3)>:"
 ```
 
-| | `OPER.ELF` | `OPER-RV.ELF` |
+| | `oper-arm.elf` | `oper-riscv.elf` |
 |---|---|---|
 | file | 4,808 B | 20,976 B |
 | placed in the slot (code, data, `.bss`) | 3,068 B | 7,940 B |
@@ -203,20 +203,20 @@ loading.
 ## 3.4 Put it on the SD card and run it
 
 ```sh
-./shell.sh --push tests/rp2350-unix-mixt/oper/OPER.ELF
-./shell.sh --push tests/rp2350-unix-mixt/oper/OPER-RV.ELF
+./shell.sh --push tests/rp2350-unix-mixt/oper/oper-arm.elf
+./shell.sh --push tests/rp2350-unix-mixt/oper/oper-riscv.elf
 ```
 
 (or a card reader, `--app`, or `--all` at flash time; Section 6). Then in
 the board shell:
 
 ```
-spawn OPER.ELF OPER-RV.ELF
+spawn oper-arm.elf oper-riscv.elf
 wait
 ```
 
-What to expect (from QEMU: `OPER.ELF` under QEMU's Cortex-M33 board,
-`OPER-RV.ELF` under QEMU's RISC-V `virt` board, each through the loader
+What to expect (from QEMU: `oper-arm.elf` under QEMU's Cortex-M33 board,
+`oper-riscv.elf` under QEMU's RISC-V `virt` board, each through the loader
 code of `main.cpp`; not yet on the RP2350):
 
 ```
@@ -226,7 +226,7 @@ code of `main.cpp`; not yet on the RP2350):
 [OPER] prod<float>(1.5, 2.25)  = 3.375
 ```
 
-and the same with `[OPER-RV]`, then `exit 0x0` for both. On either root,
+and the same with `[oper-riscv]`, then `exit 0x0` for both. On either root,
 one of the two runs natively and the other as a guest on Core 1. The boot
 self-test does exactly this when both files are in the image (2 checks).
 
@@ -292,9 +292,9 @@ whatever is stored there. A new OS function must therefore be added at the
 
 | The app runs | `sys` points to |
 |---|---|
-| natively (`OPER.ELF` on the ARM root, `OPER-RV.ELF` on the RISC-V root) | `g_unix_api` in `main.cpp` |
-| as a guest on Core 1 (`OPER-RV.ELF` on the ARM root) | the table of `rv_sup` (`tests/rp2350-unix-lite/rv_sup/rv_sup.c`) |
-| as a guest on Core 1 (`OPER.ELF` on the RISC-V root) | the table of `arm_sup` (`tests/rp2350-unix-mixt/arm_sup/arm_sup.c`) |
+| natively (`oper-arm.elf` on the ARM root, `oper-riscv.elf` on the RISC-V root) | `g_unix_api` in `main.cpp` |
+| as a guest on Core 1 (`oper-riscv.elf` on the ARM root) | the table of `rv_sup` (`tests/rp2350-unix-lite/rv_sup/rv_sup.c`) |
+| as a guest on Core 1 (`oper-arm.elf` on the RISC-V root) | the table of `arm_sup` (`tests/rp2350-unix-mixt/arm_sup/arm_sup.c`) |
 
 The native `puts` sends the text to the app's own terminal channel, which
 is its window in `--mux`. A guest app runs on Core 1, outside µOS++; its
@@ -312,7 +312,7 @@ slots on Core 1.
 | output | `puts`, `put_hex`, `put_dec` | `printf`, `puts`, `putchar` |
 | keyboard input from its window | `getc`, `getc_nonblock` | `getchar`, `sys_getc_nonblock` |
 | virtual memory | `mmap`, `munmap`, `mprotect`, `vmalloc`, `vfree`, `vread`, `vwrite` | `mmap`, `munmap`, `mprotect`, `sys_vmalloc`, ... |
-| files on the SD card (FAT32, 8.3 names) | `read_file`, `write_file` | `sys_read_file`, `sys_write_file` |
+| files on the SD card (FAT32, long names) | `read_file`, `write_file` | `sys_read_file`, `sys_write_file` |
 | threads and time | `thread_create`, `thread_join`, `sleep_ms`, `yield`, `cycles` | `sys_thread_create`, `sys_thread_join`, `usleep`, `sleep`, `sched_yield`, `sys_cycles` |
 | shared memory between apps | `shm_open`, `shm_close`, `shm_unlink`, `atomic_add` | `sys_shm_*`, `sys_atomic_add` |
 | who / where am I | `getpid`, `getcpu`, `getasid` | `getpid`, `sched_getcpu`, `sys_getasid` |
@@ -388,7 +388,7 @@ a negative number on an error.
 ## 6.1 Build and check
 
 ```sh
-cd tests/rp2350-unix-mixt/tpc && make        # TPC.ELF, TPC-RV.ELF
+cd tests/rp2350-unix-mixt/tpc && make        # tpc-arm.elf, tpc-riscv.elf
 ```
 
 | Check | Expected (this build) |
@@ -396,7 +396,7 @@ cd tests/rp2350-unix-mixt/tpc && make        # TPC.ELF, TPC-RV.ELF
 | `readelf -h` | `REL (Relocatable file)`; `ARM` / `RISC-V` |
 | `nm -u` | nothing (libunix imports nothing) |
 | `nm ... \| grep app_entry` | `T app_entry` (from libunix's `crt0`) |
-| size | `TPC.ELF` 6,728 B (3,312 placed), `TPC-RV.ELF` 23,888 B (8,888 placed) |
+| size | `tpc-arm.elf` 6,728 B (3,312 placed), `tpc-riscv.elf` 23,888 B (8,888 placed) |
 
 `make clean` removes the outputs. If the folder is somewhere else, give the
 paths: `make SDK=/path/tests/rp2350-unix-lite XPACKS_BIN=/path/xpacks/.bin`.
@@ -410,8 +410,8 @@ board runs and nothing else has the serial port open (quit `--mux` /
 `--pty` first). Then:
 
 ```sh
-./shell.sh --push tests/rp2350-unix-mixt/tpc/TPC.ELF
-./shell.sh --push tests/rp2350-unix-mixt/tpc/TPC-RV.ELF
+./shell.sh --push tests/rp2350-unix-mixt/tpc/tpc-arm.elf
+./shell.sh --push tests/rp2350-unix-mixt/tpc/tpc-riscv.elf
 ```
 
 `xfer.py` sends the file with the shell's `rx` command, in 64-byte chunks
@@ -422,14 +422,14 @@ stack of a free process slot (so `rx` needs one of the 4 slots free).
 
 **With a card reader** (no reflash): power off, take the micro-SD card
 out, copy the files into the root folder of partition 1 (an ordinary FAT32
-file system) with their upper-case 8.3 names. Leave partition 2 alone: it
+file system) with their names. Leave partition 2 alone: it
 is the swap area. Put the card back and power on.
 
 **Built into the firmware: `--app`** (reflash):
 
 ```sh
-./shell.sh --root arm --app tests/rp2350-unix-mixt/tpc/TPC.ELF \
-                      --app tests/rp2350-unix-mixt/tpc/TPC-RV.ELF
+./shell.sh --root arm --app tests/rp2350-unix-mixt/tpc/tpc-arm.elf \
+                      --app tests/rp2350-unix-mixt/tpc/tpc-riscv.elf
 ```
 
 `shell.sh` passes the files to CMake (`EXTRA_APPS`). They go into the
@@ -442,7 +442,7 @@ apps of `tests/rp2350-unix-mixt/` (it runs their `make` itself):
 ```
 
 To make an app a built-in one compiled with the OS instead, add it to
-`BUILTIN_APPS` in `cmake/guest-apps.cmake` (as `MAT-ARM` and `MAT-RV`).
+`BUILTIN_APPS` in `cmake/guest-apps.cmake` (as `mat-arm` and `mat-riscv`).
 `main.cpp` needs no change.
 
 ## 6.3 Run it
@@ -450,7 +450,7 @@ To make an app a built-in one compiled with the OS instead, add it to
 In the board shell (`./shell.sh --attach`, or a window of `--mux`):
 
 ```
-rp2350-arm:/# exec TPC.ELF
+rp2350-arm:/# exec tpc-arm.elf
 rp2350-arm:/# wait
 ```
 
@@ -463,7 +463,7 @@ its name. `wait` waits until they end and prints their exit lines. In
 What to expect (from the source; TPC-RV's single-thread path also from the
 RISC-V QEMU harness):
 
-**On the ARM root, `exec TPC.ELF`** (native, two threads):
+**On the ARM root, `exec tpc-arm.elf`** (native, two threads):
 
 ```
 [TPC] pid=5 cpu=0: producer thread -> mailbox -> consumer
@@ -471,12 +471,12 @@ RISC-V QEMU harness):
 [TPC] cons cpu=0 got #2 'PING-0002-FROM-CPU1!' len=20 OK
 ...
 [TPC] received 10/10 OK
-  done   [pid=5 cpus=... asid=...] TPC.ELF    (exit 0x2a)
+  done   [pid=5 cpus=... asid=...] tpc-arm.elf    (exit 0x2a)
 ```
 
 The two threads are not pinned, so the CPU numbers change from run to run.
 
-**On the ARM root, `exec TPC-RV.ELF`** (guest on Core 1, one thread):
+**On the ARM root, `exec tpc-riscv.elf`** (guest on Core 1, one thread):
 
 ```
 [TPC-RV] pid=6 cpu=1: producer thread -> mailbox -> consumer
@@ -486,8 +486,8 @@ The two threads are not pinned, so the CPU numbers change from run to run.
 [TPC-RV] received 10/10 OK
 ```
 
-**On the RISC-V root** it is the other way round: `TPC-RV.ELF` has two
-threads, and `TPC.ELF` runs as the guest with one thread.
+**On the RISC-V root** it is the other way round: `tpc-riscv.elf` has two
+threads, and `tpc-arm.elf` runs as the guest with one thread.
 
 # 7. What `exec` does with an `.ELF` file
 
@@ -538,13 +538,13 @@ counts for memory is what the loader places, not the file size.
 
 | App | File | Placed |
 |---|---|---|
-| `OPER.ELF` / `OPER-RV.ELF` | 4,808 / 20,976 B | 3,068 / 7,940 B |
-| `TPC.ELF` / `TPC-RV.ELF` | 6,728 / 23,888 B | 3,312 / 8,888 B |
-| `TSND.ELF` / `TSND-RV.ELF` | 7,124 / 24,624 B | 3,536 / 9,200 B |
-| `MAT-ARM.ELF` / `MAT-RV.ELF` | 8,900 / 29,580 B | 5,440 / 10,856 B |
-| `CPPEH.ELF` | 7,608 B | 3,592 B |
+| `oper-arm.elf` / `oper-riscv.elf` | 4,808 / 20,976 B | 3,068 / 7,940 B |
+| `tpc-arm.elf` / `tpc-riscv.elf` | 6,728 / 23,888 B | 3,312 / 8,888 B |
+| `tsnd-arm.elf` / `tsnd-riscv.elf` | 7,124 / 24,624 B | 3,536 / 9,200 B |
+| `mat-arm.elf` / `mat-riscv.elf` | 8,900 / 29,580 B | 5,440 / 10,856 B |
+| `cppeh-arm.elf` | 7,608 B | 3,592 B |
 
-`MAT-RV.ELF` is the tightest: 29,580 + 10,856 = 40,436 of the 40,960
+`mat-riscv.elf` is the tightest: 29,580 + 10,856 = 40,436 of the 40,960
 bytes.
 
 # 8. How the OS runs TPC's threads, and why `main.cpp` knows nothing about it
@@ -556,7 +556,7 @@ threads. It works like Linux: the kernel does not know your program, but
 your program asks the kernel for a thread, and the kernel's general code
 makes one.
 
-## 8.1 Step 1: `exec TPC.ELF`: the OS starts the process (`proc_spawn()`)
+## 8.1 Step 1: `exec tpc-arm.elf`: the OS starts the process (`proc_spawn()`)
 
 After loading (Section 7), it creates one µOS++ thread for the process:
 
@@ -633,7 +633,7 @@ once:** the 4 slots.
 
 ## 8.6 As a guest: no µOS++ threads
 
-`TPC-RV.ELF` on the ARM root, or `TPC.ELF` on the RISC-V root, is a guest:
+`tpc-riscv.elf` on the ARM root, or `tpc-arm.elf` on the RISC-V root, is a guest:
 
 1. `exec` sees the other ISA and places the app with the same loader.
 2. The OS takes Core 1 out of the µOS++ scheduler (`cpu_online(1, false)`)
@@ -681,10 +681,10 @@ two sides into two apps, so two processes talk, of any ISA pair:
 
 | App | Role | ISA |
 |---|---|---|
-| `TSND.ELF` | sender (`-DTPCS_SENDER`) | ARM |
-| `TRCV.ELF` | receiver | ARM |
-| `TSND-RV.ELF` | sender (`-DTPCS_SENDER`) | RISC-V |
-| `TRCV-RV.ELF` | receiver | RISC-V |
+| `tsnd-arm.elf` | sender (`-DTPCS_SENDER`) | ARM |
+| `trcv-arm.elf` | receiver | ARM |
+| `tsnd-riscv.elf` | sender (`-DTPCS_SENDER`) | RISC-V |
+| `trcv-riscv.elf` | receiver | RISC-V |
 
 ## 10.1 The shared region and the two mailboxes
 
@@ -746,10 +746,10 @@ cd tests/rp2350-unix-mixt/tpc-split && make    # the four .ELF files
 Then push them (or `--app`, or `--all`) and:
 
 ```
-spawn TSND.ELF TRCV.ELF          # ARM + ARM
-spawn TSND-RV.ELF TRCV-RV.ELF    # RISC-V + RISC-V
-spawn TSND.ELF TRCV-RV.ELF       # ARM sender, RISC-V receiver
-spawn TSND-RV.ELF TRCV.ELF       # RISC-V sender, ARM receiver
+spawn tsnd-arm.elf trcv-arm.elf          # ARM + ARM
+spawn tsnd-riscv.elf trcv-riscv.elf    # RISC-V + RISC-V
+spawn tsnd-arm.elf trcv-riscv.elf       # ARM sender, RISC-V receiver
+spawn tsnd-riscv.elf trcv-arm.elf       # RISC-V sender, ARM receiver
 wait
 ```
 
@@ -760,7 +760,7 @@ wait
 
 Two guest apps at once share Core 1 under the supervisor's cooperative
 scheduler; `usleep` in the waits hands it over. What to expect (from the
-source; not yet on the board), for `spawn TSND.ELF TRCV-RV.ELF` on the ARM
+source; not yet on the board), for `spawn tsnd-arm.elf trcv-riscv.elf` on the ARM
 root:
 
 ```
@@ -771,11 +771,11 @@ root:
 ...
 [TSND] 10/10 rounds OK
 [TRCV-RV] 10/10 rounds OK
-  done   [pid=7 ...] TSND.ELF   (exit 0x3a)
-  done   [pid=8 ...] TRCV-RV.ELF (exit 0x4a)
+  done   [pid=7 ...] tsnd-arm.elf   (exit 0x3a)
+  done   [pid=8 ...] trcv-riscv.elf (exit 0x4a)
 ```
 
-`TSND` returns `0x30` + good rounds, `TRCV` `0x40` + good rounds; negative
+`tsnd-arm` returns `0x30` + good rounds, `trcv-arm` `0x40` + good rounds; negative
 on an error.
 
 | Symptom | Cause / fix |
@@ -790,13 +790,13 @@ on an error.
 `tests/rp2350-unix-mixt/calc/calc.c` maps 8 MB of virtual memory at
 `0x60000000`, sums floats on the FPU over 16 pages, writes `/CALC.LOG` with
 `sys_write_file` and returns `0x300 + asid` when the sum is right. It is
-the FPU sample, so its Makefile builds only `CALC.ELF` (5,836 B).
+the FPU sample, so its Makefile builds only `calc-arm.elf` (5,836 B).
 
 ```
-rp2350-arm:/# exec CALC.ELF
+rp2350-arm:/# exec calc-arm.elf
 rp2350-arm:/# wait
 CALC PID=5 CPU=0 ASID=1 SUM=340 OK
-  done   [pid=5 cpus=... asid=1] CALC.ELF   (exit 0x301)
+  done   [pid=5 cpus=... asid=1] calc-arm.elf   (exit 0x301)
 ```
 
 (from the source; not yet on the board).
@@ -830,7 +830,7 @@ and returns the number of failed checks. Its Makefile uses
 
 ```sh
 B=../../../xpacks/.bin
-$B/arm-none-eabi-nm -u CPPDEMO.ELF       # what it imports from the OS
+$B/arm-none-eabi-nm -u cppdemo-arm.elf       # what it imports from the OS
 #   U __aeabi_atexit  U __cxa_guard_acquire  U __cxa_guard_release  U __dso_handle
 #   U _ZdaPv  U _ZdlPvj  U _Znaj  U _Znwj
 ```
@@ -843,7 +843,7 @@ the `__cxa_guard_*` functions, `__cxa_pure_virtual`, `memcpy` / `memset` /
 the exception group of 12.2.
 
 ```text
-rp2350-arm:/# exec CPPDEMO.ELF
+rp2350-arm:/# exec cppdemo-arm.elf
 cppdemo: C++ .ELF app
 global constructor: value = 42
 .data: g_table[2] = 30
@@ -865,7 +865,7 @@ when it is in the image, 2 checks).
 
 ## 12.2 CPPEH: exceptions and RTTI
 
-`tests/rp2350-unix-mixt/cppeh/` builds `CPPEH.ELF` (7,608 B) with
+`tests/rp2350-unix-mixt/cppeh/` builds `cppeh-arm.elf` (7,608 B) with
 `-fexceptions -frtti`. It checks `throw` / `catch` of an `int` and of a
 class, a throw through 6 frames with the local destructors run, `throw;`
 and `catch (...)`, an exception from a constructor under `new` (the memory
@@ -909,7 +909,7 @@ dropped. `exec` links the µOS++ names against the kernel's generated
 table. Example: `tests/rp2350-unix-mixt/uosapi/`.
 
 ```make
-UOSAPI.ELF: uosapi.cpp libunix
+uosapi-arm.elf: uosapi.cpp libunix
 	$(ARM_CXX) $(ARM_UOS_APP_FLAGS) -std=gnu++20 -fno-exceptions -fno-rtti \
 	    -fno-threadsafe-statics $< $(ARM_LIBS) -o $@.full
 ```
@@ -944,18 +944,18 @@ The design: `docs/psram_flash_apps_design.md`, "The µOS++ API for apps".
 1. Make a folder next to the others, e.g. `tests/rp2350-unix-mixt/myapp/`.
 2. Copy a template into it: `oper/` (C++, both ISAs), `tpc/` (C, threads,
    both ISAs), `calc/` (C, ARM only) or `cppdemo/` (C++ with `new`, an
-   ARM app: native on the ARM root, a guest on the RISC-V root). Rename the source and the names in the Makefile (`OPER.ELF` ->
-   `MYAPP.ELF`, `OPER-RV.ELF` -> `MYAPP-RV.ELF`).
+   ARM app: native on the ARM root, a guest on the RISC-V root). Rename the source and the names in the Makefile (`oper-arm.elf` ->
+   `myapp-arm.elf`, `oper-riscv.elf` -> `myapp-riscv.elf`).
 3. Write `main (argc, argv)` with `#include "unix.h"`.
 4. `make`, then check it: `readelf -h` (REL), `nm -u` (nothing, unless it
    uses the ARM C++ runtime).
-5. `./shell.sh --push MYAPP.ELF`, then `exec MYAPP.ELF a b c` in the shell.
+5. `./shell.sh --push myapp-arm.elf`, then `exec myapp-arm.elf a b c` in the shell.
 
 # 14. Troubleshooting and errors
 
 | Message / symptom | Cause / fix |
 |---|---|
-| `exec: cannot read 'X' from FAT32` | not on the card, or the name is not 8.3 upper case: `ls` |
+| `exec: cannot read 'X' from FAT32` | not on the card, or a different name: `ls` |
 | `exec: 'X' is not an .ELF app` | not an ELF relocatable object (it must start with `\x7fELF`): rebuild it with `elf-app.mk` |
 | `exec: 'X' is too big (an app file is at most N bytes now)` | with PSRAM: the file does not fit in the largest free gap of the app area (other apps' code takes the rest: `free`) |
 | `exec: 'X' is too big (an app file is at most 40959 bytes)` | without PSRAM: the file itself is too big (it includes symbols and relocations) |
@@ -970,6 +970,6 @@ The design: `docs/psram_flash_apps_design.md`, "The µOS++ API for apps".
 | `fatal: out of memory for a thread stack (the slot heap is full)` | a thread with no stack of its own, and no room left on the app's heap: give it a smaller (or static) stack |
 | `fatal: out of memory in operator new` | the process heap is full: the thread ends with -1. Use `sys_vmalloc` / `mmap` for big data |
 | `fatal: uncaught C++ exception (std::terminate)` | a `throw` that no `catch` takes: the thread ends with -1; the OS and the other apps go on |
-| `[TPC] received 0/10 FAIL`, exit negative | a side gave up after 2 s |
-| `TPC.ELF` replaced after a reboot | it was built into the firmware (`--app`); the flash copy is written at every boot |
+| `[tpc-arm] received 0/10 FAIL`, exit negative | a side gave up after 2 s |
+| `tpc-arm.elf` replaced after a reboot | it was built into the firmware (`--app`); the flash copy is written at every boot |
 | `--push` says the port is busy | another program has the serial port: quit `--mux`, `screen`, ... |

@@ -35,9 +35,9 @@ sources gives two firmware images, called *roots*:
 Each image always carries the guest supervisor for the other ISA. It can
 also carry apps, which it writes to the SD card at every boot. By default
 `shell.sh` builds none; `--all` puts in all of them (Section 7.7):
-- the 16 built-in apps: 7 Arm and 7 RISC-V apps (`HELLO.ELF` …
-  `QUIET-RV.ELF`), plus the two 1000x1000 solvers, `MAT-ARM.ELF` and
-  `MAT-RV.ELF`;
+- the 16 built-in apps: 7 Arm and 7 RISC-V apps (`hello-arm.elf` …
+  `quiet-riscv.elf`), plus the two 1000x1000 solvers, `mat-arm.elf` and
+  `mat-riscv.elf`;
 - the standalone examples CALC, OPER, TPC and TPC-SPLIT, the C++ apps
   CPPDEMO and CPPEH, and UOSAPI, an app that uses the µOS++ API
   (`tests/rp2350-unix-mixt/`, `docs/new_app.md`).
@@ -439,7 +439,7 @@ root runs with, but the RISC-V root has only been tested with its full
 | `max_procs` | 3 to 5 on ARM, 3 or 4 on RISC-V | raise `guest_max_tasks` with it (configure stops otherwise). 5 needs `uos_threads_per_proc` 1 or 0 (the 16 thread binds). The tests run 3 apps at once, so below 3 they fail. Only 4 has been tested |
 | `app_image_kb` | with care | an app's globals + heap (+ its code without PSRAM). Smaller: apps with more globals or heap are refused by `exec` (with a message), and the seed / `rx` / `xfer.py` file limit (`app_image_kb + default_stack_kb`) shrinks with it: the build stops if a built-in app no longer fits. Bigger: `max_procs` KB of SRAM per KB |
 | `default_stack_kb` | with care | the main-thread stack of every app, native or guest; it is also part of the file buffer (above). The built-in apps are tested with 16 KB; a stack overflow is not caught at build time and can corrupt memory at run time |
-| `thread_stack_kb` | with care | the second thread of a native app (`TPC`, the two-thread tests); tested with 4 KB, same risk |
+| `thread_stack_kb` | with care | the second thread of a native app (`tpc-arm`, the two-thread tests); tested with 4 KB, same risk |
 | `uos_threads_per_proc` | yes, within the binds | 0 to 2 with 4 slots (configure checks `max_procs × (2 + n) ≤ 16`). Each costs 24 B of SRAM per slot; the threads' stacks come from the app's heap (`app_image_kb`), 4 KB each unless the app asks for another size. Only 2 has been tested |
 | `default_heap_kb`, `sram_pool_kb` | yes | no effect yet: step 2 |
 | `guest_max_tasks` | yes, from `max_procs` to 14 | above `max_procs` it only costs 64 B of mailbox and a few words in `rv_sup` / `arm_sup` per task, unused |
@@ -461,7 +461,7 @@ the mailbox (`0x2007A000` / `0x2007E000` up), the clock and SD options
 
 **After a change:** build both roots (`cmake --build --preset arm`,
 `--preset riscv`), which runs the three checks, then the boot self-test
-(`./shell.sh --root arm --all`: 115 pass / 0 fail; `--root riscv`: 111) and `--test` on the board.
+(`./shell.sh --root arm --all`: 132 checks, 0 fail; `--root riscv`: 119) and `--test` on the board.
 
 ## 6.7 What a build leaves
 
@@ -491,7 +491,7 @@ image is byte-identical whatever folder the project is in.
 ./shell.sh --root arm --flash      # flash even if the image did not change
 ./shell.sh --root arm --sd-mhz 25  # SD clock
 ./shell.sh --root arm --all        # with all apps on the SD card (default: none, Section 7.7)
-./shell.sh --root arm --apps "HELLO MAT-ARM" --app MYAPP.ELF   # some apps (Section 7.7)
+./shell.sh --root arm --apps "hello-arm mat-arm" --app myapp-arm.elf   # some apps (Section 7.7)
 ./shell.sh --mux                   # attach to the running board, no build, no flash
 ./shell.sh --attach                # plain terminal on the running board
 ./shell.sh --test                  # the two board tests on the running board
@@ -544,18 +544,19 @@ image is byte-identical whatever folder the project is in.
 
   | Image | ARM root | RISC-V root |
   |---|---|---|
-  | `--all` (30 apps + 16 libraries; `--test` implies it) | 115 | 111 |
-  | 16 built-in apps (`--apps all`) | 72, 11 skipped (expected) | 72, 9 skipped |
-  | no apps (the default) | 16, 51 skipped | 16, 49 skipped |
+  | `--all` (35 apps + 16 libraries; `--test` implies it) | 132 | 119 |
+  | 16 built-in apps (`--apps all`) | 72, 23 skipped (expected) | 72, 12 skipped |
+  | no apps (the default) | 16, 63 skipped | 16, 52 skipped |
 
-  Each app or library file adds one install check. The 3 library checks
-  (LIBT, `docs/libraries.md`) are skipped when LIBT or one of its `.LIB`
-  files is not in the image. The 2 CPPDEMO checks and the 2 CPPEH
+  Each app or library file adds one install check. Each library test app
+  (5 on the ARM root, 2 on the RISC-V root, `docs/libraries.md`) has 3
+  checks, skipped when the app or one of the `.lib` files in its name is
+  not in the image. The 2 CPPDEMO checks and the 2 CPPEH
   checks are skipped when the `.ELF` file is not in the image; so are the
   4 UOSAPI checks of the ARM root (the app; the OS heap unchanged and no
   thread left after it), which the RISC-V root does not have; on the
   RISC-V root they run as ARM guests on Core 1, with `arm_sup`'s C++
-  runtime. The 2 OPER checks (`spawn OPER.ELF OPER-RV.ELF`,
+  runtime. The 2 OPER checks (`spawn oper-arm.elf oper-riscv.elf`,
   one native and one guest) need both files. The microSD swap check needs a VMEM app to have run
   (the "3-app spawn" or "4-app mix" group); without one it is skipped.
 - **Prompt:** with `--mux`, `mux.py` waits for the idle prompt, then switches
@@ -564,7 +565,7 @@ image is byte-identical whatever folder the project is in.
 - **Running the two solvers together**, each in its own window:
 
 ```
-rp2350-arm:/# spawn MAT-ARM.ELF MAT-RV.ELF
+rp2350-arm:/# spawn mat-arm.elf mat-riscv.elf
 rp2350-arm:/# wait
 ```
 
@@ -594,7 +595,7 @@ has a Makefile of the same kind.
 loaded by SCL's `scl::reloc` in the OS. A C app is a normal program,
 `int main (int argc, char** argv)` with `printf`, `mmap`, `getpid`, ...
 from **libunix** (`tests/rp2350-unix-lite/libunix/`, `new_app.md` §4);
-`exec MYAPP.ELF a b c` passes the arguments. A C++ app may also use global
+`exec myapp-arm.elf a b c` passes the arguments. A C++ app may also use global
 objects with constructors and destructors, `new` / `delete`, virtual
 functions, exceptions and RTTI: CPPDEMO (`cppdemo/`) and CPPEH (`cppeh/`),
 in `new_app.md` §12. They are ARM apps and run on both roots (natively on
@@ -606,18 +607,18 @@ UOSAPI (`uosapi/`) is the example; it is built with `ARM_UOS_APP_FLAGS`
 from `elf-app.mk`. The threads it creates belong to its process, and
 what it leaves is cleaned up when it ends (`docs/psram_flash_apps_design.md`,
 "The µOS++ API for apps"). The same C source also builds as a RISC-V
-`.ELF` (`OPER-RV.ELF`, ...): `tests/rp2350-unix-mixt/elf-app.mk` holds
+`.ELF` (`oper-riscv.elf`, ...): `tests/rp2350-unix-mixt/elf-app.mk` holds
 the flags of both ISAs.
 In short:
 
 1. Build the `.ELF` on its own: copy `tests/rp2350-unix-mixt/calc/` (source +
    `Makefile`) and run `make` there.
-2. Copy it to the board with `./shell.sh --push MYAPP.ELF` (Section 7.6).
-3. Run `exec MYAPP.ELF` (with arguments if you like) or `spawn MYAPP.ELF`
+2. Copy it to the board with `./shell.sh --push myapp-arm.elf` (Section 7.6).
+3. Run `exec myapp-arm.elf` (with arguments if you like) or `spawn myapp-arm.elf`
    in the shell.
 
 To put the app into the firmware instead, so it is on the card after every
-boot: `./shell.sh --root arm --app MYAPP.ELF` (Section 7.7). To make it a
+boot: `./shell.sh --root arm --app myapp-arm.elf` (Section 7.7). To make it a
 built-in app compiled from source, add its source to `BUILTIN_APPS` in
 `cmake/guest-apps.cmake`. `main.cpp` needs no change.
 
@@ -635,12 +636,12 @@ The result is printed as `[PASS]` / `[FAIL]` lines per check, then a summary.
 
 | Order | Test | What it checks |
 |---|---|---|
-| 1 | `mux.py --test` | It waits for the idle prompt (after a flash, the boot self-test runs first), then switches to framed mode (`mux on`). It checks that `exec` of the two-thread app returns at once, that `ps` and `kill` work (`cpus=0+1`), and that three apps at once (`spawn HELLO.ELF VMEM.ELF <smp>`) each open and close a window. It also checks the cross-ISA shared-memory ring of `PROD.ELF` / `CONS.ELF` on `ipc0`, and `shm rm`. It checks that the headless `QUIET.ELF` opens no window and writes `/XXX.TXT`, then the keyboard input of a window (`CASE.ELF`), and that `free` shows 32/32 frames and 0 SD errors. At the end it switches back with `mux off`. |
-| 2 | `test-shell.py` | Plain mode. It checks the shell commands: `help`, `uname`, `echo`, `ls`, then `write` / `cat` / `rm` on FAT32. Then the apps: `exec HELLO.ELF` and `wait` (exit `0x100` + ASID, `/HELLO.LOG`), `kill <smp>` (both cores), `spawn PROD.ELF CONS.ELF` with `shm` and `kill`, three apps with `kill all`. Then `vtest` (16 MiB `new[]` / `delete[]` + 16 MiB `.vram_bss`), `ps`, `free`, an unknown command, and line editing (backspace, Left arrow, Up-arrow history). |
+| 1 | `mux.py --test` | It waits for the idle prompt (after a flash, the boot self-test runs first), then switches to framed mode (`mux on`). It checks that `exec` of the two-thread app returns at once, that `ps` and `kill` work (`cpus=0+1`), and that three apps at once (`spawn hello-arm.elf vmem-arm.elf <smp>`) each open and close a window. It also checks the cross-ISA shared-memory ring of `prod-arm.elf` / `cons-arm.elf` on `ipc0`, and `shm rm`. It checks that the headless `quiet-arm.elf` opens no window and writes `/XXX.TXT`, then the keyboard input of a window (`case-arm.elf`), and that `free` shows 32/32 frames and 0 SD errors. At the end it switches back with `mux off`. |
+| 2 | `test-shell.py` | Plain mode. It checks the shell commands: `help`, `uname`, `echo`, `ls`, then `write` / `cat` / `rm` on FAT32. Then the apps: `exec hello-arm.elf` and `wait` (exit `0x100` + ASID, `/HELLO.LOG`), `kill <smp>` (both cores), `spawn prod-arm.elf cons-arm.elf` with `shm` and `kill`, three apps with `kill all`. Then `vtest` (16 MiB `new[]` / `delete[]` + 16 MiB `.vram_bss`), `ps`, `free`, an unknown command, and line editing (backspace, Left arrow, Up-arrow history). |
 
-Both tests use the ARM apps `HELLO VMEM PROD CONS QUIET CASE`, and the
-two-thread app `<smp>` native to the root: `SMPAPP.ELF` on the ARM root,
-`SMP-RV.ELF` on the RISC-V root (a guest on Core 1 gets no threads). The
+Both tests use the ARM apps `hello-arm vmem-arm prod-arm cons-arm quiet-arm case-arm`, and the
+two-thread app `<smp>` native to the root: `smp-arm.elf` on the ARM root,
+`smp-riscv.elf` on the RISC-V root (a guest on Core 1 gets no threads). The
 scripts choose it from the prompt. With `--root`, `--test` therefore
 implies `--all` (Section 7.7). Without
 `--root`, those apps must already be on the card.
@@ -658,7 +659,7 @@ tests/rp2350-unix-mixt/test-shell.py /dev/ttyACM0
 ## 7.6 Files without reflashing
 
 ```sh
-./shell.sh --push MYAPP.ELF [NAME]   # PC -> SD card (FAT32)
+./shell.sh --push myapp-arm.elf [NAME]   # PC -> SD card (FAT32)
 ./shell.sh --pull NAME [local]       # SD card -> PC
 ./shell.sh --cmd "ls"                # one shell command, print the reply
 ```
@@ -679,12 +680,16 @@ There are three ways to get a file onto the board:
 |---|---|---|
 | `xfer.py push` (`./shell.sh --push FILE [NAME]`) | no | over the serial line; the card stays in the board; at most **40 KB** per file (the board receives into a free process slot's 40 KB, as an app file; one of the 4 slots must be free) |
 | SD card in a PC card reader | no | partition 1 is ordinary FAT32: copy the files, put the card back, reset the board; no size limit |
-| built into the firmware (`./shell.sh --root … --app FILE`, Section 7.7) | yes | the way `HELLO.ELF` … `MAT-RV.ELF` get there |
+| built into the firmware (`./shell.sh --root … --app FILE`, Section 7.7) | yes | the way `hello-arm.elf` … `mat-riscv.elf` get there |
 
 Rules for files on the card:
 
-- **Short names only.** The board's FAT32 code reads only 8.3 names in the
-  root folder, and skips long-name entries. Use names like `MYAPP.ELF`.
+- **Long names.** The board's FAT32 code reads and writes long names (up
+  to 63 characters) in the root folder; a name matches in any case, and a
+  file can also be named by its 8.3 short name (`HELLO-~1.ELF`). Apps are
+  `name-arm.elf` / `name-riscv.elf`, libraries `name-arm.lib` /
+  `name-riscv.lib` (`docs/libraries.md`). Wildcards in `rm` match the long
+  name and are case-insensitive: `rm *.ELF` also removes `hello-arm.elf`.
 - **Not the names of apps built into the image.** At every boot `main.cpp`
   writes the apps built into the image (`--all`, `--apps`, `--app`) again,
   without checking first. A file with one of those names is replaced at the
@@ -705,16 +710,16 @@ build the apps into the image, and `main.cpp` writes them at every boot:
 ```sh
 ./shell.sh --root arm                                   # no app
 ./shell.sh --root arm --all                             # all apps (27)
-./shell.sh --root arm --apps "HELLO MAT-ARM MAT-RV"     # only these 3 built-in apps
-./shell.sh --root riscv --app ../MYAPP.ELF              # only your app
-./shell.sh --root arm --apps "HELLO H-RV" --app ~/x/A.ELF --app ~/x/B.ELF
+./shell.sh --root arm --apps "hello-arm mat-arm mat-riscv"     # only these 3 built-in apps
+./shell.sh --root riscv --app ../myapp-arm.elf              # only your app
+./shell.sh --root arm --apps "hello-arm hello-riscv" --app ~/x/a-arm.elf --app ~/x/b-arm.elf
 ```
 
 - **`--all`**: all apps. These are the 16 built-in apps, plus the
-  standalone examples CALC (`CALC.ELF`), OPER (`OPER.ELF`, `OPER-RV.ELF`),
-  TPC (`TPC.ELF`, `TPC-RV.ELF`) and TPC-SPLIT (`TSND.ELF`, `TRCV.ELF`,
-  `TSND-RV.ELF`, `TRCV-RV.ELF`), and the C++ apps CPPDEMO and CPPEH
-  (`CPPDEMO.ELF`, `CPPEH.ELF`: native on the ARM root, guests with `arm_sup`'s C++ runtime on the RISC-V root), and `UOSAPI.ELF` (the µOS++ API: ARM root only; on the RISC-V root it is installed but refused at `exec`): 28 in all. `shell.sh`
+  standalone examples CALC (`calc-arm.elf`), OPER (`oper-arm.elf`, `oper-riscv.elf`),
+  TPC (`tpc-arm.elf`, `tpc-riscv.elf`) and TPC-SPLIT (`tsnd-arm.elf`, `trcv-arm.elf`,
+  `tsnd-riscv.elf`, `trcv-riscv.elf`), and the C++ apps CPPDEMO and CPPEH
+  (`cppdemo-arm.elf`, `cppeh-arm.elf`: native on the ARM root, guests with `arm_sup`'s C++ runtime on the RISC-V root), and `uosapi-arm.elf` (the µOS++ API: ARM root only; on the RISC-V root it is installed but refused at `exec`): 28 in all. `shell.sh`
   runs `make` in `tests/rp2350-unix-mixt/calc/`, `oper/`, `tpc/`,
   `tpc-split/`, `cppdemo/`, `cppeh/` and `uosapi/` first, then adds their `.ELF` files as with `--app`. Combined with `--app`, a file of the
   same name is refused as given twice.
@@ -722,16 +727,17 @@ build the apps into the image, and `main.cpp` writes them at every boot:
   built-in apps. `--test` without `--root` builds nothing; it tests the
   running board as it is.
 - **`--apps "LIST"`** (CMake `APPS`): names of built-in apps, separated by
-  spaces or commas. Case and the `.ELF` extension do not matter. `all` means all 16, and
+  spaces or commas. Case and the `.elf` extension do not matter. `all` means all 16, and
   `none` (the `shell.sh` default) means none. The names are
-  `HELLO VMEM SMPAPP PROD CONS QUIET CASE` (ARM),
-  `H-RV PROD-RV CONS-RV CASE-RV VMEM-RV SMP-RV QUIET-RV` (RISC-V) and
-  `MAT-ARM MAT-RV` (the solvers). An unknown name stops the configure step,
+  `hello-arm vmem-arm smp-arm prod-arm cons-arm quiet-arm case-arm` (ARM),
+  `hello-riscv prod-riscv cons-riscv case-riscv vmem-riscv smp-riscv quiet-riscv` (RISC-V) and
+  `mat-arm mat-riscv` (the solvers). An unknown name stops the configure step,
   which then lists the known names.
 - **`--app FILE`** (CMake `EXTRA_APPS`, a `;` list of absolute paths; can be
-  repeated): a prebuilt app, written to the card under its file name in
-  upper case. A relative path is taken from the folder `shell.sh` is called
-  from. The name must be 8.3 (`MYAPP.ELF`), must not be one of
+  repeated): a prebuilt app or library, written to the card under its file
+  name. A relative path is taken from the folder `shell.sh` is called
+  from. The name is at most 63 characters of letters, digits, `-` and `_`,
+  with one dot (`myapp-arm.elf`), and must not be one of
   the chosen built-in apps or `README.TXT`, and the file must be 1 to 40,959
   bytes (so it also loads without PSRAM, when `exec` reads it into the
   slot's image area and main stack before the app starts). Otherwise the build stops with a message. The build doesn't check

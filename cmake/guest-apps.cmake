@@ -1,5 +1,5 @@
 # The apps the OS carries in flash and installs on the SD card at boot
-# (HELLO.ELF, MAT-ARM.ELF, ...), plus the guest supervisor for the other ISA
+# (hello-arm.elf, mat-riscv.elf, ...), plus the guest supervisor for the other ISA
 # (rv_sup on the ARM root, arm_sup on the RISC-V root), and the header
 # seed_apps.h / seed_apps_rv.h that holds them.
 #
@@ -149,32 +149,32 @@ function (app_elf name isa)
 endfunction ()
 
 # The built-in apps, all .ELF: <FAT name>:<build name>:<ISA>:<kind>, in the
-# order they are installed. kind: lite = tests/rp2350-unix-lite/apps{,_rv},
-# mat = tests/rp2350-unix-mixt/solver.
+# order they are installed (the file is <FAT name>.elf: name-arm, name-riscv).
+# kind: lite = tests/rp2350-unix-lite/apps{,_rv}, mat = tests/rp2350-unix-mixt/solver.
 set (BUILTIN_APPS
-  HELLO:hello:ARM:lite VMEM:vmem:ARM:lite SMPAPP:smpapp:ARM:lite
-  PROD:prod:ARM:lite CONS:cons:ARM:lite QUIET:quiet:ARM:lite CASE:case:ARM:lite
-  H-RV:hello_rv:RV:lite PROD-RV:prod_rv:RV:lite CONS-RV:cons_rv:RV:lite
-  CASE-RV:case_rv:RV:lite VMEM-RV:vmem_rv:RV:lite SMP-RV:smpapp_rv:RV:lite
-  QUIET-RV:quiet_rv:RV:lite
-  MAT-ARM:mat_arm:ARM:mat MAT-RV:mat_rv:RV:mat)
+  hello-arm:hello:ARM:lite vmem-arm:vmem:ARM:lite smp-arm:smpapp:ARM:lite
+  prod-arm:prod:ARM:lite cons-arm:cons:ARM:lite quiet-arm:quiet:ARM:lite case-arm:case:ARM:lite
+  hello-riscv:hello_rv:RV:lite prod-riscv:prod_rv:RV:lite cons-riscv:cons_rv:RV:lite
+  case-riscv:case_rv:RV:lite vmem-riscv:vmem_rv:RV:lite smp-riscv:smpapp_rv:RV:lite
+  quiet-riscv:quiet_rv:RV:lite
+  mat-arm:mat_arm:ARM:mat mat-riscv:mat_rv:RV:mat)
 
 # APPS: which of them go into the image and onto the SD card. "all" (the
-# default), "none", or names like "HELLO MAT-ARM mat-rv.elf" (spaces or
-# commas; case and the .ELF extension do not matter).
+# default), "none", or names like "hello-arm mat-riscv.elf" (spaces or
+# commas; case and the .elf extension do not matter).
 set (_all "")
 foreach (_e ${BUILTIN_APPS})
   string (REPLACE ":" ";" _e "${_e}")
   list (GET _e 0 _f)
   list (APPEND _all "${_f}")
 endforeach ()
-string (TOUPPER "${APPS}" _want)
+string (TOLOWER "${APPS}" _want)
 string (REGEX REPLACE "[ ,]+" ";" _want "${_want}")
-string (REGEX REPLACE "\\.ELF(;|$)" "\\1" _want "${_want}")
+string (REGEX REPLACE "\\.elf(;|$)" "\\1" _want "${_want}")
 list (REMOVE_ITEM _want "")
-if (_want STREQUAL "ALL")
+if (_want STREQUAL "all")
   set (_want ${_all})
-elseif (_want STREQUAL "NONE")
+elseif (_want STREQUAL "none")
   set (_want "")
 endif ()
 foreach (_w ${_want})
@@ -228,12 +228,13 @@ foreach (_e ${BUILTIN_APPS})
   endif ()
   # main (argc, argv) with libunix; native on the root of its ISA, a guest
   # on Core 1 of the other root.
-  app_elf (${_n} ${_isa} FAT "${_f}.ELF" SOURCES "${_src}"
+  app_elf (${_n} ${_isa} FAT "${_f}.elf" SOURCES "${_src}"
            DEPENDS ${_dep} "${LIBUNIX}/unix.h")
 endforeach ()
 
-# EXTRA_APPS: your own prebuilt apps (absolute paths, separated by ';'),
-# installed under their file name in upper case (8.3, e.g. MYAPP.ELF).
+# EXTRA_APPS: your own prebuilt apps and libraries (absolute paths,
+# separated by ';'), installed under their file name (e.g. myapp-arm.elf,
+# mylib-arm.lib).
 set (_extra ${EXTRA_APPS})
 list (REMOVE_ITEM _extra "")
 foreach (_x ${_extra})
@@ -241,7 +242,6 @@ foreach (_x ${_extra})
     message (FATAL_ERROR "EXTRA_APPS: '${_x}' is not an existing absolute path.")
   endif ()
   get_filename_component (_f "${_x}" NAME)
-  string (TOUPPER "${_f}" _f)
   list (APPEND SEED_APPS "${_f}=${_x}")
   list (APPEND SEED_BINS "${_x}")
 endforeach ()

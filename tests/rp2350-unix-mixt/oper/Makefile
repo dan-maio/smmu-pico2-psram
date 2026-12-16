@@ -1,4 +1,4 @@
-# Makefile - builds OPER.ELF (ARM, hard float) and OPER-RV.ELF (RISC-V,
+# Makefile - builds oper-arm.elf (ARM, hard float) and oper-riscv.elf (RISC-V,
 # soft float) from oper.cpp (C++), on their own, without the OS build.
 # The flags are in ../elf-app.mk.
 #
@@ -7,19 +7,19 @@
 
 include ../elf-app.mk
 
-all: OPER.ELF OPER-RV.ELF
+all: oper-arm.elf oper-riscv.elf
 
-OPER.ELF: oper.cpp libunix
+oper-arm.elf: oper.cpp libunix
 	$(ARM_CXX) $(ARM_FLAGS) $(CXX_FLAGS) $< $(ARM_LIBS) -o $@.full
 	$(ARM_OBJCOPY) $(ARM_STRIP) $@.full $@
 	rm -f $@.full
 
-OPER-RV.ELF: oper.cpp libunix
+oper-riscv.elf: oper.cpp libunix
 	$(RV_CXX) $(RV_FLAGS) $(CXX_FLAGS) $< $(RV_LIBS) -o $@.full
 	$(RV_OBJCOPY) $(RV_STRIP) $@.full $@
 	rm -f $@.full
 
 clean:
-	rm -f *.ELF *.ELF.full *.elf
+	rm -f *.elf *.elf.full
 
 .PHONY: all clean

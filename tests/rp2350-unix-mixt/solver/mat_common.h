@@ -1,6 +1,6 @@
 /*
  * mat_common.h - Shared pieces of the two 1000x1000 float solver apps
- *                (MAT-ARM.ELF and MAT-RV.ELF).
+ *                (mat-arm.elf and mat-riscv.elf).
  *
  * Both apps solve the same system A x = b:
  *   - off-diagonal a(r,c) = pseudo-random value in [-5, +5] (a hash of r, c);

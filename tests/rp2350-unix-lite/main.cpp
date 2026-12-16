@@ -5,7 +5,7 @@
  * Features:
  *   - Real FAT32 filesystem on MBR Partition 1 (29 GB) coexisting safely over
  *     SPI1 with 1 GB microSD swap on MBR Partition 2 (cleaned at boot!)
- *   - Dynamic PIC userland binary loader (reads /HELLO.ELF, /VMEM.ELF from
+ *   - Dynamic PIC userland binary loader (reads /hello-arm.elf, /vmem-arm.elf from
  *     FAT32 into executable SRAM slots -> full 250 MHz native execution!)
  *   - Per-process isolated 256 MB virtual address spaces (distinct ASIDs)
  *     bound to µOS++ IIIe SMP threads across Core 0 and Core 1
@@ -58,6 +58,7 @@
 #include <span>
 #include <string_view>
 #include <cmath>
+#include <strings.h>
 #include <new>
 #include "reloc/reloc-loader.hpp"
 #include "scl/log.h"
@@ -105,22 +106,22 @@
 
 /* The same FAT32 app set on both roots; the tests name apps by role:
  * N_* run natively on the root's ISA, G_* on the Core 1 guest. */
-#define A_HELLO "HELLO.ELF"
+#define A_HELLO "hello-arm.elf"
 #define A_HELLO_LOG "HELLO.LOG"
-#define A_QUIET "QUIET.ELF"
-#define A_CASE "CASE.ELF"
-#define A_SMP "SMPAPP.ELF"
-#define A_PROD "PROD.ELF"
-#define A_CONS "CONS.ELF"
-#define A_VMEM "VMEM.ELF"
-#define R_HELLO "H-RV.ELF"
+#define A_QUIET "quiet-arm.elf"
+#define A_CASE "case-arm.elf"
+#define A_SMP "smp-arm.elf"
+#define A_PROD "prod-arm.elf"
+#define A_CONS "cons-arm.elf"
+#define A_VMEM "vmem-arm.elf"
+#define R_HELLO "hello-riscv.elf"
 #define R_HELLO_LOG "HELLORV.LOG"
-#define R_QUIET "QUIET-RV.ELF"
-#define R_CASE "CASE-RV.ELF"
-#define R_SMP "SMP-RV.ELF"
-#define R_PROD "PROD-RV.ELF"
-#define R_CONS "CONS-RV.ELF"
-#define R_VMEM "VMEM-RV.ELF"
+#define R_QUIET "quiet-riscv.elf"
+#define R_CASE "case-riscv.elf"
+#define R_SMP "smp-riscv.elf"
+#define R_PROD "prod-riscv.elf"
+#define R_CONS "cons-riscv.elf"
+#define R_VMEM "vmem-riscv.elf"
 #if ROOT_RV
 #define N_HELLO R_HELLO
 #define N_HELLO_LOG R_HELLO_LOG
@@ -384,7 +385,7 @@ struct proc_slot_t
   uint8_t        stack1[THREAD_STACK_KB * 1024u] __attribute__ ((aligned (16)));
   tlb_space_t    space;
   thread*        th[kMaxThreadsPerProc];
-  char           name[16];
+  char           name[FAT32_NAME_MAX]; /* the app file's name */
   uint32_t       pid;
   uint32_t       arg;         /* = &args, passed to app_entry */
   unix_args_t    args;        /* the command line: argv[0] = the file name */
@@ -1422,7 +1423,7 @@ app_no_import (void*, std::string_view name)
  * ------------------------------------------------------------------------- */
 
 constexpr unsigned kMaxLibs     = 16u; /* in one app's group */
-constexpr unsigned kMaxLibFiles = 24u; /* .LIB files of the ISA looked at */
+constexpr unsigned kMaxLibFiles = 24u; /* library files of the ISA looked at */
 constexpr uint32_t kLibWindow   = LIB_WINDOW_KB * 1024u;
 static_assert (kMaxLibs == static_cast<unsigned> (reloc::MAX_SET),
                "kMaxLibs: one scl::reloc module set");
@@ -1554,7 +1555,7 @@ elf_defines (const uint8_t* f, uint32_t flen, const char* name)
 
 struct lib_file_t
 {
-  char           name[13];
+  char           name[FAT32_NAME_MAX];
   uint32_t       size;
   const uint8_t* f; /* read, and of the ISA; else null */
 };
@@ -1566,16 +1567,15 @@ struct lib_list_t
   unsigned    more; /* past kMaxLibFiles */
 };
 
-/* The root's .LIB files of the root's ISA (NAME-RV.LIB: RISC-V). */
+/* The root's library files of the root's ISA: NAME-arm.lib, NAME-riscv.lib
+ * (any case). */
 static void
 lib_list_cb (const fat32_dirent_info_t* e, void* ctx)
 {
-  lib_list_t*  l = static_cast<lib_list_t*> (ctx);
-  const size_t n = std::strlen (e->name);
-  if ((e->attr & 0x10u) != 0u || n < 5u || std::strcmp (e->name + n - 4u, ".LIB") != 0)
-    return;
-  const bool rv = n >= 8u && std::strncmp (e->name + n - 7u, "-RV", 3u) == 0;
-  if (rv != (ROOT_RV != 0))
+  lib_list_t*  l   = static_cast<lib_list_t*> (ctx);
+  const char*  suf = ROOT_RV ? "-riscv.lib" : "-arm.lib";
+  const size_t n = std::strlen (e->name), ns = std::strlen (suf);
+  if ((e->attr & 0x10u) != 0u || n <= ns || strcasecmp (e->name + n - ns, suf) != 0)
     return;
   if (l->n == kMaxLibFiles)
     {
@@ -1649,7 +1649,7 @@ lib_load (proc_slot_t* p, unsigned slot, const char* filename, const uint8_t* ap
     }
   s_fs_mtx.unlock ();
   if (ll.more)
-    shprintf ("exec: more than %u .LIB files: %u not looked at\n", kMaxLibFiles, ll.more);
+    shprintf ("exec: more than %u library files: %u not looked at\n", kMaxLibFiles, ll.more);
 
   /* The closure: the app's imports, then those of each library taken. */
   uint8_t  order[kMaxLibs];
@@ -2251,7 +2251,7 @@ proc_ensure_tty_for (proc_slot_t* p)
             {
               s_tty_mask |= bit;
               p->tty_ch = static_cast<uint8_t> (ch);
-              char info[48];
+              char info[80];
               std::snprintf (info, sizeof (info), "%lu:%s",
                              static_cast<unsigned long> (p->pid), p->name);
               mux_ctrl ('O', ch, info);
@@ -2394,7 +2394,7 @@ static proc_slot_t*
 proc_by_name (const char* app_name)
 {
   for (unsigned i = 0u; i < kMaxProcs; ++i)
-    if (s_procs[i].active && std::strcmp (s_procs[i].name, app_name) == 0)
+    if (s_procs[i].active && strcasecmp (s_procs[i].name, app_name) == 0)
       return &s_procs[i];
   return nullptr;
 }
@@ -2439,7 +2439,7 @@ proc_inject_rx_str (const char* app_name, const char* s)
   s_rx_mtx.lock ();
   for (unsigned i = 0u; i < kMaxProcs; ++i)
     {
-      if (s_procs[i].active && std::strcmp (s_procs[i].name, app_name) == 0)
+      if (s_procs[i].active && strcasecmp (s_procs[i].name, app_name) == 0)
         {
           for (const char* p = s; *p; ++p)
             {
@@ -3686,7 +3686,7 @@ static bool
 proc_name_matches (const char* proc_name, const char* pat)
 {
   /* Case-insensitive exact match OR match without the .ELF extension:
-   * kill HELLO stops HELLO.ELF. */
+   * kill hello-arm stops hello-arm.elf. */
   const char* a = proc_name;
   const char* b = pat;
   while (*a && *b)
@@ -3833,13 +3833,13 @@ cmd_kill (int argc, char* argv[])
         continue;
       uint32_t pid  = s_procs[i].pid;
       uint16_t asid = s_procs[i].space.asid;
-      char     nm[16];
+      char     nm[FAT32_NAME_MAX];
       std::snprintf (nm, sizeof (nm), "%s", s_procs[i].name);
       uint8_t cmask = 0u;
       int     rc    = proc_reap_slot (i, &cmask, true);
       if (rc < 0)
         all_ok = false;
-      shprintf ("  killed [pid=%lu cpus=%-3s asid=%u] %-10s (exit 0x%x)\n",
+      shprintf ("  killed [pid=%lu cpus=%-3s asid=%u] %-14s (exit 0x%x)\n",
                 static_cast<unsigned long> (pid), cpu_mask_str (cmask),
                 static_cast<unsigned> (asid), nm, static_cast<unsigned> (rc));
     }
@@ -3861,13 +3861,13 @@ cmd_wait (void)
             {
               uint32_t pid  = s_procs[i].pid;
               uint16_t asid = s_procs[i].space.asid;
-              char     nm[16];
+              char     nm[FAT32_NAME_MAX];
               std::snprintf (nm, sizeof (nm), "%s", s_procs[i].name);
               uint8_t cmask = 0u;
               int     rc    = proc_reap_slot (i, &cmask);
               if (rc < 0)
                 all_ok = false;
-              shprintf ("  done   [pid=%lu cpus=%-3s asid=%u] %-10s (exit 0x%x)\n",
+              shprintf ("  done   [pid=%lu cpus=%-3s asid=%u] %-14s (exit 0x%x)\n",
                         static_cast<unsigned long> (pid), cpu_mask_str (cmask),
                         static_cast<unsigned> (asid), nm,
                         static_cast<unsigned> (rc));
@@ -3921,13 +3921,13 @@ ls_cb (const fat32_dirent_info_t* e, void* ctx)
       shprintf ("\r%*s\r", static_cast<int> (sizeof (LS_MORE) - 1u), "");
     }
   lines++;
-  shprintf ("  %-12s %8lu B  (clus %lu)\n", e->name,
+  shprintf ("  %-30s %8lu B  (clus %lu)\n", e->name,
             static_cast<unsigned long> (e->size),
             static_cast<unsigned long> (e->first_clus));
 }
 
 /* rm with wildcards: '*' (any run of characters) and '?' (one character),
- * case-insensitive, on the files of the root directory (8.3 names). */
+ * case-insensitive, on the files of the root directory (long or 8.3 names). */
 static bool
 name_match (const char* pat, const char* name)
 {
@@ -3962,7 +3962,7 @@ name_match (const char* pat, const char* name)
 struct rm_match_t
 {
   const char* pat;
-  char        names[32][13]; /* deleted after the listing, not during it */
+  char        names[8][FAT32_NAME_MAX]; /* deleted after the listing, not during it */
   unsigned    n;
   bool        more;          /* more matches than names[] holds */
 };
@@ -3992,7 +3992,7 @@ cmd_rm (const char* arg)
         shprintf ("  rm: /%s not found\n", arg);
       return r;
     }
-  static rm_match_t m; /* 420 B: not on the shell's stack */
+  static rm_match_t m; /* 520 B: not on the shell's stack */
   unsigned          removed = 0u, failed = 0u;
   do /* again while names[] was full */
     {
@@ -5275,9 +5275,9 @@ os_main (int argc, char* argv[])
    * number of its failed checks. Native on the ARM root; on the RISC-V
    * root a guest on Core 1, with arm_sup's C++ runtime. */
   auto elf_app_test = [&] (const char* name, const char* what) {
-    char cmd[32];
+    char cmd[80];
     std::snprintf (cmd, sizeof cmd, "exec %s", name);
-    char msg[96];
+    char msg[128];
     std::snprintf (msg, sizeof msg, "cmd: exec /%s (C++ .ELF app, loaded and linked by scl::reloc)", name);
     check (run_shell_cmd (cmd) == 0, msg);
     proc_slot_t* cp = nullptr; /* by name: it may be reaped already */
@@ -5290,75 +5290,86 @@ os_main (int argc, char* argv[])
     std::snprintf (msg, sizeof msg, "%s: its C++ checks pass (%s; exit 0)", name, what);
     check (run_shell_cmd ("wait") == 0 && rc == 0, msg);
   };
-  if (need (2, "C++ .ELF app CPPDEMO.ELF", { "CPPDEMO.ELF" }))
-    elf_app_test ("CPPDEMO.ELF", "globals, new/delete, virtual");
-  if (need (2, "C++ .ELF app CPPEH.ELF", { "CPPEH.ELF" }))
-    elf_app_test ("CPPEH.ELF", "exceptions, RTTI");
+  if (need (2, "C++ .ELF app cppdemo-arm.elf", { "cppdemo-arm.elf" }))
+    elf_app_test ("cppdemo-arm.elf", "globals, new/delete, virtual");
+  if (need (2, "C++ .ELF app cppeh-arm.elf", { "cppeh-arm.elf" }))
+    elf_app_test ("cppeh-arm.elf", "exceptions, RTTI");
 #if !ROOT_RV
   /* The µOS++ API from an app (UOSAPI, ARM root, native only): mutexes,
    * semaphores, event flags, a message queue, the clock, the C API and
    * threads, linked at exec against the generated µOS++ export table. It
    * exits with a thread and a timer running: the OS ends them, and its
    * µOS++ objects were in its own memory, so the OS heap is as before. */
-  if (need (2, "µOS++ API app UOSAPI.ELF", { "UOSAPI.ELF" }))
+  if (need (2, "µOS++ API app uosapi-arm.elf", { "uosapi-arm.elf" }))
     {
       const std::size_t os_heap = s_app_uos_res.os_res->allocated_bytes ();
-      elf_app_test ("UOSAPI.ELF", "the µOS++ API: sync objects, clock, C API, threads");
+      elf_app_test ("uosapi-arm.elf", "the µOS++ API: sync objects, clock, C API, threads");
       check (s_app_uos_res.os_res->allocated_bytes () == os_heap,
-             "UOSAPI.ELF: the OS heap is as before (its µOS++ objects and stacks were on its heap)");
+             "uosapi-arm.elf: the OS heap is as before (its µOS++ objects and stacks were on its heap)");
       bool left = false;
       for (unsigned i = 0u; i < kMaxProcs; ++i)
         for (unsigned t = 2u; t < kMaxThreadsPerProc; ++t)
           left = left || s_procs[i].th[t] != nullptr;
-      check (!left, "UOSAPI.ELF: the thread it left running was killed and left the process");
+      check (!left, "uosapi-arm.elf: the thread it left running was killed and left the process");
     }
 #endif
-  /* Libraries (.LIB, tests/rp2350-unix-mixt/libs): LIBT calls functions
-   * it does not define; exec finds the .LIB files that define them (and
-   * what those import: a cycle among C1, C2, CPP3 on ARM), loads them as
-   * one group and links LIBT against it. LIBT returns its failed checks.
-   * Their code is in LIBT's app-area block: freed with it. */
+  /* Libraries (tests/rp2350-unix-mixt/libs, docs/libraries.md): each test
+   * app is named after the libraries it uses (name-lib1-lib2-ISA.elf). It
+   * calls functions it does not define; exec finds the .lib files that
+   * define them (and what those import), loads them as one group and
+   * links the app against it. The app returns its failed checks. The
+   * libraries' code is in the app's app-area block: freed with it. */
+  auto lib_test = [&] (const char* app, std::initializer_list<const char*> files) {
+    char what[64];
+    std::snprintf (what, sizeof what, "libraries %s", app);
+    if (!need (3, what, files))
+      return;
+    uint32_t at = 0u;
+    s_area_mtx.lock ();
+    const uint32_t gap0 = app_area_largest_l (&at);
+    s_area_mtx.unlock ();
+    char cmd[80], msg[128];
+    std::snprintf (cmd, sizeof cmd, "exec %s", app);
+    std::snprintf (msg, sizeof msg, "cmd: exec /%s (its imports found in .lib files, loaded as one group)", app);
+    check (run_shell_cmd (cmd) == 0, msg);
+    proc_slot_t* lp = nullptr; /* by name: it may be reaped already */
+    for (unsigned i = 0u; i < kMaxProcs; ++i)
+      if (std::strcmp (s_procs[i].name, app) == 0)
+        lp = &s_procs[i];
+    for (unsigned t = 0u; lp && lp->active && !lp->done && t < 1000u; ++t)
+      sysclock.sleep_for (5);
+    const int rc = lp ? lp->exit_code : -999;
+    std::snprintf (msg, sizeof msg, "%s: its checks of the libraries pass (exit 0)", app);
+    check (run_shell_cmd ("wait") == 0 && rc == 0, msg);
+    s_area_mtx.lock ();
+    const uint32_t gap1 = app_area_largest_l (&at);
+    s_area_mtx.unlock ();
+    std::snprintf (msg, sizeof msg, "%s: the app area is as before (the libraries' code left with it)", app);
+    check (gap1 == gap0, msg);
+  };
 #if ROOT_RV
-#define N_LIBT "LIBT-RV.ELF"
-  if (need (3, "libraries " N_LIBT,
-            { N_LIBT, "FMIF-RV.LIB", "MYL1-RV.LIB", "MYL2-RV.LIB", "PROV-RV.LIB", "CONS-RV.LIB" }))
+  lib_test ("myl-fmif-myl1-myl2-riscv.elf",
+            { "myl-fmif-myl1-myl2-riscv.elf", "fmif-riscv.lib", "myl1-riscv.lib", "myl2-riscv.lib" });
+  lib_test ("pc-prov-cons-riscv.elf", { "pc-prov-cons-riscv.elf", "prov-riscv.lib", "cons-riscv.lib" });
 #else
-#define N_LIBT "LIBT.ELF"
-  if (need (3, "libraries " N_LIBT,
-            { N_LIBT, "FMIF.LIB", "MYL1.LIB", "MYL2.LIB", "PROV.LIB", "CONS.LIB", "C1.LIB",
-              "C2.LIB", "CPP3.LIB", "CPPEH.LIB", "EHX.LIB", "CPPSH.LIB" }))
+  lib_test ("myl-fmif-myl1-myl2-arm.elf",
+            { "myl-fmif-myl1-myl2-arm.elf", "fmif-arm.lib", "myl1-arm.lib", "myl2-arm.lib" });
+  lib_test ("pc-prov-cons-arm.elf", { "pc-prov-cons-arm.elf", "prov-arm.lib", "cons-arm.lib" });
+  lib_test ("cyc-fmif-c1-c2-cpp3-arm.elf",
+            { "cyc-fmif-c1-c2-cpp3-arm.elf", "fmif-arm.lib", "c1-arm.lib", "c2-arm.lib", "cpp3-arm.lib" });
+  lib_test ("eh-cppeh-ehx-arm.elf", { "eh-cppeh-ehx-arm.elf", "cppeh-arm.lib", "ehx-arm.lib" });
+  lib_test ("sh-cppsh-arm.elf", { "sh-cppsh-arm.elf", "cppsh-arm.lib" });
 #endif
-    {
-      uint32_t at = 0u;
-      s_area_mtx.lock ();
-      const uint32_t gap0 = app_area_largest_l (&at);
-      s_area_mtx.unlock ();
-      check (run_shell_cmd ("exec " N_LIBT) == 0,
-             "cmd: exec /" N_LIBT " (its imports found in .LIB files, loaded as one group)");
-      proc_slot_t* lp = nullptr; /* by name: it may be reaped already */
-      for (unsigned i = 0u; i < kMaxProcs; ++i)
-        if (std::strcmp (s_procs[i].name, N_LIBT) == 0)
-          lp = &s_procs[i];
-      for (unsigned t = 0u; lp && lp->active && !lp->done && t < 1000u; ++t)
-        sysclock.sleep_for (5);
-      const int rc = lp ? lp->exit_code : -999;
-      check (run_shell_cmd ("wait") == 0 && rc == 0,
-             N_LIBT ": its checks of the libraries pass (exit 0)");
-      s_area_mtx.lock ();
-      const uint32_t gap1 = app_area_largest_l (&at);
-      s_area_mtx.unlock ();
-      check (gap1 == gap0, N_LIBT ": the app area is as before (the libraries' code left with it)");
-    }
   /* .ELF apps of both ISAs from one source (OPER, tests/rp2350-unix-mixt):
    * on either root, one runs natively and the other as a guest on Core 1,
    * each placed and linked by scl::reloc (ARM and RISC-V relocations).
    * OPER returns -1 when one of its results is wrong, and wait then fails. */
-  if (need (2, ".ELF apps of both ISAs (OPER)", { "OPER.ELF", "OPER-RV.ELF" }))
+  if (need (2, ".ELF apps of both ISAs (oper)", { "oper-arm.elf", "oper-riscv.elf" }))
     {
-      check (run_shell_cmd ("spawn OPER.ELF OPER-RV.ELF") == 0,
-             "cmd: spawn OPER.ELF OPER-RV.ELF (an ARM and a RISC-V .ELF app: native + guest)");
+      check (run_shell_cmd ("spawn oper-arm.elf oper-riscv.elf") == 0,
+             "cmd: spawn oper-arm.elf oper-riscv.elf (an ARM and a RISC-V .ELF app: native + guest)");
       check (run_shell_cmd ("wait") == 0,
-             "OPER.ELF + OPER-RV.ELF: wait (both exit 0: their int and float results are right)");
+             "oper-arm.elf + oper-riscv.elf: wait (both exit 0: their int and float results are right)");
     }
   if (need (4, "dual-core " N_SMP, { N_SMP }))
     {

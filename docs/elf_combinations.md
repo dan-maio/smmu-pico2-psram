@@ -38,8 +38,10 @@ The file name says nothing to the OS. The OS reads the ELF header's
 If it matches the root's ISA, the app is native; otherwise it is a guest
 (`main.cpp`: `is_guest_app = (machine == 243) != ROOT_RV`).
 
-By convention, the ARM build of an app is `NAME.ELF` and the RISC-V build
-is `NAME-RV.ELF`. Both come from the same source.
+By convention, the ARM build of an app is `name-arm.elf` and the RISC-V
+build is `name-riscv.elf`. Both come from the same source. An app that uses
+libraries lists them before the ISA: `name-lib1-lib2-arm.elf`
+(`libraries.md`).
 
 ## 3. What is the same in all four cases
 
@@ -168,13 +170,13 @@ is slower. `sys_vread` / `sys_vwrite` (one call per block) help most there.
   first, then `.fini_array`.
 - **Exceptions:** state per app thread. An uncaught exception ends the
   app, not the OS.
-- **Examples:** `CPPDEMO.ELF` (globals, `new`/`delete`, virtual calls) and
-  `CPPEH.ELF` (exceptions, RTTI).
+- **Examples:** `cppdemo-arm.elf` (globals, `new`/`delete`, virtual calls) and
+  `cppeh-arm.elf` (exceptions, RTTI).
 
 ### 4.2 RISC-V app on the RISC-V root (native)
 
 - **Runs on:** either core, as µOS++ threads, like 4.1. It also gets 2
-  threads (for example `SMP-RV.ELF`).
+  threads (for example `smp-riscv.elf`).
 - **Floating point:** Hazard3 has no FPU. Floats are done in software by
   libgcc, linked into each app. That is about 7 KB per app when `printf`
   with `%f` is used, so RISC-V apps are bigger: 20–30 KB against 5–9 KB
@@ -185,7 +187,7 @@ is slower. `sys_vread` / `sys_vwrite` (one call per block) help most there.
   - So a RISC-V C++ app can't use `new`, exceptions or RTTI.
   - It is built with `-fno-exceptions -fno-rtti -fno-threadsafe-statics
     -fno-use-cxa-atexit` (`elf-app.mk`, `CXX_FLAGS`).
-  - Templates, classes and plain code work (`OPER-RV.ELF`).
+  - Templates, classes and plain code work (`oper-riscv.elf`).
 - **Constructors:** `.init_array` / `.fini_array` entries run as in 4.1
   (`elf_run_init` / `elf_run_fini` exist on both roots). But with no
   imports, a global with a destructor (which needs `atexit`) can't link.
@@ -216,9 +218,9 @@ is slower. `sys_vread` / `sys_vwrite` (one call per block) help most there.
 - **Runs on:** Core 1 only, switched to Cortex-M33. Same switching rules
   as 4.3.
 - **Scheduling:** `arm_sup`'s cooperative round-robin, up to 4 guests.
-- **Threads:** none: `thread_create` returns -1. This is why `SMPAPP.ELF`
+- **Threads:** none: `thread_create` returns -1. This is why `smp-arm.elf`
   (two threads) stops at once with exit -2 on this root, and why the board
-  tests use `SMP-RV.ELF` there.
+  tests use `smp-riscv.elf` there.
 - **Floating point:** the hardware FPU. `arm_sup` enables it and saves the
   FP registers when it switches tasks.
 - **OS calls:** `arm_sup`'s `g_arm_api` table, through the mailbox.
@@ -261,9 +263,9 @@ is slower. `sys_vread` / `sys_vwrite` (one call per block) help most there.
   - Its µOS++ heap is now 48 KB (`0x2006df70`–`0x2007a000`). That is
     still well above the 16.5 KB at which the root stopped booting.
 - **QEMU results:**
-  - `CPPDEMO.ELF` reports 0 failed checks, and its heap is fully freed at
+  - `cppdemo-arm.elf` reports 0 failed checks, and its heap is fully freed at
     the end.
-  - `CPPEH.ELF` reports 0 failed checks: throw/catch, a 6-frame unwind
+  - `cppeh-arm.elf` reports 0 failed checks: throw/catch, a 6-frame unwind
     running destructors, rethrow, `dynamic_cast` and `typeid`.
   - An uncaught throw ends the task with -1.
 
@@ -324,15 +326,17 @@ is slower. `sys_vread` / `sys_vwrite` (one call per block) help most there.
 
 ## 8. What the self-test covers on each root
 
-- **ARM root: 115 checks** with `--all` (board: 115 pass / 0 fail). They
-  include `CPPDEMO.ELF` and `CPPEH.ELF` (native), `OPER.ELF` +
-  `OPER-RV.ELF` (one native, one guest), `UOSAPI.ELF`, the µOS++ API
+- **ARM root: 132 checks** with `--all`. They
+  include `cppdemo-arm.elf` and `cppeh-arm.elf` (native), `oper-arm.elf` +
+  `oper-riscv.elf` (one native, one guest), `uosapi-arm.elf`, the µOS++ API
   (4 checks: the app, its exit, the OS heap unchanged, no thread left),
-  and `LIBT.ELF` with its 11 ARM libraries (3 checks, `libraries.md`).
-- **RISC-V root: 111 checks** with `--all` (0 skipped). `CPPDEMO.ELF` and
-  `CPPEH.ELF` run as guests on Core 1. `UOSAPI.ELF` is only installed
-  (1 check): the RISC-V root has no µOS++ API for apps. `LIBT-RV.ELF`
-  runs natively with the 5 RISC-V libraries (3 checks).
+  and the 5 library test apps with the 11 ARM libraries (3 checks each,
+  `libraries.md`).
+- **RISC-V root: 119 checks** with `--all` (0 skipped). `cppdemo-arm.elf` and
+  `cppeh-arm.elf` run as guests on Core 1. `uosapi-arm.elf` is only installed
+  (1 check): the RISC-V root has no µOS++ API for apps. The 2 RISC-V
+  library test apps run natively with the 5 RISC-V libraries (3 checks
+  each).
 - Each app or library file in the image adds one install check.
 
 ## 9. Limitations: why they exist, and how they could be removed
@@ -586,8 +590,7 @@ files.
 ### 9.19 SD card names, and serial speed
 
 - **What:**
-  - files on the card use 8.3 names (`write_file` / `read_file` take
-    `name83`), so app names are short and upper-case;
+  - files on the card have long names (up to 63 characters, any case);
   - `--push` runs at 115,200 baud, sending 64-byte chunks as hex, each
     acknowledged, which is well under the line's 11.5 KB/s raw.
 - **Why:**
