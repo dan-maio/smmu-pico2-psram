@@ -114,70 +114,12 @@ wear**.
 Every virtual address inside `0x60000000`–`0x6FFFFFFF` splits cleanly into an
 8-bit L1 index, an 8-bit L2 index, and a 12-bit byte offset inside a 4 KB page:
 
-```text
-32-bit Virtual Address (example: va = 0x60205028)
-+----------+------------+------------+------------------+
-| [31:28]  |  [27:20]   |  [19:12]   |      [11:0]      |
-|   0x6    |  L1 index  |  L2 index  |   Page offset    |
-| (window) |  0..255    |  0..255    |   0..4095 bytes  |
-|  256 MB  |  (1 MB ea) |  (4 KB ea) |  (inside 4 KB)   |
-+----------+------------+------------+------------------+
-           \___________  ___________/
-                       \/
-     VPN = (va - 0x60000000) >> 12  (16 bits: 0..65535)
-       0x60000000..0x6FEFFFFF -> private process (ASID 1..65535)
-       0x6FF00000..0x6FFFFFFF -> global POSIX SHM (ASID 0)
-```
+![The 32-bit virtual address: L1 index, L2 index, page offset](figures/va-bits.svg){width=100%}
 
 End-to-end operation from hardware trap through Soft-TLB, 2-level walk,
 Clock-LRU eviction, zero-IPI shootdown, and 3-tier swapping:
 
-```text
-  CPU executes: vldr s0, [r1]   (r1 = 0x60205028)
-        |
-        v
-  [1. HARDWARE TRIPWIRE]  MPU (ARM) / locked PMP (RV32) traps fault
-        |                 (Core 1 guest forwards via 0x2007F000 RPC)
-        v
-  [2. DECODE & LOCK]  Extract va, size, op, ASID, cpu; take SIO lock 31
-        |
-        v
-  [3. PER-CORE SOFT-TLB (SRAM, 16 sets x 2 ways = 32 entries)]
-      set = (VPN ^ (VPN >> 4) ^ ASID) & 0xF
-      tag = (ASID << 16) | VPN
-        |
-        +---[ HIT ~2.12 us ]------------------------------------+
-        |                                                       |
-        v [ MISS ]                                              |
-  [4. 2-LEVEL PAGE WALK]                                        |
-      l2  = space->l1[L1]  (SRAM -> lazy 2 KB L2 in PSRAM)      |
-      pte = &l2->pte[L2]   (RESIDENT / ZERO / SWAPPED(slot S))  |
-        |                                                       |
-        +---[ RESIDENT in SRAM ]------------------------+       |
-        |                                               |       |
-        v [ ZERO or SWAPPED(S) ]                        |       |
-  [5. ALLOCATE / EVICT 1 OF 32 SRAM FRAMES (CLOCK-LRU)] |       |
-      a) Clear REF bits until victim frame V has REF=0  |       |
-      b) Zero-IPI shootdown: clear V in Core 0 & 1 TLBs |       |
-      c) If V dirty -> swap_alloc_l() picks slot D:     |       |
-         - D in 0..1791  -> 7 MB PSRAM DMA (~71 us)     |       |
-         - D >= 1792     -> 1 GB SD SPI1   (~2.1 ms)    |       |
-        |                                               |       |
-        v                                               |       |
-  [6. POPULATE FRAME F]                                 |       |
-      - Demand-zero: memset(F, 0, 4096)                 |       |
-      - Swap-in S < 1792:  PSRAM DMA 125 MHz (~89 us)   |       |
-      - Swap-in S >= 1792: microSD SPI1 42M  (~1.16 ms) |       |
-        |                                               |       |
-        +-----------------------------------------------+       |
-        v                                                       |
-      Insert (tag, frame_ptr, prot) into G.tlb[cpu][set]        |
-        |                                                       |
-        +-------------------------------------------------------+
-        v
-  [7. EMULATE & RESUME]  phys = frame_base + offset (real SRAM)
-      Do load/store/FPU/atomic, unlock SIO 31, PC += len, return!
-```
+![One VRAM access: trap, Soft-TLB, page walk, eviction, swap](figures/trap-flow.svg){width=85%}
 
 **Real worked example (`MAT-ARM.ELF`, `ASID = 3`, Core 0, `va = 0x60205028`):**
 
@@ -208,20 +150,7 @@ When total swapped-out memory exceeds the 7 MB PSRAM fast tier (for example
 during `vtest` 16 MiB or `VMEM.ELF` 16 MB), `libtlb_smmu` seamlessly spills
 cold 4 KB pages onto a dedicated raw partition on the onboard microSD card:
 
-```text
-microSD Card (4 MiB-aligned 2-Partition MBR, e.g. 32 GB SDHC/SDXC)
-+--------+-----------------------------------+--------------------------+
-| MBR    | Partition 1: FAT32 (type 0x0C)    | Partition 2: Raw Swap    |
-| LBA 0  | Starts at LBA 8192 (4 MiB)        | type 0x82, 1,024 MiB     |
-| 512 B  | Seeded .ELF apps, user files      | Auto-found at boot!      |
-+--------+-----------------------------------+--------------------------+
-                                                         ^
-Unified 32 KB Swap Bitmap (262,144 bits = 1,024 MiB total):
-  Slots      0 ..   1,791  ->  7 MB PSRAM (0x15100000, DMA CH0, 125 MHz)
-  Slots  1,792 .. 262,143  ->  1,017 MB microSD Partition 2 (cold spill)
-                               soff = (slot - 1792) * 4096
-                               LBA  = part2_lba + (soff >> 9)  [8 secs]
-```
+![The microSD card: FAT32 partition, raw swap partition, the swap slots](figures/sd-layout.svg){width=100%}
 
 **How it operates step by step:**
 

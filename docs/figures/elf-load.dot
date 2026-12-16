@@ -1,0 +1,27 @@
+// An .ELF app from the compiler to its first instruction.
+digraph elfload {
+  graph [rankdir=TB, fontname="DejaVu Sans", nodesep=0.3, ranksep=0.28, bgcolor=white, compound=true,
+         label="An .ELF app: built on the PC, placed and linked by the board at exec", labelloc=t, fontsize=15];
+  node  [shape=box, style="rounded,filled", fontname="DejaVu Sans", fontsize=11, margin="0.18,0.07"];
+  edge  [fontname="DejaVu Sans", fontsize=10, color="#666666"];
+
+  subgraph cluster_pc {
+    label=<<b>PC</b>>; style="rounded"; color="#9a9a9a"; fontsize=12;
+    gcc [label=<gcc / g++ ... -r -T app_elf.ld<br/>+ libunix (crt0, printf, ...)>, fillcolor="#dbe9f6", color="#4a78a8"];
+    elf [label=<<b>MYAPP.ELF</b> (ET_REL)<br/>sections, symbols, relocations>, fillcolor="#dff0d8", color="#4f8a3c"];
+    gcc -> elf;
+  }
+  subgraph cluster_board {
+    label=<<b>board: exec MYAPP.ELF a b</b>  (proc_spawn, shell thread)>; style="rounded"; color="#9a9a9a"; fontsize=12;
+    s1 [label=<<b>1. Read</b> the file into the largest free gap of the PSRAM app area<br/>(without PSRAM: into the slot's image + main stack, 40 KB)>, fillcolor="#fbe5cc", color="#c07a24"];
+    s2 [label=<<b>2. e_machine</b>: the root's ISA runs natively, the other as a guest on Core 1>, fillcolor="#dbe9f6", color="#4a78a8"];
+    s3 [label=<<b>3. Check</b>: the code fits below the file, the globals in the 24 KB image>, fillcolor="#dbe9f6", color="#4a78a8"];
+    s4 [label=<<b>4. scl::reloc</b>: code to the app area, globals to the slot image, zero .bss,<br/>resolve the imports by name, apply the relocations, sort .ARM.exidx>, fillcolor="#dff0d8", color="#4f8a3c"];
+    s5 [label=<<b>5. Record</b> app_entry, .init_array, .fini_array, the heap;<br/>set libunix's __unix_sys; build argc / argv; the gap shrinks to the code>, fillcolor="#dff0d8", color="#4f8a3c"];
+    nat [label=<<b>native</b>: the process's µOS++ thread<br/>constructors, app_entry -&gt; main, destructors>, fillcolor="#dff0d8", color="#4f8a3c"];
+    gst [label=<<b>guest</b>: Core 1 switches ISA; rv_sup / arm_sup<br/>constructors (arm_sup), app_entry, destructors>, fillcolor="#e8dff5", color="#7a5aa8"];
+    s1 -> s2 -> s3 -> s4 -> s5;
+    s5 -> nat; s5 -> gst;
+  }
+  elf -> s1 [label="  copied to the SD card", lhead=cluster_board];
+}

@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="820" height="420" viewBox="0 0 820 420">
+<defs><marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#666"/></marker></defs>
+<rect width="820" height="420" fill="white"/>
+<text x="410.0" y="24.0" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="14" text-anchor="middle" font-weight="bold" fill="#222">VRAM (the 256 MB window at 0x60000000: trapped, per ASID)</text>
+<text x="275.0" y="58.0" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="13" text-anchor="middle" font-weight="bold" fill="#222">virtual addresses</text>
+<rect x="130.0" y="70.0" width="290.0" height="230.0" rx="0" fill="#fbe5cc" stroke="#c07a24" stroke-width="1.2"/>
+<text x="124.0" y="74.0" font-family="DejaVu Sans Mono, Menlo, monospace" font-size="10.5" text-anchor="end" font-weight="normal" fill="#444">0x60000000</text>
+<line x1="126.0" y1="70.0" x2="130.0" y2="70.0" stroke="#888" stroke-width="1"/>
+<text x="275.0" y="160.3" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="11.5" text-anchor="middle" font-weight="bold" fill="#222">private to each process (its ASID)</text>
+<text x="275.0" y="174.7" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="11.5" text-anchor="middle" font-weight="normal" fill="#222">mmap, sys_vmalloc, .vram_bss</text>
+<text x="275.0" y="189.0" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="11.5" text-anchor="middle" font-weight="normal" fill="#222">(the self-test's 16 MB .vram_bss too)</text>
+<text x="275.0" y="203.4" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="11.5" text-anchor="middle" font-weight="normal" fill="#222">planned: flash data files mapped</text>
+<text x="275.0" y="217.8" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="11.5" text-anchor="middle" font-weight="normal" fill="#222">read-only or copy-on-write</text>
+<rect x="130.0" y="300.0" width="290.0" height="50.0" rx="0" fill="#fbe5cc" stroke="#c07a24" stroke-width="1.2"/>
+<text x="124.0" y="304.0" font-family="DejaVu Sans Mono, Menlo, monospace" font-size="10.5" text-anchor="end" font-weight="normal" fill="#444">0x6FF00000</text>
+<line x1="126.0" y1="300.0" x2="130.0" y2="300.0" stroke="#888" stroke-width="1"/>
+<text x="275.0" y="321.8" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="11.5" text-anchor="middle" font-weight="bold" fill="#222">shared memory 1 MB (shm_open)</text>
+<text x="275.0" y="336.2" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="11.5" text-anchor="middle" font-weight="normal" fill="#222">all apps, ASID 0</text>
+<text x="124.0" y="354.0" font-family="DejaVu Sans Mono, Menlo, monospace" font-size="10.5" text-anchor="end" font-weight="normal" fill="#444">0x70000000</text>
+<line x1="126.0" y1="350.0" x2="130.0" y2="350.0" stroke="#888" stroke-width="1"/>
+<text x="650.0" y="82.0" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="13" text-anchor="middle" font-weight="bold" fill="#222">where a page lives</text>
+<rect x="540.0" y="100.0" width="220.0" height="50.0" rx="4" fill="#fbe5cc" stroke="#c07a24" stroke-width="1.2"/>
+<text x="650.0" y="121.8" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="11.5" text-anchor="middle" font-weight="bold" fill="#222">SRAM frames</text>
+<text x="650.0" y="136.2" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="11.5" text-anchor="middle" font-weight="normal" fill="#222">32 x 4 KB, resident</text>
+<line x1="650.0" y1="150.0" x2="650.0" y2="178.0" stroke="#666" stroke-width="1" marker-end="url(#arr)"/>
+<text x="658.0" y="168.0" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="10.5" text-anchor="start" font-weight="normal" fill="#555">evict</text>
+<rect x="540.0" y="180.0" width="220.0" height="50.0" rx="4" fill="#fbe5cc" stroke="#c07a24" stroke-width="1.2"/>
+<text x="650.0" y="201.8" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="11.5" text-anchor="middle" font-weight="bold" fill="#222">PSRAM swap tier</text>
+<text x="650.0" y="216.2" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="11.5" text-anchor="middle" font-weight="normal" fill="#222">7 MB, DMA ~71-89 µs</text>
+<line x1="650.0" y1="230.0" x2="650.0" y2="258.0" stroke="#666" stroke-width="1" marker-end="url(#arr)"/>
+<text x="658.0" y="248.0" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="10.5" text-anchor="start" font-weight="normal" fill="#555">spill</text>
+<rect x="540.0" y="260.0" width="220.0" height="50.0" rx="4" fill="#f6dede" stroke="#a84a4a" stroke-width="1.2"/>
+<text x="650.0" y="281.8" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="11.5" text-anchor="middle" font-weight="bold" fill="#222">SD card partition 2</text>
+<text x="650.0" y="296.2" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="11.5" text-anchor="middle" font-weight="normal" fill="#222">1 GB, ~1-2 ms a page</text>
+<path d="M420,190 C470,190 490,125 540,125" stroke="#666" stroke-width="1" fill="none" marker-end="url(#arr)"/>
+<text x="410.0" y="382.0" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" font-weight="normal" fill="#555">Each access to a VRAM address traps (~2 µs on a TLB hit). Code never runs from VRAM.</text>
+<rect x="300.0" y="395.0" width="14.0" height="12.0" rx="2" fill="#fbe5cc" stroke="#c07a24" stroke-width="1.2"/>
+<text x="319.0" y="405.0" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="11" text-anchor="start" font-weight="normal" fill="#222">virtual memory / swap</text>
+<rect x="464.6" y="395.0" width="14.0" height="12.0" rx="2" fill="#f6dede" stroke="#a84a4a" stroke-width="1.2"/>
+<text x="483.6" y="405.0" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="11" text-anchor="start" font-weight="normal" fill="#222">store</text>
+</svg>

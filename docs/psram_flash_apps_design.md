@@ -79,22 +79,9 @@ in between.
 
 # 3. The new memory picture
 
-```text
- SRAM (520 KB)        kernel .data/.bss, µOS++ heap, stacks
-                      + the PROCESS POOL (variable-size slots)   <- stacks, heaps (+ globals of loaded apps)
-                      + guest supervisor, mailbox (top)
-
- PSRAM (8 MB)   0x11000000  L2 page tables            512 KB   (as today)
-                0x11080000  APP AREA                  512 KB   (new, in the free gap)
-                              code of apps not in flash, globals of apps in flash
-                0x11100000  swap tier                 7 MB     (as today)
-
- Flash (16 MB)  0x10000000  kernel image              ~0.5 MB  (OpenOCD)
-                0x10400000  APP STORE                 12 MB    (new: the code cache, data files)
-
- VRAM (256 MB)  0x60000000  per-process virtual memory: big data (as today),
-                            and read-only views of data files in flash (new)
-```
+The maps of SRAM, PSRAM, flash and VRAM, with today's addresses and what
+this design adds, are in the section *Memory map: general configuration
+and use* at the end of this document.
 
 Where each part of an app goes:
 
@@ -166,9 +153,7 @@ is then loaded entirely into the pool, as today, and never cached.
 - Each process takes **one contiguous block** from the pool at `exec`,
   sized from what it needs:
 
-  ```text
-  | (.data .bss .init/.fini_array: loaded apps only) | heap | main stack |
-  ```
+  ![One block of the SRAM pool per process](figures/pool-block.svg){width=100%}
 
   An app in the flash cache has its globals in the PSRAM app area, so its
   pool block is only heap and stack.
@@ -310,15 +295,7 @@ stale or not, free space); `flash rm NAME`; `flash clear`.
   block (PSRAM) and its own stack and heap (pool); the one-instance limit
   is per app.
 
-  ```text
-   0x10400000  directory, copy A (16 KB) | copy B (16 KB): 256 entries
-   0x10408000  HELLO      code + constants + initial .data   4 KB
-               CPPEH      ...                                 8 KB
-               MAT-RV     ...                                12 KB
-               TABLE.DAT  data file                         200 KB
-               ... free ...
-   0x10FFFFFF
-  ```
+  ![Flash: the kernel image and the app store](figures/mem-flash.svg){width=100%}
 - **Directory:** **256 entries** of 64 bytes, 16 KB (4 sectors), in two
   copies used alternately (32 KB): entries {magic, kind (code / data file), name, key (size, CRC32, ISA,
   build id), flash offset and size, initial-`.data` offset and size, `.bss`
@@ -549,46 +526,14 @@ Today's addresses (`--all` builds); *planned* marks what this design adds.
 
 ### SRAM (512 KB at `0x20000000`): the OS's data, the process slots
 
-```text
- ARM root                                   RISC-V root
- 0x20000000 +--------------------------+    0x20000000 +--------------------------+
-            | .data/.bss of the OS     |               | .data/.bss of the OS     |
- 0x20006000 | s_frames: TLB page       |    0x2000A380 | s_procs: 4 slots,        |
-            |   frames 128 KB          |               |   187 KB (24 KB image +  |
- 0x20026000 | s_procs: 4 slots, 187 KB |               |   16 KB + 4 KB stacks    |
-            |   (24 KB image: globals  |               |   each)                  |
-            |   + heap; 16 KB + 4 KB   |    0x2003A000 | s_frames: 128 KB         |
-            |   stacks, each)          |               | rest of .bss             |
-            | rest of .bss             |    0x2006EF70 | µOS++ heap (45 KB),      |
- 0x20067848 | µOS++ heap 16 KB         |               |   the rest of RAM        |
- 0x2006B848 | boot stack 8 KB          |    0x2007A000 +--------------------------+
- 0x2006D848 | free (67 KB)             |               | arm_sup (Core 1, ARM     |
- 0x2007E000 +--------------------------+               |   guests, C++ runtime)   |
-            | rv_sup (Core 1) 4 KB     |    0x2007F000 | mailbox 1 KB, its stack  |
- 0x2007F000 | mailbox 1 KB, its stack  |    0x20080000 +--------------------------+
- 0x20080000 +--------------------------+
-```
+![SRAM of both roots](figures/mem-sram.svg){width=100%}
 
 The OS's code runs from flash; only `libtlb_smmu`'s hot code is in SRAM.
 Step 2 replaces the 4 fixed slots by one pool (`sram_pool_kb`).
 
 ### PSRAM (8 MB; `0x11000000` cached, `0x15000000` uncached)
 
-```text
- offset   today                              planned (option A)
- 0 KB     +------------------------------+   +------------------------------+
-          | L2 page tables 512 KB        |   | L2 page tables 512 KB        |
- 512 KB   +------------------------------+   +------------------------------+
-          | app area 512 KB: app code,   |   | app area 512 KB              |
-          |   one block per app (cached) |   |                              |
- 1 MB     +------------------------------+   +------------------------------+
-          | swap tier 7 MB (uncached,    |   | library data windows:        |
-          |   DMA): VRAM pages evicted   |   |   64 KB x max_procs (cached) |
-          |   from SRAM, before SD       |   | 512 KB with 8 (to 1.5 MB)    |
-          |                              |   +------------------------------+
-          |                              |   | swap tier 6.5 MB (uncached)  |
- 8 MB     +------------------------------+   +------------------------------+
-```
+![PSRAM today and with the library windows (option A)](figures/mem-psram.svg){width=100%}
 
 The swap base and size are `libtlb_smmu` port constants
 (`kPsramSwapOff`, `kPsramSwapBytes` in `rp2350_uos_smp*.cpp`): option A
@@ -597,34 +542,11 @@ moves them to 1.5 MB / 6.5 MB and puts the window base and size in
 
 ### Flash (16 MB at `0x10000000`, XIP through the 16 KB cache)
 
-```text
- 0x10000000 +-------------------------------------------+
-            | kernel image (OpenOCD): 462 KB ARM,       |
-            |   480 KB RISC-V, with --all               |
-            | free, room for the kernel to grow         |
- 0x10400000 +-------------------------------------------+
-            | app store 12 MB (planned, steps 4-5):     |
-            |   directory 2 x 16 KB (256 entries)       |
-            |   extents of 4 KB sectors:                |
-            |   - app code cache (one copy per app)     |
-            |   - library copies (one per slot used)    |
-            |   - data files (flash put)                |
- 0x11000000 +-------------------------------------------+
-```
+![Flash: the kernel image and the app store](figures/mem-flash.svg){width=100%}
 
 ### VRAM (256 MB window at `0x60000000`, trapped, per ASID)
 
-```text
- 0x60000000 +-------------------------------------------+
-            | private to each process (its ASID):       |
-            |   mmap, sys_vmalloc, .vram_bss            |
-            |   (the self-test's 16 MB .vram_bss too)   |
-            |   flash data files mapped read-only or    |
-            |   copy-on-write (planned, sys_flash_mmap) |
- 0x6FF00000 +-------------------------------------------+
-            | shared memory 1 MB (shm_open), all apps   |
- 0x6FFFFFFF +-------------------------------------------+
-```
+![VRAM and where its pages live](figures/mem-vram.svg){width=100%}
 
 Backed by the SRAM frames, then the PSRAM swap tier, then the SD card.
 Code never runs from VRAM.

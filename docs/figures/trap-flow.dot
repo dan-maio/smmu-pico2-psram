@@ -1,0 +1,24 @@
+// The VRAM access path: trap, Soft-TLB, page walk, eviction, swap.
+digraph trap {
+  graph [rankdir=TB, fontname="DejaVu Sans", nodesep=0.35, ranksep=0.32, bgcolor=white,
+         label="One VRAM access, e.g. vldr s0, [r1] with r1 = 0x60205028", labelloc=t, fontsize=15];
+  node  [shape=box, style="rounded,filled", fontname="DejaVu Sans", fontsize=11, margin="0.18,0.07"];
+  edge  [fontname="DejaVu Sans", fontsize=10, color="#666666"];
+
+  trap  [label=<<b>1. Hardware trap</b><br/>MPU fault (ARM) / locked PMP (RISC-V)<br/>a Core 1 guest forwards it via the mailbox>, fillcolor="#f6dede", color="#a84a4a"];
+  dec   [label=<<b>2. Decode and lock</b><br/>va, size, op, ASID, CPU; SIO spinlock 31>, fillcolor="#dbe9f6", color="#4a78a8"];
+  tlb   [label=<<b>3. Per-core Soft-TLB</b> (SRAM, 16 sets x 2 ways)<br/>set = (VPN ^ VPN&gt;&gt;4 ^ ASID) &amp; 0xF<br/>tag = ASID&lt;&lt;16 | VPN>, fillcolor="#fbe5cc", color="#c07a24"];
+  walk  [label=<<b>4. Two-level page walk</b><br/>l1[L1] in SRAM -&gt; 2 KB L2 table in PSRAM<br/>pte: RESIDENT, ZERO or SWAPPED(slot)>, fillcolor="#fbe5cc", color="#c07a24"];
+  evict [label=<<b>5. Take a frame (Clock-LRU, 32 frames)</b><br/>victim: REF bit clear; shoot it down in both TLBs<br/>dirty -&gt; swap out: PSRAM DMA ~71 µs, or SD ~2.1 ms>, fillcolor="#fbe5cc", color="#c07a24"];
+  fill  [label=<<b>6. Fill the frame</b><br/>ZERO: memset 4 KB<br/>SWAPPED: PSRAM DMA ~89 µs, or SD ~1.16 ms>, fillcolor="#fbe5cc", color="#c07a24"];
+  ins   [label=<Insert (tag, frame, prot) into the TLB>, fillcolor="#f4f4f4", color="#9a9a9a"];
+  emu   [label=<<b>7. Emulate and resume</b><br/>address = frame + offset (real SRAM)<br/>load / store / FPU / atomic; unlock; PC += length>, fillcolor="#dff0d8", color="#4f8a3c"];
+
+  trap -> dec -> tlb;
+  tlb  -> walk  [label="  miss"];
+  walk -> evict [label="  ZERO or SWAPPED"];
+  evict -> fill -> ins;
+  walk -> ins   [label="  RESIDENT"];
+  ins  -> emu;
+  tlb  -> emu   [label="  hit: ~2.12 µs", color="#4f8a3c", fontcolor="#4f8a3c", penwidth=1.6];
+}

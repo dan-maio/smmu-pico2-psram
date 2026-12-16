@@ -49,26 +49,7 @@ project's compilers (`xpacks/.bin`).
 
 # 3. The picture
 
-```text
- PC (no extra tool)                 board, at exec MYAPP.ELF a b
- ------------------                 --------------------------------------------------
- gcc/g++ ... -r -T app_elf.ld       proc_spawn() (shell thread, Core 0 or 1):
-   + libunix (crt0, printf, ...)      1. read the file into the slot's image area and
-   = MYAPP.ELF (ET_REL: sections,        main stack (40 KB together), move it to the end
-     symbols, relocations)            2. e_machine: native or guest
-        |                             3. check what will be placed fits below the file
-        |  copy to the SD card        4. scl::reloc: place the SHF_ALLOC sections from
-        +------------------------>       the start, zero .bss, resolve the imports by
-                                         name, apply the relocations, sort and record
-                                         the .ARM.exidx table
-                                      5. record app_entry, .init_array, .fini_array,
-                                         the heap (the rest of the 24 KB); set
-                                         libunix's __unix_sys; build argc / argv
-                                    native: the process's µOS++ thread
-                                      6. constructors, app_entry -> main, destructors
-                                    guest: Core 1 switches ISA; the supervisor
-                                      6. (arm_sup) constructors, app_entry, destructors
-```
+![An .ELF app from the compiler to its first instruction](figures/elf-load.svg){width=100%}
 
 The ELF object *is* the format: it already holds the section sizes, the
 symbol names and the relocations. The file itself is not kept: once
@@ -293,23 +274,7 @@ app's registers and stack and Core 0 is a RISC-V core.
 
 # 8. The slot: code, data, heap and stacks
 
-With PSRAM (the usual case), the code is not in the slot:
-
-```text
- PSRAM app area (512 KB, 0x11080000)       p->image (24 KB)              p->stack0  p->stack1
- | code: .text .rodata .init/.fini_array |  | .data .bss | heap ->     |  | main   |  | 2nd  |
- |   sorted exidx  (one block per app)   |  |<-globals->|<--- rest --->|
- the file is read into the largest free gap at exec, then the gap shrinks to the code
-```
-
-Without PSRAM, everything is in the slot:
-
-```text
- p->image (24 KB, app_image_kb)                               p->stack0 (16 KB)  p->stack1 (4 KB)
- | .text .rodata .data .bss .init/.fini_array  sorted exidx | heap -> |  main thread   |  2nd thread  |
- |<---------------- placed by the loader ------------------>|<- rest->|
- |<------------ the file is read here at exec (40 KB), then dropped ---------------->|
-```
+![Where an app lives: with PSRAM, its code is in the app area; without, everything is in the slot](figures/slot-layout.svg){width=100%}
 
 - `s_procs` is 191,616 B: 4 slots of 47,904 B (image 24 KB, `stack0`
   16 KB, `stack1` 4 KB, bookkeeping) *(measured)*.
