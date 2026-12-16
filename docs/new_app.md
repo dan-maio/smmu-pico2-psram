@@ -1049,7 +1049,9 @@ The flags (from its `Makefile`):
 arm-none-eabi-g++ -mcpu=cortex-m33 -mthumb -mfloat-abi=hard -mfpu=fpv5-sp-d16 \
   -Os -ffreestanding -nostdlib -fno-pic -mlong-calls -std=gnu++20 \
   -fno-exceptions -fno-rtti -I$(SDK) \
-  -r -Wl,--force-group-allocation -T$(SDK)/apps/app_elf.ld cppdemo.cpp -o CPPDEMO.ELF
+  -r -Wl,--force-group-allocation -T$(SDK)/apps/app_elf.ld cppdemo.cpp -o CPPDEMO.ELF.full
+arm-none-eabi-objcopy --strip-unneeded -R .comment -R .ARM.attributes \
+  CPPDEMO.ELF.full CPPDEMO.ELF
 ```
 
 - **`-r`:** a partial link; the output stays relocatable, and the OS does the
@@ -1061,6 +1063,12 @@ arm-none-eabi-g++ -mcpu=cortex-m33 -mthumb -mfloat-abi=hard -mfpu=fpv5-sp-d16 \
   group each. CPPDEMO had 60 sections, and the loader takes at most 48. The
   script merges them into a few (14 for CPPDEMO), whatever the size of the
   app.
+- **`objcopy --strip-unneeded -R .comment -R .ARM.attributes`:** removes
+  what the loader does not use. That is the symbols no relocation names
+  (local function names), and the two notes. The imports, `app_entry` and
+  every symbol a relocation uses stay. The file shrinks 4,272 → 3,748 B for
+  CPPDEMO and 5,444 → 5,056 B for CPPEH. The code and data placed in the
+  slot are the same: only the file is smaller.
 - Gone compared with a `.BIN`: `-fPIC`, `-fno-threadsafe-statics`,
   `-fno-use-cxa-atexit`, `objcopy` and the header.
 
@@ -1069,11 +1077,11 @@ arm-none-eabi-g++ -mcpu=cortex-m33 -mthumb -mfloat-abi=hard -mfpu=fpv5-sp-d16 \
 ```sh
 B=../../../xpacks/.bin
 $B/arm-none-eabi-readelf -h CPPDEMO.ELF | grep -E "Type|Machine|Number of section"
-#   Type: REL (Relocatable file)   Machine: ARM   Number of section headers: 14
+#   Type: REL (Relocatable file)   Machine: ARM   Number of section headers: 12
 $B/arm-none-eabi-nm -u CPPDEMO.ELF       # what it imports from the OS
 #   U __aeabi_atexit  U __cxa_guard_acquire  U __cxa_guard_release  U __dso_handle
 #   U _ZdaPv  U _ZdlPvj  U _Znaj  U _Znwj
-ls -l CPPDEMO.ELF                         # 4272 B; at most 16,383
+ls -l CPPDEMO.ELF                         # 3748 B; at most 16,383
 ```
 
 Every name `nm -u` prints must be one the OS exports (`g_app_exports[]` in
@@ -1143,7 +1151,7 @@ in the image (2 checks).
 ## 14.7 Exceptions and RTTI: CPPEH
 
 `tests/rp2350-unix-mixt/cppeh/` (`cppeh.cpp` + `Makefile`) builds
-`CPPEH.ELF` (5,444 B) with the same flags as CPPDEMO, except
+`CPPEH.ELF` (5,056 B, stripped) with the same flags as CPPDEMO, except
 `-fexceptions -frtti` in place of `-fno-exceptions -fno-rtti`. It checks
 itself:
 

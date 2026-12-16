@@ -537,7 +537,7 @@ folder `micro-os-tlb-smmu-elf`, branch `micro-os-tlb-smmu-elf`.
 |---|---|
 | Flash (text) | 110,700 B, was 96,492 (+14,208: the unwinder and C++ runtime) |
 | SRAM | +20 B (`.data` +8, `.bss` +12); `eh_globals` fits in the slots' padding |
-| CPPEH | 5,444 B file, 16 sections, 22,848 B heap |
+| CPPEH | 5,444 B file (5,056 B stripped), 16 sections (14 stripped), 22,848 B heap |
 | OS heap at boot | 0 B (libsupc++'s emergency pool is not linked) |
 
 **Tests run (QEMU, the loader block of `main.cpp` unchanged):**
@@ -556,4 +556,22 @@ folder `micro-os-tlb-smmu-elf`, branch `micro-os-tlb-smmu-elf`.
   | `--all` (27 apps) | 86 | 82 + 4 skipped |
   | 16 built-in apps | 71 + 4 skipped | 71 + 4 skipped |
   | no apps | 15, 44 skipped | 15, 44 skipped |
+
+**After step 2: stripped `.ELF` files.** The app Makefiles now run
+`objcopy --strip-unneeded -R .comment -R .ARM.attributes` after the link.
+That removes the symbols no relocation names and the two notes. The
+loader needs the rest: the imports, `app_entry`, and the symbols the
+relocations use (C++ vtables, type-info and inline functions are named by
+relocations, so they stay).
+
+| | full | stripped | gain |
+|---|---|---|---|
+| CPPDEMO | 4,272 B, 86 symbols | 3,748 B, 74 symbols | 12 % |
+| CPPEH | 5,444 B, 93 symbols | 5,056 B, 85 symbols | 7 % |
+
+Both stripped files pass all their checks in the QEMU harness. What fills
+the rest of the file is the relocations, the symbols they need and the
+section headers. So stripping helps a little. A file over 16,383 B would
+need a larger load buffer (in PSRAM, for example) or loading the file
+section by section from the SD card; neither is done yet.
 
