@@ -631,6 +631,33 @@ sends `mux off` and removes the `/tmp/rp2350-*` links.
 - **`mux.py --test`**: an automated check of the multiplexer itself (windows
   open and close, keyboard routing, shared memory, `kill`).
 
+**Getting files onto the board without reflashing.** `xfer.py` uses two shell commands of the
+board:
+- **push:** `rx NAME SIZE`. It sends the file in 64-byte chunks, each with a
+  CRC32 and ACK/NAK retry. The board checks a CRC32 of the whole file before
+  it writes it to FAT32.
+- **pull:** `tx NAME`, the same way back.
+- **cmd:** runs one shell command and prints the reply.
+
+The OS keeps running meanwhile: a pushed app can be run with `exec` at once.
+
+| Way | Reflash? | Notes |
+|---|---|---|
+| `xfer.py push` (`./shell.sh --push FILE [NAME]`) | no | over the serial line; the card stays in the board; at most **16 KB** per file (the board's `s_xfer_buf[16384]`), enough for apps (at most 8 KB) |
+| SD card in a PC card reader | no | partition 1 is ordinary FAT32: copy the files, put the card back, reset the board; no size limit |
+| built into the firmware (`guest_bin()` in `cmake/guest-apps.cmake` + `fat32_write_file` in `main.cpp`) | yes | the way `HELLO.BIN` … `MAT-RV.BIN` get there |
+
+- **Short names only.** The board's FAT32 code reads only 8.3 names in the
+  root folder, and skips long-name entries. Use names like `MYAPP.BIN`.
+- **Not the built-in names.** At every boot `main.cpp` writes the built-in
+  apps again (`HELLO.BIN` … `MAT-RV.BIN`) without checking first. A file
+  with one of those names is replaced at the next boot. Other names stay,
+  whichever way they got there.
+- **Partition 2 is swap.** It is the 1 GB swap area, not a file system: do
+  not format or write it from the PC.
+- **One program on the serial port.** `xfer.py` needs the port for itself
+  and the board in plain mode: quit `--mux` / `--pty` first.
+
 Only **one** program should have `/dev/ttyACM0` open. `term.py`, `mux.py`
 and `xfer.py` open it in exclusive mode, so once one of them has it, the
 others (and `screen`, `minicom`...) cannot open it. The other way round is

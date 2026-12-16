@@ -406,7 +406,7 @@ rp2350-arm:/# wait
 
 1. Build the `.BIN` with the commands of `docs/TLB-SMMU-MIXT.md` §8.5, using
    `xpacks/.bin/arm-none-eabi-gcc` or `xpacks/.bin/riscv-none-elf-gcc`.
-2. Copy it to the board with `./shell.sh --push MYAPP.BIN`.
+2. Copy it to the board with `./shell.sh --push MYAPP.BIN` (Section 7.6).
 3. Run `exec MYAPP.BIN` or `spawn MYAPP.BIN` in the shell.
 
 To build an app into the firmware instead:
@@ -439,6 +439,45 @@ terminal first. Each script can also be run alone:
 tests/rp2350-unix-mixt/mux.py --test /dev/ttyACM0
 tests/rp2350-unix-mixt/test-shell.py /dev/ttyACM0
 ```
+
+## 7.6 Files without reflashing
+
+```sh
+./shell.sh --push MYAPP.BIN [NAME]   # PC -> SD card (FAT32)
+./shell.sh --pull NAME [local]       # SD card -> PC
+./shell.sh --cmd "ls"                # one shell command, print the reply
+```
+
+`xfer.py` (in `tests/rp2350-unix-mixt/`) uses two shell commands of the
+board:
+- **push:** `rx NAME SIZE`. It sends the file in 64-byte chunks, each with a
+  CRC32 and ACK/NAK retry. The board checks a CRC32 of the whole file before
+  it writes it to FAT32.
+- **pull:** `tx NAME`, the same way back.
+- **cmd:** runs one shell command and prints the reply.
+
+The OS keeps running meanwhile: a pushed app can be run with `exec` at once.
+
+There are three ways to get a file onto the board:
+
+| Way | Reflash? | Notes |
+|---|---|---|
+| `xfer.py push` (`./shell.sh --push FILE [NAME]`) | no | over the serial line; the card stays in the board; at most **16 KB** per file (the board's `s_xfer_buf[16384]`), enough for apps (at most 8 KB) |
+| SD card in a PC card reader | no | partition 1 is ordinary FAT32: copy the files, put the card back, reset the board; no size limit |
+| built into the firmware (`guest_bin()` in `cmake/guest-apps.cmake` + `fat32_write_file` in `main.cpp`) | yes | the way `HELLO.BIN` … `MAT-RV.BIN` get there |
+
+Rules for files on the card:
+
+- **Short names only.** The board's FAT32 code reads only 8.3 names in the
+  root folder, and skips long-name entries. Use names like `MYAPP.BIN`.
+- **Not the built-in names.** At every boot `main.cpp` writes the built-in
+  apps again (`HELLO.BIN` … `MAT-RV.BIN`) without checking first. A file
+  with one of those names is replaced at the next boot. Other names stay,
+  whichever way they got there.
+- **Partition 2 is swap.** It is the 1 GB swap area, not a file system: do
+  not format or write it from the PC.
+- **One program on the serial port.** `xfer.py` needs the port for itself
+  and the board in plain mode: quit `--mux` / `--pty` first.
 
 # 8. Folder layout
 
