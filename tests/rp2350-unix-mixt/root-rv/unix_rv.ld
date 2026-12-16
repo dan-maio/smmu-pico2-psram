@@ -139,6 +139,10 @@ SECTIONS
   } > RAM
   _Heap_Limit = ORIGIN(RAM) + LENGTH(RAM);
   end = _Heap_Begin;
+  /* The heap is what is left of RAM: keep at least the 16 KB the ARM root
+   * runs with (os_config.json: max_procs, app_image_kb, the stacks, frames_kb). */
+  ASSERT(_Heap_Begin + 16K <= _Heap_Limit,
+         "RISC-V root: less than 16 KB of heap left: lower max_procs / app_image_kb / stacks / frames_kb in os_config.json")
 
   /* Virtual memory sections in 256 MB trap window (auto-mapped by tlb_uos_smp_init). */
   .vram_data : ALIGN(4096)
@@ -151,6 +155,8 @@ SECTIONS
   /* End of what OpenOCD programs (the last section loaded from flash): 'free'. */
   __flash_image_end = SIZEOF(.vram_data) ? LOADADDR(.vram_data) + SIZEOF(.vram_data)
                                           : LOADADDR(.data) + SIZEOF(.data);
+  ASSERT(__flash_image_end <= __os_app_store_base,
+         "the kernel image runs into the app store: raise app_store_base in os_config.json")
   __vram_data_load__ = LOADADDR(.vram_data);
 
   .vram_bss (NOLOAD) : ALIGN(4096)

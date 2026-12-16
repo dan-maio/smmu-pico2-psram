@@ -20,7 +20,7 @@
   },
 
   "guest": {
-    "guest_max_tasks":  { "value": 4,   "doc": "guest apps at once on Core 1 (mailbox task slots; 72 + 64 per task must fit its 1 KB: at most 14)" }
+    "guest_max_tasks":  { "value": 4,   "doc": "mailbox task slots for guests on Core 1: a guest uses the one of its process slot's index, so at least max_procs; 72 + 64 per task must fit the 1 KB mailbox: at most 14" }
   },
 
   "psram": {

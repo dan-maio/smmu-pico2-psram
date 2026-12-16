@@ -106,6 +106,9 @@ target_compile_definitions (
           ${EXTRA_DEFS}
 )
 
+# The linker scripts check that the kernel image ends below the app store.
+target_link_options (${OS_NAME} PRIVATE "LINKER:--defsym=__os_app_store_base=${CFG_APP_STORE_BASE}")
+
 target_compile_options (
   ${OS_NAME}
   PRIVATE -O2 -g3 -ffunction-sections -fdata-sections -Wall -Wextra

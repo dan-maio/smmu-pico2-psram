@@ -346,6 +346,8 @@ need (int n, const char* what, std::initializer_list<const char*> apps)
  * ------------------------------------------------------------------------- */
 
 constexpr unsigned kMaxProcs          = MAX_PROCS; /* os_config.json */
+/* A guest runs in the mailbox task of its process slot's index. */
+static_assert (GUEST_MAX_TASKS >= MAX_PROCS, "os_config.json: guest_max_tasks must be >= max_procs");
 constexpr unsigned kMaxThreadsPerProc = 2u;
 constexpr unsigned kRxRingSize        = 64u;
 
@@ -2871,7 +2873,7 @@ cmd_kill (int argc, char* argv[])
       return -1;
     }
 
-  bool target[kMaxProcs] = { false, false, false, false };
+  bool target[kMaxProcs] = {};
   unsigned matched       = 0u;
 
   for (int a = 1; a < argc; ++a)

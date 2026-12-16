@@ -394,15 +394,67 @@ string; each key has a `doc` line.
 | `thread_stack_kb` | `4` | second-thread stack of an app |
 | `default_heap_kb` | `8` | step 2: heap of an app that declares no needs (not used yet) |
 | `sram_pool_kb` | `184` | step 2: the SRAM pool that replaces the fixed slots (not used yet) |
-| `guest_max_tasks` | `4` | guest apps at once on Core 1 (1 to 14: the 1 KB mailbox) |
+| `guest_max_tasks` | `4` | mailbox task slots for guests on Core 1: a guest uses the one of its process slot's index, so at least `max_procs`; at most 14 (the 1 KB mailbox) |
 | `app_area_base`, `app_area_kb` | `"0x11080000"`, `512` | the PSRAM app area (inside PSRAM's free gap `0x11080000`–`0x110FFFFF`) |
 | `app_area_align`, `app_area_blocks` | `32`, `16` | app-area block alignment, blocks in use at once |
 | `flash_base`, `flash_mb` | `"0x10000000"`, `16` | the flash |
 | `app_store_base`, `app_store_mb` | `"0x10400000"`, `12` | steps 4–5: the app store (shown by `free`, not written yet) |
 
-More slots or bigger slots cost SRAM: the link fails when they do not fit
-(each slot is `app_image_kb + default_stack_kb + thread_stack_kb`). Only
-these values have been tested on the board.
+Only the values above have been tested on the board. Section 6.6.1 says
+what each change costs and what checks it.
+
+### 6.6.1 Changing a value: what is safe, what is not
+
+**Who checks what.** Three checks run at build time; nothing checks at
+run time that a value suits the apps:
+
+| When | What it refuses |
+|---|---|
+| configure (`cmake/os-config.cmake`) | a key missing or not a number; `frames_kb` not a multiple of 4 or above 2048 (`TLB_MAX_FRAMES` 512); `max_procs` 0; `guest_max_tasks` below `max_procs` or above 14; `app_area_align` not a power of two, or below 8; an app area outside PSRAM's free gap `0x11080000`–`0x110FFFFF`, or under 4 KB; an app store not 4 KB aligned or outside the flash |
+| compile | the mailbox above 1 KB; `guest_max_tasks` below `max_procs` |
+| link | ARM root: SRAM overflow (`region 'RAM' overflowed`). RISC-V root: less than 16 KB of µOS++ heap left. Both: the kernel image running into the app store |
+
+**The SRAM budget.** Every SRAM key is paid `max_procs` times, except
+`frames_kb`. One slot is `app_image_kb + default_stack_kb +
+thread_stack_kb` plus 2,848 B of bookkeeping: 47,904 B today, 191,616 B for
+the 4 slots. What is left with today's values (the `--all` build):
+
+| Root | Spare SRAM | So |
+|---|---|---|
+| ARM | 67,512 B above the stack top (RAM ends at `0x2007E000`) | one more slot fits (`max_procs` 5 links, 6 overflows by 28 KB), or up to 16 KB more per slot over 4 slots, or 64 KB more frames |
+| RISC-V | the µOS++ heap is the rest of RAM: 45,200 B; the link keeps 16 KB | about 28 KB to spend: no fifth slot (`max_procs` 5 is refused), up to 7 KB more per slot, or 28 KB more frames |
+
+The RISC-V heap is used at run time (µOS++, `new`): 16 KB is what the ARM
+root runs with, but the RISC-V root has only been tested with its full
+45 KB. Spend that margin with care.
+
+**Key by key:**
+
+| Key | Change freely? | What a change does |
+|---|---|---|
+| `frames_kb` | yes, within the SRAM budget | fewer frames: more VRAM pages swapped to PSRAM/SD (slower); more: less SRAM for the rest. The boot self-test follows the value, but `mux.py --test` and `test-shell.py` expect `32/32 frames`, so they fail when it is not 128 |
+| `max_procs` | 3 to 5 on ARM, 3 or 4 on RISC-V | raise `guest_max_tasks` with it (configure stops otherwise). The tests run 3 apps at once, so below 3 they fail. Only 4 has been tested |
+| `app_image_kb` | with care | an app's globals + heap (+ its code without PSRAM). Smaller: apps with more globals or heap are refused by `exec` (with a message), and the seed / `rx` / `xfer.py` file limit (`app_image_kb + default_stack_kb`) shrinks with it: the build stops if a built-in app no longer fits. Bigger: `max_procs` KB of SRAM per KB |
+| `default_stack_kb` | with care | the main-thread stack of every app, native or guest; it is also part of the file buffer (above). The built-in apps are tested with 16 KB; a stack overflow is not caught at build time and can corrupt memory at run time |
+| `thread_stack_kb` | with care | the second thread of a native app (`TPC`, the two-thread tests); tested with 4 KB, same risk |
+| `default_heap_kb`, `sram_pool_kb` | yes | no effect yet: step 2 |
+| `guest_max_tasks` | yes, from `max_procs` to 14 | above `max_procs` it only costs 64 B of mailbox and a few words in `rv_sup` / `arm_sup` per task, unused |
+| `app_area_base`, `app_area_kb` | yes, inside the gap | the largest app file and the code of all running apps share the area. Smaller: a file bigger than the largest free gap is refused (`is too big ... now`); when no 4 KB gap is left at all, `exec` loads the app into its slot instead (40,959 B file limit). `sdbench` needs a free 64 KB block, else it skips its PSRAM part. Below `0x11080000` are the L2 tables, from `0x11100000` the swap: configure refuses both |
+| `app_area_align` | yes, 8 or more | must be at least the largest section alignment in the apps' code (8 for the unwind table); 32 is safe. Bigger wastes up to that much per app |
+| `app_area_blocks` | yes | blocks in use at once: one per running app, one for a file while it loads, one for `sdbench`; keep at least `max_procs + 2`. When the table is full, `exec` loads into the slot instead |
+| `flash_base` | **no** | the hardware's XIP address |
+| `flash_mb` | only to match the chip | 16 MB on this board. Today only `free` uses it; from step 3 the flash writer will, and a value bigger than the chip would write past it. The build does not know the chip |
+| `app_store_base`, `app_store_mb` | yes today; with care from step 4 | must stay above the kernel image (the link checks it): the image ends at 462 KB (ARM) and 480 KB (RISC-V) with `--all`, so the 4 MB base leaves room. Not written until step 4; after that, moving or shrinking it loses what is stored there (cached code is rebuilt at the next `exec`, data files are gone) |
+
+**What the file does not set.** These are fixed in the code and the
+linker scripts, not in `os_config.json`: the PSRAM map (L2 tables
+0–512 KB, swap 1–8 MB), the SRAM reserved for the guest supervisors and
+the mailbox (`0x2007A000` / `0x2007E000` up), the clock and SD options
+(`-D`, Section 6.5), and the app ABI.
+
+**After a change:** build both roots (`cmake --build --preset arm`,
+`--preset riscv`), which runs the three checks, then the boot self-test
+(`./shell.sh --root arm --all`, 89 pass / 0 fail) and `--test` on the board.
 
 ## 6.7 What a build leaves
 

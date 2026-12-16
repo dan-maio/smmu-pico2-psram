@@ -120,6 +120,8 @@ SECTIONS {
         KEEP(*(.embedded_end_block))
         __flash_image_end = .;   /* end of what OpenOCD programs ('free') */
     } > FLASH
+    ASSERT(__flash_image_end <= __os_app_store_base,
+           "the kernel image runs into the app store: raise app_store_base in os_config.json")
 
     ASSERT(__data_end__ <= __bss_start__, "RAM regions overlap")
 }
