@@ -124,9 +124,20 @@ with `-r` (partial link). There's no linker script, no `objcopy`, and no
 - **`-mno-relax`** (RISC-V): without it, the object keeps `R_RISCV_RELAX`,
   `R_RISCV_RVC_BRANCH` and `R_RISCV_RVC_JUMP`. Then the loader would have to
   shrink code like a linker (measured, Section 10).
-- **libgcc:** today the RISC-V apps link `-lgcc` (soft float). With `-r`,
-  `-lgcc` still pulls the needed members into the object. The other way is
-  for the OS to export them. That's a decision for later.
+- **libgcc stays in the app** (decided). Today the RISC-V
+  apps link `-lgcc` (soft float); with `-r`, `-lgcc` still pulls the needed
+  members into the object.
+  - **Exporting it from the OS would be smaller:** the soft-float code
+    would exist once. It is not small: `OPER-RV.BIN` is 3,240 B against
+    380 B for `OPER.BIN` (measured), almost all of it `__addsf3` /
+    `__mulsf3`.
+  - **But it works only for native RISC-V apps.** On the ARM root a RISC-V
+    app is a guest and its imports come from `rv_sup`, which uses 2,932 B
+    of a 4 KB region and has no room for it. An app without libgcc would run
+    on one root only.
+  - **Kept in the app,** the same `.ELF` runs on both roots, the OS is not
+    touched, and about 3 KB fits easily in a 24 KB slot.
+- **The file extension is `.ELF`** (decided): `MYAPP.ELF`, `MYAPP-RV.ELF`.
 - **`exec` tells the formats apart by the first bytes:** `\x7fELF` means the
   new loader, `UPIC` / `URV3` the flat binary as today. Old `.BIN` files keep
   working unchanged.
@@ -246,7 +257,15 @@ slot:
 | 24 KB | 64 KB | 52 KB | 40 KB |
 | 32 KB | 96 KB | 20 KB | 8 KB, too little |
 
-A CMake option (`APP_IMAGE_KB`) would keep this a build-time choice. Big
+**Decided: 24 KB.**
+- **Why not 32 KB:** it would leave the RISC-V root about 8.5 KB of µOS++
+  heap, and that heap's real use has not been measured.
+- **Why 24 KB is enough:** the biggest app today fits in 8 KB, so 24 KB
+  leaves about 12 to 16 KB of slot heap per process for objects.
+
+It is a CMake option, `APP_IMAGE_KB` (default 24), so it can change without
+touching code: for example 32 KB on the ARM root only, or after measuring
+the RISC-V heap's high-water mark over SWD. Big
 data still belongs in virtual memory (`sys->vmalloc`, `mmap`); the slot heap
 is for objects.
 
@@ -262,8 +281,11 @@ A guest app's code is of the other ISA, so:
   functions are code of the root ISA; Core 1 cannot call them. Each
   supervisor (`rv_sup`, `arm_sup`) therefore needs its own small export
   table:
-  - `new` / `delete` on the slot heap, either local or forwarded to the OS
-    over `rv_rpc` like the `sys` calls;
+  - `new` / `delete` (decided): a small first-fit allocator **inside the
+    supervisor**, on the slot's heap. The OS passes the heap range in
+    `rv_task_slot_t`. No call goes to the OS, so allocation does not
+    disturb it. The allocator is a few hundred bytes: it fits in `rv_sup`'s
+    4 KB region (2,932 B used) and in `arm_sup`'s 12 KB (4,092 B used);
   - `memcpy`, `memset` and the other compiler helpers;
   - `__cxa_pure_virtual`.
 
@@ -364,7 +386,8 @@ Proposed home: a `reloc-rv` model in SCL, with the same `place_module` /
 
 # 14. Steps
 
-1. **ARM root, native ARM C++ apps, no exceptions.** Bring in SCL
+1. **ARM root, native ARM C++ apps, no exceptions.** Bring in SCL (cloned by
+   `scripts/clone-deps.sh`, like µOS++)
    (`scl::reloc`), add the export table, the `image` area with its heap, the
    `ELF` branch in `proc_spawn`, and `.init_array` / `.fini_array` in
    `proc_trampoline`. Example: OPER in C++ with a global object, a virtual
@@ -376,15 +399,14 @@ Proposed home: a `reloc-rv` model in SCL, with the same `place_module` /
 4. **ARM guests on the RISC-V root** (SCL's ARM code built for RISC-V).
 5. **Guest exceptions**, if the supervisor regions are grown.
 
-# 15. Open decisions
+# 15. Decisions
 
-- **`kAppImageBytes`**: 16, 24 or 32 KB per slot (Section 8). On the RISC-V
-  root it comes out of the µOS++ heap.
-- **How SCL comes in:** cloned at configure time like µOS++
-  (`scripts/clone-deps.sh`, into `build/xpacks`), or a copy in the project.
-- **libgcc for RISC-V soft float:** stays in each app (`-lgcc` with `-r`),
-  or exported by the OS.
-- **Guest `new` / `delete`:** a heap inside the supervisor, or forwarded to
-  the OS over `rv_rpc`.
-- **File extension:** `.ELF`, or keep `.BIN` and tell the formats apart by
-  their magic.
+All taken; implementation can start with step 1 (Section 14).
+
+| Question | Decision |
+|---|---|
+| slot image size (`kAppImageBytes`) | **24 KB**, CMake option `APP_IMAGE_KB` (Section 8) |
+| how SCL comes in | **cloned** by `scripts/clone-deps.sh` into `build/xpacks`, like µOS++, from `https://github.com/dan-maio/SCL-shared-new` (the same `UOS_GIT_BASE` as µOS++; checked: its HEAD is `83dfa1b`, the commit this note was written against). It is the fork with the RTOS / multi-core hooks (`scl_loader_lock`, cache hooks). Any patches go in `patches/` |
+| libgcc for RISC-V soft float | **in the app** (`-lgcc` with `-r`), so one `.ELF` runs on both roots (Section 5) |
+| guest `new` / `delete` | **in the guest supervisor**, on the slot heap; nothing goes to the OS (Section 9) |
+| file extension | **`.ELF`**; `exec` still checks the magic, so old `.BIN` files keep working |
