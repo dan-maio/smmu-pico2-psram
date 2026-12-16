@@ -361,27 +361,34 @@ def run_test(dev: str) -> int:
         if not ok:
             return 1
 
-        # Test 1: Non-blocking `exec SMPAPP.ELF` -> prompt returns immediately, then `kill SMPAPP.ELF`!
-        write_slow(fd, "exec SMPAPP.ELF\r")
+        # The two-thread demo must run natively (a guest on Core 1 gets no
+        # threads): SMPAPP.ELF on the ARM root, SMP-RV.ELF on the RISC-V root.
+        rv = "riscv" in SHELL_PROMPT
+        smp = "SMP-RV.ELF" if rv else "SMPAPP.ELF"
+        smp_tag = "SMP-RV" if rv else "SMPAPP"
+        smp_rc = "0xe" if rv else "0x4"  # exit 0xE00 / 0x400 + asid
+
+        # Test 1: Non-blocking `exec <smp>` -> prompt returns immediately, then `kill <smp>`!
+        write_slow(fd, f"exec {smp}\r")
         r1a = read_mux_until(fd, parser, PROMPT, timeout=4.0, end_only=True)
-        chk("started [" in r1a[0][0], "exec SMPAPP.ELF returned prompt immediately!", repr(r1a[0][0]))
+        chk("started [" in r1a[0][0], f"exec {smp} returned prompt immediately!", repr(r1a[0][0]))
         r1b = collect_mux_for(fd, parser, 0.5)
         write_slow(fd, "ps\r")
         r1p = read_mux_until(fd, parser, PROMPT, timeout=4.0, end_only=True)
-        chk("SMPAPP.ELF" in r1p[0][0], "ps shows SMPAPP.ELF running live while prompt is active!", repr(r1p[0][0]))
-        write_slow(fd, "kill SMPAPP.ELF\r")
+        chk(smp in r1p[0][0], f"ps shows {smp} running live while prompt is active!", repr(r1p[0][0]))
+        write_slow(fd, f"kill {smp}\r")
         r1k = read_mux_until(fd, parser, PROMPT, timeout=6.0, end_only=True)
         r1, op1, cl1 = merge_mux(r1a, r1b, r1p, r1k)
-        chk("killed [" in r1k[0][0] and "cpus=0+1" in r1k[0][0] and "exit 0x4" in r1k[0][0],
-            "kill SMPAPP.ELF stopped dual-core app cleanly (`cpus=0+1`, `exit 0x4xx`)", repr(r1k[0][0]))
-        chk(len(op1) == 1 and op1[0][0] == 1 and "SMPAPP.ELF" in op1[0][1],
-            "dynamically opened ONLY tty1 for SMPAPP.ELF", repr(op1))
-        chk(len(cl1) == 1 and cl1[0][0] == 1 and "K:0x4" in cl1[0][1],
-            "dynamically closed & dismissed tty1 window on `kill SMPAPP.ELF`", repr(cl1))
+        chk("killed [" in r1k[0][0] and "cpus=0+1" in r1k[0][0] and f"exit {smp_rc}" in r1k[0][0],
+            f"kill {smp} stopped dual-core app cleanly (`cpus=0+1`, `exit {smp_rc}xx`)", repr(r1k[0][0]))
+        chk(len(op1) == 1 and op1[0][0] == 1 and smp in op1[0][1],
+            f"dynamically opened ONLY tty1 for {smp}", repr(op1))
+        chk(len(cl1) == 1 and cl1[0][0] == 1 and f"K:{smp_rc}" in cl1[0][1],
+            f"dynamically closed & dismissed tty1 window on `kill {smp}`", repr(cl1))
         chk("iter=0" in r1.get(1, "") and "iter=1" in r1.get(1, "")
-            and "[SMPAPP] t0+t1 8MB OK" in r1.get(1, ""),
+            and f"[{smp_tag}] t0+t1 8MB OK" in r1.get(1, ""),
             "tty1 captured live infinite-loop iterations (iter=0, iter=1) + 8MB OK", repr(r1.get(1, "")))
-        chk("[SMPAPP t0]" not in r1[0] and 2 not in r1,
+        chk(f"[{smp_tag} t0]" not in r1[0] and 2 not in r1,
             "root (ch 0) stayed clean & no unused PTYs opened", repr(list(r1.keys())))
 
         # Test 2: Non-blocking `spawn PROD.ELF CONS.ELF` -> `shm` (REFS=2 LIVE!) -> `kill PROD.ELF CONS.ELF`!
@@ -439,7 +446,7 @@ def run_test(dev: str) -> int:
             "kill CASE.ELF closed tty1 window cleanly", repr(cl_c))
 
         # Test 3: 3 simultaneous apps -> 3 dynamic PTYs -> `kill all`!
-        write_slow(fd, "spawn HELLO.ELF VMEM.ELF SMPAPP.ELF\r")
+        write_slow(fd, f"spawn HELLO.ELF VMEM.ELF {smp}\r")
         r2a = read_mux_until(fd, parser, PROMPT, timeout=5.0, end_only=True)
         r2b = collect_mux_for(fd, parser, 0.7)
         write_slow(fd, "kill all\r")

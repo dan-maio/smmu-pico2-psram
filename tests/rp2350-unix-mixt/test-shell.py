@@ -103,6 +103,10 @@ def main() -> int:
             return 1
         print("[OK] Connected to the live shell prompt!\n")
 
+        # The two-thread demo must run natively (a guest on Core 1 gets no
+        # threads): SMPAPP.ELF on the ARM root, SMP-RV.ELF on the RISC-V root.
+        smp = "SMP-RV.ELF" if "rp2350-riscv" in boot else "SMPAPP.ELF"
+
         tests = [
             ("help", "Commands:", "help lists commands"),
             ("uname", "RP2350-UnixLite", "uname identifies 2-core SMP OS"),
@@ -115,13 +119,13 @@ def main() -> int:
             # negative (exit 0xffff...), so "(exit 0x1" with 3 digits is success.
             ("wait", "HELLO.ELF  (exit 0x1", "wait reaps finished /HELLO.ELF cleanly"),
             ("cat HELLO.LOG", "OK", "cat verifies /HELLO.LOG written by PIC app"),
-            ("exec SMPAPP.ELF", "started [", "exec starts /SMPAPP.ELF in background & returns prompt"),
-            ("kill SMPAPP.ELF", "cpus=0+1", "kill SMPAPP.ELF stops dual-core app cleanly"),
+            (f"exec {smp}", "started [", f"exec starts /{smp} in background & returns prompt"),
+            (f"kill {smp}", "cpus=0+1", f"kill {smp} stops dual-core app cleanly"),
             ("spawn PROD.ELF CONS.ELF", "spawned 2 app(s)", "spawn starts PROD + CONS in background"),
             ("shm", "0x6ff00000", "shm shows live 'ipc0' @ 0x6ff00000"),
             ("kill PROD.ELF CONS.ELF", "exit 0x6", "kill stops both PROD.ELF and CONS.ELF"),
             ("shm rm ipc0", "unlinked 'ipc0'", "shm rm ipc0 reclaims shared frames"),
-            ("spawn HELLO.ELF VMEM.ELF SMPAPP.ELF", "spawned 3 app(s)", "spawn starts 3 concurrent apps in background"),
+            (f"spawn HELLO.ELF VMEM.ELF {smp}", "spawned 3 app(s)", "spawn starts 3 concurrent apps in background"),
             ("kill all", "killed [", "kill all stops all running apps cleanly"),
             ("vtest", "vtest: 16 MiB new float[4M]/delete[] + 16 MiB .vram_bss: OK", "vtest passes 16 MiB new[]/delete[] + 16 MiB .vram_bss"),
             ("ps", "kernel/shell", "ps reports kernel/shell"),
