@@ -1,3 +1,5 @@
 build/
 xpacks/
 __pycache__/
+tests/rp2350-unix-mixt/tpc/*.elf
+tests/rp2350-unix-mixt/tpc/*.BIN

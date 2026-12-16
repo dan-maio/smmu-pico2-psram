@@ -411,8 +411,13 @@ rp2350-arm:/# wait
 
 ## 7.4 A new app without reflashing
 
-1. Build the `.BIN` with the commands of `docs/TLB-SMMU-MIXT.md` §8.5, using
-   `xpacks/.bin/arm-none-eabi-gcc` or `xpacks/.bin/riscv-none-elf-gcc`.
+`docs/new_app.md` (and `.pdf`) goes through it step by step, with an
+example app, `TPC.BIN` / `TPC-RV.BIN` in `tests/rp2350-unix-mixt/tpc/`:
+the rules for apps, building on its own with `make`, checking the binary,
+the three ways onto the SD card, and running it. In short:
+
+1. Build the `.BIN` on its own: copy `tests/rp2350-unix-mixt/tpc/` (source +
+   `Makefile`) and run `make` there.
 2. Copy it to the board with `./shell.sh --push MYAPP.BIN` (Section 7.6).
 3. Run `exec MYAPP.BIN` or `spawn MYAPP.BIN` in the shell.
 
@@ -546,7 +551,7 @@ patches/micro-os-plus-iii/  the two kernel patches
 tlb_smmu/                   libtlb_smmu (include/, src/, CMakeLists.txt)
 tests/rp2350-unix-lite/     main.cpp (the OS, both roots), fat32, unix_abi.h, unix.ld,
                             apps/, apps_rv/, rv_sup/
-tests/rp2350-unix-mixt/     arm_sup/, shared/, solver/, root-rv/ (unix_rv.ld, include/),
+tests/rp2350-unix-mixt/     arm_sup/, shared/, solver/, tpc/, root-rv/ (unix_rv.ld, include/),
                             mux.py, xfer.py, term.py, test-shell.py
 shell.sh                    build + flash + terminal / board tests
 README.md, README.pdf       this document
