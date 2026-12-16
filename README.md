@@ -574,11 +574,34 @@ tests/rp2350-unix-mixt/     arm_sup/, shared/, solver/, oper/, tpc/, tpc-split/,
                             mux.py, xfer.py, term.py, test-shell.py
 shell.sh                    build + flash + terminal / board tests
 README.md, README.pdf       this document
-docs/                       ABSTRACT, ABSTRACT_explained, TLB-SMMU-MIXT (+ PDFs, build-pdf.sh)
+docs/                       ABSTRACT, ABSTRACT_explained, TLB-SMMU-MIXT, new_app (+ PDFs, build-pdf.sh)
 xpacks/                     (not in git) the linked tools
 build/xpacks/               (not in git) the µOS++ clones
 build/arm, build/riscv      (not in git) the two builds
 ```
+
+## 8.1 `tests/rp2350-unix-lite/`: the OS, despite the name
+
+The folder holds **the OS itself**, not an old test. It is the "lite" part
+of the original tree (`mmu/tlb_smmu/tests/rp2350-unix-lite`), on which
+RP2350-UnixMixt was built, copied with its original name. The build cannot
+work without it:
+
+| File / folder | Used by | What it is |
+|---|---|---|
+| `main.cpp` | `CMakeLists.txt` (both roots) | the OS: shell, process slots, system calls (`g_unix_api`), Core 1 switching, boot self-test |
+| `fat32.cpp`, `fat32.h` | `CMakeLists.txt` | the FAT32 driver for SD partition 1 |
+| `unix.ld` | `CMakeLists.txt` (ARM root) | the linker script of the ARM root (the RISC-V root uses `tests/rp2350-unix-mixt/root-rv/unix_rv.ld`) |
+| `unix_abi.h` | the OS, every app, the supervisors, `solver/mat_common.h`, the example Makefiles | the app ABI: the 16-byte header and the `unix_api_t` table |
+| `apps/*.c`, `apps/ipc_ring.h`, `apps/app.ld` | `cmake/guest-apps.cmake`, the example Makefiles (`app.ld`) | the 7 built-in ARM apps and the ARM app linker script |
+| `apps_rv/*.c`, `apps_rv/app_rv.ld` | `cmake/guest-apps.cmake`, the example Makefiles (`app_rv.ld`) | the 7 built-in RISC-V apps and the RISC-V app linker script |
+| `rv_sup/` | `cmake/guest-apps.cmake` (ARM root); `rv_bridge.h` also in the RISC-V examples | the RISC-V guest supervisor (`rv_sup.c`, `rv_entry.S`, `rv_sup.ld`); `rv_bridge.h` gives `URV3_MAGIC` and the mailbox |
+| `apps/calc.c` | **nothing** | an ARM FPU demo app (`CALC.BIN`). The original tree had only an optional `make app-calc` target for it, never in the normal build, and the CMake build does not build it. It is kept as a sample. |
+
+The example apps in `tests/rp2350-unix-mixt/` (`oper/`, `tpc/`,
+`tpc-split/`) use this folder as their `SDK` (`make SDK=...`), for
+`unix_abi.h`, `rv_bridge.h` and the two app linker scripts. The ARM image
+also keeps the name: `build/arm/rp2350-unix-lite.elf`.
 
 # 9. Differences from the Makefile build in `tlb_smmu/tests/`
 
