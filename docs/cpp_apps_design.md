@@ -557,6 +557,9 @@ folder `micro-os-tlb-smmu-elf`, branch `micro-os-tlb-smmu-elf`.
   | 16 built-in apps | 71 + 4 skipped | 71 + 4 skipped |
   | no apps | 15, 44 skipped | 15, 44 skipped |
 
+  Since then the self-test has one more check (`rm *.tmp`, the shell's
+  wildcard `rm`): add 1 to each pass count (`--all` on the ARM root: 87).
+
 **After step 2: stripped `.ELF` files.** The app Makefiles now run
 `objcopy --strip-unneeded -R .comment -R .ARM.attributes` after the link.
 That removes the symbols no relocation names and the two notes. The

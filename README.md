@@ -428,9 +428,9 @@ image is byte-identical whatever folder the project is in.
 
   | Image | ARM root | RISC-V root |
   |---|---|---|
-  | `--all` (27 apps; `--test` implies it) | 86 | 82, 4 skipped |
-  | 16 built-in apps (`--apps all`) | 71, 4 skipped | 71, 4 skipped |
-  | no apps (the default) | 15, 44 skipped | 15, 44 skipped |
+  | `--all` (27 apps; `--test` implies it) | 87 | 83, 4 skipped |
+  | 16 built-in apps (`--apps all`) | 72, 4 skipped | 72, 4 skipped |
+  | no apps (the default) | 16, 44 skipped | 16, 44 skipped |
 
   Each app adds one install check. The 2 CPPDEMO checks and the 2 CPPEH
   checks are skipped when the `.ELF` file is not in the image, and always on
@@ -602,7 +602,10 @@ build the apps into the image, and `main.cpp` writes them at every boot:
   lists them under `Installed apps (N):` (`N = 0` by default).
 - **They are rewritten at every boot.** Building without them does not
   delete anything: files already on the card (from an earlier `--all` or
-  `--push`) stay until you `rm` them.
+  `--push`) stay until you `rm` them. `rm` takes several names and the
+  wildcards `*` and `?`: `rm *.BIN` removes every `.BIN` file. The apps built
+  into the image come back at the next boot, as they are written at every
+  boot.
 - **`README.TXT`** (a one-line banner) is still written by `main.cpp` at
   every boot. It is not an app.
 - **The boot self-test** runs a group of checks only if all the apps it uses

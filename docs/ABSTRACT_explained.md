@@ -1170,7 +1170,7 @@ folder, and CMake recompiles only what the change affects:
 | `SYS_KHZ` | `250000` | RP2350 system clock (`250 MHz`); PSRAM QMI auto-tunes to `125 MHz` |
 | `SD_PIO_SDIO` | `OFF` (`--spi`) | `OFF` = hardware `SPI1` (default, zero power-cycle quirks); `ON` = opt-in `PIO0` 4-bit SDIO (`--sdio`) |
 | `SD_SPI_MHZ` | `42` (`41.66 MHz`) | microSD bus clock (`25`, `32`, or `42` MHz) |
-| `INTERACTIVE_SHELL` | `ON` (presets, `shell.sh`) | `ON` = run the boot self-test (71 checks with the 16 built-in apps) then open interactive board shell; `OFF` = automated exit via `run.sh` |
+| `INTERACTIVE_SHELL` | `ON` (presets, `shell.sh`) | `ON` = run the boot self-test (72 checks with the 16 built-in apps) then open interactive board shell; `OFF` = automated exit via `run.sh` |
 | `FRAMES_KB` | `128` | Resident SRAM frame pool (`32 × 4 KB` frames) |
 | `UNIX_SWAP_KIND` | `TLB_SWAP_TIERED` | 7 MB PSRAM fast swap + 1 GB microSD cold spill (override with `-DEXTRA_DEFS=UNIX_SWAP_KIND=TLB_SWAP_SDCARD` or `TLB_SWAP_PSRAM`) |
 

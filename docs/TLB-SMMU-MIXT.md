@@ -427,7 +427,10 @@ build the apps into the image, and `main.cpp` writes them at every boot:
   lists them under `Installed apps (N):` (`N = 0` by default).
 - **They are rewritten at every boot.** Building without them does not
   delete anything: files already on the card (from an earlier `--all` or
-  `--push`) stay until you `rm` them.
+  `--push`) stay until you `rm` them. `rm` takes several names and the
+  wildcards `*` and `?`: `rm *.BIN` removes every `.BIN` file. The apps built
+  into the image come back at the next boot, as they are written at every
+  boot.
 - **`README.TXT`** (a one-line banner) is still written by `main.cpp` at
   every boot. It is not an app.
 - **The boot self-test** runs a group of checks only if all the apps it uses
@@ -460,7 +463,7 @@ folder. Set its two variables for your machine:
 - `OPENOCD`: its default is under the Desktop µOS++ build.
 
 `-DAPPS=all -DEXTRA_APPS=` matter: the build folder keeps the values of
-the last `shell.sh` run (no apps, by default), and the 71 checks need the 16
+the last `shell.sh` run (no apps, by default), and the 72 checks need the 16
 built-in apps.
 
 The self-test build uses the same `build/arm` folder as the interactive one.
@@ -480,7 +483,7 @@ in `run.log` next to the ELF. Two things to know:
 
 The RISC-V root has no `run.sh`: the xPack OpenOCD cannot debug the Hazard3
 cores over the Arm debug port. Use `./shell.sh --root riscv --apps all` and
-read the self-test result on the UART (the last lines are `Totals: checks 71
+read the self-test result on the UART (the last lines are `Totals: checks 72
 pass / 0 fail / 4 skipped ...` and `RESULT: PASS`; the 4 skipped are the
 CPPDEMO and CPPEH `.ELF` checks, not possible on the RISC-V root yet).
 
@@ -494,7 +497,7 @@ Prompt `rp2350-arm:/# ` (ARM root) or `rp2350-riscv:/# ` (RISC-V root), full lin
 | `help` | list the commands |
 | `uname` | OS name, root ISA, clock, and active SD driver mode/clock |
 | `arch` | live `ARCHSEL_STATUS`, which ISA each core runs, switch count, CPUs online |
-| `ls`, `cat <f>`, `write <f> <text>`, `rm <f>` | FAT32 files on partition 1 |
+| `ls`, `cat <f>`, `write <f> <text>`, `rm <f> [...]` | FAT32 files on partition 1; `rm` takes several names and the wildcards `*` / `?` (`rm *.BIN`) |
 | `rx <f> <size>`, `tx <f>` | CRC32-checked file transfer (used by `xfer.py`) |
 | `exec <bin> [arg]` | start one app in the background (native or guest, decided by its header) |
 | `spawn <b1> [b2..b4]` | start up to 4 apps at once |

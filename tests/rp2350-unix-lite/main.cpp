@@ -2591,6 +2591,103 @@ ls_cb (const fat32_dirent_info_t* e, void*)
             static_cast<unsigned long> (e->first_clus));
 }
 
+/* rm with wildcards: '*' (any run of characters) and '?' (one character),
+ * case-insensitive, on the files of the root directory (8.3 names). */
+static bool
+name_match (const char* pat, const char* name)
+{
+  auto up = [] (char c) { return (c >= 'a' && c <= 'z') ? char (c - 32) : c; };
+  const char* star   = nullptr; /* last '*' seen, and where it resumed */
+  const char* resume = nullptr;
+  while (*name)
+    {
+      if (*pat == '*')
+        {
+          star   = pat++;
+          resume = name;
+        }
+      else if (*pat == '?' || (*pat && up (*pat) == up (*name)))
+        {
+          pat++;
+          name++;
+        }
+      else if (star)
+        {
+          pat  = star + 1;
+          name = ++resume;
+        }
+      else
+        return false;
+    }
+  while (*pat == '*')
+    pat++;
+  return *pat == '\0';
+}
+
+struct rm_match_t
+{
+  const char* pat;
+  char        names[32][13]; /* deleted after the listing, not during it */
+  unsigned    n;
+  bool        more;          /* more matches than names[] holds */
+};
+
+static void
+rm_match_cb (const fat32_dirent_info_t* e, void* ctx)
+{
+  rm_match_t* m = static_cast<rm_match_t*> (ctx);
+  if ((e->attr & 0x10u) || !name_match (m->pat, e->name)) /* not folders */
+    return;
+  if (m->n < sizeof (m->names) / sizeof (m->names[0]))
+    std::strcpy (m->names[m->n++], e->name);
+  else
+    m->more = true;
+}
+
+/* rm NAME, or rm PATTERN with '*' / '?': 0 if at least one file went. */
+static int
+cmd_rm (const char* arg)
+{
+  if (!std::strpbrk (arg, "*?"))
+    {
+      int r = fat32_remove_file (&g_fs, arg);
+      if (r == 0)
+        shprintf ("  removed /%s\n", arg);
+      else
+        shprintf ("  rm: /%s not found\n", arg);
+      return r;
+    }
+  static rm_match_t m; /* 420 B: not on the shell's stack */
+  unsigned          removed = 0u, failed = 0u;
+  do /* again while names[] was full */
+    {
+      m.pat  = arg;
+      m.n    = 0u;
+      m.more = false;
+      if (fat32_list_root (&g_fs, rm_match_cb, &m) < 0)
+        break;
+      unsigned gone = 0u;
+      for (unsigned i = 0u; i < m.n; ++i)
+        if (fat32_remove_file (&g_fs, m.names[i]) == 0)
+          {
+            shprintf ("  removed /%s\n", m.names[i]);
+            removed++;
+            gone++;
+          }
+        else
+          {
+            shprintf ("  rm: could not remove /%s\n", m.names[i]);
+            failed++;
+          }
+      if (gone == 0u) /* no progress: stop, do not loop */
+        break;
+    }
+  while (m.more);
+  shprintf ("  rm %s: %u removed%s\n", arg, removed,
+            failed ? ", some failed" : (removed ? "" : " (no match)"));
+  return removed ? 0 : -1;
+}
+
 static void
 cmd_free (void)
 {
@@ -3016,7 +3113,7 @@ run_shell_cmd (const char* line, bool echo_prompt = true)
 
   if (std::strcmp (argv[0], "help") == 0)
     {
-      shprintf ("  Commands: uname, arch, ls, cat <f>, write <f> <txt>, rm <f>, echo <txt>,\n"
+      shprintf ("  Commands: uname, arch, ls, cat <f>, write <f> <txt>, rm <f|*.BIN>, echo <txt>,\n"
                 "            rx <f> <sz>, tx <f>, free, ps, shm [rm <n>|clear],\n"
                 "            exec <bin>, spawn <b1> [b2..b4], kill <pid|name|all> [...],\n"
                 "            wait, mux [on|off], vtest, sdbench, exit\n");
@@ -3110,9 +3207,10 @@ run_shell_cmd (const char* line, bool echo_prompt = true)
     }
   if (std::strcmp (argv[0], "rm") == 0 && argc >= 2)
     {
-      int r = fat32_remove_file (&g_fs, argv[1]);
-      if (r == 0)
-        shprintf ("  removed /%s\n", argv[1]);
+      int r = 0;
+      for (int i = 1; i < argc; ++i) /* rm A.BIN B.BIN *.LOG */
+        if (cmd_rm (argv[i]) != 0)
+          r = -1;
       return r;
     }
   if (std::strcmp (argv[0], "free") == 0)
@@ -3719,6 +3817,20 @@ os_main (int argc, char* argv[])
          "cmd: write NOTE.TXT");
   check (run_shell_cmd ("cat NOTE.TXT") == 0, "cmd: cat NOTE.TXT");
   check (run_shell_cmd ("rm NOTE.TXT") == 0, "cmd: rm NOTE.TXT");
+  /* rm with a wildcard: two files go, a third with another extension stays. */
+  {
+    bool ok = fat32_write_file (&g_fs, "RMT1.TMP", "1", 1u) == 0
+              && fat32_write_file (&g_fs, "RMT2.TMP", "2", 1u) == 0
+              && fat32_write_file (&g_fs, "RMT3.KEP", "3", 1u) == 0;
+    ok      = ok && run_shell_cmd ("rm *.tmp") == 0;
+    uint32_t got = 0u;
+    char     b[2];
+    ok = ok && fat32_read_file (&g_fs, "RMT1.TMP", b, sizeof b, &got) != 0
+         && fat32_read_file (&g_fs, "RMT2.TMP", b, sizeof b, &got) != 0
+         && fat32_read_file (&g_fs, "RMT3.KEP", b, sizeof b, &got) == 0;
+    fat32_remove_file (&g_fs, "RMT3.KEP");
+    check (ok, "cmd: rm *.tmp (wildcard: the 2 .TMP files go, RMT3.KEP stays)");
+  }
   if (need (3, "exec/wait " N_HELLO, { N_HELLO }))
     {
       check (run_shell_cmd ("exec " N_HELLO) == 0,
