@@ -4,7 +4,7 @@ subtitle: "Plain-English Technical Abstract: Virtual Memory, POSIX Shell, Multip
 date: "16 December 2026"
 ---
 
-*This copy belongs to `micro-os-tlb-smmu`: paths are relative to that folder, and the OS is built with CMake on µOS++ IIIe SMP, fetched by `scripts/clone-deps.sh` (Section 5.3).*
+*This copy belongs to `micro-os-tlb-smmu-elf`: paths are relative to that folder, and the OS is built with CMake on µOS++ IIIe SMP, fetched by `scripts/clone-deps.sh` (Section 5.3).*
 
 # 1. Executive Summary
 
@@ -338,7 +338,7 @@ channels are completely decoupled from CPU count:
 ## 5.1 Everyday Launcher (`shell.sh`)
 
 ```sh
-cd micro-os-tlb-smmu
+cd micro-os-tlb-smmu-elf
 xpm install                          # once: compilers + OpenOCD (Section 5.3)
 scripts/clone-deps.sh                # once: fetch µOS++ (Section 5.3)
 
@@ -636,7 +636,7 @@ riscv-none-elf-gcc -march=rv32imac_zicsr_zifencei_zba_zbb_zbs -mabi=ilp32 \
 riscv-none-elf-objcopy -O binary mytest_rv.elf MYTEST-RV.BIN
 
 # Upload live over UART0 and run on either root
-cd ../..                           # back to micro-os-tlb-smmu
+cd ../..                           # back to micro-os-tlb-smmu-elf
 ./shell.sh --push tests/rp2350-unix-lite/MYTEST.BIN
 ./shell.sh --push tests/rp2350-unix-lite/MYTEST-RV.BIN
 # rp2350-arm:/# spawn MYTEST.BIN MYTEST-RV.BIN

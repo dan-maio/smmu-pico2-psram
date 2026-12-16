@@ -6,8 +6,8 @@
 #   make clean
 #
 # Override XPACKS_BIN / SDK when the folder is somewhere else, e.g.
-#   make SDK=/path/micro-os-tlb-smmu/tests/rp2350-unix-lite \
-#        XPACKS_BIN=/path/micro-os-tlb-smmu/xpacks/.bin
+#   make SDK=/path/micro-os-tlb-smmu-elf/tests/rp2350-unix-lite \
+#        XPACKS_BIN=/path/micro-os-tlb-smmu-elf/xpacks/.bin
 
 ROOT       ?= ../../..
 XPACKS_BIN ?= $(ROOT)/xpacks/.bin

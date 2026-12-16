@@ -1,12 +1,14 @@
 ---
-title: "micro-os-tlb-smmu"
+title: "micro-os-tlb-smmu-elf"
 subtitle: "How it is built: xpm tools, cloning µOS++, patching, building with CMake, flashing and running"
 date: "16 December 2026"
 ---
 
 # 1. What this is
 
-`micro-os-tlb-smmu` is a self-contained, portable copy of **RP2350-UnixMixt**,
+`micro-os-tlb-smmu-elf` is the branch of `micro-os-tlb-smmu` for the ELF app
+loader (full C++ apps, `docs/cpp_apps_design.md`); until that work lands, it
+is the same code. It is a self-contained, portable copy of **RP2350-UnixMixt**,
 the OS of `mmu/tlb_smmu/tests/rp2350-unix-mixt` in the original tree. It runs on µOS++ IIIe SMP with
 the software MMU library `libtlb_smmu`, and is built with CMake. One set of
 sources gives two firmware images, called *roots*:
@@ -105,7 +107,7 @@ Each root needs **both** compilers: it also builds the apps of the other ISA.
 ## 3.2 Installing
 
 ```sh
-cd micro-os-tlb-smmu
+cd micro-os-tlb-smmu-elf
 xpm install
 ```
 

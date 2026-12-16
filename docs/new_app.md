@@ -36,7 +36,7 @@ tests/rp2350-unix-mixt/
 writes `/CALC.LOG` and returns `0x300 + asid`. Build it with `make` in its
 folder, like the others.
 
-All commands below run from the project folder `micro-os-tlb-smmu/`, unless
+All commands below run from the project folder `micro-os-tlb-smmu-elf/`, unless
 a step says otherwise.
 
 # 2. The rules every app follows

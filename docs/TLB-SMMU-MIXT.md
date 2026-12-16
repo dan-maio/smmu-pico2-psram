@@ -4,7 +4,7 @@ subtitle: "A plain-English guide to the ARM root, the RISC-V root, building, fla
 date: "16 December 2026"
 ---
 
-*This copy belongs to `micro-os-tlb-smmu`: paths are relative to that folder, and the OS is built with CMake on µOS++ IIIe SMP, fetched by `scripts/clone-deps.sh` (Section 6.1).*
+*This copy belongs to `micro-os-tlb-smmu-elf`: paths are relative to that folder, and the OS is built with CMake on µOS++ IIIe SMP, fetched by `scripts/clone-deps.sh` (Section 6.1).*
 
 # 1. What This Is, in One Page
 
@@ -38,7 +38,7 @@ handful of lines differ, selected automatically by the compiler (Section 4).
 You pick the root when you start it:
 
 ```sh
-cd micro-os-tlb-smmu
+cd micro-os-tlb-smmu-elf
 xpm install                # once: compilers + OpenOCD (Section 6.1)
 scripts/clone-deps.sh      # once: fetch µOS++ (Section 6.1)
 ./shell.sh --root arm      # build, flash and talk to the ARM root
@@ -328,11 +328,11 @@ place it in SRAM as before.
 
 ## 6.2 The everyday way: `shell.sh`
 
-`shell.sh` is at the top of `micro-os-tlb-smmu`. The host tools it calls
+`shell.sh` is at the top of `micro-os-tlb-smmu-elf`. The host tools it calls
 are in `tests/rp2350-unix-mixt/`.
 
 ```sh
-cd micro-os-tlb-smmu
+cd micro-os-tlb-smmu-elf
 
 ./shell.sh --root arm            # build + flash ARM root (default: 7 MB PSRAM + SPI1 41.66 MHz)
 ./shell.sh --root riscv          # build + flash RISC-V root (default: 7 MB PSRAM + SPI1 41.66 MHz)
