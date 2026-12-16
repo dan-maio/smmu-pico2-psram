@@ -375,7 +375,9 @@ struct proc_slot_t
   uint8_t        tty_ch; /* 0 = headless (no terminal yet), 1..8 = dynamic PTY */
   bool           is_guest; /* true = guest-ISA app on Core 1 (not a µOS++ thread) */
   uint32_t       code_len;
-  uint32_t       entry_off;
+  uint32_t       entry_off;   /* app_entry, from code_base */
+  uint32_t       code_base;   /* where the app's code is: the PSRAM app area, or image */
+  uint8_t*       code_blk;    /* its block in the PSRAM app area (freed at exit), or null */
   volatile bool  ready;
   volatile bool  done;
   volatile bool  stop_req;
@@ -1024,6 +1026,167 @@ scl_error_name (loader::error e)
     }
 }
 
+/* -------------------------------------------------------------------------
+ * The PSRAM app area (docs/psram_flash_apps_design.md, step 1): 512 KB of
+ * PSRAM between the L2 page tables (0-512 KB) and the swap tier (1-8 MB),
+ * unused before. exec reads an app's file into the top of its largest free
+ * gap and places the app's code there (code, constants, unwind tables); the
+ * app's globals, heap and stacks stay in its SRAM slot. Accessed through the
+ * cached alias only, so both cores see the same bytes. A few blocks at once
+ * (one per running app, the file while it loads, sdbench's scratch): a small
+ * table of used blocks, sorted by address, first fit.
+ * ------------------------------------------------------------------------- */
+
+/* Flash (16 MB at 0x10000000): the kernel image from the start, the app
+ * store (steps 4 and 5) from 4 MB to the end. */
+constexpr uint32_t kFlashBase     = 0x10000000u;
+constexpr uint32_t kFlashBytes    = 16u * 1024u * 1024u;
+constexpr uint32_t kAppStoreBase  = 0x10400000u;
+constexpr uint32_t kAppStoreBytes = 12u * 1024u * 1024u;
+
+constexpr uint32_t kAppAreaBase   = 0x11080000u; /* cached alias */
+constexpr uint32_t kAppAreaBytes  = 512u * 1024u;
+constexpr uint32_t kAppAreaAlign  = 32u;
+constexpr unsigned kAppAreaBlocks = 16u;
+
+struct app_area_blk_t
+{
+  uint32_t off; /* from kAppAreaBase */
+  uint32_t len; /* 0 = unused entry */
+};
+static app_area_blk_t s_area[kAppAreaBlocks]; /* used blocks, sorted by off */
+static unsigned       s_area_n = 0u;
+static mutex          s_area_mtx{ "app-area" };
+
+static bool
+app_area_ok (void)
+{
+  return tlb_uos_psram_ok ();
+}
+
+/* The largest free gap: its offset and size. */
+static uint32_t
+app_area_largest_l (uint32_t* at)
+{
+  uint32_t best = 0u, best_at = 0u, cur = 0u;
+  for (unsigned i = 0u; i <= s_area_n; ++i)
+    {
+      const uint32_t end = (i < s_area_n) ? s_area[i].off : kAppAreaBytes;
+      if (end - cur > best)
+        {
+          best    = end - cur;
+          best_at = cur;
+        }
+      if (i < s_area_n)
+        cur = s_area[i].off + s_area[i].len;
+    }
+  *at = best_at;
+  return best;
+}
+
+static uint32_t
+app_area_largest (uint32_t* at)
+{
+  s_area_mtx.lock ();
+  uint32_t n = app_area_largest_l (at);
+  s_area_mtx.unlock ();
+  return n;
+}
+
+/* Reserve [off, off + len) (inside a free gap, checked by the caller). */
+static uint8_t*
+app_area_take_l (uint32_t off, uint32_t len)
+{
+  if (s_area_n >= kAppAreaBlocks || len == 0u)
+    return nullptr;
+  unsigned i = 0u;
+  while (i < s_area_n && s_area[i].off < off)
+    ++i;
+  for (unsigned j = s_area_n; j > i; --j)
+    s_area[j] = s_area[j - 1u];
+  s_area[i] = app_area_blk_t{ off, len };
+  s_area_n++;
+  return reinterpret_cast<uint8_t*> (kAppAreaBase + off);
+}
+
+/* First fit: `len` bytes (rounded up to 32), or null. */
+static uint8_t*
+app_area_alloc (uint32_t len)
+{
+  len = (len + kAppAreaAlign - 1u) & ~(kAppAreaAlign - 1u);
+  s_area_mtx.lock ();
+  uint8_t* r   = nullptr;
+  uint32_t cur = 0u;
+  for (unsigned i = 0u; i <= s_area_n && r == nullptr; ++i)
+    {
+      const uint32_t end = (i < s_area_n) ? s_area[i].off : kAppAreaBytes;
+      if (end - cur >= len)
+        r = app_area_take_l (cur, len);
+      if (i < s_area_n)
+        cur = s_area[i].off + s_area[i].len;
+    }
+  s_area_mtx.unlock ();
+  return r;
+}
+
+static void
+app_area_free (const void* blk)
+{
+  if (blk == nullptr)
+    return;
+  const uint32_t off = static_cast<uint32_t> (reinterpret_cast<uintptr_t> (blk)) - kAppAreaBase;
+  s_area_mtx.lock ();
+  for (unsigned i = 0u; i < s_area_n; ++i)
+    if (s_area[i].off == off)
+      {
+        for (unsigned j = i + 1u; j < s_area_n; ++j)
+          s_area[j - 1u] = s_area[j];
+        s_area_n--;
+        break;
+      }
+  s_area_mtx.unlock ();
+}
+
+/* Keep only the first `len` bytes of a block (rounded up to 32). */
+static void
+app_area_shrink (const void* blk, uint32_t len)
+{
+  len = (len + kAppAreaAlign - 1u) & ~(kAppAreaAlign - 1u);
+  const uint32_t off = static_cast<uint32_t> (reinterpret_cast<uintptr_t> (blk)) - kAppAreaBase;
+  s_area_mtx.lock ();
+  for (unsigned i = 0u; i < s_area_n; ++i)
+    if (s_area[i].off == off && len <= s_area[i].len)
+      s_area[i].len = len;
+  s_area_mtx.unlock ();
+}
+
+static uint32_t
+app_area_used (void)
+{
+  s_area_mtx.lock ();
+  uint32_t u = 0u;
+  for (unsigned i = 0u; i < s_area_n; ++i)
+    u += s_area[i].len;
+  s_area_mtx.unlock ();
+  return u;
+}
+
+/* Write back and drop the XIP cache lines of [addr, addr + len) (cached
+ * PSRAM / flash alias): before the same memory is used through the
+ * uncached alias (sdbench's DMA). The RP2350's maintenance window
+ * (0x18000000 + offset): op 3 = clean by address, 2 = invalidate. */
+static void
+xip_cache_clean_invalidate (uint32_t addr, uint32_t len)
+{
+  const uint32_t off = (addr - 0x10000000u) & ~7u;
+  const uint32_t end = addr - 0x10000000u + len;
+  for (uint32_t o = off; o < end; o += 8u)
+    *reinterpret_cast<volatile uint8_t*> (0x18000000u + o + 3u) = 0u;
+  for (uint32_t o = off; o < end; o += 8u)
+    *reinterpret_cast<volatile uint8_t*> (0x18000000u + o + 2u) = 0u;
+  cpu_mb ();
+}
+
 /* What the loader will place in the slot image, from the section headers:
  * every SHF_ALLOC section, aligned as SCL aligns it, plus the sorted copy
  * of .ARM.exidx that SCL builds after them. The file sits at the end of
@@ -1059,13 +1222,50 @@ elf_placed_bytes (const uint8_t* f, uint32_t flen)
   return used;
 }
 
-/* Load the .ELF app `file` (flen bytes, at the end of the slot) into
- * p->image. Fills the slot's ELF fields; *entry_off = offset of app_entry
+/* The same for a split load: what goes to the code area (the sections that
+ * are not writable, then the sorted .ARM.exidx) and to the data area (the
+ * writable ones), aligned as SCL aligns them. */
+static void
+elf_split_bytes (const uint8_t* f, uint32_t flen, uint32_t* code, uint32_t* data)
+{
+  auto rd16 = [&] (uint32_t o) -> uint32_t {
+    return (o + 2u <= flen) ? static_cast<uint32_t> (f[o] | (f[o + 1u] << 8)) : 0u;
+  };
+  auto rd32 = [&] (uint32_t o) -> uint32_t {
+    uint32_t v = 0u;
+    if (o + 4u <= flen)
+      std::memcpy (&v, f + o, 4u);
+    return v;
+  };
+  const uint32_t shoff = rd32 (32u), shentsize = rd16 (46u), shnum = rd16 (48u);
+  uint32_t       c = 0u, d = 0u, exidx = 0u;
+  for (uint32_t i = 0u; i < shnum; ++i)
+    {
+      const uint32_t sh = shoff + i * shentsize, flags = rd32 (sh + 8u);
+      if ((flags & 2u) == 0u) /* SHF_ALLOC */
+        continue;
+      uint32_t  al = rd32 (sh + 32u);
+      al           = al ? al : 4u;
+      uint32_t& u  = (flags & 1u) ? d : c; /* SHF_WRITE: data */
+      u            = ((u + al - 1u) & ~(al - 1u)) + rd32 (sh + 20u);
+      if (rd32 (sh + 4u) == 0x70000001u) /* SHT_ARM_EXIDX */
+        exidx += rd32 (sh + 20u);
+    }
+  if (exidx)
+    c = ((c + 7u) & ~7u) + exidx;
+  *code = c;
+  *data = d;
+}
+
+/* Load the .ELF app `file` (flen bytes) into p->image, or, when `code_blk`
+ * is given (code_sz bytes in the PSRAM app area), its code there and its
+ * globals into p->image. Fills the slot's ELF fields; *entry_off = offset of app_entry
  * in image. `guest`: an app of the other ISA, run on Core 1 (no imports,
  * no constructors); `sys`: the table libunix's __unix_sys gets (native). */
 static int
 elf_load (proc_slot_t* p, const char* filename, const uint8_t* file, uint32_t flen,
-          uint32_t* entry_off, const unix_api_t* sys, bool guest)
+          uint32_t* entry_off, const unix_api_t* sys, bool guest, uint8_t* code_blk,
+          uint32_t code_sz)
 {
   /* Imports: a native app on the ARM root links against the OS's C++
    * runtime, an ARM guest on the RISC-V root against arm_sup's (Core 1);
@@ -1075,19 +1275,26 @@ elf_load (proc_slot_t* p, const char* filename, const uint8_t* file, uint32_t fl
 #else
   auto resolve = guest ? arm_sup_resolve : app_no_import;
 #endif
-  auto r = reloc::load_no_init (
-      std::span<const std::byte> (reinterpret_cast<const std::byte*> (file), flen),
-      std::span<std::byte> (reinterpret_cast<std::byte*> (p->image), sizeof (p->image)),
-      loader::symbol_source{ resolve, nullptr });
+  const std::span<const std::byte> img (reinterpret_cast<const std::byte*> (file), flen);
+  const std::span<std::byte> slot (reinterpret_cast<std::byte*> (p->image), sizeof (p->image));
+  auto r = code_blk
+               ? reloc::load_split_no_init (
+                     img,
+                     reloc::area{ std::span<std::byte> (reinterpret_cast<std::byte*> (code_blk), code_sz), 0u },
+                     reloc::area{ slot, 0u }, loader::symbol_source{ resolve, nullptr })
+               : reloc::load_no_init (img, slot, loader::symbol_source{ resolve, nullptr });
   if (!r)
     {
       shprintf ("exec: '%s': %s\n", filename, scl_error_name (r.err ()));
       return -1;
     }
   const reloc::module& m = *r;
-  /* All these read the file's tables, still at the end of the slot. */
+  /* All these read the file's tables, still where exec read the file. */
   uint32_t entry = reloc::sym (m, "app_entry");
-  uint32_t base  = static_cast<uint32_t> (reinterpret_cast<uintptr_t> (p->image));
+  uint32_t base  = m.code_run;
+  /* The slot image holds everything (single area), or the globals. */
+  uint8_t* const heap_lo = p->image + (code_blk ? m.data_used : m.used);
+  p->code_base = base;
   if (entry == 0u)
     {
       shprintf ("exec: '%s': no app_entry symbol (extern \"C\" int app_entry (const unix_api_t*, uint32_t))\n",
@@ -1122,7 +1329,7 @@ elf_load (proc_slot_t* p, const char* filename, const uint8_t* file, uint32_t fl
     *reinterpret_cast<const unix_api_t**> (us) = sys;
 #if ELF_NATIVE_RT
   if (!guest)
-    app_heap_init (p, p->image + m.used, p->image + sizeof (p->image));
+    app_heap_init (p, heap_lo, p->image + sizeof (p->image));
 #else
   /* An ARM guest: libunix's __unix_sys is arm_sup's table (vector word 8);
    * its heap is the rest of the image, run by arm_sup (Core 1). */
@@ -1131,7 +1338,7 @@ elf_load (proc_slot_t* p, const char* filename, const uint8_t* file, uint32_t fl
       if (us)
         *reinterpret_cast<uint32_t*> (us)
             = arm_sup_word (GUEST_SUP_BASE + 4u * ARM_SUP_VEC_API);
-      p->heap_lo = p->image + m.used;
+      p->heap_lo = heap_lo;
       p->heap_hi = p->image + sizeof (p->image);
     }
 #endif
@@ -1144,9 +1351,11 @@ elf_load (proc_slot_t* p, const char* filename, const uint8_t* file, uint32_t fl
 static void
 elf_release (proc_slot_t* p)
 {
-  if (p->is_elf)
-    dl_exidx_unregister (static_cast<uint32_t> (reinterpret_cast<uintptr_t> (p->image)));
-  p->is_elf = false;
+  if (p->is_elf || p->code_blk)
+    dl_exidx_unregister (p->code_base);
+  app_area_free (p->code_blk);
+  p->code_blk = nullptr;
+  p->is_elf   = false;
 }
 
 /* In the app's own thread: constructors before app_entry ... */
@@ -1737,7 +1946,7 @@ proc_trampoline (void* arg)
   /* Synchronize instruction stream before jumping into dynamically loaded SRAM code! */
   cpu_sync_i ();
 
-  uintptr_t     entry_addr = reinterpret_cast<uintptr_t> (p->image) + p->entry_off;
+  uintptr_t     entry_addr = p->code_base + p->entry_off;
   upic_entry_fn entry      = reinterpret_cast<upic_entry_fn> (entry_addr | ENTRY_ISA_BIT);
 
   if (p->is_elf)
@@ -2272,30 +2481,55 @@ proc_spawn (unsigned slot, const char* filename, int nargs, char* const* args)
 
   proc_slot_t* p = &s_procs[slot];
 
-  /* The file is read into the slot itself: the image area and the main
-   * stack together (40 KB with APP_IMAGE_KB = 24), as the thread has not
-   * started. An .ELF app's file (symbols, relocations) is only needed while
-   * loading: it is moved to the end of that area, and the loader places the
-   * sections from the start. fat32_read_file() stops at the buffer size, so
-   * a full buffer means the file may be longer: the limit is the area - 1. */
+  /* Where the file is read. With PSRAM: the largest free gap of the app
+   * area, reserved while the app loads; the loader places the code from the
+   * gap's start and the globals in the slot image, and the gap shrinks to
+   * the code afterwards. Without PSRAM: the slot itself, the image area and
+   * the main stack together (40 KB), as the thread has not started; the
+   * loader places everything in the image. Either way the file (symbols,
+   * relocations) is moved to the end of the area and is dead once loaded.
+   * fat32_read_file() stops at the buffer size, so a full buffer means the
+   * file may be longer: the limit is the area - 1. */
   static_assert (offsetof (proc_slot_t, stack0) == offsetof (proc_slot_t, image) + sizeof (p->image),
                  "exec reads the app file into image + stack0: they must be contiguous");
-  uint8_t* const area    = p->image;
-  const uint32_t area_sz = static_cast<uint32_t> (sizeof (p->image) + sizeof (p->stack0));
-  uint32_t       flen    = 0u;
+  p->code_blk  = nullptr;
+  p->code_base = static_cast<uint32_t> (reinterpret_cast<uintptr_t> (p->image));
+  uint8_t* area    = p->image;
+  uint32_t area_sz = static_cast<uint32_t> (sizeof (p->image) + sizeof (p->stack0));
+  uint8_t* gap     = nullptr; /* the reserved app-area gap, while loading */
+  if (app_area_ok ())
+    {
+      s_area_mtx.lock ();
+      uint32_t at = 0u;
+      uint32_t n  = app_area_largest_l (&at) & ~(kAppAreaAlign - 1u);
+      if (n >= 4096u)
+        gap = app_area_take_l (at, n);
+      s_area_mtx.unlock ();
+      if (gap != nullptr)
+        {
+          area    = gap;
+          area_sz = n;
+        }
+    }
+  auto fail = [&] (int rc) {
+    app_area_free (gap);
+    p->code_blk = nullptr;
+    return rc;
+  };
+  uint32_t flen = 0u;
   s_fs_mtx.lock ();
   int fr = fat32_read_file (&g_fs, filename, area, area_sz, &flen);
   s_fs_mtx.unlock ();
   if (fr != 0 || flen < 52u /* an ELF header */)
     {
       shprintf ("exec: cannot read '%s' from FAT32\n", filename);
-      return -2;
+      return fail (-2);
     }
   if (flen >= area_sz)
     {
-      shprintf ("exec: '%s' is too big (an app file is at most %u bytes)\n", filename,
-                static_cast<unsigned> (area_sz - 1u));
-      return -2;
+      shprintf ("exec: '%s' is too big (an app file is at most %u bytes%s)\n", filename,
+                static_cast<unsigned> (area_sz - 1u), gap ? " now" : "");
+      return fail (-2);
     }
 
   const uint8_t* f      = area;
@@ -2313,7 +2547,7 @@ proc_spawn (unsigned slot, const char* filename, int nargs, char* const* args)
     {
       shprintf ("exec: '%s' is not an .ELF app (an ELF relocatable object, docs/new_app.md)\n",
                 filename);
-      return -3;
+      return fail (-3);
     }
   /* An ARM or RISC-V .ELF: native when it is of the root's ISA, else a
    * guest on Core 1. */
@@ -2322,25 +2556,49 @@ proc_spawn (unsigned slot, const char* filename, int nargs, char* const* args)
     {
       shprintf ("exec: '%s' is an ELF file for neither ARM nor RISC-V (e_machine %u)\n",
                 filename, static_cast<unsigned> (machine));
-      return -3;
+      return fail (-3);
     }
   is_guest_app = (machine == 243u) != (ROOT_RV != 0);
   /* Move the file to the end of the area (4-byte aligned), and check
    * that what the loader places from the start stays below it. */
   const uint32_t file_at = (area_sz - flen) & ~3u;
   std::memmove (area + file_at, area, flen);
-  const uint32_t need = elf_placed_bytes (area + file_at, flen);
-  if (need > file_at || need > sizeof (p->image))
+  uint32_t code_sz = 0u;
+  if (gap != nullptr)
     {
-      shprintf ("exec: '%s' needs %u bytes in the slot; with its %u-byte file, %u fit\n",
-                filename, static_cast<unsigned> (need), static_cast<unsigned> (flen),
-                static_cast<unsigned> (file_at < sizeof (p->image) ? file_at : sizeof (p->image)));
-      return -3;
+      uint32_t data = 0u;
+      elf_split_bytes (area + file_at, flen, &code_sz, &data);
+      code_sz = (code_sz + kAppAreaAlign - 1u) & ~(kAppAreaAlign - 1u);
+      if (code_sz == 0u || code_sz > file_at || data > sizeof (p->image))
+        {
+          shprintf ("exec: '%s' needs %u bytes of code (%u fit below its %u-byte file) and %u of globals (%u fit)\n",
+                    filename, static_cast<unsigned> (code_sz), static_cast<unsigned> (file_at),
+                    static_cast<unsigned> (flen), static_cast<unsigned> (data),
+                    static_cast<unsigned> (sizeof (p->image)));
+          return fail (-3);
+        }
+    }
+  else
+    {
+      const uint32_t need = elf_placed_bytes (area + file_at, flen);
+      if (need > file_at || need > sizeof (p->image))
+        {
+          shprintf ("exec: '%s' needs %u bytes in the slot; with its %u-byte file, %u fit\n",
+                    filename, static_cast<unsigned> (need), static_cast<unsigned> (flen),
+                    static_cast<unsigned> (file_at < sizeof (p->image) ? file_at : sizeof (p->image)));
+          return fail (-3);
+        }
     }
   if (elf_load (p, filename, area + file_at, flen, &entry_off,
-                is_guest_app ? nullptr : &g_unix_api, is_guest_app)
+                is_guest_app ? nullptr : &g_unix_api, is_guest_app, gap, code_sz)
       != 0)
-    return -3;
+    return fail (-3);
+  if (gap != nullptr)
+    {
+      /* The file is dead: the block keeps only the code. */
+      app_area_shrink (gap, code_sz);
+      p->code_blk = gap;
+    }
   p->is_elf = true;
 
   std::snprintf (p->name, sizeof (p->name), "%s", filename);
@@ -2414,7 +2672,7 @@ proc_spawn (unsigned slot, const char* filename, int nargs, char* const* args)
         }
       g_guest_active_count++;
       rv_task_slot_t* rt = &GUEST_BRIDGE->tasks[slot];
-      rt->code_addr = static_cast<uint32_t> (reinterpret_cast<uintptr_t> (p->image));
+      rt->code_addr = p->code_base;
       rt->entry_off = p->entry_off;
       rt->arg       = p->arg;
       rt->stack_top = static_cast<uint32_t> (
@@ -2432,8 +2690,7 @@ proc_spawn (unsigned slot, const char* filename, int nargs, char* const* args)
       {
         /* An ARM guest's sorted .ARM.exidx table, for arm_sup's unwinder. */
         int            n  = 0;
-        const uint32_t tb = __gnu_Unwind_Find_exidx (
-            static_cast<uint32_t> (reinterpret_cast<uintptr_t> (p->image)), &n);
+        const uint32_t tb = __gnu_Unwind_Find_exidx (p->code_base, &n);
         if (tb != 0u && n > 0)
           {
             rt->exidx_base  = tb;
@@ -2883,6 +3140,38 @@ cmd_free (void)
             static_cast<unsigned long> (total_f));
   shprintf ("  VRAM Win   :  256 MB   %4lu L2     256 MB  (2-level L1->PSRAM L2)\n",
             static_cast<unsigned long> (st.l2_in_use));
+  {
+    /* Flash: the kernel image (OpenOCD), and the app store reserved above
+     * it (docs/psram_flash_apps_design.md: the code cache and data files,
+     * steps 4 and 5; nothing is written there yet). */
+    extern const uint8_t __flash_image_end[];
+    const uint32_t img = static_cast<uint32_t> (reinterpret_cast<uintptr_t> (__flash_image_end))
+                         - kFlashBase;
+    shprintf ("  Flash      : %5lu KB   %4lu KB   %5lu KB  (0x%08lx: kernel image to 0x%08lx; %lu KB free up to the app store)\n",
+              static_cast<unsigned long> (kFlashBytes >> 10),
+              static_cast<unsigned long> ((img + 1023u) >> 10),
+              static_cast<unsigned long> ((kFlashBytes - img) >> 10),
+              static_cast<unsigned long> (kFlashBase),
+              static_cast<unsigned long> (kFlashBase + img),
+              static_cast<unsigned long> ((kAppStoreBase - kFlashBase - img) >> 10));
+    shprintf ("  App Store  : %5lu KB      0 KB   %5lu KB  (flash 0x%08lx-0x%08lx: code cache, data files; not used yet)\n",
+              static_cast<unsigned long> (kAppStoreBytes >> 10),
+              static_cast<unsigned long> (kAppStoreBytes >> 10),
+              static_cast<unsigned long> (kAppStoreBase),
+              static_cast<unsigned long> (kAppStoreBase + kAppStoreBytes - 1u));
+  }
+  if (app_area_ok ())
+    {
+      uint32_t at = 0u;
+      uint32_t lg = app_area_largest (&at);
+      uint32_t u  = app_area_used ();
+      shprintf ("  App Area   :  %3lu KB   %4lu KB    %4lu KB  (PSRAM 0x%08lx: app code; largest free %lu KB)\n",
+                static_cast<unsigned long> (kAppAreaBytes >> 10),
+                static_cast<unsigned long> ((u + 1023u) >> 10),
+                static_cast<unsigned long> ((kAppAreaBytes - u) >> 10),
+                static_cast<unsigned long> (kAppAreaBase),
+                static_cast<unsigned long> (lg >> 10));
+    }
   tlb_tiered_stats_t ts;
   if (tlb_uos_tiered_stats (&ts))
     {
@@ -3563,11 +3852,15 @@ run_shell_cmd (const char* line, bool echo_prompt = true)
                 static_cast<unsigned long> (io_err),
                 static_cast<unsigned long> (bad));
 
-      /* Compare with 7 MB PSRAM uncached scratch area (0x150E0000, below swap)
-       * using the exact 32-bit DMA path (tlb_mem_copy_fast) used by swap. */
-      if (tlb_uos_psram_ok ())
+      /* Compare with PSRAM: a 64 KB scratch block of the app area, through
+       * its uncached alias, with the exact 32-bit DMA path
+       * (tlb_mem_copy_fast) the swap tier uses. */
+      uint8_t* blk = tlb_uos_psram_ok () ? app_area_alloc (64u * 1024u) : nullptr;
+      if (blk != nullptr)
         {
-          uint8_t* ps = reinterpret_cast<uint8_t*> (0x150E0000u);
+          const uint32_t ba = static_cast<uint32_t> (reinterpret_cast<uintptr_t> (blk));
+          xip_cache_clean_invalidate (ba, 64u * 1024u); /* no cached line left over */
+          uint8_t* ps = reinterpret_cast<uint8_t*> (ba + 0x04000000u); /* uncached alias */
           uint32_t t0 = app_cycles ();
           for (uint32_t p = 0u; p < kPages; ++p)
             tlb_mem_copy_fast (ps + (p & 15u) * 4096u, s_bench_w, 4096u);
@@ -3593,7 +3886,10 @@ run_shell_cmd (const char* line, bool echo_prompt = true)
                     static_cast<unsigned long> (pbad));
           if (pbad != 0u)
             bad += pbad;
+          app_area_free (blk);
         }
+      else if (tlb_uos_psram_ok ())
+        shprintf ("  PSRAM DMA: skipped (no 64 KB free in the app area)\n");
       return (io_err == 0u && bad == 0u) ? 0 : -2;
     }
   if (std::strcmp (argv[0], "vtest") == 0)

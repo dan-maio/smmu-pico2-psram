@@ -8,9 +8,14 @@ date: "16 December 2026"
 
 `micro-os-tlb-smmu-elf-opt` is the branch of `micro-os-tlb-smmu-elf` for
 bigger and more apps: app code in PSRAM and flash, and variable-size
-process slots. The design is `docs/psram_flash_apps_design.md`; it is not
-implemented yet, so the rest of this README describes the code as it is,
-the same as `micro-os-tlb-smmu-elf`. **Every app is an `.ELF`**: an ELF relocatable object, a normal
+process slots. The design is `docs/psram_flash_apps_design.md`. **Step 1
+is implemented**: with PSRAM, `exec` places an app's code (and constants) in
+a 512 KB **PSRAM app area** at `0x11080000` and its globals and heap in the
+slot, so an app file is no longer limited to 40,959 B (Section 6.4); `free`
+shows the flash (kernel image, app store) and the app area. Without PSRAM
+`exec` loads as before. Steps 2 to 5 (variable slots, flash writer, flash
+code cache, data files) are not implemented yet; otherwise the code is the
+same as `micro-os-tlb-smmu-elf`. **Every app is an `.ELF`**: an ELF relocatable object, a normal
 C or C++ program with `main (argc, argv)` and `printf` (libunix), placed and
 linked at `exec` by SCL's `scl::reloc`. ARM and RISC-V apps run on both
 roots: natively when the app is of the root's ISA, else as a guest on
@@ -310,9 +315,12 @@ archive name `libtlb_smmu.a`.
 ## 6.4 The apps and the seed header (`cmake/guest-apps.cmake`)
 
 The apps are freestanding: no kernel, no libc. Every one is an `.ELF`,
-a relocatable object with `main (argc, argv)` and libunix, at most 40,959
-bytes (`exec` reads it into the slot's image area and main stack, 24 + 16
-KB). Half of them are for the other ISA, so they are built with custom
+a relocatable object with `main (argc, argv)` and libunix. With PSRAM,
+`exec` reads it into the PSRAM app area (512 KB at `0x11080000`), places its
+code there and its globals in the slot's image area; without PSRAM it reads
+it into the slot's image area and main stack (24 + 16 KB), so the file is
+at most 40,959 bytes. The seeded apps keep that limit, so each also loads
+without PSRAM. Half of them are for the other ISA, so they are built with custom
 commands that call both compilers from `xpacks/.bin`: `app_elf()` builds
 libunix for both ISAs, links each app with it (`gcc -r`, `apps/app_elf.ld`)
 and strips it. `sup_bin()` builds the guest supervisor, the one raw binary
@@ -350,7 +358,7 @@ only what changed.
 | `INTERACTIVE_SHELL` | `ON` in the presets | `OFF` = the self-test image |
 | `EXTRA_DEFS` | empty | extra definitions, a `;` list, e.g. `UNIX_SWAP_KIND=TLB_SWAP_SDCARD` |
 | `APPS` | `all` (`shell.sh`: `none`) | built-in apps in the image and on the card: `all`, `none`, or names (`--all`, `--apps`, Section 7.7) |
-| `APP_IMAGE_KB` | `24` | per-process SRAM image area, KB: an app's code, data, `.bss` and heap (4 slots; `docs/cpp_apps_design.md` §8) |
+| `APP_IMAGE_KB` | `24` | per-process SRAM image area, KB: an app's data, `.bss` and heap (its code too without PSRAM; 4 slots; `docs/cpp_apps_design.md` §8) |
 | `EXTRA_APPS` | empty | your own prebuilt apps, absolute paths, a `;` list (`--app`, Section 7.7) |
 | `UOS_XPACKS_DIR` | `build/xpacks` | where `@micro-os-plus/` is |
 
@@ -621,8 +629,8 @@ build the apps into the image, and `main.cpp` writes them at every boot:
   upper case. A relative path is taken from the folder `shell.sh` is called
   from. The name must be 8.3 (`MYAPP.ELF`), must not be one of
   the chosen built-in apps or `README.TXT`, and the file must be 1 to 40,959
-  bytes (`exec` reads it into the slot's image area and main stack before
-  the app starts). Otherwise the build stops with a message. The build doesn't check
+  bytes (so it also loads without PSRAM, when `exec` reads it into the
+  slot's image area and main stack before the app starts). Otherwise the build stops with a message. The build doesn't check
   the app itself: `exec` does (an ARM or RISC-V ELF relocatable object).
 - **Only the chosen apps are compiled** and put in flash. The boot log
   lists them under `Installed apps (N):` (`N = 0` by default).
@@ -657,7 +665,8 @@ cmake/seed-apps.py          writes seed_apps*.h
 scripts/clone-deps.sh       clone + patch procedure (µOS++ and SCL)
 scripts/format-sdcard.sh    prepares the SD card (FAT32 + 1 GB swap)
 patches/micro-os-plus-iii/  the two kernel patches
-patches/SCL-shared-new/     the SCL patches (reloc: load_no_init, module::used, RISC-V)
+patches/SCL-shared-new/     the SCL patches (reloc: load_no_init, module::used, RISC-V,
+                            load_split_no_init: code and data in two areas)
 patches/elf32_read_parse-new/  the common-elf-reader patch (THM_JUMP24)
 tlb_smmu/                   libtlb_smmu (include/, src/, CMakeLists.txt)
 tests/rp2350-unix-lite/     main.cpp (the OS, both roots), fat32, unix_abi.h, unix.ld,

@@ -63,6 +63,21 @@ The loader is SCL's `scl::reloc` (`reloc::load_no_init`), running on
 Core 0. Core 0 loads guests too, before Core 1 runs them. The steps
 (`exec` in `main.cpp`):
 
+With PSRAM (`reloc::load_split_no_init`):
+
+1. Read the file into the largest free gap of the PSRAM app area (512 KB
+   at `0x11080000`), reserved while the app loads.
+2. Move the file to the end of the gap.
+3. Check, with `elf_split_bytes`, that the code (the sections that are not
+   writable, and the merged unwind table) stays below the file and the
+   globals (the writable sections) fit in the 24 KB `image`.
+4. Place the code from the start of the gap and the globals from the start
+   of `image`, and apply the relocations.
+5. The file is then dead: the gap shrinks to the code. The block is freed
+   when the process is reaped.
+
+Without PSRAM (`reloc::load_no_init`):
+
 1. Read the file into the slot's `image` + `stack0` area (40 KB in a row).
    The file must be **smaller than 40,960 bytes**, so at most 40,959.
 2. Move the file to the end of that area.
@@ -117,10 +132,15 @@ is slower. `sys_vread` / `sys_vwrite` (one call per block) help most there.
 
 ### 3.6 Size limits
 
-- The file is at most 40,959 bytes.
-- What the loader places (code, data, bss, the merged unwind table) must
-  fit in the 24 KB `image`. On the ARM root and for ARM guests, the rest of
-  `image` is the app's heap.
+- With PSRAM: the file fits in the largest free gap of the app area (up to
+  512 KB, less the code of the running apps); the globals (data, bss) fit
+  in the 24 KB `image`, whose rest is the heap (ARM root and ARM guests).
+- Without PSRAM: the file is at most 40,959 bytes, and what the loader
+  places (code, data, bss, the merged unwind table) must fit in the 24 KB
+  `image`. On the ARM root and for ARM guests, the rest of `image` is the
+  app's heap.
+- Built-in and pushed apps keep the 40,959 B limit (they must load without
+  PSRAM too; `rx` / `tx` borrow a slot's 40 KB).
 - The stack is `stack0`, 16 KB.
 
 ## 4. Each combination in detail
@@ -330,7 +350,12 @@ the cost.
   demand, or to make the image smaller per slot. Both mean changing how
   slots are laid out, and the mailbox's 4-task arrays.
 
-### 9.2 24 KB image, 40 KB area, 40,959-byte file
+### 9.2 24 KB image, 40 KB area, 40,959-byte file (without PSRAM)
+
+With PSRAM (step 1 of `psram_flash_apps_design.md`) the code goes to the
+PSRAM app area and only the globals and the heap use the 24 KB `image`;
+the limits below apply when PSRAM is missing, and to the seeded and pushed
+files.
 
 - **What:**
   - what the loader places (code, data, bss, unwind table) must fit in
@@ -348,8 +373,8 @@ the cost.
   - Reading the file in pieces (section by section from the SD card) would
     drop the file limit, but the loader needs the whole file in memory
     today.
-  - Placing code in PSRAM or running it from virtual memory would lift the
-    24 KB limit, at a big speed cost.
+  - Placing code in PSRAM lifts the 24 KB limit: done when PSRAM is found
+    (code runs from the XIP cache; virtual memory cannot hold code).
 
 ### 9.3 16 KB stack (4 KB for the second thread)
 

@@ -547,12 +547,14 @@ Every app on FAT32 Partition 1 is an **`.ELF` file**: the relocatable object
 the compiler makes with `-r` (`ET_REL`), with no packer and no host tool. At
 `exec`, the OS:
 
-- reads it into the free slot's image area and main stack (40 KB, so a file
-  is at most **40,959 B**);
+- reads it into the PSRAM app area (512 KB at `0x11080000`; without PSRAM,
+  into the free slot's image area and main stack, 40 KB, so a file is at
+  most **40,959 B**);
 - runs it natively if its `e_machine` is the root's ISA, else as a guest on
   Core 1 — the app source does not need to know which root is booted;
-- places its sections into the slot's **24 KB image area** (code, data,
-  `.bss`; the rest is the app's heap), resolves its imports by name and
+- places its code in the app area and its globals in the slot's **24 KB
+  image area** (the rest is the app's heap; without PSRAM the code goes
+  there too), resolves its imports by name and
   applies its relocations (SCL's `scl::reloc`; ARM `SHT_REL`, RISC-V
   `SHT_RELA`);
 - calls `app_entry (sys, arg)`: libunix's `crt0` keeps `sys` and calls

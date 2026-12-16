@@ -101,6 +101,7 @@ The patches:
 | `SCL-shared-new/0001` | `reloc::load_no_init()` (load without running the constructors) and `reloc::section_ranges()` (where `.init_array` / `.fini_array` are) |
 | `SCL-shared-new/0002` | `module::used` is the real end of what the loader put in the arena: alignment padding and the sorted `.ARM.exidx` table included (the heap began on top of that table before) |
 | `SCL-shared-new/0003` | RISC-V (RV32) relocatable objects: `EM_RISCV`, `SHT_RELA`, the RISC-V applier (`include/reloc/riscv-reloc.hpp`; Section 10) |
+| `SCL-shared-new/0004` | `reloc::load_split_no_init()`: the code (sections that are not writable, the sorted `.ARM.exidx`) to one area and the globals to another, each with a buffer and a run address (the address the code is linked for may differ from where it is written: for flash later). `module::code_run`, `data_run`, `data_used`, `exidx_base`, `exidx_count` |
 | `elf32_read_parse-new/0001` | `R_ARM_THM_JUMP24` to a Thumb function is a plain branch (GCC emits it for tail calls); the check was inverted |
 
 **Constructors are not run by the loader** (`load_no_init`): the loading
@@ -195,21 +196,27 @@ that prints carries libgcc's soft float (about 7 KB placed) for `printf`'s
 
 # 6. Loading, step by step (`proc_spawn`, `elf_load`)
 
-1. **Read** the file into the slot's image area and main stack together
-   (`p->image` + `p->stack0`, 24 + 16 KB, contiguous, checked by a
-   `static_assert`). The thread has not started, so this costs no memory.
-   The file limit is 40,959 B (`exec`, `seed-apps.py --max`, `rx` / `tx`,
-   `xfer.py`). Anything not starting with `\x7fELF` is refused (`is not an
+1. **Read** the file: with PSRAM, into the largest free gap of the PSRAM
+   app area (512 KB at `0x11080000`, a table of up to 16 used blocks, first
+   fit), reserved while the app loads. Without PSRAM, into the slot's image
+   area and main stack together (`p->image` + `p->stack0`, 24 + 16 KB,
+   contiguous, checked by a `static_assert`); the thread has not started,
+   so this costs no memory, and the file limit is 40,959 B. The seed
+   (`seed-apps.py --max`), `rx` / `tx` and `xfer.py` keep 40,959 B. Anything not starting with `\x7fELF` is refused (`is not an
    .ELF app`).
 2. **Native or guest:** `e_machine` 40 (ARM) or 243 (RISC-V). Of the root's
    ISA the app runs natively, else as a guest on Core 1. Any other value is
    refused.
-3. **Make room:** the file is moved to the end of the 40 KB (4-byte
-   aligned). `elf_placed_bytes` adds up what the loader will place (every
-   allocated section, aligned, plus the sorted `.ARM.exidx`); it must stay
-   below the file and within 24 KB.
-4. **Load:** `reloc::load_no_init()` places the sections from the start of
-   the image area, zeroes `.bss`, resolves the imports and applies the
+3. **Make room:** the file is moved to the end of the area (4-byte
+   aligned). With PSRAM, `elf_split_bytes` gives the code (sections that
+   are not writable, plus the sorted `.ARM.exidx`), which must stay below
+   the file, and the globals, which must fit in 24 KB. Without PSRAM,
+   `elf_placed_bytes` adds up everything; it must stay below the file and
+   within 24 KB.
+4. **Load:** `reloc::load_split_no_init()` places the code from the start
+   of the gap and the globals from the start of the image area (without
+   PSRAM, `reloc::load_no_init()` places everything in the image area),
+   zeroes `.bss`, resolves the imports and applies the
    relocations (ARM `SHT_REL` or RISC-V `SHT_RELA`: either root loads either
    kind, it is data work). The resolver (Section 7):
    - native ARM app on the ARM root: the OS's export table;
@@ -217,7 +224,10 @@ that prints carries libgcc's soft float (about 7 KB placed) for `printf`'s
    - any RISC-V app: none, every import is refused.
 5. **Record**, while the file is still there (`reloc::sym` reads its
    symbol table): `app_entry`, the `.init_array` / `.fini_array` ranges,
-   the heap (from the end of what was placed to the end of the 24 KB).
+   the heap (from the end of what was placed in the image area to the end
+   of the 24 KB), `p->code_base` (where the code runs) and `p->code_blk`
+   (its app-area block: the gap shrinks to the code; it is freed, and the
+   unwind table unregistered, when the slot is reaped).
    libunix's `__unix_sys` is set now (the OS's table, or `arm_sup`'s for an
    ARM guest), so a constructor may already call `printf`.
 6. **Run:**
@@ -282,6 +292,17 @@ cores; and the unwinder cannot run on Core 0 at all, since it walks the ARM
 app's registers and stack and Core 0 is a RISC-V core.
 
 # 8. The slot: code, data, heap and stacks
+
+With PSRAM (the usual case), the code is not in the slot:
+
+```text
+ PSRAM app area (512 KB, 0x11080000)       p->image (24 KB)              p->stack0  p->stack1
+ | code: .text .rodata .init/.fini_array |  | .data .bss | heap ->     |  | main   |  | 2nd  |
+ |   sorted exidx  (one block per app)   |  |<-globals->|<--- rest --->|
+ the file is read into the largest free gap at exec, then the gap shrinks to the code
+```
+
+Without PSRAM, everything is in the slot:
 
 ```text
  p->image (24 KB, APP_IMAGE_KB)                               p->stack0 (16 KB)  p->stack1 (4 KB)
@@ -431,8 +452,9 @@ library: they need parts of libstdc++ that are not exported.
 | file format | the compiler's relocatable object, `.ELF`, 8.3 names (`NAME.ELF`, `NAME-RV.ELF`) |
 | loader | SCL's `scl::reloc`, cloned and patched by `scripts/clone-deps.sh` |
 | program support | on the app side, libunix (`crt0`: `main (argc, argv)`) |
-| slot image | 24 KB, CMake option `APP_IMAGE_KB` |
-| file limit | 40,959 B: the image area and the main stack together |
+| slot image | 24 KB, CMake option `APP_IMAGE_KB`: globals and heap (and the code without PSRAM) |
+| app code | the PSRAM app area, 512 KB at `0x11080000` (in the slot without PSRAM) |
+| file limit | the largest free gap of the app area; without PSRAM 40,959 B (the image area and the main stack together); seeded and pushed files 40,959 B |
 | libgcc soft float for RISC-V | in the app (`-lgcc` with `-r`), so one `.ELF` runs on both roots |
 | C++ runtime for ARM guests | in `arm_sup` on Core 1, with the same names as the ARM root's OS |
 | guest `new` / `delete` | in the supervisor, on the slot heap; nothing goes to Core 0 |

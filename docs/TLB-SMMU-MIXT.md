@@ -134,7 +134,7 @@ runtime of ARM guests, the mailbox and its stack). `.data` + `.bss` end at
 `0x20069F70`, then the irq and boot stacks (16 KB), and the rest is the
 µOS++ heap: 49,296 B (`0x2006DF70`–`0x2007A000`). The kernel code stays in
 flash on both. The four app slots take 186 KB of that (each: a 24 KB image
-area for the app's code, data and heap, `APP_IMAGE_KB`; 16 KB main stack;
+area for the app's data and heap, and its code without PSRAM, `APP_IMAGE_KB`; 16 KB main stack;
 4 KB second-thread stack; `docs/cpp_apps_design.md` §8).
 
 # 4. One Source File, Two Builds: What Actually Differs
@@ -315,7 +315,7 @@ its own options:
 | `UOS_XPACKS_DIR` | `build/xpacks` | where `@micro-os-plus/` is |
 | `ARM_GCC`, `RV_GCC` | `xpacks/.bin` | the compilers for the apps |
 | `APPS` | `all` (`shell.sh`: `none`) | built-in apps in the image and on the card: `all`, `none`, or names (`--all`, `--apps`, 6.2.1) |
-| `APP_IMAGE_KB` | `24` | per-process SRAM image area, KB: an app's code, data, `.bss` and heap (4 slots; `docs/cpp_apps_design.md` §8) |
+| `APP_IMAGE_KB` | `24` | per-process SRAM image area, KB: an app's data, `.bss` and heap (its code too without PSRAM; 4 slots; `docs/cpp_apps_design.md` §8) |
 | `EXTRA_APPS` | empty | your own prebuilt apps, absolute paths, a `;` list (`--app`, 6.2.1) |
 
 The image is made of µOS++-style INTERFACE libraries. Their sources are
@@ -424,8 +424,8 @@ build the apps into the image, and `main.cpp` writes them at every boot:
   upper case. A relative path is taken from the folder `shell.sh` is called
   from. The name must be 8.3 (`MYAPP.ELF`), must not be one of
   the chosen built-in apps or `README.TXT`, and the file must be 1 to 40,959
-  bytes (`exec` reads it into the slot's image area and main stack before
-  the app starts). Otherwise the build stops with a message. The build doesn't check
+  bytes (so it also loads without PSRAM, when `exec` reads it into the
+  slot's image area and main stack before the app starts). Otherwise the build stops with a message. The build doesn't check
   the app itself: `exec` does (an ARM or RISC-V ELF relocatable object).
 - **Only the chosen apps are compiled** and put in flash. The boot log
   lists them under `Installed apps (N):` (`N = 0` by default).
@@ -509,7 +509,7 @@ Prompt `rp2350-arm:/# ` (ARM root) or `rp2350-riscv:/# ` (RISC-V root), full lin
 | `kill <pid>`, `kill <name>`, `kill all` (several allowed) | ask apps to stop (they see `should_stop()`), then reap them |
 | `wait` | wait until all apps have finished (`Ctrl-C` aborts) |
 | `shm`, `shm rm <name>`, `shm clear` | list / remove shared-memory segments |
-| `free` | SRAM frames, VRAM, tiered swap (PSRAM 7 MB vs SD cold spill), and TLB statistics |
+| `free` | SRAM frames, VRAM, flash (kernel image, app store), the PSRAM app area, tiered swap (PSRAM 7 MB vs SD cold spill), and TLB statistics |
 | `sdbench` | live 256 KB (`64 × 4 KB`) microSD write/read + word-verify + 4 KB PSRAM benchmark (Section 6.6) |
 | `vtest` | 16 MiB `new[]`/`delete[]` + 16 MiB `.vram_bss` test of the kernel's own virtual memory |
 | `mux on`, `mux off` | framed multi-terminal mode (used by `mux.py`) |
@@ -1026,8 +1026,10 @@ from `exec NAME args`).
   in the slot with the code.
 - **No C library** from the toolchain: libunix gives `printf`, the string
   functions and the calls into the OS (`new_app.md` §4).
-- **Size limit:** the file is at most 40,959 bytes, and what the loader
-  places at most 24 KB (the image area; `new_app.md` §7).
+- **Size limit:** with PSRAM, the file fits in the largest free gap of the
+  512 KB PSRAM app area, where the code goes, and the globals in the 24 KB
+  image area. Without PSRAM, the file is at most 40,959 bytes and what the
+  loader places at most 24 KB (`new_app.md` §7).
 - **Stack:** 16 KB for the app's main thread (on a guest too), 4 KB for the
   second thread of a native app. Bigger data goes to VRAM, not the stack.
 - **Float:** Arm apps have the hardware FPU (single precision,

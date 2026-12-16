@@ -4,8 +4,9 @@ header the OS installs its apps from:
 - `g_seed_<NAME>_bin[]`: the guest supervisor (not a file on the SD card);
 - `g_seed_apps[]` / `g_seed_napps`: the apps written to the SD card at
   boot, name + bytes, in the order given.
---max: the largest app file exec takes (it reads the file into the slot's
-image area + main stack, proc_slot_t in main.cpp); default 40959."""
+--max: the largest app file exec takes without PSRAM (it reads the file into
+the slot's image area + main stack, proc_slot_t in main.cpp; with PSRAM it
+takes bigger ones, but a seeded app must load either way); default 40959."""
 import pathlib
 import re
 import sys

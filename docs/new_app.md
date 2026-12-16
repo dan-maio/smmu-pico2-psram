@@ -78,7 +78,7 @@ unless a step says otherwise.
 | No C library (`-ffreestanding -nostdlib`): libunix gives `printf`, the string functions and the calls into the OS | there is no newlib on the board for apps |
 | Global and static variables are fine | `.data` and `.bss` are placed in the slot with the code |
 | C or C++. C++ without a runtime on RISC-V: no `new`, no exceptions, no RTTI, no global objects with constructors | the C++ runtime (`new`, `__cxa_*`, the unwinder) is in the ARM root's OS, for native ARM apps only (Section 12) |
-| The file is at most **40,959 bytes**, and the file plus what the loader places must fit in **40 KB** (24 KB at most placed) | `exec` reads the file into the slot's image area and main stack (24 + 16 KB) and places the sections from the start (Section 7) |
+| With PSRAM: the file fits in the largest free gap of the 512 KB PSRAM app area (`free`), and the globals (`.data`, `.bss`) in **24 KB**. Without PSRAM: the file is at most **40,959 bytes**, and the file plus what the loader places must fit in **40 KB** (24 KB at most placed). Built-in and pushed apps keep the 40,959 B limit | `exec` reads the file into the app area (or the slot's image area and main stack, 24 + 16 KB) and places the sections from the start (Section 7) |
 | An 8.3 file name in upper case, e.g. `TPC-RV.ELF` | the board's FAT32 code reads only short names in the root folder |
 | Check `sys_should_stop()` in long loops | that is how `kill` and Ctrl-C stop an app |
 
@@ -491,19 +491,25 @@ threads, and `TPC.ELF` runs as the guest with one thread.
 
 # 7. What `exec` does with an `.ELF` file
 
-1. **Read:** the file is read into the process slot, into its image area
-   and main stack together (`p->image` + `p->stack0`, 24 + 16 KB, with
+1. **Read:** with PSRAM, the file is read into the largest free gap of the
+   PSRAM app area (512 KB at `0x11080000`), reserved while the app loads.
+   Without PSRAM, it is read into the process slot, into its image area and
+   main stack together (`p->image` + `p->stack0`, 24 + 16 KB, with
    `APP_IMAGE_KB = 24`): the thread has not started yet. It starts with
    `\x7fELF`; anything else is refused (`is not an .ELF app`).
 2. **Which ISA:** `e_machine` 40 is ARM, 243 is RISC-V. Of the root's ISA
    it runs natively, else as a guest on Core 1.
-3. **Make room:** the file is moved to the end of the 40 KB (4-byte
+3. **Make room:** the file is moved to the end of the area (4-byte
    aligned). From the section headers, `exec` adds up what the loader will
-   place (every allocated section, aligned, plus the sorted copy of
-   `.ARM.exidx`); that must stay below the file and within 24 KB, else
-   `exec` refuses the app.
-4. **Load:** `reloc::load_no_init()` (SCL) copies the sections into the
-   image area from its start and zeroes `.bss`. It resolves the imports
+   place. With PSRAM: the code (the sections that are not writable, plus
+   the sorted copy of `.ARM.exidx`) must stay below the file, and the
+   globals (the writable sections) within 24 KB. Without PSRAM: everything
+   must stay below the file and within 24 KB. Else `exec` refuses the app.
+4. **Load:** `reloc::load_split_no_init()` (SCL) copies the code to the
+   start of the app-area gap and the globals to the image area, and zeroes
+   `.bss`; the gap then shrinks to the code, and the file's space is free
+   again. Without PSRAM, `reloc::load_no_init()` copies all the sections
+   into the image area from its start. It resolves the imports
    and applies the relocations: ARM `SHT_REL` (`ABS32`, `THM_CALL`,
    `THM_JUMP24`, `MOVW`/`MOVT`, ...) or RISC-V `SHT_RELA` (`32`,
    `CALL_PLT`, `PCREL_HI20` / `PCREL_LO12_I` / `_S`, `BRANCH`, `JAL`,
@@ -515,7 +521,8 @@ threads, and `TPC.ELF` runs as the guest with one thread.
    Core 1 (the names in `tests/rp2350-unix-mixt/shared/arm_sup_exports.h`).
    A RISC-V app may import nothing. libunix apps import nothing.
 6. **Record:** the address of `app_entry`, the `.init_array` /
-   `.fini_array`, and for an ARM app the heap (the rest of the 24 KB) and
+   `.fini_array`, and for an ARM app the heap (the rest of the 24 KB after
+   the globals, or after everything without PSRAM) and
    its sorted unwind table. libunix's `__unix_sys` is set to the OS table
    (to `arm_sup`'s for an ARM guest) before the constructors run, so a C++
    constructor may already call `printf`.
@@ -909,8 +916,10 @@ constructors or destructors is refused too. A C++ app that uses none of it
 |---|---|
 | `exec: cannot read 'X' from FAT32` | not on the card, or the name is not 8.3 upper case: `ls` |
 | `exec: 'X' is not an .ELF app` | not an ELF relocatable object (it must start with `\x7fELF`): rebuild it with `elf-app.mk` |
-| `exec: 'X' is too big (an app file is at most 40959 bytes)` | the file itself is too big (it includes symbols and relocations) |
-| `exec: 'X' needs N bytes in the slot; with its M-byte file, K fit` | what the loader places, plus the file while it loads, does not fit in 40 KB (or placed > 24 KB): make it smaller, or move big data to `mmap` / `sys_vmalloc` |
+| `exec: 'X' is too big (an app file is at most N bytes now)` | with PSRAM: the file does not fit in the largest free gap of the app area (other apps' code takes the rest: `free`) |
+| `exec: 'X' is too big (an app file is at most 40959 bytes)` | without PSRAM: the file itself is too big (it includes symbols and relocations) |
+| `exec: 'X' needs N bytes of code (K fit below its M-byte file) and G of globals (24576 fit)` | with PSRAM: the code plus the file does not fit in the gap, or the globals exceed 24 KB: move big data to `mmap` / `sys_vmalloc` |
+| `exec: 'X' needs N bytes in the slot; with its M-byte file, K fit` | without PSRAM: what the loader places, plus the file while it loads, does not fit in 40 KB (or placed > 24 KB): make it smaller, or move big data to `mmap` / `sys_vmalloc` |
 | `[scl] unresolved import: foo` + `an import the OS does not export` | the app uses something the OS does not give (`nm -u`): a libc / libstdc++ function. The ARM root and `arm_sup` (ARM guests on the RISC-V root) export the same C++ runtime; native RISC-V apps and RISC-V guests: any import |
 | `a guest app with constructors/destructors: not supported yet` | a C++ app with global objects, run as a RISC-V guest on the ARM root (`rv_sup` has no C++ runtime). ARM C++ apps run as guests on the RISC-V root |
 | `not a relocatable object (build it with -r)` | linked as an executable: build with `-r` |

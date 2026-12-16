@@ -302,8 +302,25 @@ stale or not, free space); `flash rm NAME`; `flash clear`.
 
 - 12 MB at `0x10400000`–`0x10FFFFFF` (CMake option `APP_STORE_MB`; the
   start leaves the kernel room to grow and is erased by nobody else).
-- **Directory:** the first two 4 KB sectors, used alternately: 64-byte
-  entries {magic, kind (code / data file), name, key (size, CRC32, ISA,
+- **One store for all apps:** every cached app and every data file has its
+  own **extent** in it, a run of 4 KB sectors (4 KB is the erase unit).
+  Today's apps place 1 to 11 KB, so most take 1 to 3 sectors, and 12 MB
+  holds far more apps than the directory lists. Several apps run from
+  flash at the same time, each from its own extent, with its own globals
+  block (PSRAM) and its own stack and heap (pool); the one-instance limit
+  is per app.
+
+  ```text
+   0x10400000  directory, copy A (16 KB) | copy B (16 KB): 256 entries
+   0x10408000  HELLO      code + constants + initial .data   4 KB
+               CPPEH      ...                                 8 KB
+               MAT-RV     ...                                12 KB
+               TABLE.DAT  data file                         200 KB
+               ... free ...
+   0x10FFFFFF
+  ```
+- **Directory:** **256 entries** of 64 bytes, 16 KB (4 sectors), in two
+  copies used alternately (32 KB): entries {magic, kind (code / data file), name, key (size, CRC32, ISA,
   build id), flash offset and size, initial-`.data` offset and size, `.bss`
   size, PSRAM globals address, entry, init / fini ranges, exidx, the
   `unix_needs_t`, CRC}.
@@ -311,9 +328,9 @@ stale or not, free space); `flash rm NAME`; `flash clear`.
   leaves no half entry: an entry without a valid CRC is ignored and its
   extent is free space.
 - **Dropping an entry** programs its state word to zero (flash bits go from
-  1 to 0 without an erase). When the directory sector is full, the live
-  entries are copied to the other sector, which is then erased: one sector
-  erase per 64 fills.
+  1 to 0 without an erase). When the directory copy in use is full (256
+  entries written since it was erased), the live entries are copied to the
+  other copy, and the old one is erased: 4 sector erases per 256 fills.
 - Extents are 4 KB aligned, first fit. When there is no room, entries of
   apps that are not running are dropped, oldest first. A sector is erased
   only when it is reused (flash endures about 100,000 erases per sector).
@@ -360,6 +377,25 @@ stale or not, free space); `flash rm NAME`; `flash clear`.
 Each step is built for both roots, tested in QEMU where possible, then on
 the board, and committed on its own.
 
+**Step 1, as implemented** (QEMU tested; board: `--all` 89 pass / 0 fail on both roots):
+
+- SCL patch `0004`: `reloc::load_split_no_init (image, code, data,
+  resolve)`; each `reloc::area` has a buffer and a run address.
+- `main.cpp`: the PSRAM app area (`kAppAreaBase` `0x11080000`, 512 KB; a
+  table of up to 16 used blocks, first fit); `exec` reads the file into the
+  top of the largest free gap, places the code at its bottom (the gap then
+  shrinks to the code) and the globals in the slot's image area, whose rest
+  stays the heap (24 KB, as before). Without PSRAM, `exec` loads as before.
+  `proc_slot_t::code_base` / `code_blk`; the block is freed and the unwind
+  table unregistered when the slot is reaped. `sdbench` borrows a 64 KB
+  block (its old fixed scratch was inside the area); `free` shows the area.
+- QEMU (Cortex-M33, the loader block of `main.cpp` unchanged, a RAM
+  stand-in for the area): CPPEH, CPPDEMO, OPER twice each next to another
+  block: 0 failed checks, code 2.9 to 3.6 KB in the area, globals 4 to 56 B
+  in the slot, heap fully free after, every block freed. The split itself,
+  also with the code linked for another address than its buffer (the flash
+  case): ARM (CPPEH, CPPDEMO, OPER) and RISC-V (OPER-RV, TPC-RV, MAT-RV).
+
 # 10. Limits that remain
 
 - An app runs from flash one instance at a time; a second instance is
@@ -400,7 +436,8 @@ image. Everything `flash_op` needs, the OS reads on the board itself:
 | How code gets into flash | **decided:** automatic code cache at `exec` |
 | Flash in the VRAM machinery | **decided:** read-only (copy-on-write) VRAM views of data files in flash |
 | PSRAM | **decided:** swap tier kept at 7 MB; only the free 512 KB gap is used |
-| App store location and size | proposed: `0x10400000`, 12 MB |
+| App store location and size | proposed: `0x10400000`, 12 MB, shared by all apps |
+| Directory | **decided:** 256 entries (apps and data files) |
 | Default needs of an app | proposed: main stack 16 KB, heap 8 KB, second-thread stack 4 KB |
 | Pool size | proposed: 184 KB on both roots (as today); more on the ARM root (67 KB free)? |
 | Max processes | proposed: 8 |

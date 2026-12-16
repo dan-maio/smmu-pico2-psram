@@ -118,6 +118,7 @@ SECTIONS {
 
     .flash_end : ALIGN(4) {
         KEEP(*(.embedded_end_block))
+        __flash_image_end = .;   /* end of what OpenOCD programs ('free') */
     } > FLASH
 
     ASSERT(__data_end__ <= __bss_start__, "RAM regions overlap")

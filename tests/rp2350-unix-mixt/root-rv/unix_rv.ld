@@ -148,6 +148,9 @@ SECTIONS
     . = ALIGN(4096);
     __vram_data_end__ = .;
   } > VRAM AT > FLASH
+  /* End of what OpenOCD programs (the last section loaded from flash): 'free'. */
+  __flash_image_end = SIZEOF(.vram_data) ? LOADADDR(.vram_data) + SIZEOF(.vram_data)
+                                          : LOADADDR(.data) + SIZEOF(.data);
   __vram_data_load__ = LOADADDR(.vram_data);
 
   .vram_bss (NOLOAD) : ALIGN(4096)
