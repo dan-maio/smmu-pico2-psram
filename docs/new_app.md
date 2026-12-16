@@ -1,6 +1,6 @@
 ---
 title: "Writing a new app for RP2350-UnixMixt"
-subtitle: "Step by step: TPC.BIN / TPC-RV.BIN, a producer/consumer between two threads, built on its own and put on the SD card"
+subtitle: "Step by step: TPC (producer/consumer between two threads) and TPC-SPLIT (sender/receiver between two apps), built on their own and put on the SD card"
 date: "16 December 2026"
 ---
 
@@ -520,7 +520,186 @@ and both ISAs from the same shell.
 | `TPC.BIN` replaced after a reboot | it was built into the firmware (`--app`); the flash copy is written at every boot |
 | `--push` says the port is busy | another program has the serial port: quit `--mux`, `screen`, ... |
 
-# 11. Your own app: the short version
+# 11. Second example: TPC-SPLIT, two processes
+
+TPC talks between two **threads of one process**. TPC-SPLIT does the same
+job between **two separate apps**, a sender and a receiver. They talk
+through two mailboxes in a **named shared memory region**, and the pair can
+be 2 ARM apps, 2 RISC-V apps, or 1 ARM + 1 RISC-V.
+
+| | TPC | TPC-SPLIT |
+|---|---|---|
+| who talks | 2 threads of one process | 2 processes (2 apps) |
+| memory | `sys->mmap` at `0x60000000`: private to the process, shared by its threads | `sys->shm_open("tpcs")`: a named region in the global SHM window (`0x6FF00000`), shared by every app that opens it |
+| direction | producer -> consumer | ping-pong: PING sender -> receiver, PONG receiver -> sender |
+| mailboxes | 1 | 2, one for each direction |
+| ISAs | one app, one ISA | any pair: ARM+ARM, RV+RV, ARM+RV |
+| µOS++ threads | 2 (native) | 1 per native app |
+
+## 11.1 The files
+
+```
+tests/rp2350-unix-mixt/tpc-split/
+  tpc_split.c   one source for the four apps
+  Makefile      builds them on their own
+```
+
+| App | Role | ISA | Built with |
+|---|---|---|---|
+| `TSND.BIN` | sender | ARM | `-DTPCS_SENDER` |
+| `TRCV.BIN` | receiver | ARM | |
+| `TSND-RV.BIN` | sender | RISC-V | `-DTPCS_SENDER` |
+| `TRCV-RV.BIN` | receiver | RISC-V | |
+
+The same source gives all four: `__riscv` (set by the compiler) selects the
+ISA, as in TPC, and `-DTPCS_SENDER` (set by the Makefile) selects the role.
+
+## 11.2 The shared region and the two mailboxes
+
+```c
+typedef struct
+{
+  volatile uint32_t full;               /* 0 = empty, 1 = a message waits */
+  volatile uint32_t seq;                /* round of the message */
+  volatile char     msg[20 + 1];
+} mbox_t;
+
+typedef struct
+{
+  volatile uint32_t joined;             /* apps that opened the region */
+  volatile uint32_t left;               /* apps that finished */
+  mbox_t            mbox[2];            /* [0]: PING ->   [1]: <- PONG */
+} shared_t;
+
+shared_t* sh = (shared_t*)sys->shm_open ("tpcs", 4096, U_SHM_CREAT);
+```
+
+- **`shm_open` with `U_SHM_CREAT`**: the first app creates the 4 KB region
+  "tpcs" (zero-filled), and the second one opens the same region. Both get
+  the same address in the SHM window, whatever their ISA. With TPC's
+  `mmap`, by contrast, each process gets its own private page.
+- `joined` / `left` count the apps, changed with `sys->atomic_add`.
+- A guest app (on Core 1) reaches the region through its supervisor, which
+  passes `shm_open` on to the OS. It is the same region.
+
+## 11.3 The ping-pong
+
+Messages are 20 characters: kind, round, ISA (`ARM`, or `HZ3` for
+Hazard3), CPU. For example `PING-0001-FROM-ARM-0` and
+`PONG-0001-FROM-HZ3-1`.
+
+```c
+/* sender, round r */                     /* receiver, round r */
+send    (mbox[0], "PING", r)              receive (mbox[0], "PING", r)  /* check */
+receive (mbox[1], "PONG", r)  /* check */ send    (mbox[1], "PONG", r)
+```
+
+- `send` waits until the mailbox is empty, writes the 20 characters and the
+  round, then publishes them with `atomic_add(&full, +1)`.
+- `receive` waits until it is full, copies the message out, empties it with
+  `atomic_add(&full, -1)`, then checks the length (20), the kind (`PING` /
+  `PONG`) and the round. It prints one line per message.
+- 10 rounds. The first wait allows 15 s, so you can start the second app
+  later by hand; after that, 2 s.
+
+## 11.4 Cleaning up
+
+```c
+last = atomic_add (&sh->left, 1) + 1 >= sh->joined;
+sys->shm_close ("tpcs");
+if (last)
+  sys->shm_unlink ("tpcs");   /* the last app out removes the region */
+```
+
+The region stays while either app has it open. The last app to finish
+removes it, so the next run starts with a new, zeroed region. If an app was
+killed, the region and its counters stay: remove them with `shm rm tpcs`
+before the next run. `shm` lists the regions.
+
+## 11.5 Build and check
+
+```sh
+cd tests/rp2350-unix-mixt/tpc-split
+make
+```
+
+The Makefile is the TPC one with four targets. The two sender targets add
+`-DTPCS_SENDER`, and a pattern rule runs the right `objcopy` (`-RV` in the
+name means RISC-V). Check the results as in Section 5:
+
+| App | Size | Header |
+|---|---|---|
+| `TSND.BIN` | 1160 B | `43495055 00000010` (`UPIC`) |
+| `TRCV.BIN` | 1164 B | `UPIC` |
+| `TSND-RV.BIN` | 1244 B | `33565255 00000010` (`URV3`) |
+| `TRCV-RV.BIN` | 1240 B | `URV3` |
+
+`app_entry` is at `0x10` in all four, and there is no `.got`, `.data` or
+`.bss`.
+
+## 11.6 Put them on the SD card
+
+The same three ways as in Section 6:
+
+```sh
+./shell.sh --push tests/rp2350-unix-mixt/tpc-split/TSND.BIN
+./shell.sh --push tests/rp2350-unix-mixt/tpc-split/TRCV.BIN
+./shell.sh --push tests/rp2350-unix-mixt/tpc-split/TSND-RV.BIN
+./shell.sh --push tests/rp2350-unix-mixt/tpc-split/TRCV-RV.BIN
+```
+
+or copy them with a card reader, or build them in with `--app` (four times).
+
+## 11.7 Run any pair
+
+`spawn` starts several apps at once, in the background:
+
+```
+spawn TSND.BIN TRCV.BIN          # ARM + ARM
+spawn TSND-RV.BIN TRCV-RV.BIN    # RISC-V + RISC-V
+spawn TSND.BIN TRCV-RV.BIN       # ARM sender, RISC-V receiver
+spawn TSND-RV.BIN TRCV.BIN       # RISC-V sender, ARM receiver
+wait
+```
+
+| Root | ARM app | RISC-V app |
+|---|---|---|
+| ARM | native (µOS++ thread, either core) | guest on Core 1 (Hazard3) |
+| RISC-V | guest on Core 1 (Cortex-M33) | native |
+
+Two guest apps at once share Core 1 under the supervisor's cooperative
+scheduler; `sleep_ms` in the waits hands it over. The two apps may also be
+started one at a time (`exec TRCV.BIN`, then `exec TSND.BIN` within 15 s).
+
+What to expect (the format comes from the source; it has **not yet been run
+on the board**), for `spawn TSND.BIN TRCV-RV.BIN` on the ARM root:
+
+```
+[TSND] pid=7 cpu=0 shm 'tpcs' created, waiting for the other app
+[TRCV-RV] pid=8 cpu=1 shm 'tpcs' opened
+[TRCV-RV] cpu=1 got #1 'PING-0001-FROM-ARM-0' OK
+[TSND] cpu=0 got #1 'PONG-0001-FROM-HZ3-1' OK
+...
+[TSND] 10/10 rounds OK
+[TRCV-RV] 10/10 rounds OK
+  done   [pid=7 ...] TSND.BIN   (exit 0x3a)
+  done   [pid=8 ...] TRCV-RV.BIN (exit 0x4a)
+```
+
+Exit codes: `TSND` returns `0x30` + good rounds, and `TRCV` returns `0x40` +
+good rounds, so `0x3a` / `0x4a` when all 10 are right; negative on an error.
+In `--mux` mode, each app gets its own window.
+
+## 11.8 Troubleshooting
+
+| Symptom | Cause / fix |
+|---|---|
+| `0/10 rounds FAIL` after 15 s | the other app was not started (or has another name): `spawn` both, or start the second one within 15 s |
+| both start but `#1 ... BAD`, or they hang | a region left by a killed run: `shm rm tpcs`, then start again |
+| `shm_open failed` | the SHM window is full: `shm` lists the regions; `shm rm` the unused ones |
+| two senders or two receivers started | each waits for a partner that never answers: start one `TSND*` and one `TRCV*` |
+
+# 12. Your own app: the short version
 
 1. Make a folder next to the others, e.g. `tests/rp2350-unix-mixt/myapp/`.
 2. Copy `tpc/tpc.c` and `tpc/Makefile` into it. Rename `tpc.c`, and the

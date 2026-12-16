@@ -412,7 +412,8 @@ rp2350-arm:/# wait
 ## 7.4 A new app without reflashing
 
 `docs/new_app.md` (and `.pdf`) goes through it step by step, with an
-example app, `TPC.BIN` / `TPC-RV.BIN` in `tests/rp2350-unix-mixt/tpc/`:
+example app, `TPC.BIN` / `TPC-RV.BIN` in `tests/rp2350-unix-mixt/tpc/`
+(and a second one, TPC-SPLIT, two apps over shared memory, in `tpc-split/`):
 the rules for apps, building on its own with `make`, checking the binary,
 the three ways onto the SD card, and running it. In short:
 
@@ -551,7 +552,7 @@ patches/micro-os-plus-iii/  the two kernel patches
 tlb_smmu/                   libtlb_smmu (include/, src/, CMakeLists.txt)
 tests/rp2350-unix-lite/     main.cpp (the OS, both roots), fat32, unix_abi.h, unix.ld,
                             apps/, apps_rv/, rv_sup/
-tests/rp2350-unix-mixt/     arm_sup/, shared/, solver/, tpc/, root-rv/ (unix_rv.ld, include/),
+tests/rp2350-unix-mixt/     arm_sup/, shared/, solver/, tpc/, tpc-split/, root-rv/ (unix_rv.ld, include/),
                             mux.py, xfer.py, term.py, test-shell.py
 shell.sh                    build + flash + terminal / board tests
 README.md, README.pdf       this document
