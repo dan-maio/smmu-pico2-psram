@@ -305,7 +305,7 @@ With PSRAM (the usual case), the code is not in the slot:
 Without PSRAM, everything is in the slot:
 
 ```text
- p->image (24 KB, APP_IMAGE_KB)                               p->stack0 (16 KB)  p->stack1 (4 KB)
+ p->image (24 KB, app_image_kb)                               p->stack0 (16 KB)  p->stack1 (4 KB)
  | .text .rodata .data .bss .init/.fini_array  sorted exidx | heap -> |  main thread   |  2nd thread  |
  |<---------------- placed by the loader ------------------>|<- rest->|
  |<------------ the file is read here at exec (40 KB), then dropped ---------------->|
@@ -318,7 +318,8 @@ Without PSRAM, everything is in the slot:
   (`g_cur_slot`, `arm_sup`).
 - Big data belongs in virtual memory (`mmap`, `sys_vmalloc`), not in the
   slot heap.
-- `APP_IMAGE_KB` is a CMake option (default 24).
+- The sizes are in `os_config.json`: `app_image_kb` (24), `default_stack_kb`
+  (16), `thread_stack_kb` (4), `max_procs` (4) (README §6.6).
 
 # 9. Guest apps (the other ISA, on Core 1)
 
@@ -452,7 +453,7 @@ library: they need parts of libstdc++ that are not exported.
 | file format | the compiler's relocatable object, `.ELF`, 8.3 names (`NAME.ELF`, `NAME-RV.ELF`) |
 | loader | SCL's `scl::reloc`, cloned and patched by `scripts/clone-deps.sh` |
 | program support | on the app side, libunix (`crt0`: `main (argc, argv)`) |
-| slot image | 24 KB, CMake option `APP_IMAGE_KB`: globals and heap (and the code without PSRAM) |
+| slot image | 24 KB, `app_image_kb` in `os_config.json`: globals and heap (and the code without PSRAM) |
 | app code | the PSRAM app area, 512 KB at `0x11080000` (in the slot without PSRAM) |
 | file limit | the largest free gap of the app area; without PSRAM 40,959 B (the image area and the main stack together); seeded and pushed files 40,959 B |
 | libgcc soft float for RISC-V | in the app (`-lgcc` with `-r`), so one `.ELF` runs on both roots |

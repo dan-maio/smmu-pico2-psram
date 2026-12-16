@@ -1,0 +1,39 @@
+{
+  "_doc": [
+    "Build-time OS constants. CMake reads this file at configure time",
+    "(cmake/os-config.cmake), checks it, and writes <build>/gen/os_config.h:",
+    "one '#define NAME value' per entry, NAME = the key in upper case.",
+    "Editing this file re-runs the configure step at the next build.",
+    "Each entry: value (a number, or a \"0x...\" string), doc. Entries marked",
+    "'step N' are read and defined already but used from that step on",
+    "(docs/psram_flash_apps_design.md)."
+  ],
+
+  "sram": {
+    "frames_kb":        { "value": 128, "doc": "SRAM page frames of the TLB (4 KB each)" },
+    "max_procs":        { "value": 4,   "doc": "process slots: apps running at once (each slot costs app_image_kb + default_stack_kb + thread_stack_kb of SRAM)" },
+    "app_image_kb":     { "value": 24,  "doc": "per-slot image area: the app's globals and heap (and its code without PSRAM)" },
+    "default_stack_kb": { "value": 16,  "doc": "main-thread stack of an app" },
+    "thread_stack_kb":  { "value": 4,   "doc": "second-thread stack of an app" },
+    "default_heap_kb":  { "value": 8,   "doc": "step 2: heap of an app that declares no needs" },
+    "sram_pool_kb":     { "value": 184, "doc": "step 2: the SRAM pool that replaces the fixed slots" }
+  },
+
+  "guest": {
+    "guest_max_tasks":  { "value": 4,   "doc": "guest apps at once on Core 1 (mailbox task slots; 72 + 64 per task must fit its 1 KB: at most 14)" }
+  },
+
+  "psram": {
+    "app_area_base":    { "value": "0x11080000", "doc": "PSRAM app area (cached alias): app code; inside the free gap 0x11080000-0x110FFFFF" },
+    "app_area_kb":      { "value": 512, "doc": "size of the PSRAM app area" },
+    "app_area_align":   { "value": 32,  "doc": "app-area block alignment (a power of two)" },
+    "app_area_blocks":  { "value": 16,  "doc": "app-area blocks in use at once (one per running app, the file while it loads, sdbench)" }
+  },
+
+  "flash": {
+    "flash_base":       { "value": "0x10000000", "doc": "flash (XIP, cached alias)" },
+    "flash_mb":         { "value": 16,  "doc": "flash size" },
+    "app_store_base":   { "value": "0x10400000", "doc": "steps 4-5: the app store (code cache, data files); above the kernel image" },
+    "app_store_mb":     { "value": 12,  "doc": "steps 4-5: size of the app store" }
+  }
+}

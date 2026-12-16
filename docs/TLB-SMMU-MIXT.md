@@ -134,7 +134,7 @@ runtime of ARM guests, the mailbox and its stack). `.data` + `.bss` end at
 `0x20069F70`, then the irq and boot stacks (16 KB), and the rest is the
 µOS++ heap: 49,296 B (`0x2006DF70`–`0x2007A000`). The kernel code stays in
 flash on both. The four app slots take 186 KB of that (each: a 24 KB image
-area for the app's data and heap, and its code without PSRAM, `APP_IMAGE_KB`; 16 KB main stack;
+area for the app's data and heap, and its code without PSRAM, `app_image_kb`; 16 KB main stack;
 4 KB second-thread stack; `docs/cpp_apps_design.md` §8).
 
 # 4. One Source File, Two Builds: What Actually Differs
@@ -309,14 +309,17 @@ its own options:
 | `SYS_KHZ` | `250000` | system clock, kHz |
 | `SD_SPI_MHZ` | `42` | SD clock (`--sd-mhz`) |
 | `SD_PIO_SDIO` | `OFF` | `ON` = PIO0 4-bit SDIO instead of SPI1 (`--sdio`) |
-| `FRAMES_KB` | `128` | SRAM page frames |
 | `INTERACTIVE_SHELL` | `ON` in the presets | `OFF` = the self-test build (6.3) |
 | `EXTRA_DEFS` | empty | extra definitions, a `;` list (e.g. `UNIX_SWAP_KIND=TLB_SWAP_SDCARD`) |
 | `UOS_XPACKS_DIR` | `build/xpacks` | where `@micro-os-plus/` is |
 | `ARM_GCC`, `RV_GCC` | `xpacks/.bin` | the compilers for the apps |
 | `APPS` | `all` (`shell.sh`: `none`) | built-in apps in the image and on the card: `all`, `none`, or names (`--all`, `--apps`, 6.2.1) |
-| `APP_IMAGE_KB` | `24` | per-process SRAM image area, KB: an app's data, `.bss` and heap (its code too without PSRAM; 4 slots; `docs/cpp_apps_design.md` §8) |
 | `EXTRA_APPS` | empty | your own prebuilt apps, absolute paths, a `;` list (`--app`, 6.2.1) |
+
+The OS's sizes (`frames_kb`, `max_procs`, `app_image_kb`, the stacks, the
+guest tasks, the PSRAM app area, the flash and app store) are not `-D`
+options: they are in `os_config.json`, turned into `gen/os_config.h` at
+configure time (README §6.6).
 
 The image is made of µOS++-style INTERFACE libraries. Their sources are
 compiled into the one ELF, with its flags:

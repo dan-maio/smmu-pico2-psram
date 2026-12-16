@@ -20,7 +20,7 @@ the same or the other ISA. It describes the current tree (branch
   - `rv_sup` for RISC-V guests on the ARM root;
   - `arm_sup` for ARM guests on the RISC-V root.
 - **Slot.** One of the 4 process slots. Each slot has a 24 KB `image` area
-  (`APP_IMAGE_KB`) and a 16 KB `stack0` area that follows it directly.
+  (`app_image_kb`, `os_config.json`) and a 16 KB `stack0` area that follows it directly.
 
 ## 2. The four combinations at a glance
 
@@ -359,7 +359,7 @@ files.
 
 - **What:**
   - what the loader places (code, data, bss, unwind table) must fit in
-    24 KB (`APP_IMAGE_KB`);
+    24 KB (`app_image_kb`);
   - the file itself must be under 40,960 bytes.
 - **Why:**
   - `exec` reads the file into the slot's `image` + `stack0`, the 40 KB
@@ -368,8 +368,8 @@ files.
     file.
   - No other buffer is used, so loading costs no extra SRAM.
 - **How to relax:**
-  - `APP_IMAGE_KB` is a CMake setting, but every KB more is 4 KB of SRAM
-    across 4 slots.
+  - `app_image_kb` is set in `os_config.json`, but every KB more is 4 KB
+    of SRAM across 4 slots.
   - Reading the file in pieces (section by section from the SD card) would
     drop the file limit, but the loader needs the whole file in memory
     today.

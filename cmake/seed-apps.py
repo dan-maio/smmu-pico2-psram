@@ -11,7 +11,7 @@ import pathlib
 import re
 import sys
 
-APP_MAX = 40959  # read into proc_slot_t::image + stack0 (24 + 16 KB) by exec
+APP_MAX = 40959  # image + stack0 (24 + 16 KB); CMake passes --max from os_config.json
 
 def c_array(var, data):
     return (f"static const uint8_t {var}[{len(data)}] = {{ "

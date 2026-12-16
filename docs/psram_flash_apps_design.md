@@ -359,7 +359,7 @@ stale or not, free space); `flash rm NAME`; `flash clear`.
 | `unix_abi.h` | the two calls appended; `unix_needs_t` |
 | `guest_bridge.h`, `rv_bridge.h` | `RV_MAX_TASKS` 8 |
 | `rv_sup`, `arm_sup` | park on `sup_halt_req` (for `flash_op`) |
-| CMake | `POOL_KB`, `APP_STORE_MB`, `APP_AREA_KB`; `APP_IMAGE_KB` goes |
+| `os_config.json` | done: every size is a key there (`sram_pool_kb`, `default_heap_kb`, `app_store_mb`, `app_area_kb`, ...), `gen/os_config.h` at configure time; `app_image_kb` goes at step 2 |
 | tests | self-test: a big app (file > 40 KB, code > 24 KB), 8 processes, a cache miss then a hit (and after a changed file), a stale entry, `sys_flash_map` / `sys_flash_mmap`; the mixt scripts |
 
 # 9. Steps

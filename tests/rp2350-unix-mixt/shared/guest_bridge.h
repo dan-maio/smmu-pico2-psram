@@ -32,7 +32,8 @@
 #define RV_BRIDGE_ADDR      GUEST_BRIDGE_ADDR
 #define RV_SUP_STACK_TOP    GUEST_SUP_STACK_TOP
 
-#define RV_MAX_TASKS        4u
+#include "os_config.h" /* generated from os_config.json */
+#define RV_MAX_TASKS        GUEST_MAX_TASKS
 
 /* RPC operation codes (Core 1 Guest Supervisor -> Core 0 Root proxy thread). */
 enum
@@ -125,6 +126,12 @@ typedef struct rv_bridge
   int32_t           rpc_ret;
   uint32_t          rpc_out;
 } rv_bridge_t;
+/* The mailbox has 1 KB (guest_max_tasks, os_config.json). */
+#ifdef __cplusplus
+static_assert (sizeof (rv_bridge_t) <= 1024u, "rv_bridge_t: too many guest tasks for the 1 KB mailbox");
+#else
+_Static_assert (sizeof (rv_bridge_t) <= 1024u, "rv_bridge_t: too many guest tasks for the 1 KB mailbox");
+#endif
 
 #define RV_BRIDGE    ((rv_bridge_t*)(uintptr_t)GUEST_BRIDGE_ADDR)
 #define GUEST_BRIDGE RV_BRIDGE

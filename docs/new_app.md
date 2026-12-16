@@ -495,7 +495,7 @@ threads, and `TPC.ELF` runs as the guest with one thread.
    PSRAM app area (512 KB at `0x11080000`), reserved while the app loads.
    Without PSRAM, it is read into the process slot, into its image area and
    main stack together (`p->image` + `p->stack0`, 24 + 16 KB, with
-   `APP_IMAGE_KB = 24`): the thread has not started yet. It starts with
+   `app_image_kb` = 24 in `os_config.json`): the thread has not started yet. It starts with
    `\x7fELF`; anything else is refused (`is not an .ELF app`).
 2. **Which ISA:** `e_machine` 40 is ARM, 243 is RISC-V. Of the root's ISA
    it runs natively, else as a guest on Core 1.

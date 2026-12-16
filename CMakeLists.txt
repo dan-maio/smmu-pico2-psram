@@ -36,15 +36,12 @@ endif ()
 set (SYS_KHZ 250000 CACHE STRING "System clock, kHz")
 set (SD_SPI_MHZ 42 CACHE STRING "SD card clock, MHz")
 option (SD_PIO_SDIO "SD card over PIO0 4-bit SDIO instead of SPI1" OFF)
-set (FRAMES_KB 128 CACHE STRING "SRAM page frames, KB")
 option (INTERACTIVE_SHELL "Interactive UART shell (OFF: run the self-test)" OFF)
 set (EXTRA_DEFS "" CACHE STRING "Extra compile definitions (;-list, without -D)")
 set (APPS "all" CACHE STRING
      "Built-in apps put in the image and on the SD card: all, none, or names like 'HELLO MAT-ARM'")
 set (EXTRA_APPS "" CACHE STRING
      "Your own prebuilt apps to add (absolute paths of 8.3-named .BIN / .ELF files)")
-set (APP_IMAGE_KB 24 CACHE STRING
-     "Per-process SRAM image area, KB: an app's code, data, .bss and heap (4 slots)")
 
 # --- µOS++ packages ---------------------------------------------------------
 set (UOS_XPACKS_DIR "${PROJECT_SOURCE_DIR}/build/xpacks"
@@ -81,6 +78,9 @@ else ()
   include (cmake/board-rp2350-arm.cmake)
 endif ()
 add_subdirectory (tlb_smmu)
+# The OS's build-time constants (slots, stacks, frames, app area, flash):
+# os_config.json -> gen/os_config.h.
+include (cmake/os-config.cmake)
 include (cmake/guest-apps.cmake)
 
 # --- The OS image -----------------------------------------------------------
@@ -102,9 +102,7 @@ target_compile_definitions (
   PRIVATE "HW_BUILD"
           "OS_NCPU=2"
           "OS_USE_SMP_SCHEDULER=1"
-          "FRAMES_KB=${FRAMES_KB}"
           "INTERACTIVE_SHELL=$<BOOL:${INTERACTIVE_SHELL}>"
-          "APP_IMAGE_KB=${APP_IMAGE_KB}"
           ${EXTRA_DEFS}
 )
 

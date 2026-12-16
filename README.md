@@ -284,8 +284,10 @@ The ISA of a build is the toolchain's: `CMAKE_SYSTEM_PROCESSOR` is `arm` or
 4. **Defines the board** `micro-os-plus::board` with
    `cmake/board-rp2350-arm.cmake` or `cmake/board-rp2350-riscv.cmake`.
 5. **Adds the MMU library** `tlb-smmu::tlb-smmu` (`tlb_smmu/CMakeLists.txt`).
-6. **Adds the apps** and the seed header (`cmake/guest-apps.cmake`).
-7. **Defines the OS image** (`add_executable`): `main.cpp` and `fat32.cpp`,
+6. **Reads `os_config.json`** and writes `gen/os_config.h`
+   (`cmake/os-config.cmake`, Section 6.6).
+7. **Adds the apps** and the seed header (`cmake/guest-apps.cmake`).
+8. **Defines the OS image** (`add_executable`): `main.cpp` and `fat32.cpp`,
    linked with `tlb-smmu::tlb-smmu`, `micro-os-plus::board` and `-lm`.
 
 ## 6.3 The libraries: µOS++-style INTERFACE targets
@@ -354,13 +356,14 @@ only what changed.
 | `SYS_KHZ` | `250000` | system clock, kHz |
 | `SD_SPI_MHZ` | `42` | SD clock, MHz (`shell.sh --sd-mhz`) |
 | `SD_PIO_SDIO` | `OFF` | `ON` = PIO0 4-bit SDIO instead of SPI1 (`--sdio`) |
-| `FRAMES_KB` | `128` | SRAM page frames |
 | `INTERACTIVE_SHELL` | `ON` in the presets | `OFF` = the self-test image |
 | `EXTRA_DEFS` | empty | extra definitions, a `;` list, e.g. `UNIX_SWAP_KIND=TLB_SWAP_SDCARD` |
 | `APPS` | `all` (`shell.sh`: `none`) | built-in apps in the image and on the card: `all`, `none`, or names (`--all`, `--apps`, Section 7.7) |
-| `APP_IMAGE_KB` | `24` | per-process SRAM image area, KB: an app's data, `.bss` and heap (its code too without PSRAM; 4 slots; `docs/cpp_apps_design.md` §8) |
 | `EXTRA_APPS` | empty | your own prebuilt apps, absolute paths, a `;` list (`--app`, Section 7.7) |
 | `UOS_XPACKS_DIR` | `build/xpacks` | where `@micro-os-plus/` is |
+
+The OS's sizes are not `-D` options: they are in **`os_config.json`**
+(Section 6.6).
 
 Example, an SDIO image at 25 MHz:
 
@@ -368,7 +371,40 @@ Example, an SDIO image at 25 MHz:
 cmake --preset arm -DSD_PIO_SDIO=ON -DSD_SPI_MHZ=25 && cmake --build --preset arm
 ```
 
-## 6.6 What a build leaves
+
+## 6.6 The OS constants (`os_config.json`)
+
+The sizes the OS is built with are in `os_config.json`, at the top of the
+folder. At configure time `cmake/os-config.cmake` reads it, checks it, and
+writes `build/<preset>/gen/os_config.h`: one `#define` per key, the key in
+upper case (`max_procs` → `MAX_PROCS`). `main.cpp`, `rv_sup` and `arm_sup`
+include that header; `xfer.py` reads the file for its size limit. Editing
+the file re-runs the configure step at the next build; a value the code
+cannot take (an app area outside PSRAM's free gap, a frame count that is
+not a multiple of 4 KB, too many guest tasks for the mailbox, ...) stops
+the configure step with a message. A value is a number, or a `"0x..."`
+string; each key has a `doc` line.
+
+| Key (`os_config.json`) | Value | Meaning |
+|---|---|---|
+| `frames_kb` | `128` | SRAM page frames of the TLB (4 KB each) |
+| `max_procs` | `4` | process slots: apps running at once |
+| `app_image_kb` | `24` | per-slot image area: the app's globals and heap (its code too without PSRAM; `docs/cpp_apps_design.md` §8) |
+| `default_stack_kb` | `16` | main-thread stack of an app |
+| `thread_stack_kb` | `4` | second-thread stack of an app |
+| `default_heap_kb` | `8` | step 2: heap of an app that declares no needs (not used yet) |
+| `sram_pool_kb` | `184` | step 2: the SRAM pool that replaces the fixed slots (not used yet) |
+| `guest_max_tasks` | `4` | guest apps at once on Core 1 (1 to 14: the 1 KB mailbox) |
+| `app_area_base`, `app_area_kb` | `"0x11080000"`, `512` | the PSRAM app area (inside PSRAM's free gap `0x11080000`–`0x110FFFFF`) |
+| `app_area_align`, `app_area_blocks` | `32`, `16` | app-area block alignment, blocks in use at once |
+| `flash_base`, `flash_mb` | `"0x10000000"`, `16` | the flash |
+| `app_store_base`, `app_store_mb` | `"0x10400000"`, `12` | steps 4–5: the app store (shown by `free`, not written yet) |
+
+More slots or bigger slots cost SRAM: the link fails when they do not fit
+(each slot is `app_image_kb + default_stack_kb + thread_stack_kb`). Only
+these values have been tested on the board.
+
+## 6.7 What a build leaves
 
 | File | What |
 |---|---|
@@ -662,6 +698,8 @@ cmake/toolchains/           arm-none-eabi-gcc.cmake, riscv-none-elf-gcc.cmake (f
 cmake/board-rp2350-*.cmake  micro-os-plus::board of each root
 cmake/guest-apps.cmake      apps, solvers, rv_sup / arm_sup, seed header
 cmake/seed-apps.py          writes seed_apps*.h
+cmake/os-config.cmake       os_config.json -> gen/os_config.h (Section 6.6)
+os_config.json              the OS constants: slots, stacks, frames, app area, flash
 scripts/clone-deps.sh       clone + patch procedure (µOS++ and SCL)
 scripts/format-sdcard.sh    prepares the SD card (FAT32 + 1 GB swap)
 patches/micro-os-plus-iii/  the two kernel patches

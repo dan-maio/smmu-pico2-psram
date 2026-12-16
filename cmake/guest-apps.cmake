@@ -30,10 +30,12 @@ file (MAKE_DIRECTORY "${APPS_DIR}")
 
 set (ARM_CPU -mcpu=cortex-m33 -mthumb -mfloat-abi=hard -mfpu=fpv5-sp-d16)
 set (ARM_SUP_CFLAGS ${ARM_CPU} -Os -ffreestanding -nostdlib -Wall -Wextra
+                    -I${CMAKE_CURRENT_BINARY_DIR}/gen
                     -ffunction-sections -fdata-sections -Wl,--gc-sections)
 
 set (RV_ARCH -march=rv32imac_zicsr_zifencei_zba_zbb_zbs -mabi=ilp32)
-set (RV_SUP_CFLAGS ${RV_ARCH} -Os -ffreestanding -nostdlib -Wall -Wextra)
+set (RV_SUP_CFLAGS ${RV_ARCH} -Os -ffreestanding -nostdlib -Wall -Wextra
+                   -I${CMAKE_CURRENT_BINARY_DIR}/gen)
 
 # sup_bin (<name> ARM|RV SOURCES <src...> DEPENDS <hdr...> FLAGS <...>
 #          LIBS <...>) builds the guest supervisor ${APPS_DIR}/<name>.bin, a
@@ -190,7 +192,7 @@ if (CMAKE_SYSTEM_PROCESSOR STREQUAL "riscv")
   sup_bin (arm_sup ARM
              SOURCES "${MIXT}/arm_sup/arm_entry.S" "${MIXT}/arm_sup/arm_sup.c"
                      "${MIXT}/arm_sup/arm_rt.c" "${MIXT}/arm_sup/arm_exports.c"
-             DEPENDS "${MIXT}/shared/guest_bridge.h" "${MIXT}/shared/arm_sup_exports.h"
+             DEPENDS "${MIXT}/shared/guest_bridge.h" "${MIXT}/shared/arm_sup_exports.h" "${OS_CONFIG_H}"
                      "${LITE}/unix_abi.h" "${MIXT}/arm_sup/arm_sup.ld"
              FLAGS ${ARM_SUP_CFLAGS} -T${MIXT}/arm_sup/arm_sup.ld -Wl,--no-warn-rwx-segments
              LIBS -lsupc++ -lc_nano -lgcc)
@@ -245,8 +247,8 @@ foreach (_x ${_extra})
 endforeach ()
 
 # The largest app file: exec reads it into the slot's image area and main
-# stack (APP_IMAGE_KB + 16 KB), main.cpp.
-math (EXPR _app_max "${APP_IMAGE_KB} * 1024 + 16384 - 1")
+# stack (app_image_kb + default_stack_kb, os_config.json), main.cpp.
+math (EXPR _app_max "(${CFG_APP_IMAGE_KB} + ${CFG_DEFAULT_STACK_KB}) * 1024 - 1")
 add_custom_command (
   OUTPUT "${SEED_HEADER}"
   COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/gen"

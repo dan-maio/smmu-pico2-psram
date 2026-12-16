@@ -60,9 +60,7 @@
 #include "scl/log.h"
 #include "scl/os-hooks.h"
 #include "scl/unwind-exidx.h"
-#ifndef APP_IMAGE_KB
-#define APP_IMAGE_KB 24
-#endif
+#include "os_config.h" /* generated from os_config.json (cmake/os-config.cmake) */
 #if ROOT_RV
 #include "seed_apps_rv.h"
 #include "../rp2350-unix-mixt/shared/arm_sup_exports.h"
@@ -193,9 +191,6 @@ namespace os
 
 using namespace os::rtos;
 
-#ifndef FRAMES_KB
-#define FRAMES_KB 128u
-#endif
 
 #ifndef INTERACTIVE_SHELL
 #define INTERACTIVE_SHELL 0
@@ -350,7 +345,7 @@ need (int n, const char* what, std::initializer_list<const char*> apps)
  * completely independent of the 2 Cortex-M33 cores!)
  * ------------------------------------------------------------------------- */
 
-constexpr unsigned kMaxProcs          = 4u;
+constexpr unsigned kMaxProcs          = MAX_PROCS; /* os_config.json */
 constexpr unsigned kMaxThreadsPerProc = 2u;
 constexpr unsigned kRxRingSize        = 64u;
 
@@ -363,8 +358,8 @@ struct proc_slot_t
   /* Main thread 16 KB (also the guest task stack: block buffers live here),
    * worker thread 4 KB. 16-byte aligned for RV32 ILP32 ABI compliance.
    * Before the thread starts, exec reads the app file into stack0. */
-  uint8_t        stack0[16384] __attribute__ ((aligned (16)));
-  uint8_t        stack1[4096] __attribute__ ((aligned (16)));
+  uint8_t        stack0[DEFAULT_STACK_KB * 1024u] __attribute__ ((aligned (16)));
+  uint8_t        stack1[THREAD_STACK_KB * 1024u] __attribute__ ((aligned (16)));
   tlb_space_t    space;
   thread*        th[kMaxThreadsPerProc];
   char           name[16];
@@ -1021,7 +1016,7 @@ scl_error_name (loader::error e)
     case loader::error::UNSUPPORTED_RELOC: return "a relocation type the loader does not handle";
     case loader::error::RELOC_OVERFLOW:    return "a branch out of range (build it with -mlong-calls)";
     case loader::error::RELOC_INTERWORK:   return "an ARM/Thumb branch that needs a veneer";
-    case loader::error::OUT_OF_MEMORY:     return "too big for the slot (APP_IMAGE_KB), or too many sections";
+    case loader::error::OUT_OF_MEMORY:     return "too big for the slot (app_image_kb, os_config.json), or too many sections";
     default:                               return "load error";
     }
 }
@@ -1037,17 +1032,17 @@ scl_error_name (loader::error e)
  * table of used blocks, sorted by address, first fit.
  * ------------------------------------------------------------------------- */
 
-/* Flash (16 MB at 0x10000000): the kernel image from the start, the app
- * store (steps 4 and 5) from 4 MB to the end. */
-constexpr uint32_t kFlashBase     = 0x10000000u;
-constexpr uint32_t kFlashBytes    = 16u * 1024u * 1024u;
-constexpr uint32_t kAppStoreBase  = 0x10400000u;
-constexpr uint32_t kAppStoreBytes = 12u * 1024u * 1024u;
+/* Flash: the kernel image from the start, the app store (steps 4 and 5)
+ * above it. PSRAM: the app area. All from os_config.json. */
+constexpr uint32_t kFlashBase     = FLASH_BASE;
+constexpr uint32_t kFlashBytes    = FLASH_MB * 1024u * 1024u;
+constexpr uint32_t kAppStoreBase  = APP_STORE_BASE;
+constexpr uint32_t kAppStoreBytes = APP_STORE_MB * 1024u * 1024u;
 
-constexpr uint32_t kAppAreaBase   = 0x11080000u; /* cached alias */
-constexpr uint32_t kAppAreaBytes  = 512u * 1024u;
-constexpr uint32_t kAppAreaAlign  = 32u;
-constexpr unsigned kAppAreaBlocks = 16u;
+constexpr uint32_t kAppAreaBase   = APP_AREA_BASE; /* cached alias */
+constexpr uint32_t kAppAreaBytes  = APP_AREA_KB * 1024u;
+constexpr uint32_t kAppAreaAlign  = APP_AREA_ALIGN;
+constexpr unsigned kAppAreaBlocks = APP_AREA_BLOCKS;
 
 struct app_area_blk_t
 {

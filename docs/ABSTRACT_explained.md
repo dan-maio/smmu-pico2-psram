@@ -281,7 +281,7 @@ therefore keeps a **32-entry, 2-way set-associative Software TLB** (`16 sets ×
 
 *Codebase involved:*
 
-- `FRAMES_KB` default (128 KB) — `tests/rp2350-unix-lite/main.cpp`, `CMakeLists.txt`
+- `frames_kb` (128 KB) — `os_config.json` → `FRAMES_KB` in `gen/os_config.h`, used by `tests/rp2350-unix-lite/main.cpp`
 - `tlb_frame_meta_t`, `frames[]`, `clock_hand` — `tlb_smmu/src/tlb_internal.h`
 - `frame_alloc_l()` and Clock-LRU logic — `tlb_smmu/src/tlb_core.c`
 
@@ -1170,7 +1170,7 @@ folder, and CMake recompiles only what the change affects:
 | `SD_PIO_SDIO` | `OFF` (`--spi`) | `OFF` = hardware `SPI1` (default, zero power-cycle quirks); `ON` = opt-in `PIO0` 4-bit SDIO (`--sdio`) |
 | `SD_SPI_MHZ` | `42` (`41.66 MHz`) | microSD bus clock (`25`, `32`, or `42` MHz) |
 | `INTERACTIVE_SHELL` | `ON` (presets, `shell.sh`) | `ON` = run the boot self-test (89 checks with all 27 apps, `--all`) then open interactive board shell; `OFF` = automated exit via `run.sh` |
-| `FRAMES_KB` | `128` | Resident SRAM frame pool (`32 × 4 KB` frames) |
+| `frames_kb` (`os_config.json`, not `-D`) | `128` | Resident SRAM frame pool (`32 × 4 KB` frames) |
 | `UNIX_SWAP_KIND` | `TLB_SWAP_TIERED` | 7 MB PSRAM fast swap + 1 GB microSD cold spill (override with `-DEXTRA_DEFS=UNIX_SWAP_KIND=TLB_SWAP_SDCARD` or `TLB_SWAP_PSRAM`) |
 
 *Codebase involved:*
@@ -1209,7 +1209,7 @@ folder, and CMake recompiles only what the change affects:
 
 *Codebase involved:*
 
-- `FRAMES_KB` option in `CMakeLists.txt`
+- `frames_kb` in `os_config.json` (`cmake/os-config.cmake`)
 - `s_frames[FRAMES_KB << 10]` in `main.cpp`
 - `TLB_MAX_FRAMES`/frame arena config in `tlb_smmu.h` and ports
 - Clock-LRU in `tlb_core.c`
