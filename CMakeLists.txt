@@ -132,7 +132,20 @@ target_link_options (
 
 target_link_libraries (${OS_NAME} PRIVATE tlb-smmu::tlb-smmu micro-os-plus::board m)
 if (ELF_APPS)
-  target_link_libraries (${OS_NAME} PRIVATE scl::reloc)
+  # C++ exceptions for .ELF apps need the full libsupc++: the newlib nano
+  # one (nano.specs) is built without unwind tables, so a throw could not
+  # leave __cxa_throw. Named by path, before the default libraries, it
+  # provides the exception and RTTI runtime; main.cpp replaces its
+  # per-thread state, exception allocation and terminate handler.
+  execute_process (
+    COMMAND "${CMAKE_CXX_COMPILER}" -mcpu=cortex-m33 -mthumb -mfloat-abi=hard
+            -mfpu=fpv5-sp-d16 -print-file-name=libsupc++.a
+    OUTPUT_VARIABLE LIBSUPCXX_FULL
+    OUTPUT_STRIP_TRAILING_WHITESPACE)
+  if (NOT EXISTS "${LIBSUPCXX_FULL}")
+    message (FATAL_ERROR "libsupc++.a not found (${LIBSUPCXX_FULL})")
+  endif ()
+  target_link_libraries (${OS_NAME} PRIVATE scl::reloc "${LIBSUPCXX_FULL}")
 endif ()
 
 add_custom_command (

@@ -391,7 +391,7 @@ build the apps into the image, and `main.cpp` writes them at every boot:
 
 ```sh
 ./shell.sh --root arm                                   # no app
-./shell.sh --root arm --all                             # all apps (26)
+./shell.sh --root arm --all                             # all apps (27)
 ./shell.sh --root arm --apps "HELLO MAT-ARM MAT-RV"     # only these 3 built-in apps
 ./shell.sh --root riscv --app ../MYAPP.BIN              # only your app
 ./shell.sh --root arm --apps "HELLO H-RV" --app ~/x/A.BIN --app ~/x/B.BIN
@@ -400,10 +400,10 @@ build the apps into the image, and `main.cpp` writes them at every boot:
 - **`--all`**: all apps. These are the 16 built-in apps, plus the
   standalone examples CALC (`CALC.BIN`), OPER (`OPER.BIN`, `OPER-RV.BIN`),
   TPC (`TPC.BIN`, `TPC-RV.BIN`) and TPC-SPLIT (`TSND.BIN`, `TRCV.BIN`,
-  `TSND-RV.BIN`, `TRCV-RV.BIN`), and the C++ `.ELF` app CPPDEMO
-  (`CPPDEMO.ELF`, ARM root only for now): 26 in all. `shell.sh` runs `make` in
-  `tests/rp2350-unix-mixt/calc/`, `oper/`, `tpc/`, `tpc-split/` and
-  `cppdemo/` first, then adds their `.BIN` and `.ELF` files as with `--app`. Combined with `--app`, a file of the
+  `TSND-RV.BIN`, `TRCV-RV.BIN`), and the C++ `.ELF` apps CPPDEMO and CPPEH
+  (`CPPDEMO.ELF`, `CPPEH.ELF`, ARM root only for now): 27 in all. `shell.sh`
+  runs `make` in `tests/rp2350-unix-mixt/calc/`, `oper/`, `tpc/`,
+  `tpc-split/`, `cppdemo/` and `cppeh/` first, then adds their `.BIN` and `.ELF` files as with `--app`. Combined with `--app`, a file of the
   same name is refused as given twice.
 - **`--test` with `--root` implies `--all`**: the board tests run the
   built-in apps. `--test` without `--root` builds nothing; it tests the
@@ -481,8 +481,8 @@ in `run.log` next to the ELF. Two things to know:
 The RISC-V root has no `run.sh`: the xPack OpenOCD cannot debug the Hazard3
 cores over the Arm debug port. Use `./shell.sh --root riscv --apps all` and
 read the self-test result on the UART (the last lines are `Totals: checks 71
-pass / 0 fail / 2 skipped ...` and `RESULT: PASS`; the 2 skipped are the
-CPPDEMO `.ELF` checks, not possible on the RISC-V root yet).
+pass / 0 fail / 4 skipped ...` and `RESULT: PASS`; the 4 skipped are the
+CPPDEMO and CPPEH `.ELF` checks, not possible on the RISC-V root yet).
 
 ## 6.4 The shell
 

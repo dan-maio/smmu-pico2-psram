@@ -10,3 +10,4 @@ tests/rp2350-unix-mixt/oper/*.BIN
 tests/rp2350-unix-mixt/calc/*.elf
 tests/rp2350-unix-mixt/calc/*.BIN
 tests/rp2350-unix-mixt/cppdemo/*.ELF
+tests/rp2350-unix-mixt/cppeh/*.ELF

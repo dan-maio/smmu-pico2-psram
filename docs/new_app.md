@@ -542,7 +542,7 @@ apps too (README §7.7). Or use `--all`, which puts all apps there: the 16
 built-in ones plus CALC, OPER, TPC and TPC-SPLIT (it runs their `make` itself):
 
 ```sh
-./shell.sh --root arm --all        # Installed apps (26)
+./shell.sh --root arm --all        # Installed apps (27)
 ```
 
 To make TPC a built-in app compiled with the OS instead, add it to
@@ -1000,8 +1000,9 @@ In `--mux` mode, each app gets its own window.
 A `.BIN` app is a flat copy of its code: no globals, no constructors, no
 `new`. An **`.ELF` app** is the compiler's relocatable object (a partial
 link, `-r`). The OS loads it with SCL's `scl::reloc`
-(`docs/cpp_apps_design.md`), so C++ works as usual. This is step 1 of that
-design: native ARM apps on the ARM root, without exceptions or RTTI.
+(`docs/cpp_apps_design.md`), so C++ works as usual. These are steps 1 and 2
+of that design: native ARM apps on the ARM root, with exceptions and RTTI
+(Section 14.7).
 
 | | `.BIN` app | `.ELF` app |
 |---|---|---|
@@ -1136,4 +1137,55 @@ in the image (2 checks).
 | `is an ELF app for the other ISA` | a RISC-V `.ELF`: not supported yet (step 3) |
 | `fatal: out of memory in operator new` | the process heap is full: the thread ends with -1. Use `sys->vmalloc` / `mmap` for big data |
 | `fatal: pure virtual function called` | a call through a half-built or destroyed object |
+| `fatal: uncaught C++ exception (std::terminate)` | a `throw` that no `catch` takes: the thread ends with -1; the OS and the other apps go on |
+| `fatal: out of memory for a C++ exception` | a `throw` found the process heap full |
+
+## 14.7 Exceptions and RTTI: CPPEH
+
+`tests/rp2350-unix-mixt/cppeh/` (`cppeh.cpp` + `Makefile`) builds
+`CPPEH.ELF` (5,444 B) with the same flags as CPPDEMO, except
+`-fexceptions -frtti` in place of `-fno-exceptions -fno-rtti`. It checks
+itself:
+
+- `throw` / `catch` of an `int` and of a class, by reference;
+- a throw through 6 frames, with the destructors of the local objects run
+  on the way;
+- `throw;` (rethrow) and `catch (...)`;
+- an exception from a constructor under `new`: the memory is freed;
+- a class derived from `std::exception`, caught as `std::exception`;
+- RTTI: `dynamic_cast` (good and bad) and `typeid`.
+
+The app carries only its unwind tables (`.ARM.exidx`, `.ARM.extab`); the
+loader sorts the table and registers it. The rest is in the OS, once for
+all apps; `nm -u CPPEH.ELF` shows what it imports (`__cxa_throw`,
+`__gxx_personality_v0`, `__dynamic_cast`, `_ZTIi`, ...):
+
+- the unwinder (libgcc) and the C++ runtime: the **full** `libsupc++`, as
+  the newlib nano one is built without unwind tables (a `throw` could not
+  leave `__cxa_throw`);
+- three parts of it are replaced in `main.cpp`:
+  - the exception state is per thread of each app (libsupc++ has one for
+    the whole system), so two apps can throw at once on the two cores;
+  - exception objects are allocated on the process heap, not the OS heap;
+  - an uncaught exception ends only the app thread (`fatal: uncaught C++
+    exception`), not the OS.
+
+```
+rp2350-arm:/# exec CPPEH.ELF
+cppeh: C++ exceptions and RTTI in an .ELF app
+throw/catch int: value = 17
+throw through 6 frames, catch class: code = 42
+destructors ran while unwinding: alive = 0
+rethrow: value = 5
+catch (...): caught = 1
+exception in a constructor under new: value = 99
+catch as std::exception, what() starts with m_: 1
+dynamic_cast good/bad: 1 = 1
+typeid of the dynamic type: 1 = 1
+cppeh: failed checks = 0
+```
+
+This output is from the loader code of `main.cpp` under QEMU's Cortex-M33
+board; the boot self-test runs it too, when `CPPEH.ELF` is in the image
+(2 checks).
 

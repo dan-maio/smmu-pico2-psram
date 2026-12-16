@@ -24,7 +24,7 @@
 # every boot), or with --push (copied once, no reflash):
 #   --all                              # all apps: the 16 built-in ones + CALC, OPER,
 #                                      # TPC, TPC-SPLIT, CPPDEMO.ELF (make in calc/, oper/,
-#                                      # tpc/, tpc-split/, cppdemo/)
+#                                      # tpc/, tpc-split/, cppdemo/, cppeh/)
 #   --apps "HELLO MAT-ARM MAT-RV"      # only these built-in apps
 #   --app ~/x/MYAPP.BIN                # add your own prebuilt app (repeatable)
 #   e.g. ./shell.sh --root arm --apps "HELLO H-RV" --app ../MYAPP.BIN
@@ -188,7 +188,7 @@ if [ "$MODE" = "flash" ]; then
   if [ "$ALL_APPS" = 1 ]; then
     # All apps: the built-in ones, plus the standalone examples (built here).
     APPS="all"
-    for d in calc oper tpc tpc-split cppdemo; do
+    for d in calc oper tpc tpc-split cppdemo cppeh; do
       make -s -C "$TOOLS_DIR/$d"
       for f in "$(pwd)/$TOOLS_DIR/$d"/*.BIN "$(pwd)/$TOOLS_DIR/$d"/*.ELF; do
         [ -e "$f" ] || continue

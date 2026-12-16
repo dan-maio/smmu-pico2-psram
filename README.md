@@ -428,13 +428,13 @@ image is byte-identical whatever folder the project is in.
 
   | Image | ARM root | RISC-V root |
   |---|---|---|
-  | `--all` (26 apps; `--test` implies it) | 83 | 81, 2 skipped |
-  | 16 built-in apps (`--apps all`) | 71, 2 skipped | 71, 2 skipped |
-  | no apps (the default) | 15, 42 skipped | 15, 42 skipped |
+  | `--all` (27 apps; `--test` implies it) | 86 | 82, 4 skipped |
+  | 16 built-in apps (`--apps all`) | 71, 4 skipped | 71, 4 skipped |
+  | no apps (the default) | 15, 44 skipped | 15, 44 skipped |
 
-  Each app adds one install check. The 2 CPPDEMO checks are skipped when
-  `CPPDEMO.ELF` is not in the image, and always on the RISC-V root, which has
-  no `.ELF` loader yet. The microSD swap check needs a VMEM app to have run
+  Each app adds one install check. The 2 CPPDEMO checks and the 2 CPPEH
+  checks are skipped when the `.ELF` file is not in the image, and always on
+  the RISC-V root, which has no `.ELF` loader yet. The microSD swap check needs a VMEM app to have run
   (the "3-app spawn" or "4-app mix" group); without one it is skipped.
 - **Prompt:** with `--mux`, `mux.py` waits for the idle prompt, then switches
   the line to framed mode. The prompt shows the root: `rp2350-arm:/#` or
@@ -471,9 +471,9 @@ has a Makefile of the same kind.
 **C++ `.ELF` apps (ARM root):** an app can also be a relocatable ELF object
 (`g++ ... -r`), loaded by SCL's `scl::reloc` in the OS. It may then use
 global objects with constructors and destructors, `.data` / `.bss`,
-`new` / `delete` and virtual functions (no exceptions or RTTI yet). The
-example is CPPDEMO (`cppdemo/`, `new_app.md` §14); the design and its steps
-are in `docs/cpp_apps_design.md`.
+`new` / `delete`, virtual functions, exceptions and RTTI. The examples are
+CPPDEMO (`cppdemo/`) and CPPEH (`cppeh/`, exceptions), in `new_app.md` §14;
+the design and its steps are in `docs/cpp_apps_design.md`.
 In short:
 
 1. Build the `.BIN` on its own: copy `tests/rp2350-unix-mixt/oper/` (source +
@@ -566,7 +566,7 @@ build the apps into the image, and `main.cpp` writes them at every boot:
 
 ```sh
 ./shell.sh --root arm                                   # no app
-./shell.sh --root arm --all                             # all apps (26)
+./shell.sh --root arm --all                             # all apps (27)
 ./shell.sh --root arm --apps "HELLO MAT-ARM MAT-RV"     # only these 3 built-in apps
 ./shell.sh --root riscv --app ../MYAPP.BIN              # only your app
 ./shell.sh --root arm --apps "HELLO H-RV" --app ~/x/A.BIN --app ~/x/B.BIN
@@ -575,10 +575,10 @@ build the apps into the image, and `main.cpp` writes them at every boot:
 - **`--all`**: all apps. These are the 16 built-in apps, plus the
   standalone examples CALC (`CALC.BIN`), OPER (`OPER.BIN`, `OPER-RV.BIN`),
   TPC (`TPC.BIN`, `TPC-RV.BIN`) and TPC-SPLIT (`TSND.BIN`, `TRCV.BIN`,
-  `TSND-RV.BIN`, `TRCV-RV.BIN`), and the C++ `.ELF` app CPPDEMO
-  (`CPPDEMO.ELF`, ARM root only for now): 26 in all. `shell.sh` runs `make` in
-  `tests/rp2350-unix-mixt/calc/`, `oper/`, `tpc/`, `tpc-split/` and
-  `cppdemo/` first, then adds their `.BIN` and `.ELF` files as with `--app`. Combined with `--app`, a file of the
+  `TSND-RV.BIN`, `TRCV-RV.BIN`), and the C++ `.ELF` apps CPPDEMO and CPPEH
+  (`CPPDEMO.ELF`, `CPPEH.ELF`, ARM root only for now): 27 in all. `shell.sh`
+  runs `make` in `tests/rp2350-unix-mixt/calc/`, `oper/`, `tpc/`,
+  `tpc-split/`, `cppdemo/` and `cppeh/` first, then adds their `.BIN` and `.ELF` files as with `--app`. Combined with `--app`, a file of the
   same name is refused as given twice.
 - **`--test` with `--root` implies `--all`**: the board tests run the
   built-in apps. `--test` without `--root` builds nothing; it tests the

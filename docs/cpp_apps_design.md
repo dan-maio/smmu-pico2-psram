@@ -4,9 +4,10 @@ title: "Full C++ apps: an ELF loader in the OS (design note)"
 
 # 1. Status and goal
 
-**Status: step 1 is implemented** (Section 16): native ARM `.ELF` apps on
-the ARM root, without exceptions. It has been tested under QEMU, not yet on
-the board. Steps 2 to 5 are still design. Every number marked *measured*
+**Status: steps 1 and 2 are implemented** (Sections 16 and 17): native ARM
+`.ELF` apps on the ARM root, with exceptions and RTTI. Step 1 passed on the
+board (83 checks with 26 apps, CPPDEMO included); step 2 has been
+tested under QEMU, not yet on the board. Steps 3 to 5 are still design. Every number marked *measured*
 comes from the code or from builds with the project's compilers
 (`xpacks/.bin`).
 
@@ -395,7 +396,7 @@ Proposed home: a `reloc-rv` model in SCL, with the same `place_module` /
    `proc_trampoline`. Example: CPPDEMO, with global objects, virtual calls and
    `new`. **Done** (Section 16).
 2. **Exceptions and RTTI for native ARM apps:** export the `__cxa_*` group;
-   register `.ARM.exidx`.
+   register `.ARM.exidx`. Example: CPPEH. **Done** (Section 17).
 3. **RISC-V applier:** native apps on the RISC-V root, and RISC-V guests on
    the ARM root (supervisor export table, constructors on Core 1).
 4. **ARM guests on the RISC-V root** (SCL's ARM code built for RISC-V).
@@ -476,12 +477,83 @@ folder `micro-os-tlb-smmu-elf`, branch `micro-os-tlb-smmu-elf`.
     -r)`.
 - **Builds:** both roots build with all 26 apps. `CPPDEMO.ELF` is in the
   seed table of both.
-- **Not run yet:** the board itself, flashing the image and the boot
-  self-test. The expected totals:
+- **On the board** (ARM root, `--all`, 26 apps): `checks 83 pass / 0 fail
+  / 0 skipped`, `RESULT: PASS`, CPPDEMO included. The first run without
+  apps found an older flaw: the microSD swap check needed a VMEM app and
+  failed without one; it is now skipped then.
+
+# 17. Step 2, as implemented
+
+**What was done:**
+
+- **`tests/rp2350-unix-mixt/cppeh/`:** CPPEH (`CPPEH.ELF`, 5,444 B), built
+  like CPPDEMO with `-fexceptions -frtti`. It checks throw / catch, a throw
+  through 6 frames with destructors, rethrow, `catch (...)`, an exception in
+  a constructor under `new`, `std::exception`, `dynamic_cast` and `typeid`.
+- **Export table:** `APP_RT_SYMBOLS` in `main.cpp` adds 56 names:
+  - the `__cxa_*` throw / catch functions and `std::terminate`;
+  - the personality routines and `_Unwind_Resume`;
+  - `__dynamic_cast` and the type-info class vtables;
+  - the `type_info` of the fundamental types;
+  - `std::exception`, `std::bad_alloc`, `std::bad_cast` and
+    `std::bad_typeid`.
+
+  Each is declared by its linker name, so the linker pulls it from libsupc++
+  or libgcc.
+- **The full `libsupc++`:** CMake links it by path on the ARM root.
+- **Three parts replaced in `main.cpp`:** the linker then leaves their
+  libsupc++ objects out (`eh_globals.o`, `eh_alloc.o`, `eh_term_handler.o`).
+  - `__cxa_get_globals(_fast)`: one 12-byte state per app thread
+    (`proc_slot_t::eh_globals`), cleared at `exec`;
+  - `__cxa_allocate_exception` / `__cxa_free_exception`: on the process
+    heap. The header before each object is the ABI's
+    `__cxa_refcounted_exception`, 128 B; a `static_assert` checks it from
+    the ABI layout and `<unwind.h>`;
+  - `__cxxabiv1::__terminate_handler`: `app_fatal`, so an uncaught
+    exception ends only the app thread.
+- **SCL patch 0002:** `module::used` is now the real end of what the loader
+  put in the arena.
+
+**Findings:**
+
+- **The newlib nano `libsupc++` cannot throw.** It is built without unwind
+  tables: `__cxa_throw` has none, so the unwinder stops in it and calls
+  `std::terminate`. Hence the full `libsupc++`.
+- **SCL's `module::used` was short.** It counted only the section sizes:
+  no alignment padding, and not the sorted `.ARM.exidx` table that
+  `register_unwind()` writes after the sections. The slot heap began on top
+  of that table, and its first block header overwrote the first entry, so
+  the first throw failed. Fixed in SCL (patch 0002); the heap is 72 B
+  smaller for CPPEH.
+- **libsupc++ has one exception state for the whole system** (newlib has no
+  threads), and allocates exception objects with the OS `malloc`. Both are
+  replaced (above).
+- **The default terminate handler** (verbose) would pull in the demangler.
+  The OS's own handler keeps it out.
+
+**Measured:**
+
+| | ARM root |
+|---|---|
+| Flash (text) | 110,700 B, was 96,492 (+14,208: the unwinder and C++ runtime) |
+| SRAM | +20 B (`.data` +8, `.bss` +12); `eh_globals` fits in the slots' padding |
+| CPPEH | 5,444 B file, 16 sections, 22,848 B heap |
+| OS heap at boot | 0 B (libsupc++'s emergency pool is not linked) |
+
+**Tests run (QEMU, the loader block of `main.cpp` unchanged):**
+
+- CPPEH: all 9 checks pass. Afterwards the thread's exception state is
+  clear, the shared state is untouched, and the whole heap is free again.
+- An app with an uncaught `throw`: `fatal: uncaught C++ exception
+  (std::terminate)`, and only its thread ends.
+- CPPDEMO: still passes.
+- Both roots build with all 27 apps. Both SCL patches apply to a fresh
+  clone.
+- **Not run yet:** the board. The expected totals:
 
   | Image | ARM root | RISC-V root |
   |---|---|---|
-  | `--all` | 83 | 81 + 2 skipped |
-  | 16 built-in apps | 71 + 2 skipped | 71 + 2 skipped |
-  | no apps | 15, 42 skipped | 15, 42 skipped |
+  | `--all` (27 apps) | 86 | 82 + 4 skipped |
+  | 16 built-in apps | 71 + 4 skipped | 71 + 4 skipped |
+  | no apps | 15, 44 skipped | 15, 44 skipped |
 

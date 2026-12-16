@@ -408,6 +408,9 @@ struct proc_slot_t
   uint8_t*       heap_hi;
   struct { void (*fn) (void*); void* arg; } atx[16]; /* __aeabi_atexit & co */
   uint8_t        natx;
+  /* C++ exceptions (step 2): libsupc++'s per-thread state (caught list,
+   * uncaught count, propagating list: 12 B), one per thread of the app. */
+  uint32_t       eh_globals[kMaxThreadsPerProc][3];
 };
 
 static proc_slot_t      s_procs[kMaxProcs];
@@ -725,6 +728,85 @@ app_guard_abort (uint32_t*)
   s_app_guard_mtx.unlock ();
 }
 
+/* C++ exceptions (step 2). The OS links the full libsupc++ (the newlib
+ * nano one has no unwind tables: a throw could not leave __cxa_throw) and
+ * replaces three of its parts, so that apps on two cores do not share
+ * state and do not use the OS heap:
+ *   - __cxa_get_globals(_fast): one state per app thread (libsupc++ has a
+ *     single static one, as newlib has no threads);
+ *   - __cxa_allocate_exception / __cxa_free_exception: exception objects
+ *     on the app's slot heap (libsupc++ uses the OS malloc);
+ *   - the terminate handler: an uncaught exception ends the app thread
+ *     (fatal), not the OS (libsupc++'s default prints and aborts). */
+#include <unwind.h>
+
+/* The header libsupc++ puts before each exception object: the C++ ABI's
+ * __cxa_refcounted_exception for ARM EHABI. Derived from the ABI layout
+ * and checked: 128 B, as in this toolchain's eh_alloc.o (add r0, #128). */
+struct app_cxa_header_t
+{
+  int                   reference_count;
+  void*                 type;
+  void*                 destructor;
+  void*                 unexpected_handler;
+  void*                 terminate_handler;
+  void*                 next_exception;
+  int                   handler_count;
+  void*                 next_propagating;
+  int                   propagation_count;
+  _Unwind_Control_Block unwind_header;
+};
+static_assert (sizeof (app_cxa_header_t) == 128u,
+               "C++ exception header: the ABI layout changed");
+
+static uint32_t s_os_eh_globals[3]; /* a thread that is not an app's */
+
+extern "C" void*
+__cxa_get_globals_fast (void)
+{
+  unsigned cpu = port_cpu_id ();
+  thread*  cur = os::rtos::scheduler::current_thread_[cpu];
+  if (cur)
+    for (unsigned i = 0u; i < kMaxProcs; ++i)
+      if (s_procs[i].active)
+        for (unsigned t = 0u; t < kMaxThreadsPerProc; ++t)
+          if (s_procs[i].th[t] == cur)
+            return s_procs[i].eh_globals[t];
+  return s_os_eh_globals;
+}
+extern "C" void*
+__cxa_get_globals (void)
+{
+  return __cxa_get_globals_fast ();
+}
+
+extern "C" void*
+__cxa_allocate_exception (size_t thrown_size)
+{
+  void* h = app_malloc (sizeof (app_cxa_header_t) + thrown_size);
+  if (!h)
+    app_fatal ("out of memory for a C++ exception");
+  std::memset (h, 0, sizeof (app_cxa_header_t));
+  return static_cast<uint8_t*> (h) + sizeof (app_cxa_header_t);
+}
+extern "C" void
+__cxa_free_exception (void* obj)
+{
+  app_free (static_cast<uint8_t*> (obj) - sizeof (app_cxa_header_t));
+}
+
+[[noreturn]] static void
+app_terminate (void)
+{
+  app_fatal ("uncaught C++ exception (std::terminate)");
+}
+/* libsupc++'s handler variable (eh_term_handler.o, not linked then: its
+ * default, the verbose handler, would pull in the demangler). */
+namespace __cxxabiv1
+{
+  void (*__terminate_handler) () = app_terminate;
+}
+
 extern "C"
 {
   /* newlib's ARM EABI memory helpers (GCC may call them by itself). */
@@ -741,6 +823,41 @@ extern "C"
   void __aeabi_memclr4 (void*, size_t);
   void __aeabi_memclr8 (void*, size_t);
 }
+
+/* C++ exceptions and RTTI for .ELF apps (step 2): the OS links libsupc++'s
+ * runtime and the ARM EHABI unwinder once; apps import them by name. Each
+ * name is declared here as an external object with that linker name
+ * (asm label), so the linker pulls it from libsupc++/libgcc; only its
+ * address is used. */
+#define APP_RT_SYMBOLS(X)                                                     \
+  /* throwing and catching */                                               \
+  X (__cxa_allocate_exception) X (__cxa_free_exception) X (__cxa_throw)     \
+  X (__cxa_rethrow) X (__cxa_begin_catch) X (__cxa_end_catch)               \
+  X (__cxa_end_cleanup) X (__cxa_get_exception_ptr)                         \
+  X (__cxa_current_exception_type) X (__cxa_call_unexpected)                \
+  X (__cxa_bad_cast) X (__cxa_bad_typeid) X (_ZSt9terminatev)               \
+  /* personality routines and the unwinder (ARM EHABI) */                   \
+  X (__gxx_personality_v0) X (__aeabi_unwind_cpp_pr0)                       \
+  X (__aeabi_unwind_cpp_pr1) X (__aeabi_unwind_cpp_pr2) X (_Unwind_Resume)  \
+  /* RTTI: dynamic_cast, type_info, the type-info class vtables */          \
+  X (__dynamic_cast) X (_ZNKSt9type_infoeqERKS_)                            \
+  X (_ZTVN10__cxxabiv117__class_type_infoE)                                 \
+  X (_ZTVN10__cxxabiv120__si_class_type_infoE)                              \
+  X (_ZTVN10__cxxabiv121__vmi_class_type_infoE)                             \
+  X (_ZTVN10__cxxabiv119__pointer_type_infoE)                               \
+  /* type_info of the fundamental types (catch (int), ...) */               \
+  X (_ZTIa) X (_ZTIb) X (_ZTIc) X (_ZTIh) X (_ZTIs) X (_ZTIt) X (_ZTIi)     \
+  X (_ZTIj) X (_ZTIl) X (_ZTIm) X (_ZTIx) X (_ZTIy) X (_ZTIf) X (_ZTId)     \
+  X (_ZTIPKc) X (_ZTIPc) X (_ZTIPKv) X (_ZTIPv)                             \
+  /* std::exception, std::bad_alloc, std::bad_cast, std::bad_typeid */      \
+  X (_ZTISt9exception) X (_ZTVSt9exception) X (_ZNKSt9exception4whatEv)     \
+  X (_ZNSt9exceptionD0Ev) X (_ZNSt9exceptionD1Ev) X (_ZNSt9exceptionD2Ev)   \
+  X (_ZTISt9bad_alloc) X (_ZTVSt9bad_alloc) X (_ZNKSt9bad_alloc4whatEv)     \
+  X (_ZNSt9bad_allocD0Ev) X (_ZNSt9bad_allocD1Ev) X (_ZNSt9bad_allocD2Ev)   \
+  X (_ZTISt8bad_cast) X (_ZTISt10bad_typeid)
+#define APP_RT_DECL(s) extern "C" const char app_rt_##s __asm__ (#s);
+APP_RT_SYMBOLS (APP_RT_DECL)
+#undef APP_RT_DECL
 
 /* What .ELF apps can import, by name (their undefined symbols). The OS API
  * itself stays the sys table passed to app_entry. */
@@ -796,6 +913,10 @@ static const app_export_t g_app_exports[] = {
   APP_EXPORT ("__aeabi_memclr", __aeabi_memclr),
   APP_EXPORT ("__aeabi_memclr4", __aeabi_memclr4),
   APP_EXPORT ("__aeabi_memclr8", __aeabi_memclr8),
+  /* Exceptions and RTTI (APP_RT_SYMBOLS above). */
+#define APP_RT_ROW(s) APP_EXPORT (#s, &app_rt_##s),
+  APP_RT_SYMBOLS (APP_RT_ROW)
+#undef APP_RT_ROW
 };
 #undef APP_EXPORT
 
@@ -2057,6 +2178,7 @@ proc_spawn (unsigned slot, const char* filename, uint32_t arg)
   p->init_count = 0u;
   p->fini_count = 0u;
   p->natx       = 0u;
+  std::memset (p->eh_globals, 0, sizeof (p->eh_globals));
   p->heap_lo    = nullptr;
   p->heap_hi    = nullptr;
   if (is_elf)
@@ -3624,27 +3746,34 @@ os_main (int argc, char* argv[])
       check (run_shell_cmd ("kill " N_CASE) == 0,
              "cmd: kill " N_CASE " (cleanly exits interactive keyboard app)");
     }
-  /* A C++ .ELF app (docs/cpp_apps_design.md): the loader, constructors and
-   * destructors, new/delete, virtual calls; the app checks itself and
-   * returns the number of its failed checks. */
+  /* C++ .ELF apps (docs/cpp_apps_design.md): the loader, constructors and
+   * destructors, new/delete, virtual calls (CPPDEMO, step 1); exceptions
+   * and RTTI (CPPEH, step 2). Each app checks itself and returns the
+   * number of its failed checks. */
 #if ELF_APPS
+  auto elf_app_test = [&] (const char* name, const char* what) {
+    char cmd[32];
+    std::snprintf (cmd, sizeof cmd, "exec %s", name);
+    char msg[96];
+    std::snprintf (msg, sizeof msg, "cmd: exec /%s (C++ .ELF app, loaded and linked by scl::reloc)", name);
+    check (run_shell_cmd (cmd) == 0, msg);
+    proc_slot_t* cp = nullptr; /* by name: it may be reaped already */
+    for (unsigned i = 0u; i < kMaxProcs; ++i)
+      if (std::strcmp (s_procs[i].name, name) == 0)
+        cp = &s_procs[i];
+    for (unsigned t = 0u; cp && cp->active && !cp->done && t < 1000u; ++t)
+      sysclock.sleep_for (5);
+    int rc = cp ? cp->exit_code : -999;
+    std::snprintf (msg, sizeof msg, "%s: its C++ checks pass (%s; exit 0)", name, what);
+    check (run_shell_cmd ("wait") == 0 && rc == 0, msg);
+  };
   if (need (2, "C++ .ELF app CPPDEMO.ELF", { "CPPDEMO.ELF" }))
-    {
-      check (run_shell_cmd ("exec CPPDEMO.ELF") == 0,
-             "cmd: exec /CPPDEMO.ELF (C++ .ELF app, loaded and linked by scl::reloc)");
-      proc_slot_t* cp = nullptr; /* by name: it may be reaped already */
-      for (unsigned i = 0u; i < kMaxProcs; ++i)
-        if (std::strcmp (s_procs[i].name, "CPPDEMO.ELF") == 0)
-          cp = &s_procs[i];
-      for (unsigned t = 0u; cp && cp->active && !cp->done && t < 1000u; ++t)
-        sysclock.sleep_for (5);
-      int rc = cp ? cp->exit_code : -999;
-      check (run_shell_cmd ("wait") == 0 && rc == 0,
-             "CPPDEMO.ELF: its C++ checks pass (globals, new/delete, virtual; exit 0)");
-    }
+    elf_app_test ("CPPDEMO.ELF", "globals, new/delete, virtual");
+  if (need (2, "C++ .ELF app CPPEH.ELF", { "CPPEH.ELF" }))
+    elf_app_test ("CPPEH.ELF", "exceptions, RTTI");
 #else
-  s_skip += 2;
-  aprintf ("  [SKIP] C++ .ELF app: no ELF loader on this root yet (2 checks)\n");
+  s_skip += 4;
+  aprintf ("  [SKIP] C++ .ELF apps: no ELF loader on this root yet (4 checks)\n");
 #endif
   if (need (4, "dual-core " N_SMP, { N_SMP }))
     {

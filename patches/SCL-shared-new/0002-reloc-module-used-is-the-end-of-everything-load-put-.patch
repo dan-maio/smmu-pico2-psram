@@ -1,0 +1,31 @@
+From c2d1426e7437159f6d01a9858eca17eaaed1b361 Mon Sep 17 00:00:00 2001
+From: tlb-smmu <tlb-smmu@localhost>
+Date: Wed, 16 Dec 2026 12:34:42 +0200
+Subject: [PATCH] reloc: module::used is the end of everything load() put in
+ the arena
+
+place_module() adds only the section sizes to m.used (no alignment
+padding), and register_unwind() then writes the sorted .ARM.exidx table
+after the sections, past m.used. A caller that uses the arena after
+m.used (a heap, a second image) overwrote the unwind table: the first
+throw in the image then failed. load()/load_no_init() now set m.used to
+the real end.
+---
+ src/reloc/reloc-loader.cpp | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/src/reloc/reloc-loader.cpp b/src/reloc/reloc-loader.cpp
+index a9d81e7..394a4bd 100644
+--- a/src/reloc/reloc-loader.cpp
++++ b/src/reloc/reloc-loader.cpp
+@@ -278,6 +278,7 @@ loader::result<module> load_impl(std::span<const std::byte> image, std::span<std
+     if (auto e = place_module(image, arena, used, m); e != error::OK) return loader::unexpected(e);
+     if (auto e = apply_relocs(m, resolve);            e != error::OK) return loader::unexpected(e);
+     if (auto e = register_unwind(&m, 1, arena, used); e != error::OK) return loader::unexpected(e);
++    m.used = used;   // the real end: alignment padding and the sorted .ARM.exidx table included
+     scl_cache_clean_invalidate(arena.data(), used);
+     if (ctors) run_ctors(m);
+     return m;
+-- 
+2.56.1
+
