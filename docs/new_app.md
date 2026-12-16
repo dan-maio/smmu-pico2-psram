@@ -323,7 +323,158 @@ spawn TPC.BIN TPC-RV.BIN
 wait
 ```
 
-# 8. Troubleshooting
+# 8. How the OS runs TPC, and why `main.cpp` knows nothing about it
+
+`main.cpp` is the OS; TPC is a separate program. A search for "tpc" in
+`main.cpp`, `cmake/`, `CMakeLists.txt` and `shell.sh` finds nothing. The
+shell finds the app only by the name you type (`exec TPC.BIN`). Still, TPC
+gets real µOS++ threads. It works like Linux: the kernel does not know your
+program, but your program asks the kernel for a thread, and the kernel's
+general code makes one.
+
+The link between the two is **one table of function pointers**.
+
+## 8.1 Step 0: the table of OS functions (`main.cpp`, `g_unix_api`)
+
+```cpp
+static const unix_api_t g_unix_api = {
+  sys_puts, ..., sys_thread_create, sys_thread_join, sys_sleep_ms, ...
+};
+```
+
+This is a list of addresses of OS functions, in the order of `unix_api_t`
+in `unix_abi.h`. Every app that starts gets a pointer to it: that is the
+`sys` of `app_entry(sys, arg)`. When TPC writes `sys->thread_create(...)`,
+it calls `sys_thread_create()` inside `main.cpp`. TPC does not need to know
+where that function is; it reads the address from the table. That is how a
+program built separately can use the OS.
+
+## 8.2 Step 1: `exec TPC.BIN`: the OS starts the process (`proc_spawn()`)
+
+`proc_spawn()` does the same for every app:
+
+1. It reads `TPC.BIN` from the SD card into the code slot of a free process
+   slot (`p->code`, 8 KB).
+2. It checks the magic: `UPIC` (ARM) on the ARM root means native.
+3. It creates one µOS++ thread for the process:
+   ```cpp
+   p->th[0] = new thread (p->name, proc_trampoline, p, attr);  // stack p->stack0
+   tlb_uos_bind_thread (p->th[0], &p->space);
+   ```
+   - `new thread(...)` is an ordinary µOS++ thread. Its stack is `p->stack0`,
+     a buffer in the process slot.
+   - `tlb_uos_bind_thread` attaches the thread to the process's private
+     virtual memory (`p->space`). From then on, when this thread touches an
+     address like `0x60000000`, the soft MMU knows whose memory that is.
+
+## 8.3 Step 2: the thread jumps into TPC (`proc_trampoline`)
+
+The new thread first runs a small OS function, the *trampoline*. It works
+out where `app_entry` is (slot address + 16, from the header) and calls it:
+
+```cpp
+int rc = entry (&g_unix_api, p->arg);   // = TPC's app_entry(sys, 0x42)
+p->exit_code = rc;
+```
+
+Now TPC's code runs in thread `th[0]`: this is TPC's main thread, the
+**consumer**. When `app_entry` returns, the trampoline keeps the return
+value (`0x2a`), which the shell prints as `exit 0x2a`.
+
+## 8.4 Step 3: TPC asks for a second thread (`sys_thread_create()`)
+
+In `tpc.c`:
+
+```c
+int tid = sys->thread_create (producer_thread, (uint32_t)(uintptr_t)mb);
+```
+
+TPC passes two things: the address of its own function `producer_thread`,
+and the mailbox address `mb`. Through the table, this lands in
+`sys_thread_create()` in `main.cpp`, general code for any app:
+
+```cpp
+p->worker_fn  = fn;      // remembers: producer_thread (inside TPC)
+p->worker_arg = arg;     // remembers: the mailbox address
+p->th[1] = new thread ("upic-w", worker_trampoline, p, attr);  // stack p->stack1
+tlb_uos_bind_thread (p->th[1], &p->space);   // the SAME memory as th[0]
+return 1;                                    // tid = 1
+```
+
+- A second µOS++ thread, `th[1]`, with its own stack (`p->stack1`).
+- It is bound to the **same** `p->space` as `th[0]`. This is the key line:
+  both threads see the same memory, so the mailbox page TPC mapped at
+  `0x60000000` is visible to both. That is how they talk.
+
+## 8.5 Step 4: the second thread jumps into the producer (`worker_trampoline`)
+
+```cpp
+int rc = p->worker_fn (&g_unix_api, p->worker_arg);  // = producer_thread(sys, mb)
+p->worker_rc   = rc;
+p->worker_done = true;
+```
+
+The same idea as in 8.3: a small OS function calls the function TPC gave
+it. Now two µOS++ threads run TPC code at the same time:
+
+- `th[0]` runs `app_entry`: the consumer;
+- `th[1]` runs `producer_thread`: the producer.
+
+Neither is pinned to a core, so the µOS++ SMP scheduler may run them on
+different cores. The wake-placement patch (`patches/micro-os-plus-iii/0002`)
+sends a thread that wakes up to an idle core. That is why the CPU numbers
+in TPC's output can change from message to message.
+
+## 8.6 Step 5: TPC waits for the producer (`sys_thread_join()`)
+
+`sys->thread_join(1)` lands in `sys_thread_join()`:
+
+```cpp
+while (!p->worker_done) sysclock.sleep_for (1);  // until th[1] has finished
+rc = p->worker_rc;                               // what producer_thread returned
+tlb_uos_unbind_thread (p->th[1]);                // detach it from the memory
+delete p->th[1];                                 // remove the µOS++ thread
+return rc;
+```
+
+Then TPC prints `received 10/10 OK` and returns `0x2a`. Thread `th[0]` ends,
+and the shell shows `exit 0x2a`.
+
+## 8.7 Who knows what
+
+| | Knows about TPC? | What it does |
+|---|---|---|
+| `main.cpp` (the OS) | **no** | loads any `.BIN` by the name typed; creates µOS++ threads for whoever calls `sys->thread_create` |
+| `tpc.c` (the app) | knows only the table `sys` | asks for the thread and gives the OS its own function to run in it |
+| the link | the table `g_unix_api`, passed to `app_entry` | |
+
+"TPC has µOS++ threads" means: the threads are created by the OS, at TPC's
+request, and they run TPC's functions. `main.cpp` holds only the general
+mechanism.
+
+## 8.8 Limits
+
+- **2 threads per process:** `kMaxThreadsPerProc = 2` (`th[0]` + `th[1]`).
+  While the worker is active, a second `thread_create` returns `-1`, and
+  `thread_join` accepts only `tid = 1`.
+- **4 processes at once:** the 4 slots; so at most 8 app threads.
+
+## 8.9 As a guest: no µOS++ threads
+
+`TPC-RV.BIN` on the ARM root, or `TPC.BIN` on the RISC-V root, is a guest:
+
+1. `exec` sees the other magic.
+2. The OS takes Core 1 out of the µOS++ scheduler (`cpu_online(1, false)`)
+   and switches it to the other ISA.
+3. The app runs there under the guest supervisor (`rv_sup` / `arm_sup`),
+   which has its own small cooperative scheduler of process slots, and
+   gets the supervisor's own `sys` table.
+4. In that table, `thread_create` returns `-1`. So TPC takes its other
+   path: producer and consumer alternate in one thread (Section 3.5).
+5. When the app ends, Core 1 goes back to the root's ISA and is online in
+   µOS++ again (`cpu_online(1, true)`).
+
+# 9. Troubleshooting
 
 | Symptom | Cause / fix |
 |---|---|
@@ -334,7 +485,7 @@ wait
 | `TPC.BIN` replaced after a reboot | it was built into the firmware (`--app`); the flash copy is written at every boot |
 | `--push` says the port is busy | another program has the serial port: quit `--mux`, `screen`, ... |
 
-# 9. Your own app: the short version
+# 10. Your own app: the short version
 
 1. Make a folder next to the others, e.g. `tests/rp2350-unix-mixt/myapp/`.
 2. Copy `tpc/tpc.c` and `tpc/Makefile` into it. Rename `tpc.c`, and the
