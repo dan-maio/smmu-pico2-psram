@@ -474,7 +474,42 @@ mechanism.
 5. When the app ends, Core 1 goes back to the root's ISA and is online in
    µOS++ again (`cpu_online(1, true)`).
 
-# 9. Troubleshooting
+# 9. Built independently, but not standalone
+
+TPC is **built** independently of the OS (its own folder, its own
+`Makefile`, loaded at run time), but it cannot **run** without the OS. It
+is like a Linux program: compiled apart from the kernel, but it runs only on
+Linux. In this guide, "independent" means "built separately and loaded at
+run time", not "standalone".
+
+To run on the bare RP2350 without the OS, TPC would miss everything it now
+gets from `sys` and from the loader:
+
+| TPC uses | Who provides it today | What a standalone (bare-metal) TPC would need itself |
+|---|---|---|
+| being started | the shell: `exec` reads the file from the SD card and jumps to `app_entry` | an RP2350 boot image: an `IMAGE_DEF` block for the bootrom, a vector table / reset code, linked to flash at a fixed address, flashed with OpenOCD |
+| stack, `.data` / `.bss` | the OS gives each thread a stack in the process slot; apps have no globals | startup code that sets the stack pointer, copies `.data`, clears `.bss` |
+| clocks | the OS set up the clocks and the PLL (250 MHz) at boot | clock / PLL setup |
+| `sys->puts` | the OS's UART driver, routed to the app's window | its own UART driver (pins, baud rate) |
+| `sys->mmap` at `0x60000000` | the soft MMU (`libtlb_smmu`): the address is virtual, backed by SRAM frames and SD swap | no virtual memory: the mailbox would be a plain array in SRAM |
+| `sys->thread_create` / `thread_join` | the µOS++ SMP scheduler (two threads, on either core) | a scheduler, or start the second core directly (multicore launch, FIFO) and run the producer there |
+| `sys->sleep_ms` | the µOS++ system clock | a timer |
+| `sys->atomic_add` | the OS (atomic, through the soft MMU for VRAM) | hardware atomics (`LDREX`/`STREX` on ARM, `amoadd` on RISC-V) or an SIO spinlock |
+| `sys->getcpu` | the OS | read the CPU ID register directly |
+| `sys->should_stop` (kill, Ctrl-C) | the shell | nothing needed, or a button |
+| choosing the ISA | the OS: native thread, or a Core 1 switch for the guest | separate images; the bootrom starts ARM or RISC-V from the image header |
+
+A standalone version would therefore be a different program: a small
+firmware of its own, not a `.BIN`. It would have its own startup, clock,
+UART and multicore code, and you would have to flash it, replacing the OS.
+
+That is what the OS saves you. An app contains only its own logic (TPC is
+1.3 KB). Everything hardware-specific stays in `main.cpp`, µOS++ and
+`libtlb_smmu`, written once for all apps. The other benefits follow from
+that split: no reflash, several apps at once, private memory for each app,
+and both ISAs from the same shell.
+
+# 10. Troubleshooting
 
 | Symptom | Cause / fix |
 |---|---|
@@ -485,7 +520,7 @@ mechanism.
 | `TPC.BIN` replaced after a reboot | it was built into the firmware (`--app`); the flash copy is written at every boot |
 | `--push` says the port is busy | another program has the serial port: quit `--mux`, `screen`, ... |
 
-# 10. Your own app: the short version
+# 11. Your own app: the short version
 
 1. Make a folder next to the others, e.g. `tests/rp2350-unix-mixt/myapp/`.
 2. Copy `tpc/tpc.c` and `tpc/Makefile` into it. Rename `tpc.c`, and the
