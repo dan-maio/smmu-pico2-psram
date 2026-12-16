@@ -24,8 +24,8 @@ This design lifts those limits with three changes:
    it needs (stack, heap, data), instead of a fixed 44 KB; more processes
    can run.
 
-Nothing here is implemented yet. Section 11 lists the facts still to check
-on the board before coding, and Section 12 the questions to decide.
+Nothing here is implemented yet. Section 11 lists what the OS finds out by itself
+(no probe needed), and Section 12 the questions to decide.
 
 # 2. Facts this design rests on (checked in the code)
 
@@ -227,7 +227,7 @@ One function in SRAM (`.sram_text`), used for every erase and program:
 5. ROM: `connect_internal_flash`, `flash_exit_xip`, the erase (one 4 KB
    sector) or the program (up to one 256 B page), `flash_flush_cache`.
 6. Put flash back in its fast read mode and restore both chip selects'
-   registers (Section 11: what the boot set exactly).
+   registers, as read in step 4 (Section 11).
 7. Re-enable interrupts, release Core 1, release the locks.
 
 An install is many such steps: one sector erase or one page program each,
@@ -360,17 +360,25 @@ the board, and committed on its own.
 - The SRAM pool still bounds the sum of all stacks and heaps (184 KB).
 - Code can never run from VRAM.
 
-# 11. To check on the board before coding (SWD reads, no change)
+# 11. What the OS finds out by itself (no probe needed)
 
-1. The QMI registers after boot (`M0_TIMING`, `M0_RFMT`, `M0_RCMD`,
-   `M1_*`, both roots): how the boot set flash's fast read mode, so that
-   `flash_op` restores exactly that (pico-sdk re-runs the boot2 stage; this
-   project has no boot2 of its own).
-2. The flash chip's JEDEC id (erase and program times, 4 KB sector erase
-   command), with OpenOCD's `flash probe` / `flash info` output.
-3. Speed of code in PSRAM: after step 1, MAT-ARM's time with code in SRAM
-   vs PSRAM, and the boot self-test time.
-4. The mailbox: room for 8 task slots in its 1 KB.
+The system never depends on a debug probe: OpenOCD only flashes the kernel
+image. Everything `flash_op` needs, the OS reads on the board itself:
+
+1. **The QMI settings** (timing, read and write format and command, for
+   both chip selects): `flash_op` reads them right before each write, keeps
+   them in RAM, and writes them back after (pico-sdk does the same for chip
+   select 1). If the boot left flash in continuous-read mode (mode bits, no
+   command byte), restoring the registers is not enough: the OS then sends
+   one quad read with the mode bits, in direct mode, so the chip is back in
+   that mode before XIP resumes.
+2. **The flash chip's JEDEC id** (command `0x9F`, sent by the same SRAM
+   routine): printed at boot and by `uname`, so its real erase and program
+   times can be looked up in its datasheet.
+3. **The mailbox** (computed): `rv_bridge_t` is 328 B with 4 task slots;
+   8 slots make it 584 B, within the 1 KB at `0x2007F000`.
+4. **Speed of code in PSRAM:** measured after step 1, MAT-ARM's time with
+   code in SRAM and in PSRAM, and the boot self-test time.
 
 # 12. Questions to decide
 
