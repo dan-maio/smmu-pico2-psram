@@ -1,0 +1,108 @@
+# micro-os-tlb-smmu -- RP2350-UnixMixt (the OS of tlb_smmu/tests/rp2350-unix-mixt)
+# built with CMake on µOS++ IIIe SMP, both roots from the same sources:
+#
+#   ARM root    (cmake --preset arm)    2x Cortex-M33, RISC-V apps on Core 1 = Hazard3
+#   RISC-V root (cmake --preset riscv)  2x Hazard3, ARM apps on Core 1 = Cortex-M33
+#
+# The ISA is the toolchain's (cmake/toolchains/, from micro-os-plus-iii tests).
+# The µOS++ packages are the git clones scripts/clone-deps.sh makes under
+# build/xpacks/@micro-os-plus/, used as their INTERFACE libraries.
+
+cmake_minimum_required (VERSION 3.20)
+
+project (
+  micro-os-tlb-smmu
+  DESCRIPTION "RP2350-UnixMixt on µOS++ IIIe SMP and libtlb_smmu"
+  LANGUAGES C CXX ASM
+)
+
+if (NOT CMAKE_SYSTEM_PROCESSOR MATCHES "^(arm|riscv)$")
+  message (FATAL_ERROR
+    "Configure with a preset (cmake --preset arm | riscv) or with "
+    "-DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/<arm-none-eabi|riscv-none-elf>-gcc.cmake")
+endif ()
+
+# --- Options (the old Makefiles' variables) ---------------------------------
+set (SYS_KHZ 250000 CACHE STRING "System clock, kHz")
+set (SD_SPI_MHZ 42 CACHE STRING "SD card clock, MHz")
+option (SD_PIO_SDIO "SD card over PIO0 4-bit SDIO instead of SPI1" OFF)
+set (FRAMES_KB 128 CACHE STRING "SRAM page frames, KB")
+option (INTERACTIVE_SHELL "Interactive UART shell (OFF: run the self-test)" OFF)
+set (EXTRA_DEFS "" CACHE STRING "Extra compile definitions (;-list, without -D)")
+
+# --- µOS++ packages ---------------------------------------------------------
+set (UOS_XPACKS_DIR "${PROJECT_SOURCE_DIR}/build/xpacks"
+     CACHE PATH "Folder with @micro-os-plus/<package> (scripts/clone-deps.sh)")
+set (UOS_KERNEL_DIR "${UOS_XPACKS_DIR}/@micro-os-plus/micro-os-plus-iii")
+
+if (CMAKE_SYSTEM_PROCESSOR STREQUAL "riscv")
+  set (_uos_packages micro-os-plus-iii micro-os-plus-iii-riscv)
+else ()
+  set (_uos_packages micro-os-plus-iii micro-os-plus-iii-cortexm
+                     micro-os-plus-iii-devices-rp2xxx)
+endif ()
+foreach (_pkg IN LISTS _uos_packages)
+  set (_dir "${UOS_XPACKS_DIR}/@micro-os-plus/${_pkg}")
+  if (NOT EXISTS "${_dir}/CMakeLists.txt")
+    message (FATAL_ERROR "${_dir} is missing: run scripts/clone-deps.sh first.")
+  endif ()
+  add_subdirectory ("${_dir}" "${CMAKE_BINARY_DIR}/xpacks/${_pkg}" EXCLUDE_FROM_ALL)
+endforeach ()
+
+# --- Libraries --------------------------------------------------------------
+if (CMAKE_SYSTEM_PROCESSOR STREQUAL "riscv")
+  include (cmake/board-rp2350-riscv.cmake)
+else ()
+  include (cmake/board-rp2350-arm.cmake)
+endif ()
+add_subdirectory (tlb_smmu)
+include (cmake/guest-apps.cmake)
+
+# --- The OS image -----------------------------------------------------------
+if (CMAKE_SYSTEM_PROCESSOR STREQUAL "riscv")
+  set (OS_NAME rp2350-unix-mixt-rv)
+  set (OS_LD "${MIXT}/root-rv/unix_rv.ld")
+else ()
+  set (OS_NAME rp2350-unix-lite)
+  set (OS_LD "${LITE}/unix.ld")
+endif ()
+
+add_executable (${OS_NAME} "${LITE}/main.cpp" "${LITE}/fat32.cpp" "${SEED_HEADER}")
+set_target_properties (${OS_NAME} PROPERTIES SUFFIX ".elf" LINK_DEPENDS "${OS_LD}")
+
+target_include_directories (${OS_NAME} PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/gen" "${LITE}")
+
+target_compile_definitions (
+  ${OS_NAME}
+  PRIVATE "HW_BUILD"
+          "OS_NCPU=2"
+          "OS_USE_SMP_SCHEDULER=1"
+          "FRAMES_KB=${FRAMES_KB}"
+          "INTERACTIVE_SHELL=$<BOOL:${INTERACTIVE_SHELL}>"
+          ${EXTRA_DEFS}
+)
+
+target_compile_options (
+  ${OS_NAME}
+  PRIVATE -O2 -g3 -ffunction-sections -fdata-sections -Wall -Wextra
+          -Wno-unused-parameter
+          # __FILE__ (assert messages) relative to the project: the flash
+          # image is the same whatever folder the project is in.
+          "-fmacro-prefix-map=${PROJECT_SOURCE_DIR}/="
+          $<$<COMPILE_LANGUAGE:C>:-std=gnu11>
+          $<$<COMPILE_LANGUAGE:CXX>:-std=gnu++20 -fno-exceptions -fno-rtti -fno-use-cxa-atexit>
+)
+
+target_link_options (
+  ${OS_NAME}
+  PRIVATE -nostartfiles -Wl,--gc-sections
+          "-Wl,-Map,${CMAKE_CURRENT_BINARY_DIR}/${OS_NAME}.map"
+          "-T${OS_LD}" --specs=nano.specs -Wl,--no-warn-rwx-segments
+)
+
+target_link_libraries (${OS_NAME} PRIVATE tlb-smmu::tlb-smmu micro-os-plus::board m)
+
+add_custom_command (
+  TARGET ${OS_NAME} POST_BUILD
+  COMMAND "${CMAKE_SIZE}" "$<TARGET_FILE:${OS_NAME}>"
+  VERBATIM)

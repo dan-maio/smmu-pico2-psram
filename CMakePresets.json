@@ -1,0 +1,35 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": { "major": 3, "minor": 25, "patch": 0 },
+  "configurePresets": [
+    {
+      "name": "base",
+      "hidden": true,
+      "generator": "Ninja",
+      "environment": {
+        "PATH": "$penv{ARM_TOOLCHAIN}:$penv{RV_TOOLCHAIN}:$penv{PATH}"
+      },
+      "cacheVariables": {
+        "INTERACTIVE_SHELL": "ON"
+      }
+    },
+    {
+      "name": "arm",
+      "displayName": "ARM root (2x Cortex-M33)",
+      "inherits": "base",
+      "binaryDir": "${sourceDir}/build/arm",
+      "toolchainFile": "${sourceDir}/cmake/toolchains/arm-none-eabi-gcc.cmake"
+    },
+    {
+      "name": "riscv",
+      "displayName": "RISC-V root (2x Hazard3)",
+      "inherits": "base",
+      "binaryDir": "${sourceDir}/build/riscv",
+      "toolchainFile": "${sourceDir}/cmake/toolchains/riscv-none-elf-gcc.cmake"
+    }
+  ],
+  "buildPresets": [
+    { "name": "arm", "configurePreset": "arm" },
+    { "name": "riscv", "configurePreset": "riscv" }
+  ]
+}

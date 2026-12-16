@@ -1,0 +1,138 @@
+From b53900ccd837cca3e6eb6e82021af8633d71b7c3 Mon Sep 17 00:00:00 2001
+From: dan <dan.maio56@gmail.com>
+Date: Tue, 15 Dec 2026 10:55:32 +0200
+Subject: [PATCH 1/2] rtos: SMP CPU hot-plug, scheduler::cpu_online()
+
+cpu_online (cpu, false) takes a CPU out of thread scheduling without
+touching any thread's cpu_affinity(): from its next switch it runs only
+its own idle thread, and the thread it was running goes back to the
+shared ready list for the online CPUs. cpu_online (cpu, true) brings it
+back; cpu_online (cpu) reads the state. All CPUs start online.
+
+For a core that leaves the scheduler for a while -- reset, powered down,
+or, as RP2350 Core 1, switched between Cortex-M33 and Hazard3 -- instead
+of pinning every thread to the remaining cores.
+
+- is_thread_allowed_on_cpu(): an offline CPU accepts only its idle thread.
+- thread::resume(): the "wake another CPU" IPI skips offline CPUs.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ include/cmsis-plus/rtos/os-sched.h | 30 +++++++++++++++++++++++++++
+ src/rtos/os-core.cpp               | 33 ++++++++++++++++++++++++++++++
+ src/rtos/os-thread.cpp             |  3 ++-
+ 3 files changed, 65 insertions(+), 1 deletion(-)
+
+diff --git a/include/cmsis-plus/rtos/os-sched.h b/include/cmsis-plus/rtos/os-sched.h
+index 797c641b..01a9e1b5 100644
+--- a/include/cmsis-plus/rtos/os-sched.h
++++ b/include/cmsis-plus/rtos/os-sched.h
+@@ -57,6 +57,7 @@ namespace os
+       extern bool is_preemptive_;
+ #if defined(OS_USE_SMP_SCHEDULER)
+       extern thread* volatile current_thread_[OS_NCPU];
++      extern volatile uint32_t cpu_online_mask_;
+ #else
+       extern thread* volatile current_thread_;
+ #endif /* defined(OS_USE_SMP_SCHEDULER) */
+@@ -69,6 +70,35 @@ namespace os
+        * @endcond
+        */
+ 
++#if defined(OS_USE_SMP_SCHEDULER)
++      /**
++       * @brief Take a CPU out of, or back into, thread scheduling.
++       * @param cpu The CPU number.
++       * @param online false: from its next switch the CPU runs only its own
++       *  idle thread; the thread it was running goes back to the shared ready
++       *  list, where the online CPUs pick it up. No thread's cpu_affinity()
++       *  changes. true: the CPU picks threads again.
++       * @par Returns
++       *  Nothing.
++       *
++       * @details
++       *  CPU hot-plug: a core that leaves the scheduler (to be reset, powered
++       *  down or handed to another ISA, as RP2350 Core 1 is when it switches
++       *  between Cortex-M33 and Hazard3) is taken offline instead of pinning
++       *  every thread to the other cores. After cpu_online (c, false), wait
++       *  for current_thread_[c] == os_idle_thread_core[c] (send it an IPI so
++       *  it switches) before stopping the core. All CPUs start online.
++       */
++      void
++      cpu_online (unsigned cpu, bool online);
++
++      /**
++       * @brief Check whether a CPU takes part in thread scheduling.
++       */
++      bool
++      cpu_online (unsigned cpu);
++#endif /* defined(OS_USE_SMP_SCHEDULER) */
++
+       /**
+        * @brief Initialise the RTOS scheduler.
+        * @par Parameters
+diff --git a/src/rtos/os-core.cpp b/src/rtos/os-core.cpp
+index cc5f6172..afdbf553 100644
+--- a/src/rtos/os-core.cpp
++++ b/src/rtos/os-core.cpp
+@@ -151,6 +151,34 @@ namespace os
+ #if defined(OS_USE_SMP_SCHEDULER)
+       // One idle thread per CPU (secondary cores register theirs at boot).
+       thread* os_idle_thread_core[OS_NCPU] = {nullptr};
++
++      // CPUs that take part in thread scheduling (cpu_online()); an offline
++      // CPU runs only its idle thread. All start online.
++      volatile uint32_t cpu_online_mask_ = 0xFFFFFFFFu;
++
++      void
++      cpu_online (unsigned cpu, bool online)
++      {
++        if (cpu >= OS_NCPU)
++          {
++            return;
++          }
++        interrupts::critical_section ics;
++        if (online)
++          {
++            cpu_online_mask_ = cpu_online_mask_ | (1u << cpu);
++          }
++        else
++          {
++            cpu_online_mask_ = cpu_online_mask_ & ~(1u << cpu);
++          }
++      }
++
++      bool
++      cpu_online (unsigned cpu)
++      {
++        return (cpu < OS_NCPU) && ((cpu_online_mask_ & (1u << cpu)) != 0);
++      }
+ #endif /* defined(OS_USE_SMP_SCHEDULER) */
+ 
+ #pragma GCC diagnostic push
+@@ -526,6 +554,11 @@ namespace os
+                 return (cpu == static_cast<unsigned> (name[4] - '0'));
+               }
+           }
++        // An offline CPU (cpu_online (cpu, false)) runs only its idle thread.
++        if ((scheduler::cpu_online_mask_ & (1u << cpu)) == 0)
++          {
++            return false;
++          }
+         return (th->cpu_affinity () & (1u << cpu)) != 0;
+       }
+ #endif /* defined(OS_USE_SMP_SCHEDULER) */
+diff --git a/src/rtos/os-thread.cpp b/src/rtos/os-thread.cpp
+index c69e3716..ab6693fa 100644
+--- a/src/rtos/os-thread.cpp
++++ b/src/rtos/os-thread.cpp
+@@ -734,7 +734,8 @@ namespace os
+         {
+           for (unsigned c = 0; c < OS_NCPU; ++c)
+             {
+-              if (c != this_cpu && (cpu_affinity () & (1u << c)) != 0)
++              if (c != this_cpu && (cpu_affinity () & (1u << c)) != 0
++                  && scheduler::cpu_online (c))
+                 {
+                   port_smp_ipi (c);
+                   break;
