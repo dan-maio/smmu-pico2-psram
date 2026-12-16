@@ -28,7 +28,13 @@ tests/rp2350-unix-mixt/
   oper/        oper.cpp, Makefile                  (OPER.BIN, OPER-RV.BIN)
   tpc/         tpc.c, Makefile                     (TPC.BIN, TPC-RV.BIN)
   tpc-split/   tpc_split.c, Makefile               (TSND*.BIN, TRCV*.BIN)
+  calc/        calc.c, Makefile                    (CALC.BIN)
 ```
+
+`calc/` is one more ARM-only sample, not covered step by step here: it maps
+8 MB of virtual memory at `0x60000000`, sums floats on the FPU over 16 pages,
+writes `/CALC.LOG` and returns `0x300 + asid`. Build it with `make` in its
+folder, like the others.
 
 All commands below run from the project folder `micro-os-tlb-smmu/`, unless
 a step says otherwise.
@@ -531,10 +537,10 @@ image, and `main.cpp` writes them to the SD card at every boot. The boot log
 lists them under `Installed apps (2):`. By default, `shell.sh` puts no app
 on the card, so these two are the only ones. Add `--apps` for some built-in
 apps too (README §7.7). Or use `--all`, which puts all apps there: the 16
-built-in ones plus OPER, TPC and TPC-SPLIT (it runs their `make` itself):
+built-in ones plus CALC, OPER, TPC and TPC-SPLIT (it runs their `make` itself):
 
 ```sh
-./shell.sh --root arm --all        # Installed apps (24)
+./shell.sh --root arm --all        # Installed apps (25)
 ```
 
 To make TPC a built-in app compiled with the OS instead, add it to
@@ -697,7 +703,8 @@ it. Now two µOS++ threads run TPC code at the same time:
 - `th[1]` runs `producer_thread`: the producer.
 
 Neither is pinned to a core, so the µOS++ SMP scheduler may run them on
-different cores. The wake-placement patch (`patches/micro-os-plus-iii/0002`)
+different cores. The wake-placement patch
+(`patches/micro-os-plus-iii/0002-rtos-SMP-wake-placement-a-woken-thread-goes-to-an-id.patch`)
 sends a thread that wakes up to an idle core. That is why the CPU numbers
 in TPC's output can change from message to message.
 

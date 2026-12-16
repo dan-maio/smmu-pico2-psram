@@ -7,7 +7,7 @@ date: "16 December 2026"
 # 1. What this is
 
 `micro-os-tlb-smmu` is a self-contained, portable copy of **RP2350-UnixMixt**,
-the OS of `tlb_smmu/tests/rp2350-unix-mixt`. It runs on µOS++ IIIe SMP with
+the OS of `mmu/tlb_smmu/tests/rp2350-unix-mixt` in the original tree. It runs on µOS++ IIIe SMP with
 the software MMU library `libtlb_smmu`, and is built with CMake. One set of
 sources gives two firmware images, called *roots*:
 
@@ -16,10 +16,14 @@ sources gives two firmware images, called *roots*:
 | ARM    | `arm`        | 2x Cortex-M33 | Hazard3, for RISC-V apps (`rv_sup`) | `build/arm/rp2350-unix-lite.elf` |
 | RISC-V | `riscv`      | 2x Hazard3    | Cortex-M33, for Arm apps (`arm_sup`) | `build/riscv/rp2350-unix-mixt-rv.elf` |
 
-Each image carries in flash the apps it installs on the SD card at boot:
-- 8 Arm and 8 RISC-V apps (`HELLO.BIN` … `QUIET-RV.BIN`);
-- the two 1000x1000 solvers, `MAT-ARM.BIN` and `MAT-RV.BIN`;
-- the guest supervisor for the other ISA.
+Each image always carries the guest supervisor for the other ISA. It can
+also carry apps, which it writes to the SD card at every boot. By default
+`shell.sh` builds none; `--all` puts in all of them (Section 7.7):
+- the 16 built-in apps: 7 Arm and 7 RISC-V apps (`HELLO.BIN` …
+  `QUIET-RV.BIN`), plus the two 1000x1000 solvers, `MAT-ARM.BIN` and
+  `MAT-RV.BIN`;
+- the standalone examples CALC, OPER, TPC and TPC-SPLIT
+  (`tests/rp2350-unix-mixt/`, `docs/new_app.md`).
 
 **Tested on the board:** both images were flashed and used with
 `./shell.sh --root arm --mux` and `./shell.sh --root riscv --mux` (Waveshare
@@ -51,6 +55,22 @@ this folder.
 
 The compilers and OpenOCD are **not** taken from the system: xpm installs
 them (Section 3).
+
+**The SD card** needs two partitions: partition 1 FAT32 (the files and the
+apps), partition 2 raw swap (1 GB). Prepare a blank card once, on Linux,
+with the card in a USB reader:
+
+```sh
+lsblk                                        # find the card, e.g. /dev/sdX
+sudo scripts/format-sdcard.sh /dev/sdX 1024  # ALL DATA ON IT IS ERASED
+```
+
+The script refuses a device that is not removable or has a partition
+mounted, and asks you to type `YES`. Then it writes the MBR (4 MiB
+aligned), formats partition 1 as FAT32 (label `RP2350DATA`, 32 KB
+clusters), and makes partition 2 the swap area (1024 MiB by default; 16 to
+1024). The board finds both partitions from the MBR at boot. It needs
+`wipefs`, `sfdisk`, `mkfs.vfat` and `partprobe`.
 
 # 3. The tools, with xpm
 
@@ -347,6 +367,7 @@ image is byte-identical whatever folder the project is in.
 ./shell.sh --root riscv --pty      # Linux pseudo-terminals instead of split screen
 ./shell.sh --root arm --test       # build + flash, then the two board tests (Section 7.5)
 ./shell.sh --root arm --sdio       # SD over PIO0 4-bit SDIO (one USB power-cycle after SPI)
+./shell.sh --root arm --spi        # SD over SPI1 (the default)
 ./shell.sh --root arm --sd-mhz 25  # SD clock
 ./shell.sh --root arm --all        # with all apps on the SD card (default: none, Section 7.7)
 ./shell.sh --root arm --apps "HELLO MAT-ARM" --app MYAPP.BIN   # some apps (Section 7.7)
@@ -385,8 +406,12 @@ image is byte-identical whatever folder the project is in.
 
 ## 7.3 After the flash
 
-- **Boot self-test:** the board first runs its 71-check self-test, about 6 s,
-  then prints `Interactive shell ready on UART0`.
+- **Boot self-test:** the board first runs its self-test, about 6 s, then
+  prints `Interactive shell ready on UART0`. The number of checks depends on
+  the apps in the image: 71 with the 16 built-in apps (`--apps all`), 80
+  with `--all` (25 apps, one install check each; `--test` implies it).
+  Without apps (the default), 16 checks run and 39 are skipped (Section
+  7.7).
 - **Prompt:** with `--mux`, `mux.py` waits for the idle prompt, then switches
   the line to framed mode. The prompt shows the root: `rp2350-arm:/#` or
   `rp2350-riscv:/#`.
@@ -417,6 +442,8 @@ apps, building on its own with `make`, checking the binary, the three ways
 onto the SD card, and running it. It uses three example apps in
 `tests/rp2350-unix-mixt/`: OPER (`oper/`, the smallest, C++), TPC (`tpc/`,
 two threads) and TPC-SPLIT (`tpc-split/`, two apps over shared memory).
+A fourth one, CALC (`calc/`, ARM only, FPU sum over 8 MB of virtual memory),
+has a Makefile of the same kind.
 In short:
 
 1. Build the `.BIN` on its own: copy `tests/rp2350-unix-mixt/oper/` (source +
@@ -490,10 +517,11 @@ Rules for files on the card:
 
 - **Short names only.** The board's FAT32 code reads only 8.3 names in the
   root folder, and skips long-name entries. Use names like `MYAPP.BIN`.
-- **Not the built-in names.** At every boot `main.cpp` writes the built-in
-  apps again (`HELLO.BIN` … `MAT-RV.BIN`) without checking first. A file
-  with one of those names is replaced at the next boot. Other names stay,
-  whichever way they got there.
+- **Not the names of apps built into the image.** At every boot `main.cpp`
+  writes the apps built into the image (`--all`, `--apps`, `--app`) again,
+  without checking first. A file with one of those names is replaced at the
+  next boot. Other names stay, whichever way they got there. By default the
+  image has no apps, so nothing is replaced.
 - **Partition 2 is swap.** It is the 1 GB swap area, not a file system: do
   not format or write it from the PC.
 - **One program on the serial port.** `xfer.py` needs the port for itself
@@ -508,18 +536,18 @@ build the apps into the image, and `main.cpp` writes them at every boot:
 
 ```sh
 ./shell.sh --root arm                                   # no app
-./shell.sh --root arm --all                             # all apps (24)
+./shell.sh --root arm --all                             # all apps (25)
 ./shell.sh --root arm --apps "HELLO MAT-ARM MAT-RV"     # only these 3 built-in apps
 ./shell.sh --root riscv --app ../MYAPP.BIN              # only your app
 ./shell.sh --root arm --apps "HELLO H-RV" --app ~/x/A.BIN --app ~/x/B.BIN
 ```
 
 - **`--all`**: all apps. These are the 16 built-in apps, plus the
-  standalone examples OPER (`OPER.BIN`, `OPER-RV.BIN`), TPC (`TPC.BIN`,
-  `TPC-RV.BIN`) and TPC-SPLIT (`TSND.BIN`, `TRCV.BIN`, `TSND-RV.BIN`,
-  `TRCV-RV.BIN`): 24 in all. `shell.sh` runs `make` in
-  `tests/rp2350-unix-mixt/oper/`, `tpc/` and `tpc-split/` first, then adds
-  their `.BIN` files as with `--app`. Combined with `--app`, a file of the
+  standalone examples CALC (`CALC.BIN`), OPER (`OPER.BIN`, `OPER-RV.BIN`),
+  TPC (`TPC.BIN`, `TPC-RV.BIN`) and TPC-SPLIT (`TSND.BIN`, `TRCV.BIN`,
+  `TSND-RV.BIN`, `TRCV-RV.BIN`): 25 in all. `shell.sh` runs `make` in
+  `tests/rp2350-unix-mixt/calc/`, `oper/`, `tpc/` and `tpc-split/` first,
+  then adds their `.BIN` files as with `--app`. Combined with `--app`, a file of the
   same name is refused as given twice.
 - **`--test` with `--root` implies `--all`**: the board tests run the
   built-in apps. `--test` without `--root` builds nothing; it tests the
@@ -566,11 +594,12 @@ cmake/board-rp2350-*.cmake  micro-os-plus::board of each root
 cmake/guest-apps.cmake      apps, solvers, rv_sup / arm_sup, seed header
 cmake/seed-apps.py          writes seed_apps*.h
 scripts/clone-deps.sh       clone + patch procedure
+scripts/format-sdcard.sh    prepares the SD card (FAT32 + 1 GB swap)
 patches/micro-os-plus-iii/  the two kernel patches
 tlb_smmu/                   libtlb_smmu (include/, src/, CMakeLists.txt)
 tests/rp2350-unix-lite/     main.cpp (the OS, both roots), fat32, unix_abi.h, unix.ld,
                             apps/, apps_rv/, rv_sup/
-tests/rp2350-unix-mixt/     arm_sup/, shared/, solver/, oper/, tpc/, tpc-split/, root-rv/ (unix_rv.ld, include/),
+tests/rp2350-unix-mixt/     arm_sup/, shared/, solver/, calc/, oper/, tpc/, tpc-split/, root-rv/ (unix_rv.ld, include/),
                             mux.py, xfer.py, term.py, test-shell.py
 shell.sh                    build + flash + terminal / board tests
 README.md, README.pdf       this document
@@ -596,14 +625,18 @@ work without it:
 | `apps/*.c`, `apps/ipc_ring.h`, `apps/app.ld` | `cmake/guest-apps.cmake`, the example Makefiles (`app.ld`) | the 7 built-in ARM apps and the ARM app linker script |
 | `apps_rv/*.c`, `apps_rv/app_rv.ld` | `cmake/guest-apps.cmake`, the example Makefiles (`app_rv.ld`) | the 7 built-in RISC-V apps and the RISC-V app linker script |
 | `rv_sup/` | `cmake/guest-apps.cmake` (ARM root); `rv_bridge.h` also in the RISC-V examples | the RISC-V guest supervisor (`rv_sup.c`, `rv_entry.S`, `rv_sup.ld`); `rv_bridge.h` gives `URV3_MAGIC` and the mailbox |
-| `apps/calc.c` | **nothing** | an ARM FPU demo app (`CALC.BIN`). The original tree had only an optional `make app-calc` target for it, never in the normal build, and the CMake build does not build it. It is kept as a sample. |
 
-The example apps in `tests/rp2350-unix-mixt/` (`oper/`, `tpc/`,
+The original tree also had `apps/calc.c`, an ARM FPU demo app that was
+never part of the normal build (only an optional `make app-calc` target).
+It is now an example of its own, `tests/rp2350-unix-mixt/calc/`, with a
+`Makefile` like the others.
+
+The example apps in `tests/rp2350-unix-mixt/` (`calc/`, `oper/`, `tpc/`,
 `tpc-split/`) use this folder as their `SDK` (`make SDK=...`), for
 `unix_abi.h`, `rv_bridge.h` and the two app linker scripts. The ARM image
 also keeps the name: `build/arm/rp2350-unix-lite.elf`.
 
-# 9. Differences from the Makefile build in `tlb_smmu/tests/`
+# 9. Differences from the Makefile build in `mmu/tlb_smmu/tests/`
 
 | | Makefile build | This build |
 |---|---|---|

@@ -97,7 +97,7 @@ wear**.
 - **Transparent `new[]` / `delete[]`:** a hybrid µOS++ `pmr::memory_resource`
   routes small allocations (`< 8 KB`) to SRAM and large allocations (`>= 8 KB`)
   to `tlb_vmalloc_global()` with automatic trailing 4 KB guard pages.
-- **POSIX VM & Shared Memory IPC (`tlb_smmu/posix.h`):** `tlb_mmap`,
+- **POSIX VM & Shared Memory IPC (`tlb_smmu/include/tlb_smmu/posix.h`):** `tlb_mmap`,
   `tlb_munmap`, `tlb_mprotect`, `tlb_msync`, `tlb_madvise`, `tlb_vmalloc`,
   `tlb_vfree`, plus **named shared memory** (`tlb_shm_open`/`close`/`unlink`)
   in the global ASID-0 window `0x6FF00000`–`0x6FFFFFFF` (1 MB) visible at the
@@ -253,7 +253,7 @@ Unified 32 KB Swap Bitmap (262,144 bits = 1,024 MiB total):
    without touching Partition 1 (FAT32). To prepare a blank card once on Linux:
 
 ```sh
-sudo ./tests/rp2350-pizero-sdswap/format-sdcard.sh /dev/sdX 1024
+sudo scripts/format-sdcard.sh /dev/sdX 1024
 ```
 
 # 3. Dual-Root Heterogeneous SMP OS & POSIX-Style Shell
@@ -392,7 +392,7 @@ openocd \
      cores to Hazard3 and drops the Arm DAP, so OpenOCD exits with status 1
      even though flashing succeeded; `shell.sh` checks for `Verified OK` in
      OpenOCD's log.
-3. **Automated semihosting run & live SWD inspection:** `rp2350-unix-lite/run.sh`
+3. **Automated semihosting run & live SWD inspection:** `run.sh` of the wider tree (`mmu/tlb_smmu/tests/rp2350-unix-lite/run.sh`)
    (in the original `mmu/tlb_smmu/tests/` tree, not in this folder) replaces `-c "reset run"` with `-c "reset init" -c "targets rp2350.cm0"
    -c "arm semihosting enable" -c "resume"` for `INTERACTIVE_SHELL=OFF` ARM tests.
    Live status can also be read non-intrusively via `mdw` on `ARCHSEL_STATUS`
@@ -427,7 +427,7 @@ folder, and CMake recompiles only what the change affects:
 | `SYS_KHZ` | `250000` | RP2350 system clock (`250 MHz`); PSRAM QMI auto-tunes to `125 MHz` |
 | `SD_PIO_SDIO` | `OFF` (`--spi`) | `OFF` = hardware `SPI1` (default, zero power-cycle quirks); `ON` = opt-in `PIO0` 4-bit SDIO (`--sdio`) |
 | `SD_SPI_MHZ` | `42` (`41.66 MHz`) | microSD bus clock (`25`, `32`, or `42` MHz) |
-| `INTERACTIVE_SHELL` | `ON` (presets, `shell.sh`) | `ON` = run 71-check boot test then open interactive board shell; `OFF` = automated exit via `run.sh` |
+| `INTERACTIVE_SHELL` | `ON` (presets, `shell.sh`) | `ON` = run the boot self-test (71 checks with the 16 built-in apps) then open interactive board shell; `OFF` = automated exit via `run.sh` |
 | `FRAMES_KB` | `128` | Resident SRAM frame pool (`32 × 4 KB` frames) |
 | `UNIX_SWAP_KIND` | `TLB_SWAP_TIERED` | 7 MB PSRAM fast swap + 1 GB microSD cold spill (override with `-DEXTRA_DEFS=UNIX_SWAP_KIND=TLB_SWAP_SDCARD` or `TLB_SWAP_PSRAM`) |
 
@@ -456,7 +456,8 @@ folder, and CMake recompiles only what the change affects:
    compilers, using `apps/app.ld` and `apps_rv/app_rv.ld`. It extracts the raw
    `.BIN` binaries (`<= 8 KB`). Then `cmake/seed-apps.py` packs them into
    `build/<root>/gen/seed_apps.h` (`seed_apps_rv.h` for the RISC-V root), so
-   the board seeds FAT32 Partition 1 at boot.
+   the board seeds FAT32 Partition 1 at boot. Only the apps chosen with `APPS`
+   / `EXTRA_APPS` are built in (`shell.sh`: none by default, all with `--all`).
 
 5. **Board OS & shell ELF:** compiles `main.cpp` and `fat32.cpp` together
    with the libraries above. The result is `build/arm/rp2350-unix-lite.elf`
@@ -641,9 +642,10 @@ cd ../..                           # back to micro-os-tlb-smmu
 # rp2350-arm:/# spawn MYTEST.BIN MYTEST-RV.BIN
 ```
 
-## 6.5 Built-In Showcase Apps (16 Binaries Seeded at Boot)
+## 6.5 Built-In Showcase Apps (16 Binaries)
 
-Every boot seeds 8 Arm (`UPIC`) + 8 RISC-V (`URV3`) binaries onto FAT32
+When built in (`shell.sh --all`, or `--apps`; CMake's default `APPS=all`),
+every boot seeds these 8 Arm (`UPIC`) + 8 RISC-V (`URV3`) binaries onto FAT32
 Partition 1: `HELLO`/`H-RV` (4 MB VRAM + file I/O), `QUIET`/`QUIET-RV`
 (headless, zero windows), `CASE`/`CASE-RV` (interactive per-window keyboard
 case-swap), `SMPAPP`/`SMP-RV` (2-thread 8 MB SMP verifier), `PROD`+`CONS` /

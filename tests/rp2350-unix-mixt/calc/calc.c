@@ -9,7 +9,7 @@
  * unmaps cleanly, and returns a checksum.
  */
 
-#include "../unix_abi.h"
+#include "unix_abi.h"
 
 int app_entry (const unix_api_t* sys, uint32_t arg);
 

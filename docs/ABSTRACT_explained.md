@@ -344,7 +344,7 @@ wear**.
 
 *Explanation: C++ heap allocations are intercepted so small objects stay in the normal SRAM heap, while large blocks are allocated from virtual memory with a 4 KB guard page after them to catch overruns.*
 
-- **POSIX VM & Shared Memory IPC (`tlb_smmu/posix.h`):** `tlb_mmap`,
+- **POSIX VM & Shared Memory IPC (`tlb_smmu/include/tlb_smmu/posix.h`):** `tlb_mmap`,
   `tlb_munmap`, `tlb_mprotect`, `tlb_msync`, `tlb_madvise`, `tlb_vmalloc`,
   `tlb_vfree`, plus **named shared memory** (`tlb_shm_open`/`close`/`unlink`)
   in the global ASID-0 window `0x6FF00000`–`0x6FFFFFFF` (1 MB) visible at the
@@ -611,7 +611,7 @@ Unified 32 KB Swap Bitmap (262,144 bits = 1,024 MiB total):
 
 - `backend_sdcard.cpp` and `backend_sdio_pio.cpp` (MBR read/scan for type `0x82`)
 - `tests/rp2350-unix-lite/fat32.cpp` (Partition 1)
-- `tests/rp2350-pizero-sdswap/format-sdcard.sh` (card formatting helper)
+- `scripts/format-sdcard.sh` (card formatting helper)
 
 *Explanation: The card layout has a normal FAT32 partition for apps/files and a separate raw swap partition. The swap driver discovers the second partition from the MBR partition table rather than using a filesystem.*
 
@@ -695,14 +695,14 @@ Unified 32 KB Swap Bitmap (262,144 bits = 1,024 MiB total):
    without touching Partition 1 (FAT32). To prepare a blank card once on Linux:
 
 ```sh
-sudo ./tests/rp2350-pizero-sdswap/format-sdcard.sh /dev/sdX 1024
+sudo scripts/format-sdcard.sh /dev/sdX 1024
 ```
 
 *Codebase involved:*
 
 - `tlb_shm.c`/`tlb_vma.c`/`tlb_core.c` unmap and free paths calling `swap_free_l()`
 - `tlb_init()` and `tlb_sd_clean_swap()` in the ports/SMP init and `backend_sdcard.cpp`/`backend_sdio_pio.cpp`
-- script `tests/rp2350-pizero-sdswap/format-sdcard.sh`
+- script `scripts/format-sdcard.sh`
 
 *Explanation: Freeing virtual memory releases its swap slots immediately in the bitmap. At boot the bitmap is cleared so all 1 GB is considered free, and the driver zeroes a small head/tail area of the raw swap partition as a sanity scrub without disturbing FAT32. The shell script creates the two-partition MBR on a new card.*
 
@@ -881,7 +881,7 @@ channels are completely decoupled from CPU count:
 
 *Codebase involved:*
 
-- UART board initialization and console output in `tests/rp2350-unix-lite/platform.cpp`
+- UART board initialization and console output in the µOS++ board sources (`tests/platforms/cortexm-pico2/glue/uart.cpp`, `tests/platforms/riscv-pico2/src/uart.cpp` in the kernel clone)
 - `main.cpp`
 - host-side serial access in `mux.py`
 - `term.py`
@@ -1114,7 +1114,7 @@ openocd \
 
 *Explanation: If the programmed image boots RISC-V, the debug access port disappears when the cores change ISA, making OpenOCD report an error after the successful verify/run. The script therefore ignores OpenOCD’s exit status and greps the log for the Flash verification success message.*
 
-3. **Automated semihosting run & live SWD inspection:** `rp2350-unix-lite/run.sh`
+3. **Automated semihosting run & live SWD inspection:** `run.sh` of the wider tree (`mmu/tlb_smmu/tests/rp2350-unix-lite/run.sh`)
    (in the original `mmu/tlb_smmu/tests/` tree, not in this folder) replaces `-c "reset run"` with `-c "reset init" -c "targets rp2350.cm0"
    -c "arm semihosting enable" -c "resume"` for `INTERACTIVE_SHELL=OFF` ARM tests.
    Live status can also be read non-intrusively via `mdw` on `ARCHSEL_STATUS`
@@ -1122,7 +1122,7 @@ openocd \
 
 *Codebase involved:*
 
-- `tests/rp2350-pizero/run.sh` / `rp2350-unix-lite/run.sh` (OpenOCD scripts)
+- `run.sh` of the wider tree (`mmu/tlb_smmu/tests/rp2350-unix-lite/run.sh`; OpenOCD scripts)
 - test harness via semihosting
 - `ARCHSEL_STATUS`/UART mentions in docs and platform code
 - test shell `tests/rp2350-unix-mixt/test-shell.py`
@@ -1170,14 +1170,14 @@ folder, and CMake recompiles only what the change affects:
 | `SYS_KHZ` | `250000` | RP2350 system clock (`250 MHz`); PSRAM QMI auto-tunes to `125 MHz` |
 | `SD_PIO_SDIO` | `OFF` (`--spi`) | `OFF` = hardware `SPI1` (default, zero power-cycle quirks); `ON` = opt-in `PIO0` 4-bit SDIO (`--sdio`) |
 | `SD_SPI_MHZ` | `42` (`41.66 MHz`) | microSD bus clock (`25`, `32`, or `42` MHz) |
-| `INTERACTIVE_SHELL` | `ON` (presets, `shell.sh`) | `ON` = run 71-check boot test then open interactive board shell; `OFF` = automated exit via `run.sh` |
+| `INTERACTIVE_SHELL` | `ON` (presets, `shell.sh`) | `ON` = run the boot self-test (71 checks with the 16 built-in apps) then open interactive board shell; `OFF` = automated exit via `run.sh` |
 | `FRAMES_KB` | `128` | Resident SRAM frame pool (`32 × 4 KB` frames) |
 | `UNIX_SWAP_KIND` | `TLB_SWAP_TIERED` | 7 MB PSRAM fast swap + 1 GB microSD cold spill (override with `-DEXTRA_DEFS=UNIX_SWAP_KIND=TLB_SWAP_SDCARD` or `TLB_SWAP_PSRAM`) |
 
 *Codebase involved:*
 
 - `PICO2_SYS_CLK_KHZ=${SYS_KHZ}` in `cmake/board-rp2350-*.cmake`
-- board clock/PSRAM initialization in `platform.cpp` and external UOS board sources
+- board clock/PSRAM initialization in the µOS++ board sources (`clocks.cpp`, `psram.cpp`)
 - `backend_memory.c` QMI tuning
 
 *Explanation: This sets the CPU/system frequency used for clock dividers and timing; the QSPI memory interface is configured to half that for PSRAM at 125 MHz.*
@@ -1203,7 +1203,7 @@ folder, and CMake recompiles only what the change affects:
 
 - `INTERACTIVE_SHELL` option in `CMakeLists.txt`
 - `main.cpp` self-test and shell loop
-- `tests/rp2350-pizero/run.sh`/`rp2350-unix-lite/run.sh`
+- `mmu/tlb_smmu/tests/rp2350-unix-lite/run.sh` (wider tree)
 - `test-shell.py`
 
 *Explanation: In interactive mode the firmware runs its built-in self-test, prints results, then enters the command shell. In non-interactive mode it runs the automated test path and exits/reports via semihosting for regression runs.*
@@ -1274,7 +1274,8 @@ folder, and CMake recompiles only what the change affects:
    compilers, using `apps/app.ld` and `apps_rv/app_rv.ld`. It extracts the raw
    `.BIN` binaries (`<= 8 KB`). Then `cmake/seed-apps.py` packs them into
    `build/<root>/gen/seed_apps.h` (`seed_apps_rv.h` for the RISC-V root), so
-   the board seeds FAT32 Partition 1 at boot.
+   the board seeds FAT32 Partition 1 at boot. Only the apps chosen with `APPS`
+   / `EXTRA_APPS` are built in (`shell.sh`: none by default, all with `--all`).
 
 *Codebase involved:*
 
@@ -1444,7 +1445,7 @@ SECTIONS {
 *Codebase involved:*
 
 - linker scripts `EXCLUDE_FILE`/section placement
-- `unix.ld` / `unix_rv.ld` (`EXCLUDE_FILE`, section placement); `tlb_smmu/src/` fault/TLB code (objects selected by `*/tlb_smmu/src/*`); `.psram_ram` sources in board `psram.cpp` / platform code
+- `unix.ld` / `unix_rv.ld` (`EXCLUDE_FILE`, section placement); `tlb_smmu/src/` fault/TLB code (objects selected by `*/tlb_smmu/src/*`); `.psram_ram` sources in the µOS++ board `psram.cpp`
 
 *Explanation: Time-critical fault-handling code is executed from SRAM to avoid Flash cache latency, and PSRAM/QMI initialization is also in SRAM because QMI mode changes can invalidate Flash XIP while configuring the memory interface.*
 
@@ -1502,7 +1503,7 @@ globals**:
 
 - `upic_header_t`, `UPIC_MAGIC` — `tests/rp2350-unix-lite/unix_abi.h`
 - `URV3_MAGIC`, guest header handling — `tests/rp2350-unix-lite/rv_sup/`, `tests/rp2350-unix-mixt/arm_sup/`, `tests/rp2350-unix-lite/main.cpp`
-- header placement — `tools/mkpack.py`, app linker scripts
+- header placement — the `g_hdr` object (section `.upic_header`) in each app, placed at offset 0 by the app linker scripts (`apps/app.ld`, `apps_rv/app_rv.ld`)
 
 *Explanation: Every app starts with a small header identifying its target ISA and where execution begins. The OS reads the magic to decide whether to run it directly or through the opposite-ISA guest supervisor; application source code stays architecture-specific but root-agnostic.*
 
@@ -1753,19 +1754,20 @@ cd ../..                           # back to micro-os-tlb-smmu
 
 *Explanation: The host tool sends the binary over UART to the board’s FAT32 filesystem; then the shell launches it, and can run both Arm and RISC-V builds together.*
 
-## 6.5 Built-In Showcase Apps (16 Binaries Seeded at Boot)
+## 6.5 Built-In Showcase Apps (16 Binaries)
 
-Every boot seeds 8 Arm (`UPIC`) + 8 RISC-V (`URV3`) binaries onto FAT32
+When built in (`shell.sh --all`, or `--apps`; CMake's default `APPS=all`),
+every boot seeds these 8 Arm (`UPIC`) + 8 RISC-V (`URV3`) binaries onto FAT32
 Partition 1:
 
 *Codebase involved:*
 
-- packed app header generated by `tools/mkpack.py`/app packers
+- app header: `g_hdr` in each app's source, at offset 0 through the app linker script
 - seed loader in `main.cpp`
 - filesystem write in `fat32.cpp`
 - app rules in `cmake/guest-apps.cmake`
 
-*Explanation: The OS image embeds both architectures’ example app binaries; during boot it writes them into the SD card’s FAT32 partition so they are available to the shell immediately.*
+*Explanation: The OS image can embed both architectures’ example app binaries; during boot it writes the embedded ones into the SD card’s FAT32 partition so they are available to the shell immediately. Which ones are embedded is chosen at build time (`shell.sh`: none by default, `--all`, `--apps`, `--app`).*
 
 `HELLO`/`H-RV` (4 MB VRAM + file I/O)
 
@@ -1870,7 +1872,7 @@ optimized step by step:
 - `../docs/SOFTWARE-MMU.md` (earlier design/benchmarks)
 - `../docs/TLB-SMMU.md`
 - `docs/TLB-SMMU-MIXT.md`
-- benchmark code under `bench/rp2350-pizero/` and `tests/rp2350-unix-lite/main.cpp` `sdbench`/self-test
+- benchmark code: `tests/rp2350-unix-lite/main.cpp` `sdbench`/self-test (and `mmu/bench/rp2350-pizero/` in the wider tree)
 
 *Explanation: The table records before/after measurements of concrete changes, showing the performance path from an early prototype to the current design.*
 
@@ -1926,7 +1928,7 @@ optimized step by step:
 *Codebase involved:*
 
 - `backend_memory.c` (QMI divider/RX delay tuning, DMA CH0 register setup and transfer)
-- board PSRAM init in platform sources/`psram.cpp`
+- board PSRAM init in the µOS++ board `psram.cpp`
 - benchmarks via `main.cpp` `sdbench`/self-test
 
 *Explanation: Raising PSRAM to 125 MHz and moving 4 KB page copies to DMA cut per-page copy time substantially on both ISAs.*
@@ -2012,7 +2014,7 @@ optimized step by step:
 
 *Codebase involved:*
 
-- `smmu/` (older library: `smmu-core.c`, `smmu-emulate.c`, `smmu-mpu.c`)
+- `mmu/smmu/` in the wider tree (older library: `smmu-core.c`, `smmu-emulate.c`, `smmu-mpu.c`; not part of this project)
 - `tlb_smmu/src/tlb_emulate.c`
 - `../docs/SOFTWARE-MMU.md`
 
@@ -2038,7 +2040,7 @@ optimized step by step:
 
 - see docs and tlb_smmu/
 
-*Explanation: This document covers preparing the two-partition SD card layout and the PiZero board wiring/pinout for SD and PSRAM. Codebase/scripts: `tests/rp2350-pizero-sdswap/format-sdcard.sh`, `tlb_smmu/src/backends/backend_sdcard.cpp`/`backend_sdio_pio.cpp`, `tests/rp2350-unix-lite/fat32.cpp`; `../docs/RP2350-PIZERO-SDSWAP.md`.*
+*Explanation: This document covers preparing the two-partition SD card layout and the PiZero board wiring/pinout for SD and PSRAM. Codebase/scripts: `scripts/format-sdcard.sh`, `tlb_smmu/src/backends/backend_sdcard.cpp`/`backend_sdio_pio.cpp`, `tests/rp2350-unix-lite/fat32.cpp`; `../docs/RP2350-PIZERO-SDSWAP.md`.*
 
 # 9. Glossary
 
@@ -2185,7 +2187,7 @@ optimized step by step:
 *Codebase involved:*
 
 - `shell.sh` OpenOCD commands (`set RESCUE 1`, `mww` ARCHSEL/PROC1, `program`, `reset run`)
-- `rp2350-unix-lite/run.sh`/`tests/rp2350-pizero/run.sh` semihosting flow
+- `mmu/tlb_smmu/tests/rp2350-unix-lite/run.sh` (wider tree) semihosting flow
 
 *Explanation: OpenOCD programs/verifies Flash and can inspect the target over SWD. The rescue reset makes the chip halt in boot ROM before firmware can switch architectures, restoring debug access.*
 
@@ -2227,7 +2229,7 @@ optimized step by step:
 
 *Codebase involved:*
 
-- board PSRAM init (`platform.cpp`, external UOS `psram.cpp`)
+- board PSRAM init (µOS++ board `psram.cpp`)
 - `src/backends/backend_memory.c` QMI configuration and PSRAM backend
 - pool/swap sizing in `tlb_core.c`/`uos_smp.h`
 - docs
@@ -2317,7 +2319,7 @@ optimized step by step:
 *Codebase involved:*
 
 - `shell.sh` OpenOCD pipeline
-- `tests/rp2350-pizero/run.sh`/`rp2350-unix-lite/run.sh` semihosting scripts
+- `mmu/tlb_smmu/tests/rp2350-unix-lite/run.sh` (wider tree) semihosting scripts
 - docs
 
 *Explanation: SWD is the physical JTAG-like debug link to the RP2350 used to halt, program/verify Flash, enable semihosting, and inspect registers/memory.*

@@ -7,3 +7,5 @@ tests/rp2350-unix-mixt/tpc-split/*.elf
 tests/rp2350-unix-mixt/tpc-split/*.BIN
 tests/rp2350-unix-mixt/oper/*.elf
 tests/rp2350-unix-mixt/oper/*.BIN
+tests/rp2350-unix-mixt/calc/*.elf
+tests/rp2350-unix-mixt/calc/*.BIN

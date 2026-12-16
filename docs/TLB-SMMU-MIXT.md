@@ -30,8 +30,9 @@ feature fully. It runs on the **Waveshare RP2350-PiZero** board (RP2350B,
 It is **the same OS** in both cases: the same source file
 (`tests/rp2350-unix-lite/main.cpp`), the same shell (prompt
 `rp2350-arm:/# ` on the ARM root, `rp2350-riscv:/# ` on the RISC-V root, so
-you always see which root you are talking to), the same commands, the same 16 apps on the SD card, the same
-split-screen terminal tool, and the same 71-check boot self-test. Only a
+you always see which root you are talking to), the same commands, the same
+apps (Section 6.2.1), the same split-screen terminal tool, and the same
+boot self-test. Only a
 handful of lines differ, selected automatically by the compiler (Section 4).
 
 You pick the root when you start it:
@@ -52,7 +53,7 @@ running:
   **125.0 MHz** with 32-bit RP2350 DMA: **56 MB/s wr / 45 MB/s rd**), and
   **1 GB of cold swap on the microSD card** (SPI1 @ 41.66 MHz default, or
   opt-in PIO0 4-bit SDIO @ 41.66 MHz), provided by the software MMU library
-  `libtlb_smmu` (see `TLB-SMMU.md`);
+  `libtlb_smmu` (see `mmu/docs/TLB-SMMU.md` in the wider tree);
 - **1 MB of shared memory** at `0x6FF00000` for talking to other apps, even
   apps of the other ISA;
 - files on the **FAT32** partition of the SD card;
@@ -110,7 +111,7 @@ reset the probe's internal UART ring buffer automatically on open (Section 6.5.8
 | Banner line | `RP2350-UnixLite -- ARM ROOT (2x ARM Cortex-M33, 250 MHz)` | `RP2350-UnixLite -- RISC-V ROOT (2x Hazard3 RV32, 250 MHz)` |
 | CMake preset → build folder | `arm` → `build/arm/` | `riscv` → `build/riscv/` |
 | ELF | `rp2350-unix-lite.elf` | `rp2350-unix-mixt-rv.elf` |
-| Boot self-test (board, 250 MHz) | **71/71 PASS** (`0` SD err, `32/32` frames free) | **71/71 PASS** (`0` SD err, `32/32` frames free) |
+| Boot self-test with the 16 built-in apps (board, 250 MHz) | **71/71 PASS** (`0` SD err, `32/32` frames free) | **71/71 PASS** (`0` SD err, `32/32` frames free) |
 
 Both roots share the guest mailbox at `0x2007F000` (1 KB) and the guest
 stack top at `0x20080000`.
@@ -161,7 +162,7 @@ Beyond that, only three places have a real `#if ROOT_RV`:
 The boot self-test names apps by **role**, not by file name: `N_HELLO`,
 `N_SMP`, `N_PROD` ... are the native apps; `G_HELLO`, `G_PROD`, `G_CASE` ...
 are the guest apps. On the ARM root `N_HELLO` is `HELLO.BIN` and `G_HELLO` is
-`H-RV.BIN`; on the RISC-V root it is the other way round. So the same 71
+`H-RV.BIN`; on the RISC-V root it is the other way round. So the same
 checks test native apps natively and guest apps through the Core 1 switch on
 both roots.
 
@@ -377,23 +378,23 @@ reading the same port split the bytes between them.
 
 **By default, `shell.sh` puts no app on the SD card.** An app gets there
 only when you ask for it: with `--push` (copied once over the serial line,
-no reflash, Section 7.6), or with one of these options at flash time. They
+no reflash, Section 6.5.7), or with one of these options at flash time. They
 build the apps into the image, and `main.cpp` writes them at every boot:
 
 ```sh
 ./shell.sh --root arm                                   # no app
-./shell.sh --root arm --all                             # all apps (24)
+./shell.sh --root arm --all                             # all apps (25)
 ./shell.sh --root arm --apps "HELLO MAT-ARM MAT-RV"     # only these 3 built-in apps
 ./shell.sh --root riscv --app ../MYAPP.BIN              # only your app
 ./shell.sh --root arm --apps "HELLO H-RV" --app ~/x/A.BIN --app ~/x/B.BIN
 ```
 
 - **`--all`**: all apps. These are the 16 built-in apps, plus the
-  standalone examples OPER (`OPER.BIN`, `OPER-RV.BIN`), TPC (`TPC.BIN`,
-  `TPC-RV.BIN`) and TPC-SPLIT (`TSND.BIN`, `TRCV.BIN`, `TSND-RV.BIN`,
-  `TRCV-RV.BIN`): 24 in all. `shell.sh` runs `make` in
-  `tests/rp2350-unix-mixt/oper/`, `tpc/` and `tpc-split/` first, then adds
-  their `.BIN` files as with `--app`. Combined with `--app`, a file of the
+  standalone examples CALC (`CALC.BIN`), OPER (`OPER.BIN`, `OPER-RV.BIN`),
+  TPC (`TPC.BIN`, `TPC-RV.BIN`) and TPC-SPLIT (`TSND.BIN`, `TRCV.BIN`,
+  `TSND-RV.BIN`, `TRCV-RV.BIN`): 25 in all. `shell.sh` runs `make` in
+  `tests/rp2350-unix-mixt/calc/`, `oper/`, `tpc/` and `tpc-split/` first,
+  then adds their `.BIN` files as with `--app`. Combined with `--app`, a file of the
   same name is refused as given twice.
 - **`--test` with `--root` implies `--all`**: the board tests run the
   built-in apps. `--test` without `--root` builds nothing; it tests the
@@ -432,7 +433,8 @@ build the apps into the image, and `main.cpp` writes them at every boot:
 ## 6.3 Automated testing: `run.sh` (ARM root)
 
 ```sh
-cmake --preset arm -DINTERACTIVE_SHELL=OFF && cmake --build --preset arm   # self-test build
+cmake --preset arm -DINTERACTIVE_SHELL=OFF -DAPPS=all -DEXTRA_APPS= \
+  && cmake --build --preset arm                       # self-test build, 16 built-in apps
 UOS_TESTS=$PWD/build/xpacks/@micro-os-plus/micro-os-plus-iii/tests \
 OPENOCD=$PWD/xpacks/.bin/openocd \
   ../tlb_smmu/tests/rp2350-unix-lite/run.sh $PWD/build/arm/rp2350-unix-lite.elf
@@ -446,6 +448,10 @@ folder. Set its two variables for your machine:
   `$UOS_TESTS/platforms/cortexm-pico2-pizero/openocd.cfg`, which the kernel
   clone has;
 - `OPENOCD`: its default is under the Desktop µOS++ build.
+
+`-DAPPS=all -DEXTRA_APPS=` matter: the build folder keeps the values of
+the last `shell.sh` run (no apps, by default), and the 71 checks need the 16
+built-in apps.
 
 The self-test build uses the same `build/arm` folder as the interactive one.
 To go back, configure with `-DINTERACTIVE_SHELL=ON` again, or run
@@ -463,9 +469,9 @@ in `run.log` next to the ELF. Two things to know:
   `s_pass` must be `71` (`0x47`).
 
 The RISC-V root has no `run.sh`: the xPack OpenOCD cannot debug the Hazard3
-cores over the Arm debug port. Use `./shell.sh --root riscv` and read the
-self-test result on the UART (the last lines are `Totals: checks 71 pass /
-0 fail ...` and `RESULT: PASS`).
+cores over the Arm debug port. Use `./shell.sh --root riscv --apps all` and
+read the self-test result on the UART (the last lines are `Totals: checks 71
+pass / 0 fail / 0 skipped ...` and `RESULT: PASS`).
 
 ## 6.4 The shell
 
@@ -491,7 +497,8 @@ Prompt `rp2350-arm:/# ` (ARM root) or `rp2350-riscv:/# ` (RISC-V root), full lin
 | `mux on`, `mux off` | framed multi-terminal mode (used by `mux.py`) |
 | `exit` | leave the shell (the board keeps running; `--attach` again later) |
 
-The 16 apps installed on the SD card at every boot (both roots):
+The 16 built-in apps (both roots), on the SD card when built in with `--all`
+or `--apps` (Section 6.2.1):
 
 | Arm (`UPIC`) | RISC-V (`URV3`) | What it shows |
 |---|---|---|
@@ -708,10 +715,11 @@ The OS keeps running meanwhile: a pushed app can be run with `exec` at once.
 
 - **Short names only.** The board's FAT32 code reads only 8.3 names in the
   root folder, and skips long-name entries. Use names like `MYAPP.BIN`.
-- **Not the built-in names.** At every boot `main.cpp` writes the built-in
-  apps again (`HELLO.BIN` … `MAT-RV.BIN`) without checking first. A file
-  with one of those names is replaced at the next boot. Other names stay,
-  whichever way they got there.
+- **Not the names of apps built into the image.** At every boot `main.cpp`
+  writes the apps built into the image (`--all`, `--apps`, `--app`) again,
+  without checking first. A file with one of those names is replaced at the
+  next boot. Other names stay, whichever way they got there. By default the
+  image has no apps, so nothing is replaced.
 - **Partition 2 is swap.** It is the 1 GB swap area, not a file system: do
   not format or write it from the PC.
 - **One program on the serial port.** `xfer.py` needs the port for itself
@@ -767,7 +775,7 @@ to ~6 s), we uncovered and fixed a subtle hardware/driver quirk of the
   unplugging needed.
 - **2.0 s `INTERACTIVE_SHELL=ON` startup pause** (`main.cpp`) + no `sleep 1` in
   `shell.sh`: ensures `term.py` / `mux.py` opens the port and completes the
-  baud bounce *before* byte #1 of the 71-check boot log is sent.
+  baud bounce *before* byte #1 of the boot log is sent.
 - **Immediate `FATAL:` detection** (`mux.py`): if the board prints a `FATAL:`
   boot error, `mux.py` prints it and exits immediately instead of waiting 120 s.
 - **Automatic probe device discovery** (`shell.sh`): resolves
@@ -939,7 +947,7 @@ arm-none-eabi-nm build/arm/rp2350-unix-lite.elf | grep -E "s_pass|s_fail|g_guest
 #   2003e4d0 b _ZL6s_fail      2003e4d4 b _ZL6s_pass   (addresses change per build)
 $OCD $COMMON -c "set USE_CORE { cm0 }" -c "set USE_SMP 0" -f target/rp2350.cfg \
   -c "init" -c "mdw 0x2003e4d0 2" -c "shutdown"
-#   0x2003e4d0: 00000000 00000047      -> 0 fail, 71 pass
+#   0x2003e4d0: 00000000 00000047      -> 0 fail, 71 pass (16 built-in apps)
 ```
 
 Other useful reads:
@@ -1044,7 +1052,7 @@ a[0] = 42;            /* trapped, emulated, written to a virtual page */
 ```
 
 Each such access costs about **2.1 µs** when the page is resident, and about
-**2.3 ms** when it must come back from the SD card (measured, `TLB-SMMU.md`
+**2.3 ms** when it must come back from the SD card (measured, `mmu/docs/TLB-SMMU.md`
 §1.1). So VRAM is for **big data**, not for hot loop variables (keep those in
 registers or on the stack).
 
@@ -1062,77 +1070,21 @@ memory, the same ASID and the same swap.
 
 ## 8.5 A complete app, built for both ISAs
 
-`apps/mytest.c` (Arm) — the RISC-V twin differs only in its magic:
+`docs/new_app.md` goes through this step by step, with four example apps in
+`tests/rp2350-unix-mixt/`, each with its own source and `Makefile`:
 
-```c
-#include "../unix_abi.h"
+| Folder | Apps | Shows |
+|---|---|---|
+| `oper/` | `OPER.BIN`, `OPER-RV.BIN` | the smallest app (C++): `add()` / `prod()` templates, ARM hard float vs RISC-V soft float |
+| `tpc/` | `TPC.BIN`, `TPC-RV.BIN` | two threads of one process, a mailbox in `mmap` memory |
+| `tpc-split/` | `TSND*.BIN`, `TRCV*.BIN` | two apps, any ISA pair, two mailboxes in named shared memory |
+| `calc/` | `CALC.BIN` | ARM only: an FPU sum over 8 MB of virtual memory |
 
-int app_entry (const unix_api_t* sys, uint32_t arg);
-
-__attribute__ ((section (".upic_header"), used))
-const upic_header_t g_hdr = { UPIC_MAGIC, 16u, 0u, 0u };
-
-__attribute__ ((section (".text.app_entry"), used))
-int
-app_entry (const unix_api_t* sys, uint32_t arg)
-{
-  (void)arg;
-  sys->put_dec ("mytest: pid=", sys->getpid ());
-
-  uint32_t* v = (uint32_t*)sys->mmap ((void*)0x60000000u, 1u << 20,
-                                      U_PROT_RW, U_MAP_ANON | U_MAP_FIXED);
-  if (v == U_MAP_FAILED)
-    return -1;
-
-  uint32_t bad = 0u;
-  for (uint32_t i = 0u; i < (1u << 18) && !sys->should_stop (); i += 1024u)
-    v[i] = i ^ 0xA5A5A5A5u;
-  for (uint32_t i = 0u; i < (1u << 18); i += 1024u)
-    if (v[i] != (i ^ 0xA5A5A5A5u))
-      bad++;
-
-  sys->put_dec ("mytest: bad=", bad);
-  sys->munmap (v, 1u << 20);
-  return bad ? -2 : 0;
-}
-```
-
-For RISC-V, copy it to `apps_rv/mytest_rv.c`, add
-`#include "../rv_sup/rv_bridge.h"` and use `URV3_MAGIC`.
-
-Build (from `tests/rp2350-unix-lite`):
-
-```sh
-# Arm Cortex-M33 (Thumb-2, PIC)
-arm-none-eabi-gcc -mcpu=cortex-m33 -mthumb -mfloat-abi=hard -mfpu=fpv5-sp-d16 \
-  -fPIC -Os -ffreestanding -nostdlib -Wall -Wextra -std=gnu11 \
-  apps/mytest.c -Tapps/app.ld -nostdlib -Wl,--build-id=none -o mytest.elf
-arm-none-eabi-objcopy -O binary mytest.elf MYTEST.BIN
-
-# Hazard3 RISC-V (RV32IMAC + Zba/Zbb/Zbs, PIC)
-riscv-none-elf-gcc -march=rv32imac_zicsr_zifencei_zba_zbb_zbs -mabi=ilp32 \
-  -fPIC -Os -ffreestanding -nostdlib -Wall -Wextra -std=gnu11 \
-  apps_rv/mytest_rv.c -Tapps_rv/app_rv.ld -nostdlib -Wl,--build-id=none \
-  -Wl,--no-warn-rwx-segments -o mytest_rv.elf
-riscv-none-elf-objcopy -O binary mytest_rv.elf MYTEST-RV.BIN
-
-ls -l MYTEST.BIN MYTEST-RV.BIN          # must be <= 8192 bytes each
-# (a RISC-V app that uses float: add -lgcc at the end of its link line)
-```
-
-Install and run (either root):
-
-```sh
-cd ../..                           # back to micro-os-tlb-smmu
-./shell.sh --push tests/rp2350-unix-lite/MYTEST.BIN
-./shell.sh --push tests/rp2350-unix-lite/MYTEST-RV.BIN
-# rp2350-arm:/# exec MYTEST.BIN
-# rp2350-arm:/# exec MYTEST-RV.BIN
-# rp2350-arm:/# spawn MYTEST.BIN MYTEST-RV.BIN     # one native, one guest
-```
-
-Check the result with `objdump` if something goes wrong: the first 16 bytes
-must be the header, and offset `0x10` must be the start of `app_entry`.
+In short: copy a folder, rename the source and the names in the Makefile,
+run `make` there (it uses the compilers in `xpacks/.bin` and the ABI of
+`tests/rp2350-unix-lite`), then `./shell.sh --push MYAPP.BIN` and
+`exec MYAPP.BIN`. Each `.BIN` must start with its 16-byte header, with
+`app_entry` at offset `0x10`, and be at most 8192 bytes.
 
 ## 8.6 What the linker scripts do
 
@@ -1194,7 +1146,7 @@ when the first one ends. Native apps do not need it (µOS++ switches them on
 its own), but the same binary is a guest on the other root.
 
 **The system.** Both apps build the same matrix, the one used by the
-300x300 solver of `tests/rp2350-smp-demo` (Stage 6), scaled to 1000x1000:
+300x300 solver of `mmu/tlb_smmu/tests/rp2350-smp-demo` (Stage 6, wider tree), scaled to 1000x1000:
 
 - off-diagonal value `a(r,c)`: a pseudo-random number in [-5, +5],
   computed from a hash of `r` and `c` (no table needed);
@@ -1264,9 +1216,10 @@ its own), but the same binary is a guest on the other root.
 4. `main.cpp` includes that header, so the apps become part of the firmware
    image, and `shell.sh` writes that image into the RP2350's **QSPI flash**
    with OpenOCD.
-5. At every boot, `main.cpp` copies them from flash onto the **FAT32
-   partition of the SD card** as `/MAT-ARM.BIN` and `/MAT-RV.BIN` (two of the
-   71 self-test checks). `spawn` and `exec` load apps from the SD card into
+5. When they are built in (`--all`, or `--apps` naming them), `main.cpp`
+   copies them at every boot from flash onto the **FAT32 partition of the
+   SD card** as `/MAT-ARM.BIN` and `/MAT-RV.BIN` (two of the install
+   checks of the self-test). `spawn` and `exec` load apps from the SD card into
    RAM, never from flash.
 
 The solvers are on the card only with `--all`, or with `--apps` naming
@@ -1319,4 +1272,4 @@ prebuilt with `--app FILE.BIN`, or simply copied to a running board with
 | `tlb_smmu/src/backends/backend_tiered.c` | 2-tier swap backend (7 MB PSRAM fast tier + 1 GB microSD cold spill) |
 | `tlb_smmu/src/backends/backend_sdcard.cpp`, `backend_sdio_pio.cpp` | microSD backends: `SPI1` (25–41.66 MHz) and native RP2350 `PIO0` 4-bit SDIO (25–41.66 MHz) |
 | µOS++ `src/rtos/os-core.cpp`, `os-thread.cpp`, `include/cmsis-plus/rtos/os-sched.h` (in `build/xpacks/@micro-os-plus/micro-os-plus-iii/`) | `cpu_online()` hot-plug and wake placement, from `patches/micro-os-plus-iii/` |
-| `../docs/TLB-SMMU.md` | the MMU library in depth (§8.6 hetero, §8.7 two roots) |
+| `mmu/docs/TLB-SMMU.md` (wider tree) | the MMU library in depth (§8.6 hetero, §8.7 two roots) |
