@@ -1,0 +1,390 @@
+---
+title: "Full C++ apps: an ELF loader in the OS (design note)"
+---
+
+# 1. Status and goal
+
+**Status: design only. Nothing in this note is implemented yet.** Every
+number marked *measured* comes from the current code or from test builds
+with the project's compilers (`xpacks/.bin`). Everything else is a
+proposal.
+
+**Goal:** apps written in ordinary C++, with
+- global variables, and global objects with constructors and destructors;
+- `new` and `delete`;
+- virtual functions;
+- RTTI and exceptions, where the memory allows.
+
+**Constraints chosen:**
+
+1. **No packer and no host tool.** The app file is what the compiler and
+   linker produce. All the work is done at `exec` time, by C/C++ code in
+   the OS (`main.cpp` and the code it links).
+2. **The app's data lives in its SRAM slot**, next to its code.
+3. **The OS provides the C++ runtime:** `operator new` / `delete`, the
+   `__cxa_*` functions and the unwinder are OS functions. Apps import them
+   by name; they do not carry them.
+
+The loader comes from SCL, the Shared-Code Loader in
+`~/Documents/SCL-shared-new` (Section 4). Its `scl::reloc` model already does
+almost all of this on this board, under µOS++ SMP.
+
+# 2. Why C++ is limited today
+
+An app today is a flat binary (`.BIN`). The loader in `proc_spawn`
+(`tests/rp2350-unix-lite/main.cpp`) copies it into
+`proc_slot_t::code[8192]` and jumps to `code + entry_offset`. Three things
+are missing:
+
+| Missing | Because | What breaks (measured, test builds) |
+|---|---|---|
+| a data segment | `apps/app.ld` discards `.data` and `.bss` | a global variable: `defined in discarded section '.bss'` |
+| relocation | the binary is linked at 0 and runs at the slot's address, and nobody fixes the absolute addresses | vtables (`.data.rel.ro`, `R_ARM_ABS32`, reached through the GOT); `.init_array` |
+| startup code | the loader jumps straight to `app_entry` | nobody runs `.init_array` (global constructors) |
+
+On top of these, `operator new` / `delete` and the `__cxa_*` functions are
+not linked (`-nostdlib`). An app also cannot define them itself, because
+`operator new (size_t)` has no `sys` parameter and an app cannot keep `sys`
+in a global.
+
+So the flags in `new_app.md` (§2) exist only because of these three gaps.
+Close the gaps and the flags can go.
+
+# 3. The idea in one picture
+
+```text
+ PC (no extra tool)                    board, at exec MYAPP.ELF
+ ------------------                    ---------------------------------------------
+ g++ ... -r -o MYAPP.ELF              proc_spawn():
+   (an ET_REL object: sections,          1. read the file into the slot's stack0
+    symbols, relocations)                   (unused until the thread starts)
+        |                                2. place every SHF_ALLOC section into the
+        |  copy to the SD card              slot's image area; zero .bss
+        +----------------------------->  3. resolve imports (_Znwj, __cxa_throw, ...)
+                                            against the OS export table, by name
+                                         4. apply the relocations
+                                         5. find app_entry, .init_array, .fini_array,
+                                            the unwind tables; register the tables
+                                         6. start the process thread
+                                       proc_trampoline() (in the process's thread):
+                                         7. run .init_array (global constructors)
+                                         8. app_entry (sys, arg)
+                                         9. run .fini_array; unregister; free the slot
+```
+
+The ELF object *is* the format: it already holds the section sizes, the
+symbol names and the relocation list. A packer would only rewrite them.
+
+# 4. Where the loader comes from: SCL
+
+`~/Documents/SCL-shared-new` (last commit `83dfa1b`, 2026-11-25) is a
+source-only C++ library of ELF loaders for Cortex-M. Like µOS++, it is
+INTERFACE CMake targets, with no `.a` files. Its examples in
+`~/Documents/SCL-EXAMPLES-shared-new/pizero` run on **this board (Pi-Zero
+RP2350, 2x Cortex-M33) under µOS++ III SMP**, 76 firmwares.
+
+Its **`scl::reloc`** model is the one this design needs:
+
+| What `scl::reloc` does | Why it fits |
+|---|---|
+| loads an `ET_REL` object (`-fno-pic -r`) into a RAM arena that the caller gives | the arena is the slot |
+| copies only the `SHF_ALLOC` sections; `.bss` is zeroed, not stored in the file | data goes into the slot |
+| resolves undefined symbols through a resolver the caller gives (`loader::symbol_source`, or a table built with `scl::symtab`) | imports come from the OS table |
+| applies the ARM relocations; no GOT, no PLT, no `r10` | the app's code is plain code after loading |
+| runs `.init_array`; registers the relocated `.ARM.exidx` with the unwinder (`dl_exidx_register`) | global constructors; exceptions |
+| keeps no global state of its own ("Good" for RTOS *and* multi-core in `SCL-projects-analysis.md` §6.4) | 4 slots, 2 cores |
+| calls `scl_loader_lock` / `scl_loader_unlock` (weak; must be recursive) and `scl_cache_clean_invalidate` | the OS provides them |
+
+In the pizero examples, main already exports the C++ runtime by name to
+loaded code: `malloc`, `free`, `_Znwj` (`operator new`), the `__cxa_*`
+exception functions, `__gxx_personality_v0`, `__aeabi_unwind_cpp_pr0/1`,
+`__dynamic_cast`, `__cxa_pure_virtual`
+(`pizero/common/host-imports.cpp`, `kMainSymbols[]`). Its `cpp` example
+(C++ classes, heap) and `cppeh` example (exceptions inside and across
+libraries, RTTI, virtual classes) run with `reloc`.
+
+**SCL is ARM only:** `place_module` refuses anything but `EM_ARM`
+(`NOT_ARM32`). RISC-V needs a new relocation applier (Section 10).
+
+# 5. The app file
+
+An app becomes a relocatable ELF object, produced by the normal compiler
+with `-r` (partial link). There's no linker script, no `objcopy`, and no
+`g_hdr`.
+
+| | ARM | RISC-V |
+|---|---|---|
+| compile + link | `arm-none-eabi-g++ -mcpu=cortex-m33 -mthumb -mfloat-abi=hard -mfpu=fpv5-sp-d16 -Os -ffreestanding -fno-pic -mlong-calls -r -nostdlib` | `riscv-none-elf-g++ -march=rv32imac_zicsr_zifencei_zba_zbb_zbs -mabi=ilp32 -Os -ffreestanding -fno-pic -mcmodel=medany -mno-relax -r -nostdlib` |
+| file | `MYAPP.ELF` (8.3 name) | `MYAPP-RV.ELF` |
+| entry | the symbol `app_entry` (same signature as today) | same |
+
+- **`-mlong-calls`** (ARM): calls to OS functions then go through a literal
+  word (`R_ARM_ABS32`), so they reach any address. SCL builds its `reloc`
+  fixtures this way.
+- **`-mno-relax`** (RISC-V): without it, the object keeps `R_RISCV_RELAX`,
+  `R_RISCV_RVC_BRANCH` and `R_RISCV_RVC_JUMP`. Then the loader would have to
+  shrink code like a linker (measured, Section 10).
+- **libgcc:** today the RISC-V apps link `-lgcc` (soft float). With `-r`,
+  `-lgcc` still pulls the needed members into the object. The other way is
+  for the OS to export them. That's a decision for later.
+- **`exec` tells the formats apart by the first bytes:** `\x7fELF` means the
+  new loader, `UPIC` / `URV3` the flat binary as today. Old `.BIN` files keep
+  working unchanged.
+
+**Size, measured.** The test module was one C++ file with a global object
+(constructor and destructor), `.data`, `.bss`, two classes with virtual
+functions, and `new` / `delete`:
+
+| | ARM | RISC-V |
+|---|---|---|
+| without exceptions | 3,676 B | 4,144 B |
+| with one `try` / `catch` | 6,292 B | 6,280 B |
+
+The file is bigger than what lands in the slot: the symbol table, the
+strings and the relocations are read during the load and then dropped.
+
+# 6. Loading, step by step (`proc_spawn`)
+
+1. **Read the file into `p->stack0`.** That's 16 KB per slot, unused until
+   the process thread starts, for native and guest apps alike. So the load
+   needs no extra memory, and the file limit is 16 KB.
+2. **Check the ELF:** `ET_REL`, and `e_machine` matching the slot:
+   - ARM root: `EM_ARM` runs native, `EM_RISCV` runs as a guest on Core 1;
+   - RISC-V root: the other way round.
+3. **Place** every `SHF_ALLOC` section into `p->image` (Section 8), each with
+   its alignment; zero the `SHT_NOBITS` ones (`.bss`). This is
+   `reloc::place_module`.
+4. **Resolve and relocate:** each undefined symbol is looked up in the
+   export table (Section 7). For a guest app, that's the guest supervisor's
+   table (Section 9). A missing name fails the `exec` and prints the name;
+   SCL already logs `[scl] unresolved import: <name>`.
+5. **Record** in `proc_slot_t`:
+   - the address of `app_entry`;
+   - the ranges of `.init_array` and `.fini_array`;
+   - the unwind tables: `.ARM.exidx` on ARM, `.eh_frame` on RISC-V;
+   - where the heap starts: the first byte after the last section.
+
+   `reloc::sym()` reads the symbol table from the file, so it has to run
+   now, while the file is still in `stack0`.
+6. **Register the unwind tables** (native apps): `dl_exidx_register` on ARM,
+   `__register_frame_info` on RISC-V.
+7. **Synchronise the instruction stream** (`cpu_sync_i()`, as today), then
+   start the thread. The RP2350 has no cache in front of SRAM, so no cache
+   cleaning is needed. SCL's `scl_cache_*` hooks stay barriers only.
+
+**Constructors are *not* run by the loader** (an SCL change, Section 11).
+`reloc::load` runs `.init_array` itself, on the thread that loads, which is
+the shell. Here that would be wrong twice:
+- `operator new` inside a constructor would not know which process it
+  belongs to (Section 8);
+- a guest app's constructors are code of the other ISA, so the OS cannot
+  call them at all.
+
+# 7. What the OS exports
+
+There is one table per root, built into `main.cpp`: `{name, address}`
+pairs, like `kMainSymbols[]` in SCL's pizero examples.
+`scl::symtab::build_blob()` turns it into a hashed view at boot. The table
+only grows; adding a name does not break old apps.
+
+| Group | Names (ARM spelling; RISC-V uses the same C++ names) | Notes |
+|---|---|---|
+| allocation | `_Znwj`, `_Znaj`, `_ZdlPv`, `_ZdlPvj`, `_ZdaPv`, `_ZdaPvj`, the `std::nothrow` forms, `malloc`, `free`, `calloc`, `realloc` | all on the **process heap** (Section 8) |
+| compiler helpers | `memcpy`, `memset`, `memmove`, `memcmp`; ARM `__aeabi_memcpy*`, `__aeabi_memset*`, `__aeabi_memclr*` | GCC emits these by itself, e.g. `memset` for a value-initialised object (the error OPER hit) |
+| C++ ABI | `__cxa_pure_virtual`, `__cxa_deleted_virtual`, `__cxa_guard_acquire/release/abort` (only if apps drop `-fno-threadsafe-statics`) | |
+| exceptions | `__cxa_allocate_exception`, `__cxa_free_exception`, `__cxa_throw`, `__cxa_rethrow`, `__cxa_begin_catch`, `__cxa_end_catch`, `__gxx_personality_v0`; ARM: `__cxa_end_cleanup`, `__aeabi_unwind_cpp_pr0/1/2`; RISC-V: `_Unwind_Resume` | the unwinder is linked once, in the OS |
+| RTTI | `__dynamic_cast`, the type-info vtables (`_ZTVN10__cxxabiv117__class_type_infoE`, `..._si_class_...`, `..._vmi_class_...`), the type infos of fundamental types (`_ZTIi`, ...) | measured: a `catch (int)` imports `_ZTIi` |
+| the OS API | today's `sys` table stays the same: `app_entry (const unix_api_t* sys, uint32_t arg)` | the C++ runtime is extra; nothing in the app ABI changes |
+
+The test module imported exactly this (measured, `nm -u`):
+- without exceptions: `_Znwj`, `_ZdlPvj`, `os_put`;
+- with them, also: `__cxa_allocate_exception`, `__cxa_begin_catch`,
+  `__cxa_end_catch`, `__cxa_throw`, `__gxx_personality_v0`, `_ZTIi`; on ARM
+  also `__cxa_end_cleanup`, on RISC-V `_Unwind_Resume`.
+
+# 8. The slot: code, data and heap
+
+**Today (measured):** `s_procs` is 124,672 B, which is 4 slots of 31,168 B:
+
+| field | size |
+|---|---|
+| `code[8192]` | 8 KB |
+| `stack0` | 16 KB |
+| `stack1` | 4 KB |
+| bookkeeping | about 2.4 KB |
+
+**Proposed:** `code[8192]` becomes `image[kAppImageBytes]`, one area per
+slot:
+
+```text
+ p->image                                                     p->image + kAppImageBytes
+ | .text  .rodata  .data.rel.ro  .init/.fini_array  .ARM.exidx  .data  .bss | heap ->        |
+ |<------------- placed by the loader, in the file's order --------------->|<- process heap ->|
+```
+
+- **Old `.BIN` apps** use `image` exactly like `code` today.
+- **The heap is the rest of the slot.** The OS's `operator new` finds the
+  process from the calling thread (`current_proc()`, which exists today), and
+  allocates from that slot's heap with a small first-fit allocator. It locks
+  per slot, because a process's two threads share the heap.
+- **At exit there's nothing to free one by one:** the slot is reused whole,
+  so a leak in an app cannot leak the OS.
+- **Constructors run in the process's own thread** (step 7 in Section 3), so
+  their `new` goes to the right heap.
+
+**SRAM budget (measured from the build maps):**
+
+| Root | Free SRAM after the OS |
+|---|---|
+| ARM (`unix.ld`) | `0x20060F38`–`0x2007E000` = **118,984 B**, unused (the µOS++ heap is a fixed 16 KB `.heap`) |
+| RISC-V (`unix_rv.ld`) | `0x20061ED0`–`0x2007C000` = **106,800 B**, and this *is* the µOS++ heap (`_Heap_Limit` = end of RAM), used by `new thread` and others |
+
+| `kAppImageBytes` | extra SRAM (4 slots) | ARM free after | RISC-V µOS++ heap after |
+|---|---|---|---|
+| 8 KB (today) | 0 | 116 KB | 104 KB |
+| 16 KB | 32 KB | 84 KB | 72 KB |
+| 24 KB | 64 KB | 52 KB | 40 KB |
+| 32 KB | 96 KB | 20 KB | 8 KB, too little |
+
+A CMake option (`APP_IMAGE_KB`) would keep this a build-time choice. Big
+data still belongs in virtual memory (`sys->vmalloc`, `mmap`); the slot heap
+is for objects.
+
+# 9. Guest apps (the other ISA, on Core 1)
+
+A guest app's code is of the other ISA, so:
+
+- **The loader still runs on the root**, in `proc_spawn`. Relocation is
+  pure data work, so a RISC-V OS can relocate an ARM object and the other
+  way round. The loader must handle both `EM_ARM` and `EM_RISCV`, whatever
+  the root is.
+- **Imports resolve against the guest supervisor, not the OS.** The OS's
+  functions are code of the root ISA; Core 1 cannot call them. Each
+  supervisor (`rv_sup`, `arm_sup`) therefore needs its own small export
+  table:
+  - `new` / `delete` on the slot heap, either local or forwarded to the OS
+    over `rv_rpc` like the `sys` calls;
+  - `memcpy`, `memset` and the other compiler helpers;
+  - `__cxa_pure_virtual`.
+
+  The OS build links the supervisor, so the table's addresses are known
+  then. The table can sit at a fixed offset in the supervisor image, without
+  a host tool.
+- **The supervisor runs `.init_array` and `.fini_array`** on Core 1, around
+  `app_entry`. The OS passes the two ranges in `rv_task_slot_t`, next to
+  `code_addr` and `entry_off`.
+- **Exceptions in guest apps: not in the first steps.** Measured supervisor
+  sizes:
+
+  | Supervisor | Uses | Region |
+  |---|---|---|
+  | `rv_sup` | 2,932 B | 4 KB (`0x2007E000`) |
+  | `arm_sup` | 4,092 B | 12 KB (`0x2007C000`) |
+
+  An unwinder plus a personality routine does not fit in `rv_sup`'s region.
+  Guest apps build with `-fno-exceptions` until the supervisor regions grow,
+  or the guest unwinder runs from flash (open question).
+
+Native apps don't change in any of this; it's only the guest path.
+
+# 10. RISC-V: what the new applier must handle
+
+SCL has no RISC-V. The relocation types in the test module, built `-r` with
+the project's RISC-V compiler (measured, `readelf -r`):
+
+| Build | Relocation types |
+|---|---|
+| `-mno-relax`, no exceptions | `R_RISCV_32`, `R_RISCV_CALL_PLT`, `R_RISCV_PCREL_HI20`, `R_RISCV_PCREL_LO12_I`, `R_RISCV_PCREL_LO12_S` |
+| `-mno-relax`, exceptions | the 5 above, plus `R_RISCV_32_PCREL`, `R_RISCV_ADD32`, `R_RISCV_SUB32`, `R_RISCV_SET8`, `R_RISCV_SUB8` (in `.eh_frame` and `.gcc_except_table`) |
+| relaxation left on | adds `R_RISCV_RELAX`, `R_RISCV_RVC_BRANCH`, `R_RISCV_RVC_JUMP`: rejected, build with `-mno-relax` |
+
+For comparison, ARM (measured):
+
+| Build | Relocation types |
+|---|---|
+| no exceptions | `R_ARM_ABS32`, `R_ARM_TARGET1` |
+| exceptions | adds `R_ARM_PREL31`, `R_ARM_TARGET2` |
+
+SCL handles these; its `cppeh` example covers them.
+
+One RISC-V detail: a `PCREL_LO12_*` relocation points at the label of its
+`PCREL_HI20` partner, not at the target. The applier has to find the
+partner relocation at that address and reuse its value.
+
+RISC-V unwinding uses DWARF `.eh_frame`. The loader registers it with
+libgcc's `__register_frame_info` at load, and `__deregister_frame_info` at
+exit.
+
+Proposed home: a `reloc-rv` model in SCL, with the same `place_module` /
+`sym` / resolver parts and a RISC-V `apply`.
+
+# 11. Changes needed in SCL (small, to the user's own library)
+
+1. **`load` without running constructors**, plus exported helpers that give
+   the `.init_array` / `.fini_array` ranges. Today `load` always calls
+   `run_ctors`.
+2. **Unload support:** `dl_exidx_unregister` at exit already exists. Check
+   that the exidx registry (`src/port/unwind-find-exidx.c`) has room for 4
+   apps at once; today a full registry is a silent no-op.
+3. **Building for RISC-V:** on the RISC-V root, the ARM `reloc` code must
+   compile for a RISC-V host, to load ARM guests. It's portable C++ (byte
+   loads and stores), but the exidx registration there belongs to the guest
+   supervisor, not the OS. *To verify by building.*
+4. **The RISC-V applier** (Section 10).
+5. **The lock hooks:** strong `scl_loader_lock` / `scl_loader_unlock` in the
+   OS, on a recursive µOS++ mutex, as `RTOS-MULTICORE.md` requires.
+
+# 12. Concurrency (from SCL's RTOS / multi-core analysis, applied here)
+
+- **One loader context at a time:** `proc_spawn` already takes `s_fs_mtx` to
+  read; the SCL lock covers placing and relocating. Loads into different
+  slots don't share memory.
+- **No unload while code runs:** a process's slot is reused only after all
+  its threads ended (today's `done` / `worker_done` flags). The unwind
+  registration is removed at that point, before the slot is reused.
+- **The unwinder's table list is shared by both cores:** register and
+  unregister it under the loader lock. A `throw` on the other core reads it.
+- **No lazy binding:** `reloc` binds everything at load, so no loader code
+  runs after the load (SCL analysis §6.6).
+
+# 13. What C++ then allows
+
+| Feature | Native apps | Guest apps | Notes |
+|---|---|---|---|
+| global variables, `.data` / `.bss` | yes | yes | in the slot |
+| global constructors / destructors | yes | yes | run in the process thread (native) or by the supervisor (guest) |
+| virtual functions | yes | yes | vtables relocated |
+| `new` / `delete` | yes | yes | slot heap |
+| placement new | yes | yes | |
+| RTTI | yes (`-frtti`) | yes, if the supervisor exports `__dynamic_cast` and the type-info vtables | |
+| exceptions | yes (`-fexceptions`) | no, at first (Section 9) | unwinder in the OS; the app carries only its tables |
+| function-local statics | yes | yes | `-fno-threadsafe-statics` can stay, or the OS exports the guards |
+| `thread_local` | no | no | needs TLS support; SCL has it only in `scl::static` |
+| standard library | header-only parts, plus what the OS exports | same | no `iostream`, no `std::string` unless the OS exports its allocator-backed parts |
+
+# 14. Steps
+
+1. **ARM root, native ARM C++ apps, no exceptions.** Bring in SCL
+   (`scl::reloc`), add the export table, the `image` area with its heap, the
+   `ELF` branch in `proc_spawn`, and `.init_array` / `.fini_array` in
+   `proc_trampoline`. Example: OPER in C++ with a global object, a virtual
+   call and `new`.
+2. **Exceptions and RTTI for native ARM apps:** export the `__cxa_*` group;
+   register `.ARM.exidx`.
+3. **RISC-V applier:** native apps on the RISC-V root, and RISC-V guests on
+   the ARM root (supervisor export table, constructors on Core 1).
+4. **ARM guests on the RISC-V root** (SCL's ARM code built for RISC-V).
+5. **Guest exceptions**, if the supervisor regions are grown.
+
+# 15. Open decisions
+
+- **`kAppImageBytes`**: 16, 24 or 32 KB per slot (Section 8). On the RISC-V
+  root it comes out of the µOS++ heap.
+- **How SCL comes in:** cloned at configure time like µOS++
+  (`scripts/clone-deps.sh`, into `build/xpacks`), or a copy in the project.
+- **libgcc for RISC-V soft float:** stays in each app (`-lgcc` with `-r`),
+  or exported by the OS.
+- **Guest `new` / `delete`:** a heap inside the supervisor, or forwarded to
+  the OS over `rv_rpc`.
+- **File extension:** `.ELF`, or keep `.BIN` and tell the formats apart by
+  their magic.

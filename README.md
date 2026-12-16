@@ -456,6 +456,9 @@ onto the SD card, and running it. It uses three example apps in
 two threads) and TPC-SPLIT (`tpc-split/`, two apps over shared memory).
 A fourth one, CALC (`calc/`, ARM only, FPU sum over 8 MB of virtual memory),
 has a Makefile of the same kind.
+`docs/cpp_apps_design.md` is a design note, not implemented: an ELF loader
+in the OS (from SCL's `scl::reloc`) so that apps can use full C++ (globals,
+constructors, `new` / `delete`, virtual functions, exceptions).
 In short:
 
 1. Build the `.BIN` on its own: copy `tests/rp2350-unix-mixt/oper/` (source +
@@ -615,7 +618,8 @@ tests/rp2350-unix-mixt/     arm_sup/, shared/, solver/, calc/, oper/, tpc/, tpc-
                             mux.py, xfer.py, term.py, test-shell.py
 shell.sh                    build + flash + terminal / board tests
 README.md, README.pdf       this document
-docs/                       ABSTRACT, ABSTRACT_explained, TLB-SMMU-MIXT, new_app (+ PDFs, build-pdf.sh)
+docs/                       ABSTRACT, ABSTRACT_explained, TLB-SMMU-MIXT, new_app,
+                            cpp_apps_design (+ PDFs, build-pdf.sh)
 xpacks/                     (not in git) the linked tools
 build/xpacks/               (not in git) the µOS++ clones
 build/arm, build/riscv      (not in git) the two builds

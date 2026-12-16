@@ -51,7 +51,7 @@ address it only knows at run time. It then jumps to the entry point. So:
 | Position-independent code (`-fPIC`), no libc (`-ffreestanding -nostdlib`) | the load address is not known, and there is no C library on the board |
 | **No global or static variables.** The linker scripts discard `.data` and `.bss` | only code and constants (`.text`, `.rodata`) are in the `.BIN`. State lives on the stack or in memory you `mmap` |
 | String literals and `const` tables are fine | they are in `.rodata`, inside the `.BIN` |
-| C or C++. In C++: no exceptions, no RTTI, no global objects with constructors, no `new` / `delete`, no standard library (`-fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit`) | there is no C++ runtime: nothing runs constructors of globals, and nothing unwinds |
+| C or C++. In C++: no exceptions, no RTTI, no global objects with constructors, no `new` / `delete`, no standard library (`-fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit`) | there is no C++ runtime: nothing runs constructors of globals, and nothing unwinds (`cpp_apps_design.md`: a design to lift this, not implemented) |
 | Everything goes through `sys->...`: `puts`, `mmap`, `thread_create`, `sleep_ms`, `read_file`, `write_file`, `atomic_add`, ... (the table `unix_api_t` in `tests/rp2350-unix-lite/unix_abi.h`) | the syscall table is the only link to the OS |
 | At most **8192 bytes** | the size of the code slot (`proc_slot_t::code[]` in `main.cpp`) |
 | An 8.3 file name in upper case, e.g. `TPC-RV.BIN` | the board's FAT32 code reads only short names in the root folder |

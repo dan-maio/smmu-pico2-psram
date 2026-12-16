@@ -2,7 +2,7 @@
 # Rebuild the PDFs from the Markdown docs (needs pandoc >= 3.1 and typst).
 set -e
 cd "$(dirname "$0")" || exit 1
-for doc in ABSTRACT ABSTRACT_explained TLB-SMMU-MIXT new_app; do
+for doc in ABSTRACT ABSTRACT_explained TLB-SMMU-MIXT new_app cpp_apps_design; do
   pandoc "$doc.md" -o "$doc.pdf" --pdf-engine=typst --toc \
     -V papersize=a4 -V margin.x=2cm -V margin.y=2cm -V fontsize=10pt \
     -V mainfont="DejaVu Sans" -V codefont="DejaVu Sans Mono" -H pdf-style.typ
