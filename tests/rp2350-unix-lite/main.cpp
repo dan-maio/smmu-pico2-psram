@@ -51,6 +51,18 @@
 #include "fat32.h"
 #include "rv_sup/rv_bridge.h" /* the same mailbox serves both guests */
 #include "unix_abi.h"
+#if ELF_APPS
+/* SCL's scl::reloc loads .ELF apps (ET_REL objects, docs/cpp_apps_design.md). */
+#include <span>
+#include <string_view>
+#include "reloc/reloc-loader.hpp"
+#include "scl/log.h"
+#include "scl/os-hooks.h"
+#include "scl/unwind-exidx.h"
+#endif
+#ifndef APP_IMAGE_KB
+#define APP_IMAGE_KB 24
+#endif
 #if ROOT_RV
 #include "seed_apps_rv.h"
 #else
@@ -344,10 +356,13 @@ constexpr unsigned kRxRingSize        = 64u;
 
 struct proc_slot_t
 {
-  /* Up to 8 KB of PIC code (the RISC-V solver carries libgcc soft-float). */
-  uint8_t        code[8192] __attribute__ ((aligned (32)));
+  /* The app's SRAM image (APP_IMAGE_KB, CMake): a flat .BIN as it is, or a
+   * .ELF app placed by the loader (code, data, .bss), the rest of the area
+   * being the process heap (new/delete/malloc). */
+  uint8_t        image[APP_IMAGE_KB * 1024] __attribute__ ((aligned (32)));
   /* Main thread 16 KB (also the guest task stack: block buffers live here),
-   * worker thread 4 KB. 16-byte aligned for RV32 ILP32 ABI compliance. */
+   * worker thread 4 KB. 16-byte aligned for RV32 ILP32 ABI compliance.
+   * Before the thread starts, exec reads the app file into stack0. */
   uint8_t        stack0[16384] __attribute__ ((aligned (16)));
   uint8_t        stack1[4096] __attribute__ ((aligned (16)));
   tlb_space_t    space;
@@ -380,6 +395,16 @@ struct proc_slot_t
   volatile uint8_t seen_cpu[2];
   /* sys->getcpu() answers per CPU: where the app's threads really ran. */
   volatile uint32_t getcpu_n[2];
+  /* .ELF apps: constructors/destructors, the slot heap, atexit list. */
+  bool           is_elf;
+  uint32_t       init_base;   /* .init_array: address, number of entries */
+  uint32_t       init_count;
+  uint32_t       fini_base;   /* .fini_array */
+  uint32_t       fini_count;
+  uint8_t*       heap_lo;     /* [heap_lo, heap_hi): the process heap */
+  uint8_t*       heap_hi;
+  struct { void (*fn) (void*); void* arg; } atx[16]; /* __aeabi_atexit & co */
+  uint8_t        natx;
 };
 
 static proc_slot_t      s_procs[kMaxProcs];
@@ -417,6 +442,490 @@ current_proc (void)
         if (s_procs[i].th[t] == cur)
           return &s_procs[i];
   return nullptr;
+}
+
+/* -------------------------------------------------------------------------
+ * .ELF apps (docs/cpp_apps_design.md, step 1: native apps on the ARM root)
+ *
+ * An .ELF app is an ET_REL object (g++ ... -r). exec reads it into the
+ * slot's stack0, SCL's scl::reloc places its sections into p->image and
+ * links its imports against g_app_exports[] (the C++ runtime the OS gives
+ * apps). The process's own thread runs its constructors before app_entry
+ * and its destructors after. The rest of p->image is the process heap.
+ * ------------------------------------------------------------------------- */
+
+#if ELF_APPS
+/* One lock for the slot heaps (short sections: a heap walk of <= 24 KB). */
+static mutex s_app_heap_mtx{ "app-heap" };
+/* Function-local statics of apps (__cxa_guard_*): held while their
+ * constructor runs, so recursive. */
+static mutex_recursive s_app_guard_mtx{ "app-guard" };
+
+/* Slot heap: blocks of [8-byte header | payload], the header holds the
+ * payload size (multiple of 8) and a used flag. First fit; free neighbours
+ * merge while searching. */
+struct app_blk_t
+{
+  uint32_t size;
+  uint32_t used;
+};
+
+static void
+app_heap_init (proc_slot_t* p, uint8_t* lo, uint8_t* hi)
+{
+  lo = reinterpret_cast<uint8_t*> ((reinterpret_cast<uintptr_t> (lo) + 7u) & ~7u);
+  p->heap_lo = lo;
+  p->heap_hi = hi;
+  if (hi > lo && static_cast<uint32_t> (hi - lo) >= 2u * sizeof (app_blk_t))
+    {
+      app_blk_t* b = reinterpret_cast<app_blk_t*> (lo);
+      b->size      = (static_cast<uint32_t> (hi - lo) - sizeof (app_blk_t)) & ~7u;
+      b->used      = 0u;
+    }
+  else
+    p->heap_hi = lo; /* no heap */
+}
+
+static void*
+app_heap_alloc (proc_slot_t* p, size_t n)
+{
+  uint32_t want = (static_cast<uint32_t> (n) + 7u) & ~7u;
+  if (want == 0u)
+    want = 8u;
+  if (n > static_cast<size_t> (p->heap_hi - p->heap_lo))
+    return nullptr;
+  uint8_t* at = p->heap_lo;
+  while (at + sizeof (app_blk_t) <= p->heap_hi)
+    {
+      app_blk_t* b = reinterpret_cast<app_blk_t*> (at);
+      if (!b->used)
+        {
+          /* Merge the free blocks that follow. */
+          for (;;)
+            {
+              uint8_t* nx = at + sizeof (app_blk_t) + b->size;
+              if (nx + sizeof (app_blk_t) > p->heap_hi)
+                break;
+              app_blk_t* nb = reinterpret_cast<app_blk_t*> (nx);
+              if (nb->used)
+                break;
+              b->size += sizeof (app_blk_t) + nb->size;
+            }
+          if (b->size >= want)
+            {
+              if (b->size >= want + 2u * sizeof (app_blk_t))
+                {
+                  app_blk_t* rest
+                      = reinterpret_cast<app_blk_t*> (at + sizeof (app_blk_t) + want);
+                  rest->size = b->size - want - sizeof (app_blk_t);
+                  rest->used = 0u;
+                  b->size    = want;
+                }
+              b->used = 1u;
+              return at + sizeof (app_blk_t);
+            }
+        }
+      at += sizeof (app_blk_t) + b->size;
+    }
+  return nullptr;
+}
+
+static app_blk_t*
+app_heap_block (proc_slot_t* p, void* ptr)
+{
+  uint8_t* q = static_cast<uint8_t*> (ptr);
+  if (!ptr || q < p->heap_lo + sizeof (app_blk_t) || q >= p->heap_hi)
+    return nullptr;
+  return reinterpret_cast<app_blk_t*> (q - sizeof (app_blk_t));
+}
+
+/* The process of the calling thread, if it is an .ELF app. */
+static proc_slot_t*
+app_self (void)
+{
+  proc_slot_t* p = current_proc ();
+  return (p && p->is_elf) ? p : nullptr;
+}
+
+/* A fatal error in an app (out of memory in new, pure virtual call): say
+ * so and end the calling thread of the app, as if it returned -1. */
+[[noreturn]] static void
+app_fatal (const char* what)
+{
+  proc_slot_t* p = current_proc ();
+  shprintf ("\n[%s] fatal: %s\n", p ? p->name : "?", what);
+  if (p)
+    {
+      thread* cur = os::rtos::scheduler::current_thread_[port_cpu_id ()];
+      if (cur == p->th[1])
+        {
+          p->worker_rc = -1;
+          cpu_mb ();
+          p->worker_done = true;
+        }
+      else
+        {
+          p->exit_code = -1;
+          cpu_mb ();
+          p->done = true;
+        }
+    }
+  for (;;)
+    this_thread::exit (nullptr);
+}
+
+static void*
+app_malloc (size_t n)
+{
+  proc_slot_t* p = app_self ();
+  if (!p)
+    return nullptr;
+  s_app_heap_mtx.lock ();
+  void* q = app_heap_alloc (p, n);
+  s_app_heap_mtx.unlock ();
+  return q;
+}
+
+static void
+app_free (void* ptr)
+{
+  proc_slot_t* p = app_self ();
+  if (!p || !ptr)
+    return;
+  s_app_heap_mtx.lock ();
+  if (app_blk_t* b = app_heap_block (p, ptr))
+    b->used = 0u;
+  s_app_heap_mtx.unlock ();
+}
+
+static void*
+app_calloc (size_t n, size_t sz)
+{
+  if (sz && n > static_cast<size_t> (-1) / sz)
+    return nullptr;
+  void* q = app_malloc (n * sz);
+  if (q)
+    std::memset (q, 0, n * sz);
+  return q;
+}
+
+static void*
+app_realloc (void* old, size_t n)
+{
+  if (!old)
+    return app_malloc (n);
+  if (n == 0u)
+    {
+      app_free (old);
+      return nullptr;
+    }
+  proc_slot_t* p = app_self ();
+  if (!p)
+    return nullptr;
+  app_blk_t* b = app_heap_block (p, old);
+  if (!b)
+    return nullptr;
+  if (b->size >= n)
+    return old;
+  void* q = app_malloc (n);
+  if (q)
+    {
+      std::memcpy (q, old, b->size);
+      app_free (old);
+    }
+  return q;
+}
+
+/* operator new must not return null without exceptions: out of memory ends
+ * the thread (app_fatal). The nothrow forms return null. */
+static void*
+app_new (size_t n)
+{
+  void* q = app_malloc (n);
+  if (!q)
+    app_fatal ("out of memory in operator new (the slot heap is full)");
+  return q;
+}
+static void*
+app_new_nothrow (size_t n, const void*)
+{
+  return app_malloc (n);
+}
+static void
+app_delete (void* ptr)
+{
+  app_free (ptr);
+}
+static void
+app_delete_sized (void* ptr, size_t)
+{
+  app_free (ptr);
+}
+static void
+app_pure_virtual (void)
+{
+  app_fatal ("pure virtual function called");
+}
+
+/* Destructors of global objects: GCC registers them with __aeabi_atexit
+ * (ARM EABI), __cxa_atexit or atexit (-fno-use-cxa-atexit). They run in
+ * reverse order when app_entry returns. */
+static int
+app_atexit_add (void (*fn) (void*), void* arg)
+{
+  proc_slot_t* p = app_self ();
+  if (!p || p->natx >= sizeof (p->atx) / sizeof (p->atx[0]))
+    return -1;
+  p->atx[p->natx].fn  = fn;
+  p->atx[p->natx].arg = arg;
+  p->natx++;
+  return 0;
+}
+static int
+app_aeabi_atexit (void* arg, void (*fn) (void*), void*)
+{
+  return app_atexit_add (fn, arg);
+}
+static int
+app_cxa_atexit (void (*fn) (void*), void* arg, void*)
+{
+  return app_atexit_add (fn, arg);
+}
+static int
+app_atexit (void (*fn) (void))
+{
+  return app_atexit_add (reinterpret_cast<void (*) (void*)> (fn), nullptr);
+}
+static uint32_t s_app_dso_handle; /* __dso_handle: only its address is used */
+
+/* Function-local statics (apps built without -fno-threadsafe-statics). */
+static int
+app_guard_acquire (uint32_t* g)
+{
+  s_app_guard_mtx.lock ();
+  if (*g & 1u)
+    {
+      s_app_guard_mtx.unlock ();
+      return 0;
+    }
+  return 1; /* the caller constructs, then release (or abort) */
+}
+static void
+app_guard_release (uint32_t* g)
+{
+  *g = 1u;
+  s_app_guard_mtx.unlock ();
+}
+static void
+app_guard_abort (uint32_t*)
+{
+  s_app_guard_mtx.unlock ();
+}
+
+extern "C"
+{
+  /* newlib's ARM EABI memory helpers (GCC may call them by itself). */
+  void __aeabi_memcpy (void*, const void*, size_t);
+  void __aeabi_memcpy4 (void*, const void*, size_t);
+  void __aeabi_memcpy8 (void*, const void*, size_t);
+  void __aeabi_memmove (void*, const void*, size_t);
+  void __aeabi_memmove4 (void*, const void*, size_t);
+  void __aeabi_memmove8 (void*, const void*, size_t);
+  void __aeabi_memset (void*, size_t, int);
+  void __aeabi_memset4 (void*, size_t, int);
+  void __aeabi_memset8 (void*, size_t, int);
+  void __aeabi_memclr (void*, size_t);
+  void __aeabi_memclr4 (void*, size_t);
+  void __aeabi_memclr8 (void*, size_t);
+}
+
+/* What .ELF apps can import, by name (their undefined symbols). The OS API
+ * itself stays the sys table passed to app_entry. */
+struct app_export_t
+{
+  const char* name;
+  uintptr_t   addr;
+};
+#define APP_EXPORT(n, f) { n, reinterpret_cast<uintptr_t> (f) }
+static const app_export_t g_app_exports[] = {
+  /* C++ allocation, on the slot heap (Itanium names for 32-bit size_t). */
+  APP_EXPORT ("_Znwj", app_new),                       /* new */
+  APP_EXPORT ("_Znaj", app_new),                       /* new[] */
+  APP_EXPORT ("_ZnwjRKSt9nothrow_t", app_new_nothrow), /* new (nothrow) */
+  APP_EXPORT ("_ZnajRKSt9nothrow_t", app_new_nothrow), /* new[] (nothrow) */
+  APP_EXPORT ("_ZdlPv", app_delete),                   /* delete */
+  APP_EXPORT ("_ZdaPv", app_delete),                   /* delete[] */
+  APP_EXPORT ("_ZdlPvj", app_delete_sized),            /* sized delete */
+  APP_EXPORT ("_ZdaPvj", app_delete_sized),            /* sized delete[] */
+  APP_EXPORT ("_ZdlPvRKSt9nothrow_t", app_delete_sized),
+  APP_EXPORT ("_ZdaPvRKSt9nothrow_t", app_delete_sized),
+  /* C allocation, on the same heap. */
+  APP_EXPORT ("malloc", app_malloc),
+  APP_EXPORT ("free", app_free),
+  APP_EXPORT ("calloc", app_calloc),
+  APP_EXPORT ("realloc", app_realloc),
+  /* C++ ABI. */
+  APP_EXPORT ("__cxa_pure_virtual", app_pure_virtual),
+  APP_EXPORT ("__cxa_deleted_virtual", app_pure_virtual),
+  APP_EXPORT ("__aeabi_atexit", app_aeabi_atexit),
+  APP_EXPORT ("__cxa_atexit", app_cxa_atexit),
+  APP_EXPORT ("atexit", app_atexit),
+  APP_EXPORT ("__dso_handle", &s_app_dso_handle),
+  APP_EXPORT ("__cxa_guard_acquire", app_guard_acquire),
+  APP_EXPORT ("__cxa_guard_release", app_guard_release),
+  APP_EXPORT ("__cxa_guard_abort", app_guard_abort),
+  /* Memory and string helpers (GCC emits memset/memcpy by itself). */
+  APP_EXPORT ("memcpy", static_cast<void* (*) (void*, const void*, size_t)> (std::memcpy)),
+  APP_EXPORT ("memmove", static_cast<void* (*) (void*, const void*, size_t)> (std::memmove)),
+  APP_EXPORT ("memset", static_cast<void* (*) (void*, int, size_t)> (std::memset)),
+  APP_EXPORT ("memcmp", static_cast<int (*) (const void*, const void*, size_t)> (std::memcmp)),
+  APP_EXPORT ("strlen", static_cast<size_t (*) (const char*)> (std::strlen)),
+  APP_EXPORT ("strcmp", static_cast<int (*) (const char*, const char*)> (std::strcmp)),
+  APP_EXPORT ("__aeabi_memcpy", __aeabi_memcpy),
+  APP_EXPORT ("__aeabi_memcpy4", __aeabi_memcpy4),
+  APP_EXPORT ("__aeabi_memcpy8", __aeabi_memcpy8),
+  APP_EXPORT ("__aeabi_memmove", __aeabi_memmove),
+  APP_EXPORT ("__aeabi_memmove4", __aeabi_memmove4),
+  APP_EXPORT ("__aeabi_memmove8", __aeabi_memmove8),
+  APP_EXPORT ("__aeabi_memset", __aeabi_memset),
+  APP_EXPORT ("__aeabi_memset4", __aeabi_memset4),
+  APP_EXPORT ("__aeabi_memset8", __aeabi_memset8),
+  APP_EXPORT ("__aeabi_memclr", __aeabi_memclr),
+  APP_EXPORT ("__aeabi_memclr4", __aeabi_memclr4),
+  APP_EXPORT ("__aeabi_memclr8", __aeabi_memclr8),
+};
+#undef APP_EXPORT
+
+static loader::result<std::uint32_t>
+app_export_resolve (void*, std::string_view name)
+{
+  for (const app_export_t& e : g_app_exports)
+    if (name == e.name)
+      return static_cast<std::uint32_t> (e.addr);
+  return loader::unexpected (loader::error::SYMBOL_NOT_FOUND);
+}
+
+/* SCL hooks: its messages (e.g. "[scl] unresolved import: foo") go to the
+ * shell; loads are serialised (the lock must be recursive). */
+static mutex_recursive s_scl_mtx{ "scl" };
+extern "C" void
+scl_log_puts (const char* s)
+{
+  shprintf ("%s", s);
+}
+extern "C" void
+scl_log_putc (char c)
+{
+  shprintf ("%c", c);
+}
+extern "C" void
+scl_loader_lock (void)
+{
+  s_scl_mtx.lock ();
+}
+extern "C" void
+scl_loader_unlock (void)
+{
+  s_scl_mtx.unlock ();
+}
+
+static const char*
+scl_error_name (loader::error e)
+{
+  switch (e)
+    {
+    case loader::error::NOT_ELF:           return "not an ELF file";
+    case loader::error::NOT_ARM32:         return "not an ARM object";
+    case loader::error::BAD_SECTION:       return "not a relocatable object (build it with -r), or a bad section";
+    case loader::error::SYMBOL_NOT_FOUND:  return "an import the OS does not export (name above)";
+    case loader::error::UNSUPPORTED_RELOC: return "a relocation type the loader does not handle";
+    case loader::error::RELOC_OVERFLOW:    return "a branch out of range (build it with -mlong-calls)";
+    case loader::error::RELOC_INTERWORK:   return "an ARM/Thumb branch that needs a veneer";
+    case loader::error::OUT_OF_MEMORY:     return "too big for the slot (APP_IMAGE_KB), or too many sections";
+    default:                               return "load error";
+    }
+}
+
+/* Load the .ELF app already read into p->stack0 (flen bytes) into p->image.
+ * Fills the slot's ELF fields; *entry_off = offset of app_entry in image. */
+static int
+elf_load (proc_slot_t* p, const char* filename, uint32_t flen, uint32_t* entry_off)
+{
+  auto r = reloc::load_no_init (
+      std::span<const std::byte> (reinterpret_cast<const std::byte*> (p->stack0), flen),
+      std::span<std::byte> (reinterpret_cast<std::byte*> (p->image), sizeof (p->image)),
+      loader::symbol_source{ app_export_resolve, nullptr });
+  if (!r)
+    {
+      shprintf ("exec: '%s': %s\n", filename, scl_error_name (r.err ()));
+      return -1;
+    }
+  const reloc::module& m = *r;
+  /* All these read the file's tables, still in stack0. */
+  uint32_t entry = reloc::sym (m, "app_entry");
+  uint32_t base  = static_cast<uint32_t> (reinterpret_cast<uintptr_t> (p->image));
+  if (entry == 0u)
+    {
+      shprintf ("exec: '%s': no app_entry symbol (extern \"C\" int app_entry (const unix_api_t*, uint32_t))\n",
+                filename);
+      dl_exidx_unregister (base);
+      return -1;
+    }
+  reloc::section_range ia{}, fa{};
+  uint32_t ni = reloc::section_ranges (m, reloc::SHT_INIT_ARRAY_TYPE, &ia, 1u);
+  uint32_t nf = reloc::section_ranges (m, reloc::SHT_FINI_ARRAY_TYPE, &fa, 1u);
+  if (ni > 1u || nf > 1u)
+    {
+      shprintf ("exec: '%s': more than one .init_array/.fini_array section\n", filename);
+      dl_exidx_unregister (base);
+      return -1;
+    }
+  p->init_base  = ni ? ia.base : 0u;
+  p->init_count = ni ? ia.size / 4u : 0u;
+  p->fini_base  = nf ? fa.base : 0u;
+  p->fini_count = nf ? fa.size / 4u : 0u;
+  app_heap_init (p, p->image + m.used, p->image + sizeof (p->image));
+  *entry_off = (entry & ~1u) - base;
+  return 0;
+}
+#endif /* ELF_APPS */
+
+/* The slot is given up: drop the app's unwind tables (registered by the
+ * loader if the app has any). */
+static void
+elf_release (proc_slot_t* p)
+{
+#if ELF_APPS
+  if (p->is_elf)
+    dl_exidx_unregister (static_cast<uint32_t> (reinterpret_cast<uintptr_t> (p->image)));
+#endif
+  p->is_elf = false;
+}
+
+/* In the app's own thread: constructors before app_entry ... */
+static void
+elf_run_init (proc_slot_t* p)
+{
+  const uint32_t* a = reinterpret_cast<const uint32_t*> (p->init_base);
+  for (uint32_t i = 0u; i < p->init_count; ++i)
+    if (a[i] != 0u && a[i] != 0xFFFFFFFFu)
+      reinterpret_cast<void (*) (void)> (a[i]) ();
+}
+
+/* ... and destructors after it: the atexit list, then .fini_array, both in
+ * reverse order. */
+static void
+elf_run_fini (proc_slot_t* p)
+{
+  while (p->natx > 0u)
+    {
+      p->natx--;
+      p->atx[p->natx].fn (p->atx[p->natx].arg);
+    }
+  const uint32_t* a = reinterpret_cast<const uint32_t*> (p->fini_base);
+  for (uint32_t i = p->fini_count; i > 0u; --i)
+    if (a[i - 1u] != 0u && a[i - 1u] != 0xFFFFFFFFu)
+      reinterpret_cast<void (*) (void)> (a[i - 1u]) ();
 }
 
 /* Dynamically allocate a PTY channel (1..kMaxAppTtys) the first time an app
@@ -981,10 +1490,14 @@ proc_trampoline (void* arg)
   /* Synchronize instruction stream before jumping into dynamically loaded SRAM code! */
   cpu_sync_i ();
 
-  uintptr_t     entry_addr = reinterpret_cast<uintptr_t> (p->code) + p->entry_off;
+  uintptr_t     entry_addr = reinterpret_cast<uintptr_t> (p->image) + p->entry_off;
   upic_entry_fn entry      = reinterpret_cast<upic_entry_fn> (entry_addr | ENTRY_ISA_BIT);
 
-  int rc                           = entry (&g_unix_api, p->arg);
+  if (p->is_elf)
+    elf_run_init (p); /* global constructors, in the app's own thread */
+  int rc = entry (&g_unix_api, p->arg);
+  if (p->is_elf)
+    elf_run_fini (p); /* global destructors */
   p->seen_cpu[port_cpu_id () & 1u] = 1u;
   p->exit_code                     = rc;
   cpu_mb ();
@@ -1511,25 +2024,75 @@ proc_spawn (unsigned slot, const char* filename, uint32_t arg)
     return -1;
 
   proc_slot_t* p = &s_procs[slot];
-  std::memset (p->code, 0, sizeof (p->code));
+  std::memset (p->image, 0, sizeof (p->image));
 
+  /* The file goes into stack0 first: the thread has not started, and an
+   * .ELF app's file (symbols, relocations) is only needed while loading.
+   * fat32_read_file() stops at the buffer size, so a full buffer means the
+   * file may be longer: the limit is sizeof (stack0) - 1. */
   uint32_t flen = 0u;
   s_fs_mtx.lock ();
-  int fr = fat32_read_file (&g_fs, filename, p->code, sizeof (p->code), &flen);
+  int fr = fat32_read_file (&g_fs, filename, p->stack0, sizeof (p->stack0), &flen);
   s_fs_mtx.unlock ();
   if (fr != 0 || flen < sizeof (upic_header_t))
     {
       shprintf ("exec: cannot read '%s' from FAT32\n", filename);
       return -2;
     }
-
-  const upic_header_t* hdr = reinterpret_cast<const upic_header_t*> (p->code);
-  bool is_guest_app = (hdr->magic == GUEST_MAGIC);
-  if ((hdr->magic != NATIVE_MAGIC && !is_guest_app) || hdr->entry_offset >= flen)
+  if (flen >= sizeof (p->stack0))
     {
-      shprintf ("exec: '%s' invalid header (magic=0x%08lx; expect UPIC or URV3)\n",
-                filename, static_cast<unsigned long> (hdr->magic));
+      shprintf ("exec: '%s' is too big (an app file is at most %u bytes)\n", filename,
+                static_cast<unsigned> (sizeof (p->stack0) - 1u));
+      return -2;
+    }
+
+  const uint8_t* f      = p->stack0;
+  const bool     is_elf = f[0] == 0x7Fu && f[1] == 'E' && f[2] == 'L' && f[3] == 'F';
+  bool           is_guest_app = false;
+  uint32_t       entry_off    = 0u;
+  p->is_elf     = false;
+  p->init_count = 0u;
+  p->fini_count = 0u;
+  p->natx       = 0u;
+  p->heap_lo    = nullptr;
+  p->heap_hi    = nullptr;
+  if (is_elf)
+    {
+#if ELF_APPS
+      const uint16_t machine = static_cast<uint16_t> (f[18] | (f[19] << 8));
+      if (machine != 40u /* EM_ARM */)
+        {
+          shprintf ("exec: '%s' is an ELF app for the other ISA (e_machine %u): "
+                    "not supported yet\n",
+                    filename, static_cast<unsigned> (machine));
+          return -3;
+        }
+      if (elf_load (p, filename, flen, &entry_off) != 0)
+        return -3;
+      p->is_elf = true;
+#else
+      shprintf ("exec: '%s' is an ELF app: this root has no ELF loader yet\n", filename);
       return -3;
+#endif
+    }
+  else
+    {
+      if (flen > sizeof (p->image))
+        {
+          shprintf ("exec: '%s' is too big for the slot (%u bytes)\n", filename,
+                    static_cast<unsigned> (sizeof (p->image)));
+          return -2;
+        }
+      std::memcpy (p->image, p->stack0, flen);
+      const upic_header_t* hdr = reinterpret_cast<const upic_header_t*> (p->image);
+      is_guest_app             = (hdr->magic == GUEST_MAGIC);
+      if ((hdr->magic != NATIVE_MAGIC && !is_guest_app) || hdr->entry_offset >= flen)
+        {
+          shprintf ("exec: '%s' invalid header (magic=0x%08lx; expect UPIC, URV3 or ELF)\n",
+                    filename, static_cast<unsigned long> (hdr->magic));
+          return -3;
+        }
+      entry_off = hdr->entry_offset;
     }
 
   std::snprintf (p->name, sizeof (p->name), "%s", filename);
@@ -1539,7 +2102,7 @@ proc_spawn (unsigned slot, const char* filename, uint32_t arg)
   p->tty_ch        = 0u; /* headless until the app actually writes to a terminal! */
   p->is_guest      = is_guest_app;
   p->code_len      = flen;
-  p->entry_off     = hdr->entry_offset;
+  p->entry_off     = entry_off;
   p->th[0]         = nullptr;
   p->th[1]         = nullptr;
   p->ready         = false;
@@ -1562,6 +2125,7 @@ proc_spawn (unsigned slot, const char* filename, uint32_t arg)
 
   if (tlb_space_init (&p->space, p->name) != TLB_OK)
     {
+      elf_release (p);
       p->active = false;
       return -4;
     }
@@ -1576,7 +2140,7 @@ proc_spawn (unsigned slot, const char* filename, uint32_t arg)
         }
       g_guest_active_count++;
       rv_task_slot_t* rt = &GUEST_BRIDGE->tasks[slot];
-      rt->code_addr = static_cast<uint32_t> (reinterpret_cast<uintptr_t> (p->code));
+      rt->code_addr = static_cast<uint32_t> (reinterpret_cast<uintptr_t> (p->image));
       rt->entry_off = p->entry_off;
       rt->arg       = p->arg;
       rt->stack_top = static_cast<uint32_t> (
@@ -1650,6 +2214,7 @@ proc_reap_slot (unsigned slot, uint8_t* out_cpu_mask = nullptr,
   tlb_space_destroy (&p->space);
   delete p->th[0];
   p->th[0]  = nullptr;
+  elf_release (p);
   p->active = false;
   return rc;
 }
@@ -3056,6 +3621,28 @@ os_main (int argc, char* argv[])
       check (run_shell_cmd ("kill " N_CASE) == 0,
              "cmd: kill " N_CASE " (cleanly exits interactive keyboard app)");
     }
+  /* A C++ .ELF app (docs/cpp_apps_design.md): the loader, constructors and
+   * destructors, new/delete, virtual calls; the app checks itself and
+   * returns the number of its failed checks. */
+#if ELF_APPS
+  if (need (2, "C++ .ELF app CPPDEMO.ELF", { "CPPDEMO.ELF" }))
+    {
+      check (run_shell_cmd ("exec CPPDEMO.ELF") == 0,
+             "cmd: exec /CPPDEMO.ELF (C++ .ELF app, loaded and linked by scl::reloc)");
+      proc_slot_t* cp = nullptr; /* by name: it may be reaped already */
+      for (unsigned i = 0u; i < kMaxProcs; ++i)
+        if (std::strcmp (s_procs[i].name, "CPPDEMO.ELF") == 0)
+          cp = &s_procs[i];
+      for (unsigned t = 0u; cp && cp->active && !cp->done && t < 1000u; ++t)
+        sysclock.sleep_for (5);
+      int rc = cp ? cp->exit_code : -999;
+      check (run_shell_cmd ("wait") == 0 && rc == 0,
+             "CPPDEMO.ELF: its C++ checks pass (globals, new/delete, virtual; exit 0)");
+    }
+#else
+  s_skip += 2;
+  aprintf ("  [SKIP] C++ .ELF app: no ELF loader on this root yet (2 checks)\n");
+#endif
   if (need (4, "dual-core " N_SMP, { N_SMP }))
     {
       check (run_shell_cmd ("exec " N_SMP) == 0,

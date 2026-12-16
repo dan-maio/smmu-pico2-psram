@@ -7,8 +7,8 @@ date: "16 December 2026"
 # 1. What this is
 
 `micro-os-tlb-smmu-elf` is the branch of `micro-os-tlb-smmu` for the ELF app
-loader (full C++ apps, `docs/cpp_apps_design.md`); until that work lands, it
-is the same code. It is a self-contained, portable copy of **RP2350-UnixMixt**,
+loader (full C++ apps, `docs/cpp_apps_design.md`). Step 1 is in: native ARM
+`.ELF` apps on the ARM root, without exceptions. It is a self-contained, portable copy of **RP2350-UnixMixt**,
 the OS of `mmu/tlb_smmu/tests/rp2350-unix-mixt` in the original tree. It runs on µOS++ IIIe SMP with
 the software MMU library `libtlb_smmu`, and is built with CMake. One set of
 sources gives two firmware images, called *roots*:
@@ -301,7 +301,8 @@ archive name `libtlb_smmu.a`.
 ## 6.4 The apps and the seed header (`cmake/guest-apps.cmake`)
 
 The apps are freestanding, position-independent binaries: no kernel, no libc,
-at most 8 KB each. Half of them are for the other ISA, so they are built with
+at most 16,383 bytes each (a file `exec` reads into the slot's 16 KB main
+stack). Half of them are for the other ISA, so they are built with
 custom commands that call both compilers from `xpacks/.bin`. The `guest_bin()`
 function compiles and links each one, then makes a raw `.bin` with `objcopy`:
 
@@ -337,6 +338,7 @@ only what changed.
 | `INTERACTIVE_SHELL` | `ON` in the presets | `OFF` = the self-test image |
 | `EXTRA_DEFS` | empty | extra definitions, a `;` list, e.g. `UNIX_SWAP_KIND=TLB_SWAP_SDCARD` |
 | `APPS` | `all` (`shell.sh`: `none`) | built-in apps in the image and on the card: `all`, `none`, or names (`--all`, `--apps`, Section 7.7) |
+| `APP_IMAGE_KB` | `24` | per-process SRAM image area, KB: an app's code, data, `.bss` and heap (4 slots; `docs/cpp_apps_design.md` §8) |
 | `EXTRA_APPS` | empty | your own prebuilt apps, absolute paths, a `;` list (`--app`, Section 7.7) |
 | `UOS_XPACKS_DIR` | `build/xpacks` | where `@micro-os-plus/` is |
 
@@ -422,10 +424,17 @@ image is byte-identical whatever folder the project is in.
 
 - **Boot self-test:** the board first runs its self-test, about 6 s, then
   prints `Interactive shell ready on UART0`. The number of checks depends on
-  the apps in the image: 71 with the 16 built-in apps (`--apps all`), 80
-  with `--all` (25 apps, one install check each; `--test` implies it).
-  Without apps (the default), 16 checks run and 39 are skipped (Section
-  7.7).
+  the apps in the image (Section 7.7):
+
+  | Image | ARM root | RISC-V root |
+  |---|---|---|
+  | `--all` (26 apps; `--test` implies it) | 83 | 81, 2 skipped |
+  | 16 built-in apps (`--apps all`) | 71, 2 skipped | 71, 2 skipped |
+  | no apps (the default) | 16, 41 skipped | 16, 41 skipped |
+
+  Each app adds one install check. The 2 CPPDEMO checks are skipped when
+  `CPPDEMO.ELF` is not in the image, and always on the RISC-V root, which has
+  no `.ELF` loader yet.
 - **Prompt:** with `--mux`, `mux.py` waits for the idle prompt, then switches
   the line to framed mode. The prompt shows the root: `rp2350-arm:/#` or
   `rp2350-riscv:/#`.
@@ -458,9 +467,12 @@ onto the SD card, and running it. It uses three example apps in
 two threads) and TPC-SPLIT (`tpc-split/`, two apps over shared memory).
 A fourth one, CALC (`calc/`, ARM only, FPU sum over 8 MB of virtual memory),
 has a Makefile of the same kind.
-`docs/cpp_apps_design.md` is a design note, not implemented: an ELF loader
-in the OS (from SCL's `scl::reloc`) so that apps can use full C++ (globals,
-constructors, `new` / `delete`, virtual functions, exceptions).
+**C++ `.ELF` apps (ARM root):** an app can also be a relocatable ELF object
+(`g++ ... -r`), loaded by SCL's `scl::reloc` in the OS. It may then use
+global objects with constructors and destructors, `.data` / `.bss`,
+`new` / `delete` and virtual functions (no exceptions or RTTI yet). The
+example is CPPDEMO (`cppdemo/`, `new_app.md` §14); the design and its steps
+are in `docs/cpp_apps_design.md`.
 In short:
 
 1. Build the `.BIN` on its own: copy `tests/rp2350-unix-mixt/oper/` (source +
@@ -553,7 +565,7 @@ build the apps into the image, and `main.cpp` writes them at every boot:
 
 ```sh
 ./shell.sh --root arm                                   # no app
-./shell.sh --root arm --all                             # all apps (25)
+./shell.sh --root arm --all                             # all apps (26)
 ./shell.sh --root arm --apps "HELLO MAT-ARM MAT-RV"     # only these 3 built-in apps
 ./shell.sh --root riscv --app ../MYAPP.BIN              # only your app
 ./shell.sh --root arm --apps "HELLO H-RV" --app ~/x/A.BIN --app ~/x/B.BIN
@@ -562,9 +574,10 @@ build the apps into the image, and `main.cpp` writes them at every boot:
 - **`--all`**: all apps. These are the 16 built-in apps, plus the
   standalone examples CALC (`CALC.BIN`), OPER (`OPER.BIN`, `OPER-RV.BIN`),
   TPC (`TPC.BIN`, `TPC-RV.BIN`) and TPC-SPLIT (`TSND.BIN`, `TRCV.BIN`,
-  `TSND-RV.BIN`, `TRCV-RV.BIN`): 25 in all. `shell.sh` runs `make` in
-  `tests/rp2350-unix-mixt/calc/`, `oper/`, `tpc/` and `tpc-split/` first,
-  then adds their `.BIN` files as with `--app`. Combined with `--app`, a file of the
+  `TSND-RV.BIN`, `TRCV-RV.BIN`), and the C++ `.ELF` app CPPDEMO
+  (`CPPDEMO.ELF`, ARM root only for now): 26 in all. `shell.sh` runs `make` in
+  `tests/rp2350-unix-mixt/calc/`, `oper/`, `tpc/`, `tpc-split/` and
+  `cppdemo/` first, then adds their `.BIN` and `.ELF` files as with `--app`. Combined with `--app`, a file of the
   same name is refused as given twice.
 - **`--test` with `--root` implies `--all`**: the board tests run the
   built-in apps. `--test` without `--root` builds nothing; it tests the
@@ -579,10 +592,11 @@ build the apps into the image, and `main.cpp` writes them at every boot:
 - **`--app FILE`** (CMake `EXTRA_APPS`, a `;` list of absolute paths; can be
   repeated): a prebuilt app, written to the card under its file name in
   upper case. A relative path is taken from the folder `shell.sh` is called
-  from. The name must be 8.3 (`MYAPP.BIN`), must not be one of the chosen
-  built-in apps or `README.TXT`, and the file must be 1 to 8192 bytes (the
-  size of an app slot). Otherwise the build stops with a message. The
-  build doesn't check the app header: `exec` does (`UPIC` or `URV3`).
+  from. The name must be 8.3 (`MYAPP.BIN`, `MYAPP.ELF`), must not be one of
+  the chosen built-in apps or `README.TXT`, and the file must be 1 to 16,383
+  bytes (`exec` reads it into the slot's 16 KB main stack before the app
+  starts). Otherwise the build stops with a message. The build doesn't check
+  the app itself: `exec` does (`UPIC`, `URV3` or an ELF object).
 - **Only the chosen apps are compiled** and put in flash. The boot log
   lists them under `Installed apps (N):` (`N = 0` by default).
 - **They are rewritten at every boot.** Building without them does not
@@ -610,20 +624,22 @@ cmake/toolchains/           arm-none-eabi-gcc.cmake, riscv-none-elf-gcc.cmake (f
 cmake/board-rp2350-*.cmake  micro-os-plus::board of each root
 cmake/guest-apps.cmake      apps, solvers, rv_sup / arm_sup, seed header
 cmake/seed-apps.py          writes seed_apps*.h
-scripts/clone-deps.sh       clone + patch procedure
+scripts/clone-deps.sh       clone + patch procedure (µOS++ and SCL)
 scripts/format-sdcard.sh    prepares the SD card (FAT32 + 1 GB swap)
 patches/micro-os-plus-iii/  the two kernel patches
+patches/SCL-shared-new/     the SCL patch (reloc: load_no_init, section_ranges)
 tlb_smmu/                   libtlb_smmu (include/, src/, CMakeLists.txt)
 tests/rp2350-unix-lite/     main.cpp (the OS, both roots), fat32, unix_abi.h, unix.ld,
-                            apps/, apps_rv/, rv_sup/
-tests/rp2350-unix-mixt/     arm_sup/, shared/, solver/, calc/, oper/, tpc/, tpc-split/, root-rv/ (unix_rv.ld, include/),
+                            apps/ (app.ld, app_elf.ld), apps_rv/, rv_sup/
+tests/rp2350-unix-mixt/     arm_sup/, shared/, solver/, calc/, oper/, tpc/, tpc-split/, cppdemo/,
+                            root-rv/ (unix_rv.ld, include/),
                             mux.py, xfer.py, term.py, test-shell.py
 shell.sh                    build + flash + terminal / board tests
 README.md, README.pdf       this document
 docs/                       ABSTRACT, ABSTRACT_explained, TLB-SMMU-MIXT, new_app,
                             cpp_apps_design (+ PDFs, build-pdf.sh)
 xpacks/                     (not in git) the linked tools
-build/xpacks/               (not in git) the µOS++ clones
+build/xpacks/               (not in git) the µOS++ and SCL clones
 build/arm, build/riscv      (not in git) the two builds
 ```
 

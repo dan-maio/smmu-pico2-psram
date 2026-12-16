@@ -8,7 +8,7 @@ import pathlib
 import re
 import sys
 
-APP_MAX = 8192  # proc_slot_t::code[] in main.cpp
+APP_MAX = 16383  # read into proc_slot_t::stack0 (16 KB) by exec, in main.cpp
 
 def c_array(var, data):
     return (f"static const uint8_t {var}[{len(data)}] = {{ "
@@ -25,7 +25,7 @@ rows, seen = [], set()
 for i, arg in enumerate(args):
     fat, path = arg.split("=", 1)
     if not re.fullmatch(r"[A-Z0-9_\-]{1,8}(\.[A-Z0-9_\-]{1,3})?", fat):
-        sys.exit(f"seed-apps.py: '{fat}' ({path}) is not an 8.3 name like MYAPP.BIN")
+        sys.exit(f"seed-apps.py: '{fat}' ({path}) is not an 8.3 name like MYAPP.BIN or MYAPP.ELF")
     if fat in seen or fat == "README.TXT":
         sys.exit(f"seed-apps.py: '{fat}' is given twice (or is README.TXT)")
     seen.add(fat)

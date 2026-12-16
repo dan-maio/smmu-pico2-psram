@@ -41,8 +41,10 @@ a step says otherwise.
 
 # 2. The rules every app follows
 
-The OS loads an app as a flat block of bytes into an 8 KB code slot, at an
-address it only knows at run time. It then jumps to the entry point. So:
+The OS loads a `.BIN` app as a flat block of bytes into the image area of a
+process slot, at an address it only knows at run time. It then jumps to the
+entry point. So the rules below hold for `.BIN` apps. A C++ `.ELF` app (ARM
+root) lifts several of them: see Section 14.
 
 | Rule | Why |
 |---|---|
@@ -51,9 +53,9 @@ address it only knows at run time. It then jumps to the entry point. So:
 | Position-independent code (`-fPIC`), no libc (`-ffreestanding -nostdlib`) | the load address is not known, and there is no C library on the board |
 | **No global or static variables.** The linker scripts discard `.data` and `.bss` | only code and constants (`.text`, `.rodata`) are in the `.BIN`. State lives on the stack or in memory you `mmap` |
 | String literals and `const` tables are fine | they are in `.rodata`, inside the `.BIN` |
-| C or C++. In C++: no exceptions, no RTTI, no global objects with constructors, no `new` / `delete`, no standard library (`-fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit`) | there is no C++ runtime: nothing runs constructors of globals, and nothing unwinds (`cpp_apps_design.md`: a design to lift this, not implemented) |
+| C or C++. In C++: no exceptions, no RTTI, no global objects with constructors, no `new` / `delete`, no standard library (`-fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit`) | a flat `.BIN` has no C++ runtime: nothing runs constructors of globals, and nothing unwinds. A C++ `.ELF` app has globals, constructors, `new` / `delete` and virtual functions (Section 14) |
 | Everything goes through `sys->...`: `puts`, `mmap`, `thread_create`, `sleep_ms`, `read_file`, `write_file`, `atomic_add`, ... (the table `unix_api_t` in `tests/rp2350-unix-lite/unix_abi.h`) | the syscall table is the only link to the OS |
-| At most **8192 bytes** | the size of the code slot (`proc_slot_t::code[]` in `main.cpp`) |
+| At most **16,383 bytes** | `exec` reads the file into the slot's 16 KB main stack first (the thread has not started yet), then copies it into the slot's image area (`proc_slot_t::image[]`, 24 KB, CMake `APP_IMAGE_KB`) |
 | An 8.3 file name in upper case, e.g. `TPC-RV.BIN` | the board's FAT32 code reads only short names in the root folder |
 | `arg` is always `0x42` from the shell | `exec` / `spawn` take no arguments |
 | Check `sys->should_stop()` in long loops | that is how `kill` and Ctrl-C stop an app |
@@ -493,8 +495,8 @@ ls -l TPC.BIN TPC-RV.BIN                              # <= 8192 bytes
 | size | `TPC.BIN` 1312 B, `TPC-RV.BIN` 1448 B (limit 8192) |
 | sections | `.header` + `.text` (ARM), `.upic` (RISC-V); no `.got`, `.data`, `.bss` |
 
-A wrong magic shows on the board as `exec: 'X' invalid header`. A file
-over 8 KB is cut short when loaded.
+A wrong magic shows on the board as `exec: 'X' invalid header`. A bigger
+file is refused: `exec: 'X' is too big`.
 
 # 7. Step 4: put it on the SD card
 
@@ -540,7 +542,7 @@ apps too (README §7.7). Or use `--all`, which puts all apps there: the 16
 built-in ones plus CALC, OPER, TPC and TPC-SPLIT (it runs their `make` itself):
 
 ```sh
-./shell.sh --root arm --all        # Installed apps (25)
+./shell.sh --root arm --all        # Installed apps (26)
 ```
 
 To make TPC a built-in app compiled with the OS instead, add it to
@@ -635,8 +637,8 @@ program built separately can use the OS.
 
 `proc_spawn()` does the same for every app:
 
-1. It reads `TPC.BIN` from the SD card into the code slot of a free process
-   slot (`p->code`, 8 KB).
+1. It reads `TPC.BIN` from the SD card into a free process slot: into its
+   main stack first (`p->stack0`), then into its image area (`p->image`).
 2. It checks the magic: `UPIC` (ARM) on the ARM root means native.
 3. It creates one µOS++ thread for the process:
    ```cpp
@@ -992,3 +994,146 @@ In `--mux` mode, each app gets its own window.
 3. Keep the header and `app_entry`; write your code with `sys->...` only.
 4. `make`, then check it (Section 6).
 5. `./shell.sh --push MYAPP.BIN`, then `exec MYAPP.BIN` in the shell.
+
+# 14. C++ .ELF apps: CPPDEMO (ARM root)
+
+A `.BIN` app is a flat copy of its code: no globals, no constructors, no
+`new`. An **`.ELF` app** is the compiler's relocatable object (a partial
+link, `-r`). The OS loads it with SCL's `scl::reloc`
+(`docs/cpp_apps_design.md`), so C++ works as usual. This is step 1 of that
+design: native ARM apps on the ARM root, without exceptions or RTTI.
+
+| | `.BIN` app | `.ELF` app |
+|---|---|---|
+| file | flat code + 16-byte header | ELF object (`-r`): sections, symbols, relocations |
+| global variables (`.data`, `.bss`) | no | yes, in the slot |
+| global objects with constructors / destructors | no | yes, run by the process's own thread |
+| `new` / `delete`, `malloc` / `free` | no | yes, on the process heap (the rest of the slot) |
+| virtual functions | no | yes |
+| function-local statics | no | yes (guarded) |
+| exceptions, RTTI | no | not yet (step 2) |
+| roots | both (native or guest) | ARM root, native only (for now) |
+
+## 14.1 The source
+
+`tests/rp2350-unix-mixt/cppdemo/cppdemo.cpp` uses each of these:
+- a global `tracer` object, whose constructor sets 42 and whose destructor
+  prints;
+- `g_table` (`.data`) and `g_zero` (`.bss`);
+- three shapes behind an abstract class with virtual `area()` / `name()`,
+  made with `new` and freed with `delete`;
+- `new int[100]`;
+- 100 rounds of 4 KB `new[]` / `delete[]` through a heap of about 23 KB,
+  which only works if freed memory is reused;
+- a function-local static.
+
+`sys` is kept in a global (`g_sys`), so any function can print. The app
+checks itself and returns the number of failed checks, so 0 means all is
+right.
+
+The entry is the same as for a `.BIN`: `extern "C" int app_entry (const
+unix_api_t* sys, uint32_t arg)`. The loader finds it by name, so there is no
+header.
+
+## 14.2 Build
+
+```sh
+cd tests/rp2350-unix-mixt/cppdemo
+make                                   # -> CPPDEMO.ELF
+```
+
+The flags (from its `Makefile`):
+
+```text
+arm-none-eabi-g++ -mcpu=cortex-m33 -mthumb -mfloat-abi=hard -mfpu=fpv5-sp-d16 \
+  -Os -ffreestanding -nostdlib -fno-pic -mlong-calls -std=gnu++20 \
+  -fno-exceptions -fno-rtti -I$(SDK) \
+  -r -Wl,--force-group-allocation -T$(SDK)/apps/app_elf.ld cppdemo.cpp -o CPPDEMO.ELF
+```
+
+- **`-r`:** a partial link; the output stays relocatable, and the OS does the
+  final link at `exec`.
+- **`-fno-pic -mlong-calls`:** plain code. The loader writes the real
+  addresses into it, and calls into the OS go through a 32-bit address.
+- **`app_elf.ld` and `--force-group-allocation`:** C++ puts every inline
+  function and vtable in its own section, with a relocation section and a
+  group each. CPPDEMO had 60 sections, and the loader takes at most 48. The
+  script merges them into a few (14 for CPPDEMO), whatever the size of the
+  app.
+- Gone compared with a `.BIN`: `-fPIC`, `-fno-threadsafe-statics`,
+  `-fno-use-cxa-atexit`, `objcopy` and the header.
+
+## 14.3 Check it
+
+```sh
+B=../../../xpacks/.bin
+$B/arm-none-eabi-readelf -h CPPDEMO.ELF | grep -E "Type|Machine|Number of section"
+#   Type: REL (Relocatable file)   Machine: ARM   Number of section headers: 14
+$B/arm-none-eabi-nm -u CPPDEMO.ELF       # what it imports from the OS
+#   U __aeabi_atexit  U __cxa_guard_acquire  U __cxa_guard_release  U __dso_handle
+#   U _ZdaPv  U _ZdlPvj  U _Znaj  U _Znwj
+ls -l CPPDEMO.ELF                         # 4272 B; at most 16,383
+```
+
+Every name `nm -u` prints must be one the OS exports (`g_app_exports[]` in
+`main.cpp`): `new` / `delete` in their forms, `malloc` / `free` / `calloc` /
+`realloc`, `__aeabi_atexit` / `__cxa_atexit` / `atexit`, `__dso_handle`, the
+`__cxa_guard_*` functions, `__cxa_pure_virtual`, `memcpy` / `memset` /
+`memmove` / `memcmp` / `strlen` / `strcmp` and the `__aeabi_mem*` helpers.
+
+## 14.4 Put it on the card and run it
+
+Exactly as a `.BIN` (Section 7): `./shell.sh --push CPPDEMO.ELF`, or
+`--app .../CPPDEMO.ELF`, or `--all`. Then, on the board:
+
+```text
+rp2350-arm:/# exec CPPDEMO.ELF
+cppdemo: C++ .ELF app
+global constructor: value = 42
+.data: g_table[2] = 30
+.bss: g_zero[3] = 7
+square area = 16
+rect area = 15
+tri area = 12
+virtual: total area = 43
+new[]: sum 0..99 = 4950
+heap reuse: 4 KB new[]/delete[] rounds = 100
+function-local static: second id = 43
+cppdemo: failed checks = 0
+cppdemo: global destructor ran
+cppdemo: global destructor ran
+```
+
+This output is from the loader code of `main.cpp` run under QEMU's
+Cortex-M33 board (`mps2-an505`); it has not run on the RP2350 yet. The
+destructor line appears twice: once for the global `tracer`, once for the
+function-local static. The boot self-test runs it too, when `CPPDEMO.ELF` is
+in the image (2 checks).
+
+## 14.5 What `exec` does with an `.ELF` file
+
+1. **Read:** the file goes into the slot's main stack (`p->stack0`, not used
+   yet). It starts with `\x7fELF`, so it is an `.ELF` app. On the RISC-V
+   root, or for a RISC-V object, `exec` refuses it for now.
+2. **Load:** `reloc::load_no_init()` copies the sections into the slot's
+   image area and zeroes `.bss`. It resolves each import against
+   `g_app_exports[]`, then applies the relocations.
+3. **Record:** the address of `app_entry`, the `.init_array` /
+   `.fini_array`, and the heap: from the end of the last section to the end
+   of the 24 KB area (about 23 KB for CPPDEMO).
+4. **Run** in the process's thread: the constructors, then `app_entry`,
+   then the destructors (the `atexit` list, then `.fini_array`, both in
+   reverse order).
+
+## 14.6 Errors
+
+| Message | Cause / fix |
+|---|---|
+| `[scl] unresolved import: foo` + `an import the OS does not export` | the app uses something the OS does not give (`nm -u`): a libc or libstdc++ function. Write it yourself, or ask for it to be exported |
+| `not a relocatable object (build it with -r)` | linked as an executable: build with `-r` |
+| `too big for the slot (APP_IMAGE_KB), or too many sections` | the code, data and `.bss` don't fit in 24 KB, or it was built without `app_elf.ld` |
+| `is too big (an app file is at most 16383 bytes)` | the file itself is too big (it includes symbols and relocations) |
+| `is an ELF app for the other ISA` | a RISC-V `.ELF`: not supported yet (step 3) |
+| `fatal: out of memory in operator new` | the process heap is full: the thread ends with -1. Use `sys->vmalloc` / `mmap` for big data |
+| `fatal: pure virtual function called` | a call through a half-built or destroyed object |
+

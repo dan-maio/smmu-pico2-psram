@@ -1,0 +1,119 @@
+From 1da9d518cc775c07bceb59987e1172eb24cfef35 Mon Sep 17 00:00:00 2001
+From: dan <dan.maio56@gmail.com>
+Date: Wed, 16 Dec 2026 12:13:07 +0200
+Subject: [PATCH] reloc: load_no_init() and section_ranges()
+
+load_no_init() loads, relocates and registers the unwind tables like
+load(), without running .init_array, for a caller that runs the
+constructors in another context: the thread that will own the module
+(so what the constructors allocate belongs to it), or another core.
+
+section_ranges() gives the runtime address and size of the loaded
+sections of one ELF type (.init_array, .fini_array), read from the
+module's image while it is still valid.
+
+Used by micro-os-tlb-smmu-elf (RP2350-UnixMixt): apps are ET_REL objects
+loaded into a process slot; the process's own thread runs its
+constructors and destructors.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ include/reloc/reloc-loader.hpp | 30 ++++++++++++++++++++++++++++++
+ src/reloc/reloc-loader.cpp     | 31 ++++++++++++++++++++++++++++---
+ 2 files changed, 58 insertions(+), 3 deletions(-)
+
+diff --git a/include/reloc/reloc-loader.hpp b/include/reloc/reloc-loader.hpp
+index 1b00f9a..f886985 100644
+--- a/include/reloc/reloc-loader.hpp
++++ b/include/reloc/reloc-loader.hpp
+@@ -64,6 +64,36 @@ loader::result<module> load(std::span<const std::byte> image,
+                             std::span<std::byte>       arena,
+                             loader::symbol_source      resolve) noexcept;
+ 
++/**
++ * @brief Like load(), but does **not** run `.init_array`.
++ *
++ * For a caller that must run the constructors itself, in another context:
++ * the thread that will own the module (so what the constructors allocate
++ * belongs to it), or another core (code of another ISA). Get the arrays
++ * with section_ranges() and call their entries in order.
++ */
++loader::result<module> load_no_init(std::span<const std::byte> image,
++                                    std::span<std::byte>       arena,
++                                    loader::symbol_source      resolve) noexcept;
++
++/// One loaded section: runtime address and size in bytes.
++struct section_range {
++    std::uint32_t base{};
++    std::uint32_t size{};
++};
++
++inline constexpr std::uint32_t SHT_INIT_ARRAY_TYPE = 14;   ///< `.init_array`
++inline constexpr std::uint32_t SHT_FINI_ARRAY_TYPE = 15;   ///< `.fini_array`
++
++/**
++ * @brief The loaded sections of ELF type @p sh_type (e.g. SHT_INIT_ARRAY_TYPE),
++ *        in section-header order. Reads the section headers from @p m.image,
++ *        which must still be valid.
++ * @return How many there are; at most @p max are written to @p out.
++ */
++std::uint32_t section_ranges(const module& m, std::uint32_t sh_type,
++                             section_range* out, std::uint32_t max) noexcept;
++
+ /// @brief Runtime address of an exported (defined, non-UND) symbol, or 0.
+ std::uint32_t sym(const module& m, std::string_view name) noexcept;
+ 
+diff --git a/src/reloc/reloc-loader.cpp b/src/reloc/reloc-loader.cpp
+index 07c933a..a9d81e7 100644
+--- a/src/reloc/reloc-loader.cpp
++++ b/src/reloc/reloc-loader.cpp
+@@ -269,8 +269,9 @@ loader::result<std::uint32_t> set_resolve(void* c, std::string_view nm) noexcept
+ }
+ }  // namespace
+ 
+-loader::result<module> load(std::span<const std::byte> image, std::span<std::byte> arena,
+-                            loader::symbol_source resolve) noexcept {
++namespace {
++loader::result<module> load_impl(std::span<const std::byte> image, std::span<std::byte> arena,
++                                 loader::symbol_source resolve, bool ctors) noexcept {
+     loader_guard guard;
+     module m{};
+     uint32_t used = 0;
+@@ -278,9 +279,33 @@ loader::result<module> load(std::span<const std::byte> image, std::span<std::byt
+     if (auto e = apply_relocs(m, resolve);            e != error::OK) return loader::unexpected(e);
+     if (auto e = register_unwind(&m, 1, arena, used); e != error::OK) return loader::unexpected(e);
+     scl_cache_clean_invalidate(arena.data(), used);
+-    run_ctors(m);
++    if (ctors) run_ctors(m);
+     return m;
+ }
++}  // namespace
++
++loader::result<module> load(std::span<const std::byte> image, std::span<std::byte> arena,
++                            loader::symbol_source resolve) noexcept {
++    return load_impl(image, arena, resolve, true);
++}
++
++loader::result<module> load_no_init(std::span<const std::byte> image, std::span<std::byte> arena,
++                                    loader::symbol_source resolve) noexcept {
++    return load_impl(image, arena, resolve, false);
++}
++
++std::uint32_t section_ranges(const module& m, std::uint32_t sh_type,
++                             section_range* out, std::uint32_t max) noexcept {
++    if (!m.valid) return 0;
++    sh_reader sh{m.image, m.shoff, m.shentsize};
++    std::uint32_t n = 0;
++    for (uint16_t i = 0; i < m.shnum; ++i) {
++        if (sh.f(i, SH_TYPE) != sh_type || m.sec_base[i] == 0) continue;
++        if (n < max && out) out[n] = section_range{m.sec_base[i], sh.f(i, SH_SIZE)};
++        ++n;
++    }
++    return n;
++}
+ 
+ loader::result<module_set> load_set(std::span<const std::span<const std::byte>> images,
+                                     std::span<std::byte> arena,
+-- 
+2.56.1
+

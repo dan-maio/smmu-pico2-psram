@@ -126,8 +126,11 @@ The CMake images of this folder were flashed and used on the board with
 interactive, stack top `0x2005D750`), plus the top 8 KB for the RISC-V guest.
 RISC-V root: `.data` 21.1 KB + `.bss` 336.8 KB (+ 16 KB stacks) of its 496 KB
 (the kernel code, 48.8 KB, stays in flash), plus 12 KB at `0x2007C000` for the
-Arm guest. The four app slots take 112 KB of this (each: 8 KB code, 16 KB main
-stack, 4 KB second-thread stack).
+Arm guest. These numbers are from before the `.ELF` loader. The four app
+slots now take 186 KB (each: a 24 KB image area for the app's code, data and
+heap, `APP_IMAGE_KB`; 16 KB main stack; 4 KB second-thread stack); the ARM
+root then has 54,416 B free above its stack, and the RISC-V root's µOS++ heap
+is 41,264 B (`docs/cpp_apps_design.md` §8).
 
 # 4. One Source File, Two Builds: What Actually Differs
 
@@ -308,6 +311,7 @@ its own options:
 | `UOS_XPACKS_DIR` | `build/xpacks` | where `@micro-os-plus/` is |
 | `ARM_GCC`, `RV_GCC` | `xpacks/.bin` | the compilers for the apps |
 | `APPS` | `all` (`shell.sh`: `none`) | built-in apps in the image and on the card: `all`, `none`, or names (`--all`, `--apps`, 6.2.1) |
+| `APP_IMAGE_KB` | `24` | per-process SRAM image area, KB: an app's code, data, `.bss` and heap (4 slots; `docs/cpp_apps_design.md` §8) |
 | `EXTRA_APPS` | empty | your own prebuilt apps, absolute paths, a `;` list (`--app`, 6.2.1) |
 
 The image is made of µOS++-style INTERFACE libraries. Their sources are
@@ -387,7 +391,7 @@ build the apps into the image, and `main.cpp` writes them at every boot:
 
 ```sh
 ./shell.sh --root arm                                   # no app
-./shell.sh --root arm --all                             # all apps (25)
+./shell.sh --root arm --all                             # all apps (26)
 ./shell.sh --root arm --apps "HELLO MAT-ARM MAT-RV"     # only these 3 built-in apps
 ./shell.sh --root riscv --app ../MYAPP.BIN              # only your app
 ./shell.sh --root arm --apps "HELLO H-RV" --app ~/x/A.BIN --app ~/x/B.BIN
@@ -396,9 +400,10 @@ build the apps into the image, and `main.cpp` writes them at every boot:
 - **`--all`**: all apps. These are the 16 built-in apps, plus the
   standalone examples CALC (`CALC.BIN`), OPER (`OPER.BIN`, `OPER-RV.BIN`),
   TPC (`TPC.BIN`, `TPC-RV.BIN`) and TPC-SPLIT (`TSND.BIN`, `TRCV.BIN`,
-  `TSND-RV.BIN`, `TRCV-RV.BIN`): 25 in all. `shell.sh` runs `make` in
-  `tests/rp2350-unix-mixt/calc/`, `oper/`, `tpc/` and `tpc-split/` first,
-  then adds their `.BIN` files as with `--app`. Combined with `--app`, a file of the
+  `TSND-RV.BIN`, `TRCV-RV.BIN`), and the C++ `.ELF` app CPPDEMO
+  (`CPPDEMO.ELF`, ARM root only for now): 26 in all. `shell.sh` runs `make` in
+  `tests/rp2350-unix-mixt/calc/`, `oper/`, `tpc/`, `tpc-split/` and
+  `cppdemo/` first, then adds their `.BIN` and `.ELF` files as with `--app`. Combined with `--app`, a file of the
   same name is refused as given twice.
 - **`--test` with `--root` implies `--all`**: the board tests run the
   built-in apps. `--test` without `--root` builds nothing; it tests the
@@ -413,10 +418,11 @@ build the apps into the image, and `main.cpp` writes them at every boot:
 - **`--app FILE`** (CMake `EXTRA_APPS`, a `;` list of absolute paths; can be
   repeated): a prebuilt app, written to the card under its file name in
   upper case. A relative path is taken from the folder `shell.sh` is called
-  from. The name must be 8.3 (`MYAPP.BIN`), must not be one of the chosen
-  built-in apps or `README.TXT`, and the file must be 1 to 8192 bytes (the
-  size of an app slot). Otherwise the build stops with a message. The
-  build doesn't check the app header: `exec` does (`UPIC` or `URV3`).
+  from. The name must be 8.3 (`MYAPP.BIN`, `MYAPP.ELF`), must not be one of
+  the chosen built-in apps or `README.TXT`, and the file must be 1 to 16,383
+  bytes (`exec` reads it into the slot's 16 KB main stack before the app
+  starts). Otherwise the build stops with a message. The build doesn't check
+  the app itself: `exec` does (`UPIC`, `URV3` or an ELF object).
 - **Only the chosen apps are compiled** and put in flash. The boot log
   lists them under `Installed apps (N):` (`N = 0` by default).
 - **They are rewritten at every boot.** Building without them does not
@@ -475,7 +481,8 @@ in `run.log` next to the ELF. Two things to know:
 The RISC-V root has no `run.sh`: the xPack OpenOCD cannot debug the Hazard3
 cores over the Arm debug port. Use `./shell.sh --root riscv --apps all` and
 read the self-test result on the UART (the last lines are `Totals: checks 71
-pass / 0 fail / 0 skipped ...` and `RESULT: PASS`).
+pass / 0 fail / 2 skipped ...` and `RESULT: PASS`; the 2 skipped are the
+CPPDEMO `.ELF` checks, not possible on the RISC-V root yet).
 
 ## 6.4 The shell
 
@@ -1011,7 +1018,8 @@ to know.
   `sys->mmap()` / `sys->vmalloc()`. Constant tables (`const`) are fine.
 - **No C library.** No `printf`, `strlen`, `memcpy` from libc; write small
   helpers yourself (see `hello.c`), or let GCC inline them.
-- **Size limit 8 KB** for the whole file, header included.
+- **Size limit 16,383 bytes** for the whole file, header included (`exec`
+  reads it into the slot's 16 KB main stack first).
 - **Stack:** 16 KB for the app's main thread (on a guest too), 4 KB for the
   second thread of a native app. Bigger data goes to VRAM, not the stack.
 - **Float:** Arm apps have the hardware FPU (single precision,
@@ -1088,7 +1096,8 @@ In short: copy a folder, rename the source and the names in the Makefile,
 run `make` there (it uses the compilers in `xpacks/.bin` and the ABI of
 `tests/rp2350-unix-lite`), then `./shell.sh --push MYAPP.BIN` and
 `exec MYAPP.BIN`. Each `.BIN` must start with its 16-byte header, with
-`app_entry` at offset `0x10`, and be at most 8192 bytes.
+`app_entry` at offset `0x10`, and be at most 16,383 bytes. A C++ `.ELF` app
+(ARM root) has no header: see `cppdemo/` and `new_app.md` §14.
 
 ## 8.6 What the linker scripts do
 

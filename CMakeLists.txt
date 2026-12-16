@@ -42,7 +42,9 @@ set (EXTRA_DEFS "" CACHE STRING "Extra compile definitions (;-list, without -D)"
 set (APPS "all" CACHE STRING
      "Built-in apps put in the image and on the SD card: all, none, or names like 'HELLO MAT-ARM'")
 set (EXTRA_APPS "" CACHE STRING
-     "Your own prebuilt apps to add (absolute paths of 8.3-named .BIN files)")
+     "Your own prebuilt apps to add (absolute paths of 8.3-named .BIN / .ELF files)")
+set (APP_IMAGE_KB 24 CACHE STRING
+     "Per-process SRAM image area, KB: an app's code, data, .bss and heap (4 slots)")
 
 # --- µOS++ packages ---------------------------------------------------------
 set (UOS_XPACKS_DIR "${PROJECT_SOURCE_DIR}/build/xpacks"
@@ -62,6 +64,18 @@ foreach (_pkg IN LISTS _uos_packages)
   endif ()
   add_subdirectory ("${_dir}" "${CMAKE_BINARY_DIR}/xpacks/${_pkg}" EXCLUDE_FROM_ALL)
 endforeach ()
+
+# --- SCL, the .ELF app loader (scl::reloc; ARM root only for now) -------------
+# docs/cpp_apps_design.md: step 1 loads native ARM .ELF apps on the ARM root.
+set (SCL_DIR "${UOS_XPACKS_DIR}/@dan-maio/SCL-shared-new")
+set (ELF_APPS OFF)
+if (CMAKE_SYSTEM_PROCESSOR STREQUAL "arm")
+  if (NOT EXISTS "${SCL_DIR}/CMakeLists.txt")
+    message (FATAL_ERROR "${SCL_DIR} is missing: run scripts/clone-deps.sh first.")
+  endif ()
+  add_subdirectory ("${SCL_DIR}" "${CMAKE_BINARY_DIR}/xpacks/SCL-shared-new" EXCLUDE_FROM_ALL)
+  set (ELF_APPS ON)
+endif ()
 
 # --- Libraries --------------------------------------------------------------
 if (CMAKE_SYSTEM_PROCESSOR STREQUAL "riscv")
@@ -93,6 +107,8 @@ target_compile_definitions (
           "OS_USE_SMP_SCHEDULER=1"
           "FRAMES_KB=${FRAMES_KB}"
           "INTERACTIVE_SHELL=$<BOOL:${INTERACTIVE_SHELL}>"
+          "APP_IMAGE_KB=${APP_IMAGE_KB}"
+          "ELF_APPS=$<BOOL:${ELF_APPS}>"
           ${EXTRA_DEFS}
 )
 
@@ -115,6 +131,9 @@ target_link_options (
 )
 
 target_link_libraries (${OS_NAME} PRIVATE tlb-smmu::tlb-smmu micro-os-plus::board m)
+if (ELF_APPS)
+  target_link_libraries (${OS_NAME} PRIVATE scl::reloc)
+endif ()
 
 add_custom_command (
   TARGET ${OS_NAME} POST_BUILD

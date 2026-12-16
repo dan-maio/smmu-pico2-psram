@@ -12,6 +12,13 @@
 # (scheduler::cpu_online() CPU hot-plug, SMP wake placement), applied with
 # `git am` on a local branch, so `git log` in the clone shows them.
 #
+# It also clones SCL, the Shared-Code Loader (its scl::reloc loads the .ELF
+# apps, docs/cpp_apps_design.md), into
+#
+#     <build>/xpacks/@dan-maio/SCL-shared-new
+#
+# with the patches in patches/SCL-shared-new/, the same way.
+#
 # Usage:
 #   scripts/clone-deps.sh [build-folder]       (default: build)
 #
@@ -36,18 +43,38 @@ UOS_KERNEL_BRANCH=${UOS_KERNEL_BRANCH:-smp-2026-11-27}
 UOS_CORTEXM_BRANCH=${UOS_CORTEXM_BRANCH:-smp}
 UOS_RISCV_BRANCH=${UOS_RISCV_BRANCH:-smp}
 UOS_RP2XXX_BRANCH=${UOS_RP2XXX_BRANCH:-smp}
+SCL_GIT_BASE=${SCL_GIT_BASE:-$UOS_GIT_BASE}
+SCL_BRANCH=${SCL_BRANCH:-master}
 
 # The local branch the kernel patches are committed on.
 LOCAL_BRANCH=tlb-smmu-local
 
-clone() { # <repo> <branch>
-  dest="$XP/$1"
+clone() { # <repo> <branch> [<base-url> [<parent-folder>]]
+  base=${3:-$UOS_GIT_BASE}
+  dest="${4:-$XP}/$1"
   if [ -d "$dest/.git" ]; then
     echo "==> $1: already cloned ($(git -C "$dest" rev-parse --abbrev-ref HEAD) $(git -C "$dest" rev-parse --short HEAD))"
     return
   fi
-  echo "==> $1: cloning $UOS_GIT_BASE/$1.git ($2)"
-  git clone --branch "$2" "$UOS_GIT_BASE/$1.git" "$dest"
+  echo "==> $1: cloning $base/$1.git ($2)"
+  # --recurse-submodules: SCL's common-elf-reader is a submodule.
+  git clone --recurse-submodules --branch "$2" "$base/$1.git" "$dest"
+}
+
+patch_clone() { # <clone-folder> <patches-folder> <what, for messages>
+  if git -C "$1" rev-parse --verify -q "refs/heads/$LOCAL_BRANCH" >/dev/null; then
+    echo "==> $3: patches already on branch $LOCAL_BRANCH"
+    return
+  fi
+  echo "==> $3: applying $2/*.patch on branch $LOCAL_BRANCH"
+  git -C "$1" switch -c "$LOCAL_BRANCH"
+  if ! git -C "$1" am "$2"/*.patch; then
+    git -C "$1" am --abort || true
+    git -C "$1" switch -q -
+    git -C "$1" branch -D "$LOCAL_BRANCH"
+    echo "ERROR: the patches in $2 do not apply" >&2
+    exit 1
+  fi
 }
 
 mkdir -p "$XP"
@@ -56,24 +83,19 @@ clone micro-os-plus-iii-cortexm        "$UOS_CORTEXM_BRANCH"
 clone micro-os-plus-iii-riscv          "$UOS_RISCV_BRANCH"
 clone micro-os-plus-iii-devices-rp2xxx "$UOS_RP2XXX_BRANCH"
 
-# --- Local kernel patches --------------------------------------------------
-K="$XP/micro-os-plus-iii"
-if git -C "$K" rev-parse --verify -q "refs/heads/$LOCAL_BRANCH" >/dev/null; then
-  echo "==> micro-os-plus-iii: patches already on branch $LOCAL_BRANCH"
-else
-  echo "==> micro-os-plus-iii: applying patches/micro-os-plus-iii/*.patch on branch $LOCAL_BRANCH"
-  git -C "$K" switch -c "$LOCAL_BRANCH"
-  if ! git -C "$K" am "$HERE"/patches/micro-os-plus-iii/*.patch; then
-    git -C "$K" am --abort || true
-    git -C "$K" switch -q -
-    git -C "$K" branch -D "$LOCAL_BRANCH"
-    echo "ERROR: the kernel patches do not apply to $UOS_KERNEL_BRANCH" >&2
-    exit 1
-  fi
-fi
+# --- SCL (the .ELF app loader) -----------------------------------------------
+SCL_XP="$BUILD/xpacks/@dan-maio"
+mkdir -p "$SCL_XP"
+clone SCL-shared-new "$SCL_BRANCH" "$SCL_GIT_BASE" "$SCL_XP"
+# A clone made before submodules were fetched: fetch them now.
+git -C "$SCL_XP/SCL-shared-new" submodule update --init --recursive
+
+# --- Local patches ------------------------------------------------------------
+patch_clone "$XP/micro-os-plus-iii" "$HERE/patches/micro-os-plus-iii" micro-os-plus-iii
+patch_clone "$SCL_XP/SCL-shared-new" "$HERE/patches/SCL-shared-new" SCL-shared-new
 
 echo
-echo "Done. Packages in $XP:"
-for d in "$XP"/*/; do
+echo "Done. Packages in $BUILD/xpacks:"
+for d in "$XP"/*/ "$SCL_XP"/*/; do
   printf '  %-36s %s\n' "$(basename "$d")" "$(git -C "$d" log -1 --format='%h %s')"
 done

@@ -4,10 +4,11 @@ title: "Full C++ apps: an ELF loader in the OS (design note)"
 
 # 1. Status and goal
 
-**Status: design only. Nothing in this note is implemented yet.** Every
-number marked *measured* comes from the current code or from test builds
-with the project's compilers (`xpacks/.bin`). Everything else is a
-proposal.
+**Status: step 1 is implemented** (Section 16): native ARM `.ELF` apps on
+the ARM root, without exceptions. It has been tested under QEMU, not yet on
+the board. Steps 2 to 5 are still design. Every number marked *measured*
+comes from the code or from builds with the project's compilers
+(`xpacks/.bin`).
 
 **Goal:** apps written in ordinary C++, with
 - global variables, and global objects with constructors and destructors;
@@ -109,8 +110,9 @@ libraries, RTTI, virtual classes) run with `reloc`.
 # 5. The app file
 
 An app becomes a relocatable ELF object, produced by the normal compiler
-with `-r` (partial link). There's no linker script, no `objcopy`, and no
-`g_hdr`.
+with `-r` (partial link). There's no `objcopy` and no `g_hdr`. One small
+linker script, `apps/app_elf.ld`, only merges sections; step 1 found it
+necessary (Section 16).
 
 | | ARM | RISC-V |
 |---|---|---|
@@ -390,8 +392,8 @@ Proposed home: a `reloc-rv` model in SCL, with the same `place_module` /
    `scripts/clone-deps.sh`, like µOS++)
    (`scl::reloc`), add the export table, the `image` area with its heap, the
    `ELF` branch in `proc_spawn`, and `.init_array` / `.fini_array` in
-   `proc_trampoline`. Example: OPER in C++ with a global object, a virtual
-   call and `new`.
+   `proc_trampoline`. Example: CPPDEMO, with global objects, virtual calls and
+   `new`. **Done** (Section 16).
 2. **Exceptions and RTTI for native ARM apps:** export the `__cxa_*` group;
    register `.ARM.exidx`.
 3. **RISC-V applier:** native apps on the RISC-V root, and RISC-V guests on
@@ -410,3 +412,71 @@ All taken; implementation can start with step 1 (Section 14).
 | libgcc for RISC-V soft float | **in the app** (`-lgcc` with `-r`), so one `.ELF` runs on both roots (Section 5) |
 | guest `new` / `delete` | **in the guest supervisor**, on the slot heap; nothing goes to the OS (Section 9) |
 | file extension | **`.ELF`**; `exec` still checks the magic, so old `.BIN` files keep working |
+
+# 16. Step 1, as implemented
+
+Native ARM `.ELF` apps on the ARM root, without exceptions or RTTI. In the
+folder `micro-os-tlb-smmu-elf`, branch `micro-os-tlb-smmu-elf`.
+
+**What was done:**
+
+| Part | Where |
+|---|---|
+| SCL cloned with its `common-elf-reader` submodule; one patch: `reloc::load_no_init()` (load without running constructors) and `reloc::section_ranges()` (where `.init_array` / `.fini_array` are) | `scripts/clone-deps.sh`, `patches/SCL-shared-new/0001-...patch` |
+| `scl::reloc` linked into the ARM root only (`ELF_APPS`); `APP_IMAGE_KB` option, 24 | `CMakeLists.txt` |
+| `proc_slot_t::image[24 KB]` replaces `code[8192]`; new fields for `.init_array` / `.fini_array`, the heap and the `atexit` list | `main.cpp` |
+| `exec` reads every app into `stack0` first (so every app file is at most 16,383 B), then copies a `.BIN` into `image` or loads an `.ELF` with `elf_load()` | `main.cpp`, `proc_spawn` |
+| the exports (`g_app_exports[]`): `new` / `delete` forms, `malloc` & co., `__aeabi_atexit` / `__cxa_atexit` / `atexit`, `__dso_handle`, `__cxa_guard_*`, `__cxa_pure_virtual`, memory helpers | `main.cpp` |
+| a first-fit heap per slot; constructors and destructors run in `proc_trampoline` | `main.cpp` |
+| strong `scl_loader_lock` / `unlock` (recursive µOS++ mutex) and `scl_log_*` (to the shell) | `main.cpp` |
+| example app and a self-test group (2 checks) | `tests/rp2350-unix-mixt/cppdemo/`, `main.cpp` |
+
+**Found while implementing:**
+
+- **The 48-section limit.** CPPDEMO as plain `-r` had 60 sections, because
+  C++ makes a section, a relocation section and a group for each inline
+  function and vtable. SCL's `MAX_SECTIONS` is 48, so the load failed with
+  `BAD_SECTION`. The fix is in the build: `-Wl,--force-group-allocation`
+  dissolves the groups, and `apps/app_elf.ld` merges the sections. That
+  gives 14 sections whatever the app's size, and the file shrank from
+  7,452 to 4,272 B. Raising `MAX_SECTIONS` would only move the limit.
+- **SCL's `common-elf-reader` is a git submodule**
+  (`dan-maio/elf32_read_parse-new`): the clone needs
+  `--recurse-submodules`.
+- **GCC 15 folds the comparison of a deleted pointer** (a first heap test,
+  `a == b` after `delete[] a`, came out false). The heap is now tested by
+  400 KB of 4 KB `new[]` / `delete[]` through a 23 KB heap.
+
+**Measured:**
+
+| | ARM root | RISC-V root |
+|---|---|---|
+| 4 slots (`s_procs`) | 190,848 B (was 124,672) | same |
+| SRAM left | 54,416 B above the stack | µOS++ heap 41,264 B |
+| CPPDEMO | 4,272 B file, about 1.1 KB placed, 23,408 B heap | not loadable yet |
+
+**Tests run:**
+
+- **QEMU harness.** The loader block of `main.cpp`, cut out of the file
+  unchanged, was built with SCL for QEMU's Cortex-M33 board
+  (`mps2-an505`), with stand-ins for µOS++. It loaded and ran
+  `CPPDEMO.ELF`:
+  - all 11 of the app's checks passed;
+  - both destructors ran;
+  - the `atexit` list was empty after the run, and the heap lock balanced.
+- **Error paths, in the same harness:**
+  - an unknown import gives `[scl] unresolved import: not_in_the_os` and
+    `an import the OS does not export`;
+  - a linked executable gives `not a relocatable object (build it with
+    -r)`.
+- **Builds:** both roots build with all 26 apps. `CPPDEMO.ELF` is in the
+  seed table of both.
+- **Not run yet:** the board itself, flashing the image and the boot
+  self-test. The expected totals:
+
+  | Image | ARM root | RISC-V root |
+  |---|---|---|
+  | `--all` | 83 | 81 + 2 skipped |
+  | 16 built-in apps | 71 + 2 skipped | 71 + 2 skipped |
+  | no apps | 16, 41 skipped | 16, 41 skipped |
+
