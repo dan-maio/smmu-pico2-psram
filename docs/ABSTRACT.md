@@ -4,7 +4,7 @@ subtitle: "Plain-English Technical Abstract: Virtual Memory, POSIX Shell, Multip
 date: "16 December 2026"
 ---
 
-*This copy belongs to `micro-os-tlb-smmu-elf`: paths are relative to that folder, and the OS is built with CMake on µOS++ IIIe SMP, fetched by `scripts/clone-deps.sh` (Section 5.3).*
+*This copy belongs to `micro-os-tlb-smmu-elf-opt`: paths are relative to that folder, and the OS is built with CMake on µOS++ IIIe SMP, fetched by `scripts/clone-deps.sh` (Section 5.3).*
 
 # 1. Executive Summary
 
@@ -345,7 +345,7 @@ channels are completely decoupled from CPU count:
 ## 5.1 Everyday Launcher (`shell.sh`)
 
 ```sh
-cd micro-os-tlb-smmu-elf
+cd micro-os-tlb-smmu-elf-opt
 xpm install                          # once: compilers + OpenOCD (Section 5.3)
 scripts/clone-deps.sh                # once: fetch µOS++ (Section 5.3)
 
@@ -606,7 +606,7 @@ ISAs; CMake builds the built-in apps the same way. The main points:
 ```sh
 cd tests/rp2350-unix-mixt/oper     # an example: one C++ source, both ISAs
 make                               # OPER.ELF (ARM) + OPER-RV.ELF (RISC-V)
-cd ../../..                        # back to micro-os-tlb-smmu-elf
+cd ../../..                        # back to micro-os-tlb-smmu-elf-opt
 ./shell.sh --push tests/rp2350-unix-mixt/oper/OPER.ELF
 ./shell.sh --push tests/rp2350-unix-mixt/oper/OPER-RV.ELF
 # rp2350-arm:/# spawn OPER.ELF OPER-RV.ELF

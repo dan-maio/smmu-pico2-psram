@@ -1,4 +1,4 @@
-# micro-os-tlb-smmu-elf -- RP2350-UnixMixt (the OS of tlb_smmu/tests/rp2350-unix-mixt)
+# micro-os-tlb-smmu-elf-opt -- RP2350-UnixMixt (the OS of tlb_smmu/tests/rp2350-unix-mixt)
 # built with CMake on µOS++ IIIe SMP, both roots from the same sources:
 #
 #   ARM root    (cmake --preset arm)    2x Cortex-M33, RISC-V apps on Core 1 = Hazard3
@@ -11,7 +11,7 @@
 cmake_minimum_required (VERSION 3.20)
 
 project (
-  micro-os-tlb-smmu-elf
+  micro-os-tlb-smmu-elf-opt
   DESCRIPTION "RP2350-UnixMixt on µOS++ IIIe SMP and libtlb_smmu"
   LANGUAGES C CXX ASM
 )

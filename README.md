@@ -1,13 +1,16 @@
 ---
-title: "micro-os-tlb-smmu-elf"
+title: "micro-os-tlb-smmu-elf-opt"
 subtitle: "How it is built: xpm tools, cloning µOS++, patching, building with CMake, flashing and running"
 date: "16 December 2026"
 ---
 
 # 1. What this is
 
-`micro-os-tlb-smmu-elf` is the branch of `micro-os-tlb-smmu` with the ELF
-app loader. **Every app is an `.ELF`**: an ELF relocatable object, a normal
+`micro-os-tlb-smmu-elf-opt` is the branch of `micro-os-tlb-smmu-elf` for
+bigger and more apps: app code in PSRAM and flash, and variable-size
+process slots. The design is `docs/psram_flash_apps_design.md`; it is not
+implemented yet, so the rest of this README describes the code as it is,
+the same as `micro-os-tlb-smmu-elf`. **Every app is an `.ELF`**: an ELF relocatable object, a normal
 C or C++ program with `main (argc, argv)` and `printf` (libunix), placed and
 linked at `exec` by SCL's `scl::reloc`. ARM and RISC-V apps run on both
 roots: natively when the app is of the root's ISA, else as a guest on
@@ -113,7 +116,7 @@ Each root needs **both** compilers: it also builds the apps of the other ISA.
 ## 3.2 Installing
 
 ```sh
-cd micro-os-tlb-smmu-elf
+cd micro-os-tlb-smmu-elf-opt
 xpm install
 ```
 
@@ -665,7 +668,8 @@ tests/rp2350-unix-mixt/     elf-app.mk, arm_sup/, shared/, solver/, calc/, oper/
 shell.sh                    build + flash + terminal / board tests
 README.md, README.pdf       this document
 docs/                       ABSTRACT, ABSTRACT_explained, TLB-SMMU-MIXT, new_app,
-                            cpp_apps_design, elf_combinations (+ PDFs, build-pdf.sh)
+                            cpp_apps_design, elf_combinations, psram_flash_apps_design
+                            (+ PDFs, build-pdf.sh)
 xpacks/                     (not in git) the linked tools
 build/xpacks/               (not in git) the µOS++ and SCL clones
 build/arm, build/riscv      (not in git) the two builds

@@ -3,7 +3,7 @@
 This page explains, in plain words, what is special about an `.ELF` app in
 each of the four cases: an app of one ISA (ARM or RISC-V) on a root of
 the same or the other ISA. It describes the current tree (branch
-`micro-os-tlb-smmu-elf`). For a step-by-step guide to writing an app, see
+`micro-os-tlb-smmu-elf-opt`). For a step-by-step guide to writing an app, see
 `new_app.md`. For the C++ design, see `cpp_apps_design.md`.
 
 ## 1. The words used here

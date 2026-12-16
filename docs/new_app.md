@@ -65,7 +65,7 @@ The 16 built-in apps (`tests/rp2350-unix-lite/apps/`, `apps_rv/` and
 `tests/rp2350-unix-mixt/solver/`, built by CMake) are `.ELF` apps the same
 way: every app is an `.ELF`.
 
-All commands below run from the project folder `micro-os-tlb-smmu-elf/`,
+All commands below run from the project folder `micro-os-tlb-smmu-elf-opt/`,
 unless a step says otherwise.
 
 # 2. The rules every app follows
