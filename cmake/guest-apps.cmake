@@ -30,21 +30,16 @@ file (MAKE_DIRECTORY "${APPS_DIR}")
 
 set (ARM_CPU -mcpu=cortex-m33 -mthumb -mfloat-abi=hard -mfpu=fpv5-sp-d16)
 set (ARM_SUP_CFLAGS ${ARM_CPU} -Os -ffreestanding -nostdlib -Wall -Wextra)
-set (ARM_APP_CFLAGS ${ARM_SUP_CFLAGS} -fPIC -std=gnu11)
-set (ARM_APP_LDFLAGS -T${LITE}/apps/app.ld -nostdlib -Wl,--build-id=none)
 
 set (RV_ARCH -march=rv32imac_zicsr_zifencei_zba_zbb_zbs -mabi=ilp32)
 set (RV_SUP_CFLAGS ${RV_ARCH} -Os -ffreestanding -nostdlib -Wall -Wextra)
-set (RV_APP_CFLAGS ${RV_SUP_CFLAGS} -fPIC -std=gnu11)
-set (RV_APP_LDFLAGS -T${LITE}/apps_rv/app_rv.ld -nostdlib -Wl,--build-id=none
-                    -Wl,--no-warn-rwx-segments)
 
-# guest_bin (<name> ARM|RV [FAT <NAME.BIN>] SOURCES <src...> DEPENDS <hdr...>
-#            FLAGS <...> LIBS <...>) builds ${APPS_DIR}/<name>.bin. With FAT,
-# it is an app installed on the SD card as NAME.BIN (SEED_APPS); without,
-# it is the guest supervisor (SEED_SUP), not a file.
-function (guest_bin name isa)
-  cmake_parse_arguments (G "" "FAT" "SOURCES;DEPENDS;FLAGS;LIBS" ${ARGN})
+# sup_bin (<name> ARM|RV SOURCES <src...> DEPENDS <hdr...> FLAGS <...>
+#          LIBS <...>) builds the guest supervisor ${APPS_DIR}/<name>.bin, a
+# raw binary the root copies to Core 1's fixed address (SEED_SUP). It is
+# not an app and not a file on the SD card.
+function (sup_bin name isa)
+  cmake_parse_arguments (G "" "" "SOURCES;DEPENDS;FLAGS;LIBS" ${ARGN})
   if (isa STREQUAL "ARM")
     set (cc "${ARM_GCC}")
     set (objcopy "${ARM_OBJCOPY}")
@@ -59,13 +54,9 @@ function (guest_bin name isa)
     COMMAND "${cc}" ${G_FLAGS} ${G_SOURCES} -o "${elf}" ${G_LIBS}
     COMMAND "${objcopy}" -O binary "${elf}" "${bin}"
     DEPENDS ${G_SOURCES} ${G_DEPENDS}
-    COMMENT "Building guest app ${name}.bin (${isa})"
+    COMMENT "Building guest supervisor ${name}.bin (${isa})"
     VERBATIM)
-  if (G_FAT)
-    set (SEED_APPS ${SEED_APPS} "${G_FAT}=${bin}" PARENT_SCOPE)
-  else ()
-    set (SEED_SUP "--sup" "${name}=${bin}" PARENT_SCOPE)
-  endif ()
+  set (SEED_SUP "--sup" "${name}=${bin}" PARENT_SCOPE)
   set (SEED_BINS ${SEED_BINS} "${bin}" PARENT_SCOPE)
 endfunction ()
 
@@ -154,8 +145,9 @@ function (app_elf name isa)
   set (SEED_BINS ${SEED_BINS} "${out}" PARENT_SCOPE)
 endfunction ()
 
-# The built-in apps: <FAT name>:<build name>:<ISA>:<kind>, in the order they
-# are installed. kind: lite = tests/rp2350-unix-lite/apps{,_rv}, mat = solver.
+# The built-in apps, all .ELF: <FAT name>:<build name>:<ISA>:<kind>, in the
+# order they are installed. kind: lite = tests/rp2350-unix-lite/apps{,_rv},
+# mat = tests/rp2350-unix-mixt/solver.
 set (BUILTIN_APPS
   HELLO:hello:ARM:lite VMEM:vmem:ARM:lite SMPAPP:smpapp:ARM:lite
   PROD:prod:ARM:lite CONS:cons:ARM:lite QUIET:quiet:ARM:lite CASE:case:ARM:lite
@@ -165,8 +157,8 @@ set (BUILTIN_APPS
   MAT-ARM:mat_arm:ARM:mat MAT-RV:mat_rv:RV:mat)
 
 # APPS: which of them go into the image and onto the SD card. "all" (the
-# default), "none", or names like "HELLO MAT-ARM mat-rv.bin" (spaces or
-# commas; case and .BIN / .ELF do not matter).
+# default), "none", or names like "HELLO MAT-ARM mat-rv.elf" (spaces or
+# commas; case and the .ELF extension do not matter).
 set (_all "")
 foreach (_e ${BUILTIN_APPS})
   string (REPLACE ":" ";" _e "${_e}")
@@ -175,7 +167,7 @@ foreach (_e ${BUILTIN_APPS})
 endforeach ()
 string (TOUPPER "${APPS}" _want)
 string (REGEX REPLACE "[ ,]+" ";" _want "${_want}")
-string (REGEX REPLACE "\\.(BIN|ELF)(;|$)" "\\2" _want "${_want}")
+string (REGEX REPLACE "\\.ELF(;|$)" "\\1" _want "${_want}")
 list (REMOVE_ITEM _want "")
 if (_want STREQUAL "ALL")
   set (_want ${_all})
@@ -194,7 +186,7 @@ set (SEED_APPS "")
 set (SEED_BINS "")
 
 if (CMAKE_SYSTEM_PROCESSOR STREQUAL "riscv")
-  guest_bin (arm_sup ARM
+  sup_bin (arm_sup ARM
              SOURCES "${MIXT}/arm_sup/arm_entry.S" "${MIXT}/arm_sup/arm_sup.c"
              DEPENDS "${MIXT}/shared/guest_bridge.h" "${LITE}/unix_abi.h"
                      "${MIXT}/arm_sup/arm_sup.ld"
@@ -202,7 +194,7 @@ if (CMAKE_SYSTEM_PROCESSOR STREQUAL "riscv")
              LIBS -lgcc)
   set (SEED_HEADER "${CMAKE_CURRENT_BINARY_DIR}/gen/seed_apps_rv.h")
 else ()
-  guest_bin (rv_sup RV
+  sup_bin (rv_sup RV
              SOURCES "${LITE}/rv_sup/rv_entry.S" "${LITE}/rv_sup/rv_sup.c"
              DEPENDS "${LITE}/rv_sup/rv_bridge.h" "${LITE}/unix_abi.h"
                      "${LITE}/rv_sup/rv_sup.ld"
@@ -230,22 +222,14 @@ foreach (_e ${BUILTIN_APPS})
     set (_src "${LITE}/apps_rv/${_n}.c")
     set (_dep "${LITE}/unix_abi.h" "${LITE}/apps/ipc_ring.h")
   endif ()
-  if (_isa STREQUAL "ARM" OR _kind STREQUAL "mat")
-    # .ELF apps (main (argc, argv), libunix): every ARM app, and the RISC-V
-    # solver (tests/rp2350-unix-mixt). Native on the root of their ISA,
-    # guests on Core 1 of the other root.
-    app_elf (${_n} ${_isa} FAT "${_f}.ELF" SOURCES "${_src}"
-             DEPENDS ${_dep} "${LIBUNIX}/unix.h")
-  else ()
-    # The RISC-V apps of tests/rp2350-unix-lite: still flat .BIN files.
-    guest_bin (${_n} RV FAT "${_f}.BIN" SOURCES "${_src}"
-               DEPENDS ${_dep} "${LITE}/rv_sup/rv_bridge.h" "${LITE}/apps_rv/app_rv.ld"
-               FLAGS ${RV_APP_CFLAGS} ${RV_APP_LDFLAGS} LIBS -lgcc)
-  endif ()
+  # main (argc, argv) with libunix; native on the root of its ISA, a guest
+  # on Core 1 of the other root.
+  app_elf (${_n} ${_isa} FAT "${_f}.ELF" SOURCES "${_src}"
+           DEPENDS ${_dep} "${LIBUNIX}/unix.h")
 endforeach ()
 
 # EXTRA_APPS: your own prebuilt apps (absolute paths, separated by ';'),
-# installed under their file name in upper case (8.3, e.g. MYAPP.BIN).
+# installed under their file name in upper case (8.3, e.g. MYAPP.ELF).
 set (_extra ${EXTRA_APPS})
 list (REMOVE_ITEM _extra "")
 foreach (_x ${_extra})

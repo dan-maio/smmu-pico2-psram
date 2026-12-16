@@ -12,8 +12,6 @@
 
 #include <stdint.h>
 
-#define URV3_MAGIC          0x33565255u /* "URV3" - Hazard3 RV32IMAC PIC app */
-
 /* Core 1 guest supervisor placement (top of 512 KB main SRAM, below Scratch X/Y):
  *   - Hazard3 RV32 supervisor (under ARM Root): 0x2007E000 (4 KB)
  *   - ARM Cortex-M33 supervisor (under RV32 Root): 0x2007C000 (12 KB)

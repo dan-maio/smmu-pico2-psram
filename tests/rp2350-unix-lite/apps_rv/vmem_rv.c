@@ -1,58 +1,28 @@
 /*
- * vmem_rv.c - Infinite-loop Hazard3 RISC-V 16 MB Virtual Memory app (/VMEM-RV.BIN).
+ * vmem_rv.c - 16 MB of virtual memory in a loop (/VMEM-RV.ELF), RISC-V.
  *
- * Maps a private 16 MB virtual array @ 0x60000000 in its own ASID, writes and
- * verifies 36 strided pages (144 KB > 128 KB SRAM pool -> live microSD swap
- * driven directly from Hazard3 RISC-V!), printing loop index until killed.
+ * Maps 16 MB at 0x60000000 and, until killed, writes and checks 36 pages
+ * across it each round (more than the SRAM frames, so pages are swapped).
  */
+#include "unix.h"
 
-#include "../rv_sup/rv_bridge.h"
-#include "../unix_abi.h"
-
-int app_entry (const unix_api_t* sys, uint32_t arg);
-
-__attribute__ ((section (".upic_header"), used))
-const upic_header_t g_hdr = {
-  URV3_MAGIC,
-  16u,
-  0u,
-  5u
-};
-
-static unsigned
-append_u32 (char* dst, unsigned pos, uint32_t v)
-{
-  char     tmp[12];
-  unsigned n = 0u;
-  do
-    {
-      tmp[n++] = (char)('0' + (v % 10u));
-      v /= 10u;
-    }
-  while (v != 0u);
-  while (n > 0u)
-    dst[pos++] = tmp[--n];
-  return pos;
-}
-
-__attribute__ ((section (".text.app_entry"), used))
 int
-app_entry (const unix_api_t* sys, uint32_t arg)
+main (void)
 {
-  uint32_t pid  = sys->getpid ();
-  uint32_t asid = sys->getasid ();
+  uint32_t pid  = (uint32_t)getpid ();
+  uint32_t asid = sys_getasid ();
 
-  void* p = sys->mmap ((void*)0x60000000u, 16u << 20, U_PROT_RW,
-                       U_MAP_ANON | U_MAP_FIXED);
-  if (p == U_MAP_FAILED)
+  void* p = mmap ((void*)0x60000000u, 16u << 20, PROT_READ | PROT_WRITE,
+                  MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+  if (p == MAP_FAILED)
     return -1;
 
   volatile uint32_t* arr       = (volatile uint32_t*)p;
   uint32_t           total_bad = 0u;
 
-  for (uint32_t iter = 0u; !sys->should_stop (); ++iter)
+  for (uint32_t iter = 0u; !sys_should_stop (); ++iter)
     {
-      uint32_t sig = 0x77000000u ^ (asid << 16) ^ (iter << 8) ^ (arg & 0xFFu);
+      uint32_t sig = 0x77000000u ^ (asid << 16) ^ (iter << 8) ^ (pid & 0xFFu);
 
       for (uint32_t i = 0u; i < 36u; ++i)
         {
@@ -61,7 +31,7 @@ app_entry (const unix_api_t* sys, uint32_t arg)
           arr[idx + 15] = ~(sig + i);
         }
 
-      sys->sleep_ms (15u);
+      usleep (15000u);
 
       uint32_t bad = 0u;
       for (uint32_t i = 0u; i < 36u; ++i)
@@ -70,32 +40,15 @@ app_entry (const unix_api_t* sys, uint32_t arg)
           if (arr[idx] != (sig + i) || arr[idx + 15] != ~(sig + i))
             bad++;
         }
-
       total_bad += bad;
 
-      char     msg[64];
-      unsigned pos = 0u;
-      msg[pos++] = 'V'; msg[pos++] = 'M'; msg[pos++] = 'E'; msg[pos++] = 'M';
-      msg[pos++] = '-'; msg[pos++] = 'R'; msg[pos++] = 'V'; msg[pos++] = ' ';
-      msg[pos++] = 'i'; msg[pos++] = 't'; msg[pos++] = 'e'; msg[pos++] = 'r';
-      msg[pos++] = '=';
-      pos        = append_u32 (msg, pos, iter);
-      msg[pos++] = ' '; msg[pos++] = 'P'; msg[pos++] = 'I'; msg[pos++] = 'D';
-      msg[pos++] = '=';
-      pos        = append_u32 (msg, pos, pid);
-      msg[pos++] = ' '; msg[pos++] = 'R'; msg[pos++] = 'V'; msg[pos++] = '3';
-      msg[pos++] = '2'; msg[pos++] = ' '; msg[pos++] = '1'; msg[pos++] = '6';
-      msg[pos++] = 'M'; msg[pos++] = 'B'; msg[pos++] = ' ';
-      msg[pos++] = bad ? 'F' : 'O';
-      msg[pos++] = bad ? 'A' : 'K';
-      msg[pos++] = '\n';
-      msg[pos]   = '\0';
-      sys->puts (msg);
+      printf ("VMEM-RV iter=%lu PID=%lu RV32 16MB %s\n", (unsigned long)iter,
+              (unsigned long)pid, bad ? "FA" : "OK");
 
-      for (uint32_t s = 0u; s < 3u && !sys->should_stop (); ++s)
-        sys->sleep_ms (40u);
+      for (uint32_t s = 0u; s < 3u && !sys_should_stop (); ++s)
+        usleep (40000u);
     }
 
-  sys->munmap (p, 16u << 20);
+  munmap (p, 16u << 20);
   return (total_bad == 0u) ? (int)(0xD00u + asid) : -3;
 }

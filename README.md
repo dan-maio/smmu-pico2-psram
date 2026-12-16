@@ -11,9 +11,8 @@ loader (full C++ apps, `docs/cpp_apps_design.md`). In so far: native ARM
 `.ELF` C++ apps with exceptions and RTTI on the ARM root, and **every ARM
 app an `.ELF`**, a normal C program with `main (argc, argv)` and `printf`
 (libunix), run natively on the ARM root and as a guest on the RISC-V root.
-The RISC-V examples of `tests/rp2350-unix-mixt/` (OPER, TPC, TPC-SPLIT,
-MAT-RV) are `.ELF` apps too, from the same sources; only the seven RISC-V
-built-ins of `rp2350-unix-lite` (`H-RV.BIN` …) are still flat `.BIN`. It is a self-contained, portable copy of **RP2350-UnixMixt**,
+The RISC-V apps are `.ELF` too, built-ins and examples: **every app is an
+`.ELF`**, and the flat `.BIN` format is gone. It is a self-contained, portable copy of **RP2350-UnixMixt**,
 the OS of `mmu/tlb_smmu/tests/rp2350-unix-mixt` in the original tree. It runs on µOS++ IIIe SMP with
 the software MMU library `libtlb_smmu`, and is built with CMake. One set of
 sources gives two firmware images, called *roots*:
@@ -27,7 +26,7 @@ Each image always carries the guest supervisor for the other ISA. It can
 also carry apps, which it writes to the SD card at every boot. By default
 `shell.sh` builds none; `--all` puts in all of them (Section 7.7):
 - the 16 built-in apps: 7 Arm and 7 RISC-V apps (`HELLO.ELF` …
-  `QUIET-RV.BIN`), plus the two 1000x1000 solvers, `MAT-ARM.ELF` and
+  `QUIET-RV.ELF`), plus the two 1000x1000 solvers, `MAT-ARM.ELF` and
   `MAT-RV.ELF`;
 - the standalone examples CALC, OPER, TPC and TPC-SPLIT
   (`tests/rp2350-unix-mixt/`, `docs/new_app.md`).
@@ -305,18 +304,19 @@ archive name `libtlb_smmu.a`.
 
 ## 6.4 The apps and the seed header (`cmake/guest-apps.cmake`)
 
-The apps are freestanding: no kernel, no libc. Most are `.ELF` objects
-with libunix (`app_elf()`); the seven RISC-V built-ins of `apps_rv/` are
-position-independent flat binaries (`guest_bin()`). An app file is at most
-40,959 bytes (`exec` reads it into the slot's image area and main stack,
-24 + 16 KB). Half of them are for the other ISA, so they are built with
-custom commands that call both compilers from `xpacks/.bin`. The `guest_bin()`
-function compiles and links each one, then makes a raw `.bin` with `objcopy`:
+The apps are freestanding: no kernel, no libc. Every one is an `.ELF`,
+a relocatable object with `main (argc, argv)` and libunix, at most 40,959
+bytes (`exec` reads it into the slot's image area and main stack, 24 + 16
+KB). Half of them are for the other ISA, so they are built with custom
+commands that call both compilers from `xpacks/.bin`: `app_elf()` builds
+libunix for both ISAs, links each app with it (`gcc -r`, `apps/app_elf.ld`)
+and strips it. `sup_bin()` builds the guest supervisor, the one raw binary
+left (not an app, not a file on the card):
 
 | Built | From | Flags |
 |---|---|---|
-| 7 Arm apps + `mat_arm` | `tests/rp2350-unix-lite/apps/*.c`, `tests/rp2350-unix-mixt/solver/mat_arm.c` | Cortex-M33, hard float, `-fPIC -Os`, `apps/app.ld` |
-| 7 RISC-V apps + `mat_rv` | `tests/rp2350-unix-lite/apps_rv/*.c`, `solver/mat_rv.c` (+ `-lgcc`, soft float) | `rv32imac_zba_zbb_zbs`, `-fPIC -Os`, `apps_rv/app_rv.ld` |
+| 7 Arm apps + `mat_arm` | `tests/rp2350-unix-lite/apps/*.c`, `tests/rp2350-unix-mixt/solver/mat_arm.c` | Cortex-M33, hard float, `-Os -fno-pic -mlong-calls`, `-r`, `apps/app_elf.ld` |
+| 7 RISC-V apps + `mat_rv` | `tests/rp2350-unix-lite/apps_rv/*.c`, `solver/mat_rv.c` (+ `-lgcc`, soft float) | `rv32imac_zba_zbb_zbs`, `-Os -mcmodel=medany -mno-relax`, `-r`, `apps/app_elf.ld` |
 | `rv_sup` (ARM root only) | `tests/rp2350-unix-lite/rv_sup/` | `rv_sup.ld`, at `0x2007E000` |
 | `arm_sup` (RISC-V root only) | `tests/rp2350-unix-mixt/arm_sup/` | `arm_sup.ld`, at `0x2007C000` |
 
@@ -382,11 +382,11 @@ image is byte-identical whatever folder the project is in.
 ./shell.sh --root arm --flash      # flash even if the image did not change
 ./shell.sh --root arm --sd-mhz 25  # SD clock
 ./shell.sh --root arm --all        # with all apps on the SD card (default: none, Section 7.7)
-./shell.sh --root arm --apps "HELLO MAT-ARM" --app MYAPP.BIN   # some apps (Section 7.7)
+./shell.sh --root arm --apps "HELLO MAT-ARM" --app MYAPP.ELF   # some apps (Section 7.7)
 ./shell.sh --mux                   # attach to the running board, no build, no flash
 ./shell.sh --attach                # plain terminal on the running board
 ./shell.sh --test                  # the two board tests on the running board
-./shell.sh --push FILE.BIN         # copy a file to the SD card over UART0
+./shell.sh --push FILE.ELF         # copy a file to the SD card over UART0
 ./shell.sh --pull FILE [local]     # copy a file from the SD card to the PC
 ./shell.sh --cmd "ls"              # run one shell command, print the reply
 ./shell.sh --dev /dev/ttyACM1 ...  # serial port (default: /dev/serial/by-id/*XV-Link*)
@@ -535,7 +535,7 @@ tests/rp2350-unix-mixt/test-shell.py /dev/ttyACM0
 ## 7.6 Files without reflashing
 
 ```sh
-./shell.sh --push MYAPP.BIN [NAME]   # PC -> SD card (FAT32)
+./shell.sh --push MYAPP.ELF [NAME]   # PC -> SD card (FAT32)
 ./shell.sh --pull NAME [local]       # SD card -> PC
 ./shell.sh --cmd "ls"                # one shell command, print the reply
 ```
@@ -561,7 +561,7 @@ There are three ways to get a file onto the board:
 Rules for files on the card:
 
 - **Short names only.** The board's FAT32 code reads only 8.3 names in the
-  root folder, and skips long-name entries. Use names like `MYAPP.BIN`.
+  root folder, and skips long-name entries. Use names like `MYAPP.ELF`.
 - **Not the names of apps built into the image.** At every boot `main.cpp`
   writes the apps built into the image (`--all`, `--apps`, `--app`) again,
   without checking first. A file with one of those names is replaced at the
@@ -583,8 +583,8 @@ build the apps into the image, and `main.cpp` writes them at every boot:
 ./shell.sh --root arm                                   # no app
 ./shell.sh --root arm --all                             # all apps (27)
 ./shell.sh --root arm --apps "HELLO MAT-ARM MAT-RV"     # only these 3 built-in apps
-./shell.sh --root riscv --app ../MYAPP.BIN              # only your app
-./shell.sh --root arm --apps "HELLO H-RV" --app ~/x/A.BIN --app ~/x/B.BIN
+./shell.sh --root riscv --app ../MYAPP.ELF              # only your app
+./shell.sh --root arm --apps "HELLO H-RV" --app ~/x/A.ELF --app ~/x/B.ELF
 ```
 
 - **`--all`**: all apps. These are the 16 built-in apps, plus the
@@ -593,13 +593,13 @@ build the apps into the image, and `main.cpp` writes them at every boot:
   `TSND-RV.ELF`, `TRCV-RV.ELF`), and the C++ apps CPPDEMO and CPPEH
   (`CPPDEMO.ELF`, `CPPEH.ELF`, ARM root only for now): 27 in all. `shell.sh`
   runs `make` in `tests/rp2350-unix-mixt/calc/`, `oper/`, `tpc/`,
-  `tpc-split/`, `cppdemo/` and `cppeh/` first, then adds their `.BIN` and `.ELF` files as with `--app`. Combined with `--app`, a file of the
+  `tpc-split/`, `cppdemo/` and `cppeh/` first, then adds their `.ELF` files as with `--app`. Combined with `--app`, a file of the
   same name is refused as given twice.
 - **`--test` with `--root` implies `--all`**: the board tests run the
   built-in apps. `--test` without `--root` builds nothing; it tests the
   running board as it is.
 - **`--apps "LIST"`** (CMake `APPS`): names of built-in apps, separated by
-  spaces or commas. Case and `.BIN` / `.ELF` do not matter. `all` means all 16, and
+  spaces or commas. Case and the `.ELF` extension do not matter. `all` means all 16, and
   `none` (the `shell.sh` default) means none. The names are
   `HELLO VMEM SMPAPP PROD CONS QUIET CASE` (ARM),
   `H-RV PROD-RV CONS-RV CASE-RV VMEM-RV SMP-RV QUIET-RV` (RISC-V) and
@@ -608,17 +608,18 @@ build the apps into the image, and `main.cpp` writes them at every boot:
 - **`--app FILE`** (CMake `EXTRA_APPS`, a `;` list of absolute paths; can be
   repeated): a prebuilt app, written to the card under its file name in
   upper case. A relative path is taken from the folder `shell.sh` is called
-  from. The name must be 8.3 (`MYAPP.BIN`, `MYAPP.ELF`), must not be one of
+  from. The name must be 8.3 (`MYAPP.ELF`), must not be one of
   the chosen built-in apps or `README.TXT`, and the file must be 1 to 40,959
   bytes (`exec` reads it into the slot's image area and main stack before
   the app starts). Otherwise the build stops with a message. The build doesn't check
-  the app itself: `exec` does (an ARM or RISC-V ELF object, or a `URV3` / `UPIC` flat binary).
+  the app itself: `exec` does (an ARM or RISC-V ELF relocatable object).
 - **Only the chosen apps are compiled** and put in flash. The boot log
   lists them under `Installed apps (N):` (`N = 0` by default).
 - **They are rewritten at every boot.** Building without them does not
   delete anything: files already on the card (from an earlier `--all` or
   `--push`) stay until you `rm` them. `rm` takes several names and the
-  wildcards `*` and `?`: `rm *.BIN` removes every `.BIN` file. The apps built
+  wildcards `*` and `?`: `rm *.BIN` removes the `.BIN` files left by
+  older builds (the OS no longer runs them). The apps built
   into the image come back at the next boot, as they are written at every
   boot.
 - **`README.TXT`** (a one-line banner) is still written by `main.cpp` at
@@ -646,11 +647,12 @@ cmake/seed-apps.py          writes seed_apps*.h
 scripts/clone-deps.sh       clone + patch procedure (µOS++ and SCL)
 scripts/format-sdcard.sh    prepares the SD card (FAT32 + 1 GB swap)
 patches/micro-os-plus-iii/  the two kernel patches
-patches/SCL-shared-new/     the SCL patch (reloc: load_no_init, section_ranges)
+patches/SCL-shared-new/     the SCL patches (reloc: load_no_init, module::used, RISC-V)
+patches/elf32_read_parse-new/  the common-elf-reader patch (THM_JUMP24)
 tlb_smmu/                   libtlb_smmu (include/, src/, CMakeLists.txt)
 tests/rp2350-unix-lite/     main.cpp (the OS, both roots), fat32, unix_abi.h, unix.ld,
-                            apps/ (app.ld, app_elf.ld), apps_rv/, rv_sup/
-tests/rp2350-unix-mixt/     arm_sup/, shared/, solver/, calc/, oper/, tpc/, tpc-split/, cppdemo/,
+                            libunix/, apps/ (app_elf.ld), apps_rv/, rv_sup/
+tests/rp2350-unix-mixt/     elf-app.mk, arm_sup/, shared/, solver/, calc/, oper/, tpc/, tpc-split/, cppdemo/, cppeh/,
                             root-rv/ (unix_rv.ld, include/),
                             mux.py, xfer.py, term.py, test-shell.py
 shell.sh                    build + flash + terminal / board tests
@@ -674,10 +676,11 @@ work without it:
 | `main.cpp` | `CMakeLists.txt` (both roots) | the OS: shell, process slots, system calls (`g_unix_api`), Core 1 switching, boot self-test |
 | `fat32.cpp`, `fat32.h` | `CMakeLists.txt` | the FAT32 driver for SD partition 1 |
 | `unix.ld` | `CMakeLists.txt` (ARM root) | the linker script of the ARM root (the RISC-V root uses `tests/rp2350-unix-mixt/root-rv/unix_rv.ld`) |
-| `unix_abi.h` | the OS, every app, the supervisors, `solver/mat_common.h`, the example Makefiles | the app ABI: the 16-byte header and the `unix_api_t` table |
-| `apps/*.c`, `apps/ipc_ring.h`, `apps/app.ld` | `cmake/guest-apps.cmake`, the example Makefiles (`app.ld`) | the 7 built-in ARM apps and the ARM app linker script |
-| `apps_rv/*.c`, `apps_rv/app_rv.ld` | `cmake/guest-apps.cmake`, the example Makefiles (`app_rv.ld`) | the 7 built-in RISC-V apps and the RISC-V app linker script |
-| `rv_sup/` | `cmake/guest-apps.cmake` (ARM root); `rv_bridge.h` also in the RISC-V examples | the RISC-V guest supervisor (`rv_sup.c`, `rv_entry.S`, `rv_sup.ld`); `rv_bridge.h` gives `URV3_MAGIC` and the mailbox |
+| `unix_abi.h` | the OS, libunix, the supervisors | the app ABI: the `unix_api_t` table and the argument block |
+| `libunix/` | `cmake/guest-apps.cmake`, the example Makefiles (`elf-app.mk`) | the C library of the apps, for both ISAs: `crt0` (`main (argc, argv)`), `printf`, strings, the calls into the OS |
+| `apps/*.c`, `apps/ipc_ring.h`, `apps/app_elf.ld` | `cmake/guest-apps.cmake`, the example Makefiles (`app_elf.ld`) | the 7 built-in ARM apps and the `.ELF` app linker script (both ISAs) |
+| `apps_rv/*.c` | `cmake/guest-apps.cmake` | the 7 built-in RISC-V apps |
+| `rv_sup/` | `cmake/guest-apps.cmake` (ARM root) | the RISC-V guest supervisor (`rv_sup.c`, `rv_entry.S`, `rv_sup.ld`); `rv_bridge.h` gives the mailbox |
 
 The original tree also had `apps/calc.c`, an ARM FPU demo app that was
 never part of the normal build (only an optional `make app-calc` target).

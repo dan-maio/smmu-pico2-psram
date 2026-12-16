@@ -2,7 +2,8 @@
  * arm_sup.c - Cortex-M33 Core 1 Guest Supervisor for RP2350-UnixMixt (Option 1C).
  *
  * Runs on Core 1 ONLY when Core 0 is booted as Hazard3 RISC-V Root and one or
- * more ARM Cortex-M33 PIC apps (*.BIN, magic="UPIC") are launched.
+ * more ARM Cortex-M33 .ELF apps are launched (placed and linked by the root;
+ * the supervisor starts each at its app_entry).
  *
  * Provides:
  *   1. Cortex-M33 dual-region MPU trap window blocking 0x60000000 - 0x6FFFFFFF

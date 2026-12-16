@@ -1,6 +1,7 @@
 /*
- * unix_abi.h - Syscall table & binary header ABI for dynamically loaded
- *              Cortex-M33 PIC userland apps on rp2350-unix-lite.
+ * unix_abi.h - The system-call table and argument block of the .ELF apps
+ *              (ARM and RISC-V) on rp2350-unix-lite / -mixt. Apps use it
+ *              through libunix (libunix/unix.h).
  *
  * Processes run UNPINNED across both Cortex-M33 cores (Core 0 + Core 1) and
  * can spawn worker threads via thread_create()/thread_join() sharing the
@@ -17,8 +18,6 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-
-#define UPIC_MAGIC 0x43495055u /* "UPIC" */
 
 /* Protection & mmap flags (mirrors tlb_smmu/posix.h). */
 #define U_PROT_NONE  0x0u
@@ -85,8 +84,7 @@ typedef struct unix_api
 typedef int (*upic_entry_fn) (const unix_api_t* sys, uint32_t arg);
 
 /* The second argument of app_entry: the address of the process's command
- * line, kept in its slot. libunix's crt0 turns it into main (argc, argv);
- * a .BIN app gets the same address and may use it as a plain number. */
+ * line, kept in its slot. libunix's crt0 turns it into main (argc, argv). */
 #define UNIX_MAX_ARGS 8u
 typedef struct unix_args
 {
@@ -94,15 +92,6 @@ typedef struct unix_args
   char*    argv[UNIX_MAX_ARGS + 1u];    /* argv[argc] = NULL */
   char     str[128];                    /* the strings argv points into */
 } unix_args_t;
-
-/* 16-byte header at offset 0 of every .BIN app stored on FAT32. */
-typedef struct upic_header
-{
-  uint32_t magic;        /* UPIC_MAGIC */
-  uint32_t entry_offset; /* byte offset from header start to Thumb entry */
-  uint32_t code_bytes;   /* reserved */
-  uint32_t flags;        /* reserved */
-} upic_header_t;
 
 #ifdef __cplusplus
 }

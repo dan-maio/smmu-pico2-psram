@@ -30,7 +30,7 @@ rows, seen = [], set()
 for i, arg in enumerate(args):
     fat, path = arg.split("=", 1)
     if not re.fullmatch(r"[A-Z0-9_\-]{1,8}(\.[A-Z0-9_\-]{1,3})?", fat):
-        sys.exit(f"seed-apps.py: '{fat}' ({path}) is not an 8.3 name like MYAPP.BIN or MYAPP.ELF")
+        sys.exit(f"seed-apps.py: '{fat}' ({path}) is not an 8.3 name like MYAPP.ELF")
     if fat in seen or fat == "README.TXT":
         sys.exit(f"seed-apps.py: '{fat}' is given twice (or is README.TXT)")
     seen.add(fat)

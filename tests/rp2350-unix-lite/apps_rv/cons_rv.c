@@ -1,64 +1,31 @@
 /*
- * cons_rv.c - Native Hazard3 RISC-V POSIX SHM Consumer (/CONS-RV.BIN).
+ * cons_rv.c - SHM consumer (/CONS-RV.ELF), RISC-V.
  *
- * Attaches to the exact same 64 KB POSIX SHM segment "ipc0" (@ 0x6FF00000)
- * as ARM PROD.ELF! Reads & verifies every 1 KB frame published by ARM (or
- * RISC-V) using real RV32A AMOADD.W cross-architecture atomics until killed.
+ * Opens the shared region "ipc0" (ipc_ring.h) and, until killed, reads and
+ * checks each frame the producer writes, counting the good ones with a
+ * cross-ISA atomic add.
  */
-
+#include "unix.h"
 #include "../apps/ipc_ring.h"
-#include "../rv_sup/rv_bridge.h"
-#include "../unix_abi.h"
 
-int app_entry (const unix_api_t* sys, uint32_t arg);
-
-__attribute__ ((section (".upic_header"), used))
-const upic_header_t g_hdr = {
-  URV3_MAGIC,
-  16u,
-  0u,
-  2u
-};
-
-static unsigned
-append_u32 (char* dst, unsigned pos, uint32_t v)
-{
-  char     tmp[12];
-  unsigned n = 0u;
-  do
-    {
-      tmp[n++] = (char)('0' + (v % 10u));
-      v /= 10u;
-    }
-  while (v != 0u);
-  while (n > 0u)
-    dst[pos++] = tmp[--n];
-  return pos;
-}
-
-__attribute__ ((section (".text.app_entry"), used))
 int
-app_entry (const unix_api_t* sys, uint32_t arg)
+main (void)
 {
-  (void)arg;
-  uint32_t asid = sys->getasid ();
+  uint32_t asid = sys_getasid ();
 
-  char name[8];
-  name[0] = 'i'; name[1] = 'p'; name[2] = 'c'; name[3] = '0'; name[4] = '\0';
-
-  ipc_ring_t* ring = (ipc_ring_t*)sys->shm_open (name, IPC_SHM_BYTES, U_SHM_CREAT);
+  ipc_ring_t* ring = (ipc_ring_t*)sys_shm_open ("ipc0", IPC_SHM_BYTES, SHM_CREAT);
   if (!ring)
     return -1;
 
   uint32_t bad = 0u;
   uint32_t rd  = __atomic_load_n (&ring->seq_rd, __ATOMIC_ACQUIRE);
 
-  while (!sys->should_stop ())
+  while (!sys_should_stop ())
     {
       uint32_t wr = __atomic_load_n (&ring->seq_wr, __ATOMIC_ACQUIRE);
       if (rd >= wr)
         {
-          sys->sleep_ms (10u);
+          usleep (10000u);
           continue;
         }
 
@@ -71,32 +38,17 @@ app_entry (const unix_api_t* sys, uint32_t arg)
       if (!ok)
         bad++;
 
-      /* Cross-architecture atomic fetch-add inside 0x6FF00000 SHM (SIO lock 31)! */
-      uint32_t tot = sys->atomic_add (&ring->total_ok, ok ? 1u : 0u)
+      /* Cross-architecture atomic fetch-add in the SHM window. */
+      uint32_t tot = sys_atomic_add (&ring->total_ok, ok ? 1u : 0u)
                      + (ok ? 1u : 0u);
       __atomic_store_n (&ring->seq_rd, rd + 1u, __ATOMIC_RELEASE);
 
-      char     line[64];
-      unsigned pos = 0u;
-      line[pos++] = '['; line[pos++] = 'C'; line[pos++] = 'O'; line[pos++] = 'N';
-      line[pos++] = 'S'; line[pos++] = '-'; line[pos++] = 'R'; line[pos++] = 'V';
-      line[pos++] = ']'; line[pos++] = ' '; line[pos++] = 'i'; line[pos++] = 't';
-      line[pos++] = 'e'; line[pos++] = 'r'; line[pos++] = '=';
-      pos         = append_u32 (line, pos, rd);
-      line[pos++] = ' '; line[pos++] = 'r'; line[pos++] = 'v'; line[pos++] = '3';
-      line[pos++] = '2'; line[pos++] = ' '; line[pos++] = 't'; line[pos++] = 'o';
-      line[pos++] = 't'; line[pos++] = '=';
-      pos         = append_u32 (line, pos, tot);
-      line[pos++] = ' ';
-      line[pos++] = ok ? 'O' : 'F';
-      line[pos++] = ok ? 'K' : 'A';
-      line[pos++] = '\n';
-      line[pos]   = '\0';
-      sys->puts (line);
+      printf ("[CONS-RV] iter=%lu rv32 tot=%lu %s\n", (unsigned long)rd,
+              (unsigned long)tot, ok ? "OK" : "FA");
 
       rd++;
     }
 
-  (void)sys->shm_close (name);
+  (void)sys_shm_close ("ipc0");
   return (bad == 0u) ? (int)(0xA00u + asid) : -2;
 }

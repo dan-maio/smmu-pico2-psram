@@ -11,7 +11,6 @@
 
 #include <stdint.h>
 
-#define URV3_MAGIC         0x33565255u /* "URV3" - Hazard3 RV32IMAC PIC app */
 #define RV_SUP_BASE        0x2007E000u /* 4 KB supervisor text/data/bss */
 #define RV_SUP_ENTRY       0x2007E200u /* fixed rv_start entry point */
 #define RV_BRIDGE_ADDR     0x2007F000u /* 1 KB shared ARM<->RV32 mailbox */

@@ -801,3 +801,58 @@ runtime fails at load with a clear message.
 New self-test group (2 checks, when both files are in the image):
 `spawn OPER.ELF OPER-RV.ELF`, then `wait` must succeed (OPER returns -1 on
 a wrong result). **Not run yet: the board.**
+
+# 20. No more `.BIN`: every app an `.ELF`
+
+The last step of the plan in Section 14 that touches the format: the seven
+RISC-V built-ins of `tests/rp2350-unix-lite/apps_rv/` (H-RV, VMEM-RV,
+SMP-RV, PROD-RV, CONS-RV, QUIET-RV, CASE-RV) are now `.ELF` apps with
+`main (argc, argv)` and libunix, and the flat-binary path is removed.
+
+## 20.1 The apps
+
+Each `*_rv.c` was rewritten with libunix and keeps its output text, log
+file (`HELLORV.LOG`, `XXX.TXT`) and exit code (`0x900`, `0x700`, `0xC00`,
+`0xD00`, `0xB00`, `0xA00`, `0xE00` + ASID), so the self-test and the board
+scripts see the same thing. Where the old code used `arg` as a pattern
+seed, the new one uses the ASID (or PID), as the ARM conversions did
+(`arg` is now the address of the argument block). CMake builds them with
+`app_elf()`, like every other app.
+
+| App | `.BIN` before | `.ELF` file | placed |
+|---|---|---|---|
+| H-RV | 556 B | 22,448 B | 8,136 B |
+| VMEM-RV | 584 B | 22,364 B | 8,152 B |
+| SMP-RV | 832 B | 22,820 B | 8,364 B |
+| PROD-RV, CONS-RV | 596 B, 584 B | 22,340 B, 22,420 B | 8,156 B, 8,136 B |
+| CASE-RV | 280 B | 22,176 B | 8,000 B |
+| QUIET-RV (no `printf`) | 244 B | 3,592 B | 824 B |
+
+The growth is libunix's `printf`: its `%f` is computed in `float`, which on
+Hazard3 is libgcc's soft float, so every RISC-V app that prints carries
+those routines (about 7 KB placed, the rest of the file is relocations and
+symbols; Section 19.3). It fits the slot easily (8 KB of 24 KB). A
+`printf` without `%f` for apps that do not need it would make them much
+smaller (not measured; QUIET-RV, which does not print, places 824 B); not
+done.
+
+## 20.2 What was removed
+
+- `exec`'s flat-binary branch, `upic_header_t`, `UPIC_MAGIC` /
+  `URV3_MAGIC`, `NATIVE_MAGIC` / `GUEST_MAGIC`: a file that is not an ELF
+  object is refused (`is not an .ELF app`).
+- The `ELF_APPS` switch: the loader is always there.
+- `apps/app.ld`, `apps_rv/app_rv.ld`, the `-fPIC` app flags;
+  `guest_bin()` became `sup_bin()`, which builds only the two guest
+  supervisors (raw binaries the root copies to Core 1's address; not apps).
+- `kill NAME` matches `NAME.ELF` only.
+
+## 20.3 Tested
+
+| What | Where | Result |
+|---|---|---|
+| H-RV, QUIET-RV, CASE-RV, VMEM-RV, PROD-RV, CONS-RV | QEMU riscv32 `virt`, `main.cpp`'s loader | same output as before; exit `0x903`, `0x703`, `0xC03` (`Hello_RP2350!` -> `hELLO_rp2350!`), `0xD03`, `0xB03`, `0xA03` |
+| SMP-RV | same | runs; reports `FA` only because the harness's `mmap` ignores the fixed address `0x60000000` the app writes to (as the ARM SMPAPP, which passes on the board) |
+| both roots, `APPS=all` | build | all 16 built-ins `.ELF`, no imports |
+
+**Not run yet: the board.** The self-test counts do not change.

@@ -103,8 +103,8 @@ reset the probe's internal UART ring buffer automatically on open (Section 6.5.8
 | MMU library | `libtlb_smmu` for Arm (MPU trap window) | `libtlb_smmu` for RISC-V (locked PMP trap window) |
 | `ARCHSEL` normally | `0x0` (Arm + Arm) | `0x3` (RISC-V + RISC-V) |
 | `ARCHSEL` with a guest app running | `0x2` (Core 1 = RISC-V) | `0x1` (Core 1 = Arm) |
-| Native apps | ARM `.ELF` (or a `UPIC` flat binary, `0x43495055`) | RISC-V `.ELF` (`*-RV.ELF`), or a `URV3` flat binary (`"URV3"`, `0x33565255`) |
-| Guest apps | RISC-V `.ELF` (`*-RV.ELF`) or `URV3` (`*-RV.BIN`) | ARM `.ELF` (`*.ELF`; or `UPIC`) |
+| Native apps | ARM `.ELF` (`e_machine` 40) | RISC-V `.ELF` (`*-RV.ELF`, `e_machine` 243) |
+| Guest apps | RISC-V `.ELF` (`*-RV.ELF`) | ARM `.ELF` (`*.ELF`) |
 | Guest supervisor | `rv_sup.bin`, 2,884 B, at `0x2007E000` | `arm_sup.bin`, 4,044 B, at `0x2007C000` |
 | Wake-up between cores (IPI) | SIO FIFO interrupt | CLINT `msip` software interrupt |
 | Shell prompt | `rp2350-arm:/# ` | `rp2350-riscv:/# ` |
@@ -143,7 +143,6 @@ names:
 |---|---|---|
 | `ROOT_NAME` | `"ARM"` | `"RISC-V"` |
 | `NATIVE_ARCH` / `GUEST_ARCH` | `"ARM"` / `"RV32"` | `"RV32"` / `"ARM"` |
-| `NATIVE_MAGIC` / `GUEST_MAGIC` | `UPIC` / `URV3` | `URV3` / `UPIC` |
 | `ARCHSEL_NATIVE` / `ARCHSEL_GUEST` | `0x0` / `0x2` | `0x3` / `0x1` |
 | `GUEST_SUP_BIN` / `GUEST_SUP_BASE` | `rv_sup` / `0x2007E000` | `arm_sup` / `0x2007C000` |
 | `ENTRY_ISA_BIT` | `1` (Thumb bit for Arm entry points) | `0` |
@@ -165,7 +164,7 @@ Beyond that, only three places have a real `#if ROOT_RV`:
 The boot self-test names apps by **role**, not by file name: `N_HELLO`,
 `N_SMP`, `N_PROD` ... are the native apps; `G_HELLO`, `G_PROD`, `G_CASE` ...
 are the guest apps. On the ARM root `N_HELLO` is `HELLO.ELF` and `G_HELLO` is
-`H-RV.BIN`; on the RISC-V root it is the other way round. So the same
+`H-RV.ELF`; on the RISC-V root it is the other way round. So the same
 checks test native apps natively and guest apps through the Core 1 switch on
 both roots.
 
@@ -349,7 +348,7 @@ cd micro-os-tlb-smmu-elf
 ./shell.sh --attach              # talk to the board that is already running
 ./shell.sh --mux                 # split-screen on the running board (no flash)
 ./shell.sh --pty                 # Linux PTYs on the running board (no flash)
-./shell.sh --push MYAPP.BIN      # copy a file to the SD card over UART0
+./shell.sh --push MYAPP.ELF      # copy a file to the SD card over UART0
 ./shell.sh --pull HELLO.LOG      # copy a file from the SD card to the PC
 ./shell.sh --cmd "ls"            # run one shell command and print the reply
 ```
@@ -393,8 +392,8 @@ build the apps into the image, and `main.cpp` writes them at every boot:
 ./shell.sh --root arm                                   # no app
 ./shell.sh --root arm --all                             # all apps (27)
 ./shell.sh --root arm --apps "HELLO MAT-ARM MAT-RV"     # only these 3 built-in apps
-./shell.sh --root riscv --app ../MYAPP.BIN              # only your app
-./shell.sh --root arm --apps "HELLO H-RV" --app ~/x/A.BIN --app ~/x/B.BIN
+./shell.sh --root riscv --app ../MYAPP.ELF              # only your app
+./shell.sh --root arm --apps "HELLO H-RV" --app ~/x/A.ELF --app ~/x/B.ELF
 ```
 
 - **`--all`**: all apps. These are the 16 built-in apps, plus the
@@ -403,13 +402,13 @@ build the apps into the image, and `main.cpp` writes them at every boot:
   `TSND-RV.ELF`, `TRCV-RV.ELF`), and the C++ `.ELF` apps CPPDEMO and CPPEH
   (`CPPDEMO.ELF`, `CPPEH.ELF`, ARM root only for now): 27 in all. `shell.sh`
   runs `make` in `tests/rp2350-unix-mixt/calc/`, `oper/`, `tpc/`,
-  `tpc-split/`, `cppdemo/` and `cppeh/` first, then adds their `.BIN` and `.ELF` files as with `--app`. Combined with `--app`, a file of the
+  `tpc-split/`, `cppdemo/` and `cppeh/` first, then adds their `.ELF` files as with `--app`. Combined with `--app`, a file of the
   same name is refused as given twice.
 - **`--test` with `--root` implies `--all`**: the board tests run the
   built-in apps. `--test` without `--root` builds nothing; it tests the
   running board as it is.
 - **`--apps "LIST"`** (CMake `APPS`): names of built-in apps, separated by
-  spaces or commas. Case and `.BIN` / `.ELF` do not matter. `all` means all 16, and
+  spaces or commas. Case and the `.ELF` extension do not matter. `all` means all 16, and
   `none` (the `shell.sh` default) means none. The names are
   `HELLO VMEM SMPAPP PROD CONS QUIET CASE` (ARM),
   `H-RV PROD-RV CONS-RV CASE-RV VMEM-RV SMP-RV QUIET-RV` (RISC-V) and
@@ -418,17 +417,18 @@ build the apps into the image, and `main.cpp` writes them at every boot:
 - **`--app FILE`** (CMake `EXTRA_APPS`, a `;` list of absolute paths; can be
   repeated): a prebuilt app, written to the card under its file name in
   upper case. A relative path is taken from the folder `shell.sh` is called
-  from. The name must be 8.3 (`MYAPP.BIN`, `MYAPP.ELF`), must not be one of
+  from. The name must be 8.3 (`MYAPP.ELF`), must not be one of
   the chosen built-in apps or `README.TXT`, and the file must be 1 to 40,959
   bytes (`exec` reads it into the slot's image area and main stack before
   the app starts). Otherwise the build stops with a message. The build doesn't check
-  the app itself: `exec` does (an ARM or RISC-V ELF object, or a `URV3` / `UPIC` flat binary).
+  the app itself: `exec` does (an ARM or RISC-V ELF relocatable object).
 - **Only the chosen apps are compiled** and put in flash. The boot log
   lists them under `Installed apps (N):` (`N = 0` by default).
 - **They are rewritten at every boot.** Building without them does not
   delete anything: files already on the card (from an earlier `--all` or
   `--push`) stay until you `rm` them. `rm` takes several names and the
-  wildcards `*` and `?`: `rm *.BIN` removes every `.BIN` file. The apps built
+  wildcards `*` and `?`: `rm *.BIN` removes the `.BIN` files left by
+  older builds (the OS no longer runs them). The apps built
   into the image come back at the next boot, as they are written at every
   boot.
 - **`README.TXT`** (a one-line banner) is still written by `main.cpp` at
@@ -497,7 +497,7 @@ Prompt `rp2350-arm:/# ` (ARM root) or `rp2350-riscv:/# ` (RISC-V root), full lin
 | `help` | list the commands |
 | `uname` | OS name, root ISA, clock, and active SD driver mode/clock |
 | `arch` | live `ARCHSEL_STATUS`, which ISA each core runs, switch count, CPUs online |
-| `ls`, `cat <f>`, `write <f> <text>`, `rm <f> [...]` | FAT32 files on partition 1; `rm` takes several names and the wildcards `*` / `?` (`rm *.BIN`) |
+| `ls`, `cat <f>`, `write <f> <text>`, `rm <f> [...]` | FAT32 files on partition 1; `rm` takes several names and the wildcards `*` / `?` (`rm *.LOG`) |
 | `rx <f> <size>`, `tx <f>` | CRC32-checked file transfer (used by `xfer.py`) |
 | `exec <bin> [arg]` | start one app in the background (native or guest, decided by its header) |
 | `spawn <b1> [b2..b4]` | start up to 4 apps at once |
@@ -514,23 +514,23 @@ Prompt `rp2350-arm:/# ` (ARM root) or `rp2350-riscv:/# ` (RISC-V root), full lin
 The 16 built-in apps (both roots), on the SD card when built in with `--all`
 or `--apps` (Section 6.2.1):
 
-| Arm (`.ELF`) | RISC-V (`URV3`) | What it shows |
+| Arm (`.ELF`) | RISC-V (`.ELF`) | What it shows |
 |---|---|---|
-| `HELLO.ELF` | `H-RV.BIN` | maps 4 MB of VRAM, checks it, writes `HELLO.LOG` / `HELLORV.LOG` |
-| `QUIET.ELF` | `QUIET-RV.BIN` | headless (never prints, gets no window), writes `/XXX.TXT` |
-| `CASE.ELF` | `CASE-RV.BIN` | keyboard: swaps the case of what you type in its window |
-| `SMPAPP.ELF` | `SMP-RV.BIN` | two threads verifying 8 MB of VRAM (threads only when native) |
-| `PROD.ELF` | `PROD-RV.BIN` | shared-memory producer on segment `ipc0` |
-| `CONS.ELF` | `CONS-RV.BIN` | shared-memory consumer on `ipc0` |
-| `VMEM.ELF` | `VMEM-RV.BIN` | 16 MB VRAM loop that forces SD swap traffic |
+| `HELLO.ELF` | `H-RV.ELF` | maps 4 MB of VRAM, checks it, writes `HELLO.LOG` / `HELLORV.LOG` |
+| `QUIET.ELF` | `QUIET-RV.ELF` | headless (never prints, gets no window), writes `/XXX.TXT` |
+| `CASE.ELF` | `CASE-RV.ELF` | keyboard: swaps the case of what you type in its window |
+| `SMPAPP.ELF` | `SMP-RV.ELF` | two threads verifying 8 MB of VRAM (threads only when native) |
+| `PROD.ELF` | `PROD-RV.ELF` | shared-memory producer on segment `ipc0` |
+| `CONS.ELF` | `CONS-RV.ELF` | shared-memory consumer on `ipc0` |
+| `VMEM.ELF` | `VMEM-RV.ELF` | 16 MB VRAM loop that forces SD swap traffic |
 | `MAT-ARM.ELF` | `MAT-RV.ELF` | 1000x1000 float linear solvers: block LU on the Arm FPU / SOR in software float (Section 8.9) |
 
 Example session on either root (shown with the ARM root's prompt):
 
 ```text
 rp2350-arm:/# arch
-rp2350-arm:/# exec H-RV.BIN                      # native on the RISC-V root, guest on the ARM root
-rp2350-arm:/# spawn PROD.ELF CONS-RV.BIN         # Arm producer -> shared memory -> RISC-V consumer
+rp2350-arm:/# exec H-RV.ELF                      # native on the RISC-V root, guest on the ARM root
+rp2350-arm:/# spawn PROD.ELF CONS-RV.ELF         # Arm producer -> shared memory -> RISC-V consumer
 rp2350-arm:/# ps
 rp2350-arm:/# kill all
 rp2350-arm:/# shm rm ipc0
@@ -728,7 +728,7 @@ The OS keeps running meanwhile: a pushed app can be run with `exec` at once.
 | built into the firmware (`./shell.sh --root … --app FILE`, 6.2.1) | yes | the way `HELLO.ELF` … `MAT-RV.ELF` get there |
 
 - **Short names only.** The board's FAT32 code reads only 8.3 names in the
-  root folder, and skips long-name entries. Use names like `MYAPP.BIN`.
+  root folder, and skips long-name entries. Use names like `MYAPP.ELF`.
 - **Not the names of apps built into the image.** At every boot `main.cpp`
   writes the apps built into the image (`--all`, `--apps`, `--app`) again,
   without checking first. A file with one of those names is replaced at the
@@ -990,63 +990,48 @@ cores, as the `micro-os-plus-iii-riscv` board tests do.
 
 ## 8.1 What an app is
 
-In this branch, **ARM apps are `.ELF` files**: the compiler's relocatable
-object, placed and linked by the OS (SCL's `scl::reloc`), written as a
-normal C program (`main (argc, argv)`, `printf`) with libunix, or in C++.
-That is described in `docs/new_app.md` and `docs/cpp_apps_design.md`
-§18. RISC-V apps can be `.ELF` objects too (the examples of
-`tests/rp2350-unix-mixt/`: `OPER-RV.ELF`, `TPC-RV.ELF`, `MAT-RV.ELF`,
-...), loaded by the same loader with its RISC-V relocations; an `.ELF` app
-file is at most 40,959 bytes (`new_app.md` §7). Only the seven RISC-V
-built-ins of `apps_rv/` (`H-RV.BIN` …) are still **flat `.BIN` files**,
-as below.
+**Every app is an `.ELF` file**: the compiler's relocatable object (`gcc
+-r`), placed and linked by the OS at `exec` (SCL's `scl::reloc`, with its
+ARM and RISC-V relocation appliers). It is written as a normal C program
+(`main (argc, argv)`, `printf`) with libunix, or in C++. The same source
+builds for both ISAs (`NAME.ELF`, `NAME-RV.ELF`), and **the same file runs
+on both roots**: on one root natively, on the other as a guest on Core 1.
+The OS decides by the file (the ELF `e_machine`); your app does not have
+to know. The return value of `main` becomes the exit code shown by `ps`,
+`wait` and `kill`. Step by step: `docs/new_app.md`; the design:
+`docs/cpp_apps_design.md` §16 to §20.
 
-A `.BIN` app is a **flat binary file** on the FAT32 partition, at most
-**24 KB** (the image area), built **position-independent** (it runs wherever the OS
-copies it) and **without any C library**. It starts with a 16-byte header:
-
-```c
-typedef struct upic_header {
-  uint32_t magic;        /* UPIC_MAGIC (Arm) or URV3_MAGIC (RISC-V) */
-  uint32_t entry_offset; /* 16: the entry function follows the header */
-  uint32_t code_bytes;   /* reserved (the loader uses the file size) */
-  uint32_t flags;        /* reserved */
-} upic_header_t;
-```
-
-and has one entry function, which receives the system-call table:
+Underneath, libunix's start code defines the entry the loader looks for,
 
 ```c
 int app_entry (const unix_api_t* sys, uint32_t arg);
 ```
 
-(an ARM `.ELF` app with libunix has it too: libunix's `crt0` defines it
-and calls `main`). `arg` is the address of the argument block of `exec NAME
-args` (`unix_args_t`). The return value becomes the exit code shown by `ps`,
-`wait` and `kill`. **The same app runs on both roots**: on one root
-natively, on the other as a guest on Core 1. The OS decides by the file
-(`magic`, or the ELF machine); your app does not have to know.
+keeps `sys` (the system-call table, Section 8.3) for libunix's functions,
+and calls `main` with the argument block `arg` points to (`unix_args_t`,
+from `exec NAME args`).
 
 ## 8.2 The rules (both ISAs)
 
-- **No global or static variables that change.** `app.ld` and `app_rv.ld`
-  throw away `.data` and `.bss`. Use local variables (stack) or memory from
-  `sys->mmap()` / `sys->vmalloc()`. Constant tables (`const`) are fine.
-- **No C library.** No `printf`, `strlen`, `memcpy` from libc; write small
-  helpers yourself (see `hello.c`), or let GCC inline them.
-- **Size limit 24 KB** for the whole file, header included (the image
-  area it is copied into).
+- **Global and static variables are fine:** `.data` and `.bss` are placed
+  in the slot with the code.
+- **No C library** from the toolchain: libunix gives `printf`, the string
+  functions and the calls into the OS (`new_app.md` §4).
+- **Size limit:** the file is at most 40,959 bytes, and what the loader
+  places at most 24 KB (the image area; `new_app.md` §7).
 - **Stack:** 16 KB for the app's main thread (on a guest too), 4 KB for the
   second thread of a native app. Bigger data goes to VRAM, not the stack.
 - **Float:** Arm apps have the hardware FPU (single precision,
   `-mfloat-abi=hard -mfpu=fpv5-sp-d16`). **Hazard3 has no FPU**: a RISC-V app
-  that uses `float` must be linked with `-lgcc`, which adds the software
-  float routines (about 4 KB) to the app.
-- **File names** for `write_file`/`read_file` are FAT 8.3 names written as 11
-  characters with spaces, without the dot: `"HELLO   LOG"` is `HELLO.LOG`.
-- **Long loops must check `sys->should_stop()`** so `kill` and `Ctrl-C` can
-  stop them, and should call `sys->sleep_ms()` or `sys->yield()` now and
-  then (guest apps share Core 1 cooperatively).
+  is linked with `-lgcc`, which adds the software float routines; libunix's
+  `printf` (with `%f`) needs them, so every RISC-V app that prints carries
+  them (about 7 KB placed).
+- **File names** for `sys_write_file` / `sys_read_file` are FAT 8.3 names
+  written as 11 characters with spaces, without the dot: `"HELLO   LOG"` is
+  `HELLO.LOG`.
+- **Long loops must check `sys_should_stop()`** so `kill` and `Ctrl-C` can
+  stop them, and should call `usleep()` or `sched_yield()` now and then
+  (guest apps share Core 1 cooperatively).
 
 ## 8.3 The system calls (`unix_abi.h`)
 
@@ -1109,24 +1094,17 @@ memory, the same ASID and the same swap.
 | `calc/` | `CALC.ELF` | ARM only: a C program with `main` and `printf` (libunix); an FPU sum over 8 MB of virtual memory |
 
 In short: copy a folder, rename the source and the names in the Makefile,
-run `make` there (it uses the compilers in `xpacks/.bin` and the ABI of
-`tests/rp2350-unix-lite`), then `./shell.sh --push MYAPP.ELF` and
-`exec MYAPP.ELF`. A `.BIN` must start with its 16-byte header, with
-`app_entry` at offset `0x10`; an `.ELF` has no header. An `.ELF` file is
-at most 40,959 bytes, a `.BIN` 24 KB. See `new_app.md` (§3 to §13; §15
-for `.BIN`).
+run `make` there (it uses the compilers in `xpacks/.bin`, libunix and
+the flags of `elf-app.mk`), then `./shell.sh --push MYAPP.ELF` and
+`exec MYAPP.ELF`. See `new_app.md`.
 
 ## 8.6 What the linker scripts do
 
-- **`apps/app_elf.ld`** (Arm `.ELF`, with `-r`): merges the many sections
-  of a C/C++ object into a few, so the loader's section limit holds.
-- **`apps/app.ld`** (Arm flat binary, no longer used by the apps): puts `.upic_header` at offset 0, then
-  `.text.app_entry`, then the rest of the code and constants; discards
-  `.data`, `.bss`, `.ARM.*` and notes. With `-fPIC`, GCC reaches constants and
-  functions PC-relative, so no relocation is needed.
-- **`apps_rv/app_rv.ld`** (RISC-V): the same layout, with the entry forced at
-  exactly `0x10`; also discards `.sdata`/`.sbss` (small data would need the
-  `gp` register, which apps do not own).
+- **`apps/app_elf.ld`** (both ISAs, with `-r`): merges the many sections
+  of a C/C++ object into a few, so the loader's section limit holds; puts
+  RISC-V's small-data sections (`.sdata`, `.sbss`, `.srodata`) with the
+  others (apps do not own `gp`) and drops `.eh_frame`. The output stays
+  relocatable: the loader places it and applies its relocations.
 
 ## 8.7 Native and guest: what changes for your app
 
@@ -1189,7 +1167,7 @@ its own), but the same binary is a guest on the other root.
 - `b = A x_true`, so at the end each app compares its `x` with `x_true` and
   prints the largest difference. **PASS** means it is below `1e-3`.
 
-**`MAT-ARM.ELF`: block LU, hardware FPU** (`solver/mat_arm.c`; 3,264 B as a `.BIN`, 8,900 B as an `.ELF` with `printf`)
+**`MAT-ARM.ELF`: block LU, hardware FPU** (`solver/mat_arm.c`; 8,900 B, 5,440 B placed)
 
 - The matrix is cut into 40 x 40 **tiles** of 25 x 25 floats (2,500 B). Each
   tile sits in its own 4 KB virtual page: 1,600 pages = 6.4 MB, plus one page
@@ -1257,8 +1235,8 @@ its own), but the same binary is a guest on the other root.
 The solvers are on the card only with `--all`, or with `--apps` naming
 `MAT-ARM` / `MAT-RV` (by default, `shell.sh` puts no app there; 6.2.1). A new app can be built in
 from source (one entry in `BUILTIN_APPS` of `cmake/guest-apps.cmake`), added
-prebuilt with `--app FILE.BIN`, or simply copied to a running board with
-`./shell.sh --push FILE.BIN`. `main.cpp` needs no change.
+prebuilt with `--app FILE.ELF`, or simply copied to a running board with
+`./shell.sh --push FILE.ELF`. `main.cpp` needs no change.
 
 # 9. Troubleshooting
 
@@ -1272,7 +1250,7 @@ prebuilt with `--app FILE.BIN`, or simply copied to a running board with
 | `run.sh` ends without `RESULT:` | the shell finished on Core 1 | read `s_fail`/`s_pass` over SWD (7.4) |
 | OpenOCD cannot flash after a RISC-V run | Arm debug ports unavailable | rescue reset (7.1), then flash |
 | RISC-V root hangs at SD initialisation | Hazard3 cycle counter stopped (`mcountinhibit`) | fixed in the RISC-V port (cleared on both harts) |
-| `exec: '...' invalid header` | a `.BIN` with a wrong magic or `entry_offset` | check the 16-byte header; magic `URV3` (or `UPIC`) |
+| `exec: '...' is not an .ELF app` | a file that is not an ELF object (e.g. a `.BIN` of an older build) | rebuild it as an `.ELF` (`new_app.md`); `rm *.BIN` removes the old ones |
 | `exec: all 4 process slots busy` | 4 apps already running | `ps`, then `kill` |
 | An app's thread call returns `-1` | it runs as a guest | threads exist only for native apps |
 | `tlb_sd_init` returns `-5` (`TLB_E_IO`) right after switching to `--sdio` | microSD card is still latched in SPI mode from an earlier `--spi` run (SD spec) | power-cycle the board once (unplug/replug USB or re-insert the microSD card); subsequent SDIO flashes need no power cycle |

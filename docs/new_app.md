@@ -61,9 +61,10 @@ tests/rp2350-unix-mixt/
 tests/rp2350-unix-lite/libunix/          the C library of the apps (Section 4)
 ```
 
-The built-in apps of `tests/rp2350-unix-lite` are `.ELF` too for ARM
-(HELLO, VMEM, ...); its seven RISC-V ones (H-RV, VMEM-RV, ...) are still
-flat `.BIN` files, the older format (Section 15).
+The 16 built-in apps (`tests/rp2350-unix-lite/apps/`, `apps_rv/` and
+`tests/rp2350-unix-mixt/solver/`, built by CMake) are `.ELF` apps the same
+way: every app is an `.ELF`. The flat `.BIN` format of earlier versions is
+gone (Section 15).
 
 All commands below run from the project folder `micro-os-tlb-smmu-elf/`,
 unless a step says otherwise.
@@ -493,7 +494,7 @@ threads, and `TPC.ELF` runs as the guest with one thread.
 1. **Read:** the file is read into the process slot, into its image area
    and main stack together (`p->image` + `p->stack0`, 24 + 16 KB, with
    `APP_IMAGE_KB = 24`): the thread has not started yet. It starts with
-   `\x7fELF`, so it is an `.ELF` app (else a flat `.BIN`, Section 15).
+   `\x7fELF`; anything else is refused (`is not an .ELF app`).
 2. **Which ISA:** `e_machine` 40 is ARM, 243 is RISC-V. Of the root's ISA
    it runs natively, else as a guest on Core 1.
 3. **Make room:** the file is moved to the end of the 40 KB (4-byte
@@ -895,6 +896,7 @@ of it (as OPER) runs everywhere.
 | Message / symptom | Cause / fix |
 |---|---|
 | `exec: cannot read 'X' from FAT32` | not on the card, or the name is not 8.3 upper case: `ls` |
+| `exec: 'X' is not an .ELF app` | not an ELF object: e.g. a `.BIN` of an older build (Section 15); `rm *.BIN` removes them |
 | `exec: 'X' is too big (an app file is at most 40959 bytes)` | the file itself is too big (it includes symbols and relocations) |
 | `exec: 'X' needs N bytes in the slot; with its M-byte file, K fit` | what the loader places, plus the file while it loads, does not fit in 40 KB (or placed > 24 KB): make it smaller, or move big data to `mmap` / `sys_vmalloc` |
 | `[scl] unresolved import: foo` + `an import the OS does not export` | the app uses something the OS does not give (`nm -u`): a libc / libstdc++ function. On the RISC-V root and for a guest, any import |
@@ -908,21 +910,19 @@ of it (as OPER) runs everywhere.
 | `TPC.ELF` replaced after a reboot | it was built into the firmware (`--app`); the flash copy is written at every boot |
 | `--push` says the port is busy | another program has the serial port: quit `--mux`, `screen`, ... |
 
-# 15. The older format: flat `.BIN` apps (RISC-V built-ins of rp2350-unix-lite)
+# 15. The older format: flat `.BIN` apps (removed)
 
-The seven RISC-V built-in apps of `tests/rp2350-unix-lite/apps_rv/` (H-RV,
-VMEM-RV, SMP-RV, PROD-RV, CONS-RV, QUIET-RV, CASE-RV) are still flat
-`.BIN` files, and `exec` still runs that format:
+Earlier versions ran **flat `.BIN` apps**: raw position-independent code
+(`-fPIC`, `objcopy -O binary`) behind a 16-byte header (magic `UPIC` for
+ARM, `URV3` for RISC-V, the entry offset), with `app_entry (sys, arg)` and
+no global variables or C library. Every app is now an `.ELF`, so `exec`
+refuses a `.BIN` (`is not an .ELF app`), and the header, the two magics and
+the linker scripts `app.ld` / `app_rv.ld` are gone. A `.BIN` left on the
+card by an older build is removed with `rm *.BIN`.
 
-- a 16-byte header at offset 0 (`upic_header_t` in `unix_abi.h`): magic
-  `URV3` (RISC-V; `UPIC` for ARM), the entry offset (16), 2 reserved
-  words;
-- the entry `int app_entry (const unix_api_t* sys, uint32_t arg)` right
-  after it, called with the same table and the same argument block;
-- position-independent code (`-fPIC`), linked with `apps_rv/app_rv.ld`
-  and turned into raw bytes with `objcopy -O binary`;
-- no global or static variables (the linker script discards `.data` and
-  `.bss`), no libunix: everything through `sys->...`;
-- at most 24 KB (the image area), copied there as it is.
-
-New apps should be `.ELF` files.
+To bring an old `.BIN` app over: keep its code, replace `app_entry (sys,
+arg)` by `main (argc, argv)` with `#include "unix.h"`, and the `sys->...`
+calls by libunix's (`printf`, `mmap`, `usleep`, `sys_should_stop`, ...;
+Section 4.4). Its hand-made strings and number formatting become `printf`.
+The seven RISC-V built-ins (`apps_rv/`) were converted that way, with the
+same output, log files and exit codes.
