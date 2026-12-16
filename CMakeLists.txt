@@ -39,6 +39,10 @@ option (SD_PIO_SDIO "SD card over PIO0 4-bit SDIO instead of SPI1" OFF)
 set (FRAMES_KB 128 CACHE STRING "SRAM page frames, KB")
 option (INTERACTIVE_SHELL "Interactive UART shell (OFF: run the self-test)" OFF)
 set (EXTRA_DEFS "" CACHE STRING "Extra compile definitions (;-list, without -D)")
+set (APPS "all" CACHE STRING
+     "Built-in apps put in the image and on the SD card: all, none, or names like 'HELLO MAT-ARM'")
+set (EXTRA_APPS "" CACHE STRING
+     "Your own prebuilt apps to add (absolute paths of 8.3-named .BIN files)")
 
 # --- µOS++ packages ---------------------------------------------------------
 set (UOS_XPACKS_DIR "${PROJECT_SOURCE_DIR}/build/xpacks"

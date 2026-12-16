@@ -18,8 +18,15 @@
 #   ./shell.sh --mux                   # attach dynamic TUI to already-running board
 #   ./shell.sh --push <file> [REMOTE]  # upload binary/file over UART0 & stay in shell
 #   ./shell.sh --pull <REMOTE> [local] # download FAT32 file to host over UART0
+#
+# Apps built into the image and written to the SD card at every boot:
+#   (no --apps)                        # all built-in apps
+#   --apps "HELLO MAT-ARM MAT-RV"      # only these ("none" = no built-in app)
+#   --app ~/x/MYAPP.BIN                # add your own prebuilt app (repeatable)
+#   e.g. ./shell.sh --root arm --apps "HELLO H-RV" --app ../MYAPP.BIN
 
 set -e
+CALLER_DIR="$(pwd)"   # --app paths are relative to where shell.sh is called
 cd "$(dirname "$0")"
 
 # The compilers and OpenOCD are the xPacks of package.json, linked into
@@ -45,6 +52,8 @@ MODE="flash"
 EXTRA_ACTION=""
 ROOT_GIVEN=0
 PUSH_ARGS=""
+APPS="all"           # --apps; without it, all built-in apps
+EXTRA_APPS=""        # --app FILE..., absolute paths separated by ';'
 
 OPENOCD=${OPENOCD:-$XP_BIN/openocd}     # xPack openocd (package.json)
 TOOLS_DIR="tests/rp2350-unix-mixt"   # mux.py, xfer.py, term.py, test-shell.py
@@ -83,6 +92,20 @@ while [ $# -gt 0 ]; do
     --cmd)
       shift
       exec "$TOOLS_DIR/xfer.py" cmd "$DEV" "$@" ;;
+    --apps)
+      shift
+      APPS="${1:?--apps needs a list, e.g. --apps \"HELLO MAT-ARM\"}"
+      shift ;;
+    --apps=*)
+      APPS="${1#--apps=}"
+      shift ;;
+    --app)
+      shift
+      APP_FILE="${1:?--app needs a file}"
+      case "$APP_FILE" in /*) ;; *) APP_FILE="$CALLER_DIR/$APP_FILE" ;; esac
+      [ -f "$APP_FILE" ] || { echo "ERROR: --app: file '$APP_FILE' not found"; exit 1; }
+      EXTRA_APPS="${EXTRA_APPS:+$EXTRA_APPS;}$APP_FILE"
+      shift ;;
     --sd-mhz)
       shift
       SD_SPI_MHZ="${1:-42}"
@@ -104,7 +127,7 @@ while [ $# -gt 0 ]; do
       DEV="${1#--dev=}"
       shift ;;
     -h|--help)
-      echo "Usage: $0 [--root arm|riscv] [--sdio|--spi] [--sd-mhz N] [--dev /dev/ttyACMx] [--attach | --mux | --pty | --test | --push <f> [R] | --pull <R> [l] | --cmd <c>]"
+      echo "Usage: $0 [--root arm|riscv] [--sdio|--spi] [--sd-mhz N] [--apps "LIST"|all|none] [--app FILE]... [--dev /dev/ttyACMx] [--attach | --mux | --pty | --test | --push <f> [R] | --pull <R> [l] | --cmd <c>]"
       exit 0 ;;
     *)
       echo "Unknown option: $1 (try --help)"
@@ -142,7 +165,8 @@ if [ "$MODE" = "flash" ]; then
   fi
   [ -f build/xpacks/@micro-os-plus/micro-os-plus-iii/CMakeLists.txt ] || scripts/clone-deps.sh
   cmake --preset "$ROOT_ISA" -DSYS_KHZ="$SYS_KHZ" -DSD_SPI_MHZ="$SD_SPI_MHZ" \
-        -DSD_PIO_SDIO="$SD_PIO_SDIO" -DINTERACTIVE_SHELL=ON >/dev/null
+        -DSD_PIO_SDIO="$SD_PIO_SDIO" -DINTERACTIVE_SHELL=ON \
+        -DAPPS="$APPS" -DEXTRA_APPS="$EXTRA_APPS" >/dev/null
   cmake --build --preset "$ROOT_ISA"
 
   echo "==> Flashing ${ELF} (root=${ROOT_ISA}) to Waveshare RP2350-PiZero..."

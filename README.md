@@ -290,11 +290,15 @@ function compiles and links each one, then makes a raw `.bin` with `objcopy`:
 | `rv_sup` (ARM root only) | `tests/rp2350-unix-lite/rv_sup/` | `rv_sup.ld`, at `0x2007E000` |
 | `arm_sup` (RISC-V root only) | `tests/rp2350-unix-mixt/arm_sup/` | `arm_sup.ld`, at `0x2007C000` |
 
-`cmake/seed-apps.py` then packs every `.bin` into
-`build/arm/gen/seed_apps.h` (`build/riscv/gen/seed_apps_rv.h` for the RISC-V
-root), one array per app (`g_seed_mat_arm_bin[]`, ...). `main.cpp` includes
-it, so the apps are inside the firmware. At every boot, `main.cpp` writes
-them to the FAT32 partition of the SD card.
+Only the apps chosen with `APPS` (default `all`) are built. The prebuilt
+files of `EXTRA_APPS` are added to them (Section 7.7). `cmake/seed-apps.py`
+then packs them into `build/arm/gen/seed_apps.h`
+(`build/riscv/gen/seed_apps_rv.h` for the RISC-V root): one array per app,
+plus a table `g_seed_apps[]` of names, data and sizes (`SEED_NAPPS` rows).
+The guest supervisor gets its own array (`g_seed_rv_sup_bin[]` /
+`g_seed_arm_sup_bin[]`). `main.cpp` includes the header, so the apps are
+inside the firmware. At every boot, `main.cpp` writes every app in the table
+to the FAT32 partition of the SD card.
 
 ## 6.5 Options
 
@@ -310,6 +314,8 @@ only what changed.
 | `FRAMES_KB` | `128` | SRAM page frames |
 | `INTERACTIVE_SHELL` | `ON` in the presets | `OFF` = the self-test image |
 | `EXTRA_DEFS` | empty | extra definitions, a `;` list, e.g. `UNIX_SWAP_KIND=TLB_SWAP_SDCARD` |
+| `APPS` | `all` | built-in apps in the image and on the card: `all`, `none`, or names (`--apps`, Section 7.7) |
+| `EXTRA_APPS` | empty | your own prebuilt apps, absolute paths, a `;` list (`--app`, Section 7.7) |
 | `UOS_XPACKS_DIR` | `build/xpacks` | where `@micro-os-plus/` is |
 
 Example, an SDIO image at 25 MHz:
@@ -342,6 +348,7 @@ image is byte-identical whatever folder the project is in.
 ./shell.sh --root arm --test       # build + flash, then the two board tests (Section 7.5)
 ./shell.sh --root arm --sdio       # SD over PIO0 4-bit SDIO (one USB power-cycle after SPI)
 ./shell.sh --root arm --sd-mhz 25  # SD clock
+./shell.sh --root arm --apps "HELLO MAT-ARM" --app MYAPP.BIN   # choose the apps (Section 7.7)
 ./shell.sh --mux                   # attach to the running board, no build, no flash
 ./shell.sh --attach                # plain terminal on the running board
 ./shell.sh --test                  # the two board tests on the running board
@@ -358,7 +365,7 @@ image is byte-identical whatever folder the project is in.
 2. **µOS++.** If `build/xpacks/@micro-os-plus/micro-os-plus-iii` is missing,
    it runs `scripts/clone-deps.sh` (clone + patches).
 3. **Build:**
-   `cmake --preset <root> -DSYS_KHZ=… -DSD_SPI_MHZ=… -DSD_PIO_SDIO=… -DINTERACTIVE_SHELL=ON`,
+   `cmake --preset <root> -DSYS_KHZ=… -DSD_SPI_MHZ=… -DSD_PIO_SDIO=… -DINTERACTIVE_SHELL=ON -DAPPS=… -DEXTRA_APPS=…`,
    then `cmake --build --preset <root>`.
 4. **Rescue reset** with OpenOCD (`set RESCUE 1`). This brings the chip back
    to its boot ROM, whatever it was running, RISC-V included.
@@ -409,9 +416,10 @@ rp2350-arm:/# wait
 2. Copy it to the board with `./shell.sh --push MYAPP.BIN` (Section 7.6).
 3. Run `exec MYAPP.BIN` or `spawn MYAPP.BIN` in the shell.
 
-To build an app into the firmware instead:
-1. Add one `guest_bin()` line in `cmake/guest-apps.cmake`.
-2. Add one `fat32_write_file` line in `main.cpp`.
+To put the app into the firmware instead, so it is on the card after every
+boot: `./shell.sh --root arm --app MYAPP.BIN` (Section 7.7). To make it a
+built-in app compiled from source, add its source to `BUILTIN_APPS` in
+`cmake/guest-apps.cmake`. `main.cpp` needs no change.
 
 ## 7.5 Board tests: `--test`
 
@@ -429,6 +437,9 @@ The result is printed as `[PASS]` / `[FAIL]` lines per check, then a summary.
 |---|---|---|
 | 1 | `mux.py --test` | It waits for the idle prompt (after a flash, the boot self-test runs first), then switches to framed mode (`mux on`). It checks that `exec SMPAPP.BIN` returns at once, that `ps` and `kill` work, and that three apps at once (`spawn HELLO.BIN VMEM.BIN SMPAPP.BIN`) open and close windows 1, 2 and 3. It also checks the cross-ISA shared-memory ring of `PROD.BIN` / `CONS.BIN` on `ipc0`, and `shm rm`. It checks that the headless `QUIET.BIN` opens no window and writes `/XXX.TXT`, then the keyboard input of a window (`CASE.BIN`), and that `free` shows 32/32 frames and 0 SD errors. At the end it switches back with `mux off`. |
 | 2 | `test-shell.py` | Plain mode. It checks the shell commands: `help`, `uname`, `echo`, `ls`, then `write` / `cat` / `rm` on FAT32. Then the apps: `exec HELLO.BIN` and `wait` (exit `0x10`, `/HELLO.LOG`), `kill SMPAPP.BIN` (both cores), `spawn PROD.BIN CONS.BIN` with `shm` and `kill`, three apps with `kill all`. Then `vtest` (16 MiB `new[]` / `delete[]` + 16 MiB `.vram_bss`), `ps`, `free`, an unknown command, and line editing (backspace, Left arrow, Up-arrow history). |
+
+Both tests use the 7 ARM apps `HELLO VMEM SMPAPP PROD CONS QUIET CASE`, so
+with `--apps` they must be in the list (Section 7.7).
 
 `mux.py --test` runs first because it waits for the end of the boot, and it
 leaves the shell in plain mode, which is what `test-shell.py` expects. Like
@@ -464,7 +475,7 @@ There are three ways to get a file onto the board:
 |---|---|---|
 | `xfer.py push` (`./shell.sh --push FILE [NAME]`) | no | over the serial line; the card stays in the board; at most **16 KB** per file (the board's `s_xfer_buf[16384]`), enough for apps (at most 8 KB) |
 | SD card in a PC card reader | no | partition 1 is ordinary FAT32: copy the files, put the card back, reset the board; no size limit |
-| built into the firmware (`guest_bin()` in `cmake/guest-apps.cmake` + `fat32_write_file` in `main.cpp`) | yes | the way `HELLO.BIN` … `MAT-RV.BIN` get there |
+| built into the firmware (`./shell.sh --root … --app FILE`, Section 7.7) | yes | the way `HELLO.BIN` … `MAT-RV.BIN` get there |
 
 Rules for files on the card:
 
@@ -478,6 +489,47 @@ Rules for files on the card:
   not format or write it from the PC.
 - **One program on the serial port.** `xfer.py` needs the port for itself
   and the board in plain mode: quit `--mux` / `--pty` first.
+
+## 7.7 Choosing the apps on the SD card: `--apps`, `--app`
+
+Without `--apps`, all 16 built-in apps are put in the image and on the card.
+`--apps` chooses which, and `--app` adds your own prebuilt apps:
+
+```sh
+./shell.sh --root arm                                   # all 16 built-in apps
+./shell.sh --root arm --apps "HELLO MAT-ARM MAT-RV"     # only these 3
+./shell.sh --root riscv --apps none --app ../MYAPP.BIN  # only your app
+./shell.sh --root arm --apps "HELLO H-RV" --app ~/x/A.BIN --app ~/x/B.BIN
+```
+
+- **`--apps "LIST"`** (CMake `APPS`, default `all`): names of built-in apps,
+  separated by spaces or commas. Case and `.BIN` do not matter. `none` means
+  no built-in app. The names are `HELLO VMEM SMPAPP PROD CONS QUIET CASE`
+  (ARM), `H-RV PROD-RV CONS-RV CASE-RV VMEM-RV SMP-RV QUIET-RV` (RISC-V) and
+  `MAT-ARM MAT-RV` (the solvers). An unknown name stops the configure step,
+  which then lists the known names.
+- **`--app FILE`** (CMake `EXTRA_APPS`, a `;` list of absolute paths; can be
+  repeated): a prebuilt app, written to the card under its file name in
+  upper case. A relative path is taken from the folder `shell.sh` is called
+  from. The name must be 8.3 (`MYAPP.BIN`), must not be one of the chosen
+  built-in apps or `README.TXT`, and the file must be 1 to 8192 bytes (the
+  size of an app slot). Otherwise the build stops with a message. The
+  build doesn't check the app header: `exec` does (`UPIC` or `URV3`).
+- **Only the chosen apps are compiled** and put in flash. The boot log
+  lists them under `Installed apps (N):`.
+- **They are still rewritten at every boot**, as before. A file on the card
+  that is no longer chosen stays there until you `rm` it.
+- **The boot self-test** runs a group of checks only if all the apps it uses
+  are in the image. Otherwise it prints `[SKIP] <group>: <APP> not in the
+  image (N checks)`. The summary line becomes `checks P pass / F fail / S
+  skipped`, and `RESULT: PASS` means no check failed. With all apps, nothing
+  is skipped.
+- **`--test` needs the 7 ARM apps** `HELLO VMEM SMPAPP PROD CONS QUIET CASE`
+  on both roots: `mux.py --test` and `test-shell.py` run them.
+- Without `--apps` / `--app`, `shell.sh` passes `-DAPPS=all -DEXTRA_APPS=`,
+  so a list from an earlier build does not stay in the CMake cache. When you
+  call `cmake --preset` yourself, the cached value stays until you give a
+  new one.
 
 # 8. Folder layout
 

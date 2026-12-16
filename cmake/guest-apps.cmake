@@ -37,10 +37,12 @@ set (RV_APP_CFLAGS ${RV_SUP_CFLAGS} -fPIC -std=gnu11)
 set (RV_APP_LDFLAGS -T${LITE}/apps_rv/app_rv.ld -nostdlib -Wl,--build-id=none
                     -Wl,--no-warn-rwx-segments)
 
-# guest_bin (<name> ARM|RV SOURCES <src...> DEPENDS <hdr...> FLAGS <...> LIBS <...>)
-# builds ${APPS_DIR}/<name>.bin and appends it to SEED_ARGS / SEED_BINS.
+# guest_bin (<name> ARM|RV [FAT <NAME.BIN>] SOURCES <src...> DEPENDS <hdr...>
+#            FLAGS <...> LIBS <...>) builds ${APPS_DIR}/<name>.bin. With FAT,
+# it is an app installed on the SD card as NAME.BIN (SEED_APPS); without,
+# it is the guest supervisor (SEED_SUP), not a file.
 function (guest_bin name isa)
-  cmake_parse_arguments (G "" "" "SOURCES;DEPENDS;FLAGS;LIBS" ${ARGN})
+  cmake_parse_arguments (G "" "FAT" "SOURCES;DEPENDS;FLAGS;LIBS" ${ARGN})
   if (isa STREQUAL "ARM")
     set (cc "${ARM_GCC}")
     set (objcopy "${ARM_OBJCOPY}")
@@ -57,42 +59,53 @@ function (guest_bin name isa)
     DEPENDS ${G_SOURCES} ${G_DEPENDS}
     COMMENT "Building guest app ${name}.bin (${isa})"
     VERBATIM)
-  set (SEED_ARGS ${SEED_ARGS} "${name}=${bin}" PARENT_SCOPE)
+  if (G_FAT)
+    set (SEED_APPS ${SEED_APPS} "${G_FAT}=${bin}" PARENT_SCOPE)
+  else ()
+    set (SEED_SUP "--sup" "${name}=${bin}" PARENT_SCOPE)
+  endif ()
   set (SEED_BINS ${SEED_BINS} "${bin}" PARENT_SCOPE)
 endfunction ()
 
-set (SEED_ARGS "")
+# The built-in apps: <FAT name>:<build name>:<ISA>:<kind>, in the order they
+# are installed. kind: lite = tests/rp2350-unix-lite/apps{,_rv}, mat = solver.
+set (BUILTIN_APPS
+  HELLO:hello:ARM:lite VMEM:vmem:ARM:lite SMPAPP:smpapp:ARM:lite
+  PROD:prod:ARM:lite CONS:cons:ARM:lite QUIET:quiet:ARM:lite CASE:case:ARM:lite
+  H-RV:hello_rv:RV:lite PROD-RV:prod_rv:RV:lite CONS-RV:cons_rv:RV:lite
+  CASE-RV:case_rv:RV:lite VMEM-RV:vmem_rv:RV:lite SMP-RV:smpapp_rv:RV:lite
+  QUIET-RV:quiet_rv:RV:lite
+  MAT-ARM:mat_arm:ARM:mat MAT-RV:mat_rv:RV:mat)
+
+# APPS: which of them go into the image and onto the SD card. "all" (the
+# default), "none", or names like "HELLO MAT-ARM mat-rv.bin" (spaces or
+# commas; case and .BIN do not matter).
+set (_all "")
+foreach (_e ${BUILTIN_APPS})
+  string (REPLACE ":" ";" _e "${_e}")
+  list (GET _e 0 _f)
+  list (APPEND _all "${_f}")
+endforeach ()
+string (TOUPPER "${APPS}" _want)
+string (REGEX REPLACE "[ ,]+" ";" _want "${_want}")
+string (REGEX REPLACE "\\.BIN(;|$)" "\\1" _want "${_want}")
+list (REMOVE_ITEM _want "")
+if (_want STREQUAL "ALL")
+  set (_want ${_all})
+elseif (_want STREQUAL "NONE")
+  set (_want "")
+endif ()
+foreach (_w ${_want})
+  if (NOT _w IN_LIST _all)
+    string (REPLACE ";" " " _list "${_all}")
+    message (FATAL_ERROR "APPS: unknown app '${_w}'. Known: all none ${_list}")
+  endif ()
+endforeach ()
+
+set (SEED_SUP "")
+set (SEED_APPS "")
 set (SEED_BINS "")
 
-macro (arm_apps)
-  foreach (a hello vmem smpapp prod cons quiet case)
-    guest_bin (${a} ARM SOURCES "${LITE}/apps/${a}.c"
-               DEPENDS "${LITE}/unix_abi.h" "${LITE}/apps/ipc_ring.h" "${LITE}/apps/app.ld"
-               FLAGS ${ARM_APP_CFLAGS} ${ARM_APP_LDFLAGS})
-  endforeach ()
-endmacro ()
-
-macro (rv_apps)
-  foreach (a hello_rv cons_rv prod_rv case_rv vmem_rv smpapp_rv quiet_rv)
-    guest_bin (${a} RV SOURCES "${LITE}/apps_rv/${a}.c"
-               DEPENDS "${LITE}/unix_abi.h" "${LITE}/rv_sup/rv_bridge.h"
-                       "${LITE}/apps/ipc_ring.h" "${LITE}/apps_rv/app_rv.ld"
-               FLAGS ${RV_APP_CFLAGS} ${RV_APP_LDFLAGS})
-  endforeach ()
-endmacro ()
-
-macro (solver_apps)
-  guest_bin (mat_arm ARM SOURCES "${MIXT}/solver/mat_arm.c"
-             DEPENDS "${MIXT}/solver/mat_common.h" "${LITE}/unix_abi.h" "${LITE}/apps/app.ld"
-             FLAGS ${ARM_APP_CFLAGS} ${ARM_APP_LDFLAGS})
-  # Hazard3 has no FPU: libgcc's soft-float routines are linked in.
-  guest_bin (mat_rv RV SOURCES "${MIXT}/solver/mat_rv.c"
-             DEPENDS "${MIXT}/solver/mat_common.h" "${LITE}/unix_abi.h"
-                     "${LITE}/rv_sup/rv_bridge.h" "${LITE}/apps_rv/app_rv.ld"
-             FLAGS ${RV_APP_CFLAGS} ${RV_APP_LDFLAGS} LIBS -lgcc)
-endmacro ()
-
-# The same apps, in the same order, as the old Makefiles' seed lists.
 if (CMAKE_SYSTEM_PROCESSOR STREQUAL "riscv")
   guest_bin (arm_sup ARM
              SOURCES "${MIXT}/arm_sup/arm_entry.S" "${MIXT}/arm_sup/arm_sup.c"
@@ -100,27 +113,67 @@ if (CMAKE_SYSTEM_PROCESSOR STREQUAL "riscv")
                      "${MIXT}/arm_sup/arm_sup.ld"
              FLAGS ${ARM_SUP_CFLAGS} -T${MIXT}/arm_sup/arm_sup.ld -Wl,--no-warn-rwx-segments
              LIBS -lgcc)
-  arm_apps ()
-  rv_apps ()
   set (SEED_HEADER "${CMAKE_CURRENT_BINARY_DIR}/gen/seed_apps_rv.h")
 else ()
-  arm_apps ()
   guest_bin (rv_sup RV
              SOURCES "${LITE}/rv_sup/rv_entry.S" "${LITE}/rv_sup/rv_sup.c"
              DEPENDS "${LITE}/rv_sup/rv_bridge.h" "${LITE}/unix_abi.h"
                      "${LITE}/rv_sup/rv_sup.ld"
              FLAGS ${RV_SUP_CFLAGS} -T${LITE}/rv_sup/rv_sup.ld -Wl,--no-warn-rwx-segments
              LIBS -lgcc)
-  rv_apps ()
   set (SEED_HEADER "${CMAKE_CURRENT_BINARY_DIR}/gen/seed_apps.h")
 endif ()
-solver_apps ()
+
+foreach (_e ${BUILTIN_APPS})
+  string (REPLACE ":" ";" _e "${_e}")
+  list (GET _e 0 _f)
+  list (GET _e 1 _n)
+  list (GET _e 2 _isa)
+  list (GET _e 3 _kind)
+  if (NOT _f IN_LIST _want)
+    continue ()
+  endif ()
+  if (_kind STREQUAL "mat")
+    set (_src "${MIXT}/solver/${_n}.c")
+    set (_dep "${MIXT}/solver/mat_common.h" "${LITE}/unix_abi.h")
+  elseif (_isa STREQUAL "ARM")
+    set (_src "${LITE}/apps/${_n}.c")
+    set (_dep "${LITE}/unix_abi.h" "${LITE}/apps/ipc_ring.h")
+  else ()
+    set (_src "${LITE}/apps_rv/${_n}.c")
+    set (_dep "${LITE}/unix_abi.h" "${LITE}/apps/ipc_ring.h")
+  endif ()
+  if (_isa STREQUAL "ARM")
+    guest_bin (${_n} ARM FAT "${_f}.BIN" SOURCES "${_src}"
+               DEPENDS ${_dep} "${LITE}/apps/app.ld"
+               FLAGS ${ARM_APP_CFLAGS} ${ARM_APP_LDFLAGS})
+  else ()
+    # Hazard3 has no FPU: the solver needs libgcc's soft-float routines.
+    guest_bin (${_n} RV FAT "${_f}.BIN" SOURCES "${_src}"
+               DEPENDS ${_dep} "${LITE}/rv_sup/rv_bridge.h" "${LITE}/apps_rv/app_rv.ld"
+               FLAGS ${RV_APP_CFLAGS} ${RV_APP_LDFLAGS} LIBS -lgcc)
+  endif ()
+endforeach ()
+
+# EXTRA_APPS: your own prebuilt apps (absolute paths, separated by ';'),
+# installed under their file name in upper case (8.3, e.g. MYAPP.BIN).
+set (_extra ${EXTRA_APPS})
+list (REMOVE_ITEM _extra "")
+foreach (_x ${_extra})
+  if (NOT IS_ABSOLUTE "${_x}" OR NOT EXISTS "${_x}")
+    message (FATAL_ERROR "EXTRA_APPS: '${_x}' is not an existing absolute path.")
+  endif ()
+  get_filename_component (_f "${_x}" NAME)
+  string (TOUPPER "${_f}" _f)
+  list (APPEND SEED_APPS "${_f}=${_x}")
+  list (APPEND SEED_BINS "${_x}")
+endforeach ()
 
 add_custom_command (
   OUTPUT "${SEED_HEADER}"
   COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/gen"
   COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/cmake/seed-apps.py"
-          "${SEED_HEADER}" ${SEED_ARGS}
+          "${SEED_HEADER}" ${SEED_SUP} ${SEED_APPS}
   DEPENDS ${SEED_BINS} "${PROJECT_SOURCE_DIR}/cmake/seed-apps.py"
   COMMENT "Generating ${SEED_HEADER}"
   VERBATIM)

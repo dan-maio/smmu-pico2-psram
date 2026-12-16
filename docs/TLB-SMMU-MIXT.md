@@ -306,6 +306,8 @@ its own options:
 | `EXTRA_DEFS` | empty | extra definitions, a `;` list (e.g. `UNIX_SWAP_KIND=TLB_SWAP_SDCARD`) |
 | `UOS_XPACKS_DIR` | `build/xpacks` | where `@micro-os-plus/` is |
 | `ARM_GCC`, `RV_GCC` | `xpacks/.bin` | the compilers for the apps |
+| `APPS` | `all` | built-in apps in the image and on the card: `all`, `none`, or names (`--apps`, 6.2.1) |
+| `EXTRA_APPS` | empty | your own prebuilt apps, absolute paths, a `;` list (`--app`, 6.2.1) |
 
 The image is made of µOS++-style INTERFACE libraries. Their sources are
 compiled into the one ELF, with its flags:
@@ -351,7 +353,8 @@ What `./shell.sh --root ...` does, in order:
 
 1. **Builds** the interactive version of the chosen root with CMake (6.1):
    `cmake --preset <root> -DSYS_KHZ=... -DSD_SPI_MHZ=... -DSD_PIO_SDIO=...
-   -DINTERACTIVE_SHELL=ON`, then `cmake --build --preset <root>`, in
+   -DINTERACTIVE_SHELL=ON -DAPPS=... -DEXTRA_APPS=...`, then
+   `cmake --build --preset <root>`, in
    `build/arm` or `build/riscv`. If µOS++ is not there yet, it first runs
    `scripts/clone-deps.sh`. Changing `--sdio` or `--sd-mhz` reconfigures the
    same folder, and CMake recompiles what the change affects.
@@ -369,6 +372,47 @@ switches to framed mode.
 
 Close your own serial terminal before using `--mux` or `--pty`: two programs
 reading the same port split the bytes between them.
+
+### 6.2.1 Choosing the apps on the SD card: `--apps`, `--app`
+
+Without `--apps`, all 16 built-in apps are put in the image and on the card.
+`--apps` chooses which, and `--app` adds your own prebuilt apps:
+
+```sh
+./shell.sh --root arm                                   # all 16 built-in apps
+./shell.sh --root arm --apps "HELLO MAT-ARM MAT-RV"     # only these 3
+./shell.sh --root riscv --apps none --app ../MYAPP.BIN  # only your app
+./shell.sh --root arm --apps "HELLO H-RV" --app ~/x/A.BIN --app ~/x/B.BIN
+```
+
+- **`--apps "LIST"`** (CMake `APPS`, default `all`): names of built-in apps,
+  separated by spaces or commas. Case and `.BIN` do not matter. `none` means
+  no built-in app. The names are `HELLO VMEM SMPAPP PROD CONS QUIET CASE`
+  (ARM), `H-RV PROD-RV CONS-RV CASE-RV VMEM-RV SMP-RV QUIET-RV` (RISC-V) and
+  `MAT-ARM MAT-RV` (the solvers). An unknown name stops the configure step,
+  which then lists the known names.
+- **`--app FILE`** (CMake `EXTRA_APPS`, a `;` list of absolute paths; can be
+  repeated): a prebuilt app, written to the card under its file name in
+  upper case. A relative path is taken from the folder `shell.sh` is called
+  from. The name must be 8.3 (`MYAPP.BIN`), must not be one of the chosen
+  built-in apps or `README.TXT`, and the file must be 1 to 8192 bytes (the
+  size of an app slot). Otherwise the build stops with a message. The
+  build doesn't check the app header: `exec` does (`UPIC` or `URV3`).
+- **Only the chosen apps are compiled** and put in flash. The boot log
+  lists them under `Installed apps (N):`.
+- **They are still rewritten at every boot**, as before. A file on the card
+  that is no longer chosen stays there until you `rm` it.
+- **The boot self-test** runs a group of checks only if all the apps it uses
+  are in the image. Otherwise it prints `[SKIP] <group>: <APP> not in the
+  image (N checks)`. The summary line becomes `checks P pass / F fail / S
+  skipped`, and `RESULT: PASS` means no check failed. With all apps, nothing
+  is skipped.
+- **`--test` needs the 7 ARM apps** `HELLO VMEM SMPAPP PROD CONS QUIET CASE`
+  on both roots: `mux.py --test` and `test-shell.py` run them.
+- Without `--apps` / `--app`, `shell.sh` passes `-DAPPS=all -DEXTRA_APPS=`,
+  so a list from an earlier build does not stay in the CMake cache. When you
+  call `cmake --preset` yourself, the cached value stays until you give a
+  new one.
 
 ## 6.3 Automated testing: `run.sh` (ARM root)
 
@@ -645,7 +689,7 @@ The OS keeps running meanwhile: a pushed app can be run with `exec` at once.
 |---|---|---|
 | `xfer.py push` (`./shell.sh --push FILE [NAME]`) | no | over the serial line; the card stays in the board; at most **16 KB** per file (the board's `s_xfer_buf[16384]`), enough for apps (at most 8 KB) |
 | SD card in a PC card reader | no | partition 1 is ordinary FAT32: copy the files, put the card back, reset the board; no size limit |
-| built into the firmware (`guest_bin()` in `cmake/guest-apps.cmake` + `fat32_write_file` in `main.cpp`) | yes | the way `HELLO.BIN` … `MAT-RV.BIN` get there |
+| built into the firmware (`./shell.sh --root … --app FILE`, 6.2.1) | yes | the way `HELLO.BIN` … `MAT-RV.BIN` get there |
 
 - **Short names only.** The board's FAT32 code reads only 8.3 names in the
   root folder, and skips long-name entries. Use names like `MYAPP.BIN`.
@@ -1200,8 +1244,8 @@ its own), but the same binary is a guest on the other root.
      `build/riscv/apps/mat_rv.bin` (byte-for-byte the same files).
 3. `cmake/seed-apps.py` turns every app `.bin` into a C byte array in
    `build/arm/gen/seed_apps.h` (`build/riscv/gen/seed_apps_rv.h` for the
-   RISC-V root):
-   `g_seed_mat_arm_bin[]`, `g_seed_mat_rv_bin[]`.
+   RISC-V root), with the table `g_seed_apps[]` that names them
+   (`"MAT-ARM.BIN"`, `"MAT-RV.BIN"`, ...).
 4. `main.cpp` includes that header, so the apps become part of the firmware
    image, and `shell.sh` writes that image into the RP2350's **QSPI flash**
    with OpenOCD.
@@ -1210,9 +1254,11 @@ its own), but the same binary is a guest on the other root.
    71 self-test checks). `spawn` and `exec` load apps from the SD card into
    RAM, never from flash.
 
-A new app can be added the same way (a `guest_bin()` line in
-`cmake/guest-apps.cmake` and a `fat32_write_file` line in `main.cpp`), or simply be
-copied to a running board with `./shell.sh --push FILE.BIN`.
+The solvers are in the image only if `--apps` includes `MAT-ARM` / `MAT-RV`
+(without `--apps`, all apps are in it; 6.2.1). A new app can be built in
+from source (one entry in `BUILTIN_APPS` of `cmake/guest-apps.cmake`), added
+prebuilt with `--app FILE.BIN`, or simply copied to a running board with
+`./shell.sh --push FILE.BIN`. `main.cpp` needs no change.
 
 # 9. Troubleshooting
 

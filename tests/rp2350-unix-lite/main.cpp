@@ -180,6 +180,7 @@ namespace os
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <initializer_list>
 
 using namespace os::rtos;
 
@@ -293,6 +294,7 @@ static fat32_vol_t g_fs;
 static mutex       s_fs_mtx{ "fs" };
 static int         s_pass = 0;
 static int         s_fail = 0;
+static int         s_skip = 0;
 
 static void
 check (bool cond, const char* msg)
@@ -304,6 +306,31 @@ check (bool cond, const char* msg)
       s_fail++;
       aprintf ("  [FAIL] %s\n", msg);
     }
+}
+
+/* Is NAME one of the apps built into this image (CMake APPS/EXTRA_APPS)? */
+static bool
+seed_has (const char* name)
+{
+  for (unsigned i = 0u; i < SEED_NAPPS; ++i)
+    if (std::strcmp (g_seed_apps[i].name, name) == 0)
+      return true;
+  return false;
+}
+
+/* The self-test runs a group of N checks only if all its apps are in the
+ * image; otherwise the N checks are counted as skipped. */
+static bool
+need (int n, const char* what, std::initializer_list<const char*> apps)
+{
+  for (const char* a : apps)
+    if (!seed_has (a))
+      {
+        s_skip += n;
+        aprintf ("  [SKIP] %s: %s not in the image (%d checks)\n", what, a, n);
+        return false;
+      }
+  return true;
 }
 
 /* -------------------------------------------------------------------------
@@ -2976,92 +3003,18 @@ os_main (int argc, char* argv[])
                            static_cast<uint32_t> (std::strlen (readme)))
              == 0,
          "install /README.TXT onto FAT32");
-  check (fat32_write_file (&g_fs, "HELLO.BIN", g_seed_hello_bin,
-                           sizeof (g_seed_hello_bin))
-             == 0,
-         "install /HELLO.BIN PIC app onto FAT32");
-  check (fat32_write_file (&g_fs, "VMEM.BIN", g_seed_vmem_bin,
-                           sizeof (g_seed_vmem_bin))
-             == 0,
-         "install /VMEM.BIN PIC app onto FAT32");
-  check (fat32_write_file (&g_fs, "SMPAPP.BIN", g_seed_smpapp_bin,
-                           sizeof (g_seed_smpapp_bin))
-             == 0,
-         "install /SMPAPP.BIN multi-threaded PIC app onto FAT32");
-  check (fat32_write_file (&g_fs, "PROD.BIN", g_seed_prod_bin,
-                           sizeof (g_seed_prod_bin))
-             == 0,
-         "install /PROD.BIN POSIX SHM producer onto FAT32");
-  check (fat32_write_file (&g_fs, "CONS.BIN", g_seed_cons_bin,
-                           sizeof (g_seed_cons_bin))
-             == 0,
-         "install /CONS.BIN POSIX SHM consumer onto FAT32");
-  check (fat32_write_file (&g_fs, "QUIET.BIN", g_seed_quiet_bin,
-                           sizeof (g_seed_quiet_bin))
-             == 0,
-         "install /QUIET.BIN headless (no-terminal) PIC app onto FAT32");
-  check (fat32_write_file (&g_fs, "CASE.BIN", g_seed_case_bin,
-                           sizeof (g_seed_case_bin))
-             == 0,
-         "install /CASE.BIN interactive swap-case keyboard app onto FAT32");
-  check (fat32_write_file (&g_fs, "H-RV.BIN", g_seed_hello_rv_bin,
-                           sizeof (g_seed_hello_rv_bin))
-             == 0,
-         "install /H-RV.BIN Hazard3 RISC-V PIC app onto FAT32");
-  check (fat32_write_file (&g_fs, "PROD-RV.BIN", g_seed_prod_rv_bin,
-                           sizeof (g_seed_prod_rv_bin))
-             == 0,
-         "install /PROD-RV.BIN Hazard3 RISC-V POSIX SHM producer onto FAT32");
-  check (fat32_write_file (&g_fs, "CONS-RV.BIN", g_seed_cons_rv_bin,
-                           sizeof (g_seed_cons_rv_bin))
-             == 0,
-         "install /CONS-RV.BIN Hazard3 RISC-V POSIX SHM consumer onto FAT32");
-  check (fat32_write_file (&g_fs, "CASE-RV.BIN", g_seed_case_rv_bin,
-                           sizeof (g_seed_case_rv_bin))
-             == 0,
-         "install /CASE-RV.BIN Hazard3 RISC-V keyboard swap-case app onto FAT32");
-  check (fat32_write_file (&g_fs, "VMEM-RV.BIN", g_seed_vmem_rv_bin,
-                           sizeof (g_seed_vmem_rv_bin))
-             == 0,
-         "install /VMEM-RV.BIN Hazard3 RISC-V 16 MB VRAM swap app onto FAT32");
-  check (fat32_write_file (&g_fs, "SMP-RV.BIN", g_seed_smpapp_rv_bin,
-                           sizeof (g_seed_smpapp_rv_bin))
-             == 0,
-         "install /SMP-RV.BIN Hazard3 RISC-V multi-threaded app onto FAT32");
-  check (fat32_write_file (&g_fs, "QUIET-RV.BIN", g_seed_quiet_rv_bin,
-                           sizeof (g_seed_quiet_rv_bin))
-             == 0,
-         "install /QUIET-RV.BIN Hazard3 RISC-V headless app onto FAT32");
-  /* The 1000x1000 float solvers: spawn MAT-ARM.BIN MAT-RV.BIN */
-  check (fat32_write_file (&g_fs, "MAT-ARM.BIN", g_seed_mat_arm_bin,
-                           sizeof (g_seed_mat_arm_bin))
-             == 0,
-         "install /MAT-ARM.BIN 1000x1000 float block-LU solver (ARM) onto FAT32");
-  check (fat32_write_file (&g_fs, "MAT-RV.BIN", g_seed_mat_rv_bin,
-                           sizeof (g_seed_mat_rv_bin))
-             == 0,
-         "install /MAT-RV.BIN 1000x1000 float SOR solver (RISC-V) onto FAT32");
-  aprintf ("Installed ARM apps : HELLO (%u B), VMEM (%u B), SMPAPP (%u B), "
-           "PROD (%u B), CONS (%u B), QUIET (%u B), CASE (%u B), MAT-ARM (%u B)\n",
-           static_cast<unsigned> (sizeof (g_seed_hello_bin)),
-           static_cast<unsigned> (sizeof (g_seed_vmem_bin)),
-           static_cast<unsigned> (sizeof (g_seed_smpapp_bin)),
-           static_cast<unsigned> (sizeof (g_seed_prod_bin)),
-           static_cast<unsigned> (sizeof (g_seed_cons_bin)),
-           static_cast<unsigned> (sizeof (g_seed_quiet_bin)),
-           static_cast<unsigned> (sizeof (g_seed_case_bin)),
-           static_cast<unsigned> (sizeof (g_seed_mat_arm_bin)));
-  aprintf ("Installed RV32 apps: H-RV (%u B), PROD-RV (%u B), CONS-RV (%u B), "
-           "CASE-RV (%u B), VMEM-RV (%u B), SMP-RV (%u B), QUIET-RV (%u B), "
-           "MAT-RV (%u B) | guest sup (%u B)\n\n",
-           static_cast<unsigned> (sizeof (g_seed_hello_rv_bin)),
-           static_cast<unsigned> (sizeof (g_seed_prod_rv_bin)),
-           static_cast<unsigned> (sizeof (g_seed_cons_rv_bin)),
-           static_cast<unsigned> (sizeof (g_seed_case_rv_bin)),
-           static_cast<unsigned> (sizeof (g_seed_vmem_rv_bin)),
-           static_cast<unsigned> (sizeof (g_seed_smpapp_rv_bin)),
-           static_cast<unsigned> (sizeof (g_seed_quiet_rv_bin)),
-           static_cast<unsigned> (sizeof (g_seed_mat_rv_bin)),
+  /* The apps chosen at build time (CMake APPS / EXTRA_APPS, shell.sh
+   * --apps / --app), rewritten at every boot. */
+  aprintf ("Installed apps (%u):", SEED_NAPPS);
+  for (unsigned i = 0u; i < SEED_NAPPS; ++i)
+    {
+      const seed_app_t& sa = g_seed_apps[i];
+      bool ok = fat32_write_file (&g_fs, sa.name, sa.data, sa.size) == 0;
+      check (ok, "install a built-in app onto FAT32");
+      aprintf ("%s %s (%lu B)%s", (i % 4u) ? "," : "\n ", sa.name,
+               static_cast<unsigned long> (sa.size), ok ? "" : " [WRITE FAILED]");
+    }
+  aprintf ("\nGuest supervisor: %u B\n\n",
            static_cast<unsigned> (sizeof (GUEST_SUP_BIN)));
 
   /* µOS++ SMP: unpinned threads use both CPUs. */
@@ -3076,116 +3029,152 @@ os_main (int argc, char* argv[])
          "cmd: write NOTE.TXT");
   check (run_shell_cmd ("cat NOTE.TXT") == 0, "cmd: cat NOTE.TXT");
   check (run_shell_cmd ("rm NOTE.TXT") == 0, "cmd: rm NOTE.TXT");
-  check (run_shell_cmd ("exec " N_HELLO) == 0,
-         "cmd: exec /" N_HELLO " (non-blocking background launch)");
-  check (run_shell_cmd ("wait") == 0,
-         "cmd: wait (" N_HELLO " completes & auto-reaps)");
-  check (run_shell_cmd ("cat " N_HELLO_LOG) == 0,
-         "cmd: cat /" N_HELLO_LOG " (written by userland PIC app!)");
-  check (run_shell_cmd ("exec " N_QUIET) == 0,
-         "cmd: exec /" N_QUIET " (headless no-terminal app -> writes /XXX.TXT)");
-  check (run_shell_cmd ("wait") == 0, "cmd: wait (" N_QUIET " completes cleanly)");
-  check (run_shell_cmd ("cat XXX.TXT") == 0,
-         "cmd: cat /XXX.TXT (contains 'done!' from headless app)");
-  check (run_shell_cmd ("exec " N_CASE) == 0,
-         "cmd: exec /" N_CASE " (interactive swap-case keyboard app)");
-  sysclock.sleep_for (40);
-  proc_inject_rx_str (N_CASE, "Hello RP2350!\r");
-  sysclock.sleep_for (80);
-  check (run_shell_cmd ("kill " N_CASE) == 0,
-         "cmd: kill " N_CASE " (cleanly exits interactive keyboard app)");
-  check (run_shell_cmd ("exec " N_SMP) == 0,
-         "cmd: exec /" N_SMP " (background dual-core app, prompt returns!)");
-  sysclock.sleep_for (350);
-  check (run_shell_cmd ("ps") == 0, "cmd: ps (" N_SMP " running live)");
-  {
-    /* Its 2 threads sleep 20 ms per step and are woken by the clock CPU;
-     * wake placement must still put them on both cores. */
-    proc_slot_t* sp = proc_by_name (N_SMP);
-    unsigned long n0 = sp ? sp->getcpu_n[0] : 0ul;
-    unsigned long n1 = sp ? sp->getcpu_n[1] : 0ul;
-    aprintf ("  sched: " N_SMP " getcpu() answered cpu=0 x%lu, cpu=1 x%lu\n",
-             n0, n1);
-    check (n0 > 0ul && n1 > 0ul,
-           "sched: " N_SMP " threads ran on CPU 0 and CPU 1 (wake placement)");
-  }
-  check (run_shell_cmd ("kill " N_SMP) == 0,
-         "cmd: kill " N_SMP " (clean stop by app name)");
-  check (run_shell_cmd ("spawn " N_PROD " " N_CONS) == 0,
-         "cmd: spawn " N_PROD " " N_CONS " (background POSIX SHM IPC)");
-  sysclock.sleep_for (350);
-  check (run_shell_cmd ("shm") == 0, "cmd: shm (ipc0 live @ 0x6FF00000, REFS=2)");
-  check (run_shell_cmd ("kill " N_PROD " " N_CONS) == 0,
-         "cmd: kill " N_PROD " " N_CONS " (multi-app kill!)");
-  check (run_shell_cmd ("shm rm ipc0") == 0, "cmd: shm rm ipc0 (unlink & reclaim frames)");
-  check (run_shell_cmd ("spawn " N_HELLO " " N_VMEM " " N_SMP) == 0,
-         "cmd: 3-app concurrent background SMP spawn (4 threads on 2 cores)");
-  sysclock.sleep_for (350);
-  check (run_shell_cmd ("ps") == 0, "cmd: ps (concurrent apps running live)");
-  check (run_shell_cmd ("kill all") == 0,
-         "cmd: kill all (stops & reaps all running apps)");
+  if (need (3, "exec/wait " N_HELLO, { N_HELLO }))
+    {
+      check (run_shell_cmd ("exec " N_HELLO) == 0,
+             "cmd: exec /" N_HELLO " (non-blocking background launch)");
+      check (run_shell_cmd ("wait") == 0,
+             "cmd: wait (" N_HELLO " completes & auto-reaps)");
+      check (run_shell_cmd ("cat " N_HELLO_LOG) == 0,
+             "cmd: cat /" N_HELLO_LOG " (written by userland PIC app!)");
+    }
+  if (need (3, "exec/wait " N_QUIET, { N_QUIET }))
+    {
+      check (run_shell_cmd ("exec " N_QUIET) == 0,
+             "cmd: exec /" N_QUIET " (headless no-terminal app -> writes /XXX.TXT)");
+      check (run_shell_cmd ("wait") == 0, "cmd: wait (" N_QUIET " completes cleanly)");
+      check (run_shell_cmd ("cat XXX.TXT") == 0,
+             "cmd: cat /XXX.TXT (contains 'done!' from headless app)");
+    }
+  if (need (2, "keyboard " N_CASE, { N_CASE }))
+    {
+      check (run_shell_cmd ("exec " N_CASE) == 0,
+             "cmd: exec /" N_CASE " (interactive swap-case keyboard app)");
+      sysclock.sleep_for (40);
+      proc_inject_rx_str (N_CASE, "Hello RP2350!\r");
+      sysclock.sleep_for (80);
+      check (run_shell_cmd ("kill " N_CASE) == 0,
+             "cmd: kill " N_CASE " (cleanly exits interactive keyboard app)");
+    }
+  if (need (4, "dual-core " N_SMP, { N_SMP }))
+    {
+      check (run_shell_cmd ("exec " N_SMP) == 0,
+             "cmd: exec /" N_SMP " (background dual-core app, prompt returns!)");
+      sysclock.sleep_for (350);
+      check (run_shell_cmd ("ps") == 0, "cmd: ps (" N_SMP " running live)");
+      {
+        /* Its 2 threads sleep 20 ms per step and are woken by the clock CPU;
+         * wake placement must still put them on both cores. */
+        proc_slot_t* sp = proc_by_name (N_SMP);
+        unsigned long n0 = sp ? sp->getcpu_n[0] : 0ul;
+        unsigned long n1 = sp ? sp->getcpu_n[1] : 0ul;
+        aprintf ("  sched: " N_SMP " getcpu() answered cpu=0 x%lu, cpu=1 x%lu\n",
+                 n0, n1);
+        check (n0 > 0ul && n1 > 0ul,
+               "sched: " N_SMP " threads ran on CPU 0 and CPU 1 (wake placement)");
+      }
+      check (run_shell_cmd ("kill " N_SMP) == 0,
+             "cmd: kill " N_SMP " (clean stop by app name)");
+    }
+  if (need (4, "SHM " N_PROD " + " N_CONS, { N_PROD, N_CONS }))
+    {
+      check (run_shell_cmd ("spawn " N_PROD " " N_CONS) == 0,
+             "cmd: spawn " N_PROD " " N_CONS " (background POSIX SHM IPC)");
+      sysclock.sleep_for (350);
+      check (run_shell_cmd ("shm") == 0, "cmd: shm (ipc0 live @ 0x6FF00000, REFS=2)");
+      check (run_shell_cmd ("kill " N_PROD " " N_CONS) == 0,
+             "cmd: kill " N_PROD " " N_CONS " (multi-app kill!)");
+      check (run_shell_cmd ("shm rm ipc0") == 0, "cmd: shm rm ipc0 (unlink & reclaim frames)");
+    }
+  if (need (3, "3-app spawn", { N_HELLO, N_VMEM, N_SMP }))
+    {
+      check (run_shell_cmd ("spawn " N_HELLO " " N_VMEM " " N_SMP) == 0,
+             "cmd: 3-app concurrent background SMP spawn (4 threads on 2 cores)");
+      sysclock.sleep_for (350);
+      check (run_shell_cmd ("ps") == 0, "cmd: ps (concurrent apps running live)");
+      check (run_shell_cmd ("kill all") == 0,
+             "cmd: kill all (stops & reaps all running apps)");
+    }
 
   /* --- Heterogeneous tests: guest-ISA apps on Core 1, native apps unpinned --- */
-  check (run_shell_cmd ("exec " G_HELLO) == 0,
-         "hetero: exec " G_HELLO " (auto " NATIVE_ARCH "->" GUEST_ARCH " hot-switch + 4 MB VRAM)");
-  check (run_shell_cmd ("wait") == 0,
-         "hetero: wait (" G_HELLO " exits & auto-restores Core 1 -> " NATIVE_ARCH " SMP!)");
-  check (run_shell_cmd ("cat " G_HELLO_LOG) == 0,
-         "hetero: cat /" G_HELLO_LOG " (written on FAT32 by " GUEST_CPU "!)");
+  if (need (3, "hetero " G_HELLO, { G_HELLO }))
+    {
+      check (run_shell_cmd ("exec " G_HELLO) == 0,
+             "hetero: exec " G_HELLO " (auto " NATIVE_ARCH "->" GUEST_ARCH " hot-switch + 4 MB VRAM)");
+      check (run_shell_cmd ("wait") == 0,
+             "hetero: wait (" G_HELLO " exits & auto-restores Core 1 -> " NATIVE_ARCH " SMP!)");
+      check (run_shell_cmd ("cat " G_HELLO_LOG) == 0,
+             "hetero: cat /" G_HELLO_LOG " (written on FAT32 by " GUEST_CPU "!)");
+    }
 
   /* Cross-ISA POSIX SHM IPC: native producer -> 0x6FF00000 -> guest consumer. */
-  check (run_shell_cmd ("spawn " N_PROD " " G_CONS) == 0,
-         "hetero: spawn " NATIVE_ARCH " " N_PROD " + " GUEST_ARCH " " G_CONS " (cross-ISA SHM IPC)");
-  sysclock.sleep_for (450);
-  check (run_shell_cmd ("arch") == 0, "hetero: arch (Core 0=" NATIVE_ARCH ", Core 1=" GUEST_ARCH ")");
-  check (run_shell_cmd ("shm") == 0, "hetero: shm (ipc0 shared " NATIVE_ARCH "<->" GUEST_ARCH ")");
-  check (run_shell_cmd ("kill " N_PROD " " G_CONS) == 0,
-         "hetero: kill " N_PROD " + " G_CONS " (auto-restores Core 1 -> " NATIVE_ARCH "!)");
-  check (run_shell_cmd ("shm rm ipc0") == 0, "hetero: shm rm ipc0");
+  if (need (5, "cross-ISA SHM", { N_PROD, G_CONS }))
+    {
+      check (run_shell_cmd ("spawn " N_PROD " " G_CONS) == 0,
+             "hetero: spawn " NATIVE_ARCH " " N_PROD " + " GUEST_ARCH " " G_CONS " (cross-ISA SHM IPC)");
+      sysclock.sleep_for (450);
+      check (run_shell_cmd ("arch") == 0, "hetero: arch (Core 0=" NATIVE_ARCH ", Core 1=" GUEST_ARCH ")");
+      check (run_shell_cmd ("shm") == 0, "hetero: shm (ipc0 shared " NATIVE_ARCH "<->" GUEST_ARCH ")");
+      check (run_shell_cmd ("kill " N_PROD " " G_CONS) == 0,
+             "hetero: kill " N_PROD " + " G_CONS " (auto-restores Core 1 -> " NATIVE_ARCH "!)");
+      check (run_shell_cmd ("shm rm ipc0") == 0, "hetero: shm rm ipc0");
+    }
 
   /* Reverse cross-ISA IPC: guest producer -> 0x6FF00000 -> native consumer. */
-  check (run_shell_cmd ("spawn " G_PROD " " N_CONS " " G_CASE) == 0,
-         "hetero: spawn " G_PROD " + " N_CONS " + " G_CASE " (reverse cross-ISA IPC!)");
-  sysclock.sleep_for (350);
-  proc_inject_rx_str (G_CASE, "RiscV_250MHz!\r");
-  sysclock.sleep_for (100);
-  check (run_shell_cmd ("kill all") == 0,
-         "hetero: kill " G_PROD " + " N_CONS " + " G_CASE);
-  check (run_shell_cmd ("shm rm ipc0") == 0, "hetero: shm rm ipc0 (reverse IPC)");
+  if (need (3, "reverse cross-ISA SHM", { G_PROD, N_CONS, G_CASE }))
+    {
+      check (run_shell_cmd ("spawn " G_PROD " " N_CONS " " G_CASE) == 0,
+             "hetero: spawn " G_PROD " + " N_CONS " + " G_CASE " (reverse cross-ISA IPC!)");
+      sysclock.sleep_for (350);
+      proc_inject_rx_str (G_CASE, "RiscV_250MHz!\r");
+      sysclock.sleep_for (100);
+      check (run_shell_cmd ("kill all") == 0,
+             "hetero: kill " G_PROD " + " N_CONS " + " G_CASE);
+      check (run_shell_cmd ("shm rm ipc0") == 0, "hetero: shm rm ipc0 (reverse IPC)");
+    }
 
   /* 4-app mix: 2 native apps (Core 0) + 2 guest apps (Core 1). */
-  check (run_shell_cmd ("spawn " N_PROD " " G_CONS " " N_CASE " " G_VMEM) == 0,
-         "hetero: 4-app mixed spawn (2x " NATIVE_ARCH " on Core 0 + 2x " GUEST_ARCH " on Core 1!)");
-  sysclock.sleep_for (500);
-  proc_inject_rx_str (N_CASE, "Arm+RiscV!\r");
-  sysclock.sleep_for (100);
-  check (run_shell_cmd ("ps") == 0, "hetero: ps (2x " NATIVE_ARCH " + 2x " GUEST_ARCH " live!)");
-  {
-    /* µOS++ SMP style: Core 1 is offline (the guest ISA), yet no native
-     * thread is pinned -- the shell and the native apps all keep AFF=0+1. */
-    bool unpinned = (g_shell_thread->cpu_affinity () & 3u) == 3u
-                    && (g_guest_proxy_thread->cpu_affinity () & 3u) == 3u;
-    for (unsigned i = 0u; i < kMaxProcs; ++i)
-      if (s_procs[i].active && !s_procs[i].is_guest)
-        for (unsigned t = 0u; t < kMaxThreadsPerProc; ++t)
-          if (s_procs[i].th[t])
-            unpinned = unpinned && (s_procs[i].th[t]->cpu_affinity () & 3u) == 3u;
-    check (g_core1_is_guest && !os::rtos::scheduler::cpu_online (1u) && unpinned,
-           "hetero: Core 1 offline (" GUEST_CPU " guest), every " NATIVE_ARCH " thread unpinned (AFF=0+1)");
-  }
-  check (run_shell_cmd ("kill all") == 0,
-         "hetero: kill all (cleanly stops 2x " NATIVE_ARCH " + 2x " GUEST_ARCH " & restores " NATIVE_ARCH " SMP!)");
-  check (run_shell_cmd ("shm rm ipc0") == 0, "hetero: shm rm ipc0 after 4-app");
-  check (run_shell_cmd ("arch") == 0, "hetero: arch (back to 2x " NATIVE_CPU " SMP!)");
+  if (need (6, "4-app mix", { N_PROD, G_CONS, N_CASE, G_VMEM }))
+    {
+      check (run_shell_cmd ("spawn " N_PROD " " G_CONS " " N_CASE " " G_VMEM) == 0,
+             "hetero: 4-app mixed spawn (2x " NATIVE_ARCH " on Core 0 + 2x " GUEST_ARCH " on Core 1!)");
+      sysclock.sleep_for (500);
+      proc_inject_rx_str (N_CASE, "Arm+RiscV!\r");
+      sysclock.sleep_for (100);
+      check (run_shell_cmd ("ps") == 0, "hetero: ps (2x " NATIVE_ARCH " + 2x " GUEST_ARCH " live!)");
+      {
+        /* µOS++ SMP style: Core 1 is offline (the guest ISA), yet no native
+         * thread is pinned -- the shell and the native apps all keep AFF=0+1. */
+        bool unpinned = (g_shell_thread->cpu_affinity () & 3u) == 3u
+                        && (g_guest_proxy_thread->cpu_affinity () & 3u) == 3u;
+        for (unsigned i = 0u; i < kMaxProcs; ++i)
+          if (s_procs[i].active && !s_procs[i].is_guest)
+            for (unsigned t = 0u; t < kMaxThreadsPerProc; ++t)
+              if (s_procs[i].th[t])
+                unpinned = unpinned && (s_procs[i].th[t]->cpu_affinity () & 3u) == 3u;
+        check (g_core1_is_guest && !os::rtos::scheduler::cpu_online (1u) && unpinned,
+               "hetero: Core 1 offline (" GUEST_CPU " guest), every " NATIVE_ARCH " thread unpinned (AFF=0+1)");
+      }
+      check (run_shell_cmd ("kill all") == 0,
+             "hetero: kill all (cleanly stops 2x " NATIVE_ARCH " + 2x " GUEST_ARCH " & restores " NATIVE_ARCH " SMP!)");
+      check (run_shell_cmd ("shm rm ipc0") == 0, "hetero: shm rm ipc0 after 4-app");
+      check (run_shell_cmd ("arch") == 0, "hetero: arch (back to 2x " NATIVE_CPU " SMP!)");
+    }
 
   /* Prove Core 1 is back as a native µOS++ SMP CPU. */
-  check (run_shell_cmd ("exec " N_SMP) == 0,
-         "hetero: post-switchback exec " N_SMP " (proves Core 1 back on " NATIVE_ARCH " SMP!)");
-  sysclock.sleep_for (350);
-  check (run_shell_cmd ("kill " N_SMP) == 0,
-         "hetero: kill " N_SMP " after " NATIVE_ARCH " SMP switchback");
-  check (g_guest_switches >= 8u && !g_core1_is_guest,
-         "hetero: 8+ live " NATIVE_ARCH "<->" GUEST_ARCH " hot-switches completed cleanly");
+  if (need (2, "post-switchback " N_SMP, { N_SMP }))
+    {
+      check (run_shell_cmd ("exec " N_SMP) == 0,
+             "hetero: post-switchback exec " N_SMP " (proves Core 1 back on " NATIVE_ARCH " SMP!)");
+      sysclock.sleep_for (350);
+      check (run_shell_cmd ("kill " N_SMP) == 0,
+             "hetero: kill " N_SMP " after " NATIVE_ARCH " SMP switchback");
+    }
+  if (need (1, "8+ hot-switches", { G_HELLO, N_PROD, G_CONS, G_PROD, N_CONS, G_CASE, N_CASE, G_VMEM }))
+    {
+      check (g_guest_switches >= 8u && !g_core1_is_guest,
+             "hetero: 8+ live " NATIVE_ARCH "<->" GUEST_ARCH " hot-switches completed cleanly");
+    }
   check (os::rtos::scheduler::cpu_online (1u)
              && (g_shell_thread->cpu_affinity () & 3u) == 3u,
          "hetero: Core 1 back online in µOS++ SMP, shell AFF=0+1");
@@ -3203,8 +3192,8 @@ os_main (int argc, char* argv[])
   check (st.swap_outs > 0u && st.swap_ins > 0u,
          "live dual-core microSD swap exercised alongside FAT32");
 
-  aprintf ("\nTotals: checks %d pass / %d fail | SD %lu rd / %lu wr (%lu err) | frames %lu/%lu free\n",
-           s_pass, s_fail, static_cast<unsigned long> (sds.read_pages),
+  aprintf ("\nTotals: checks %d pass / %d fail / %d skipped | SD %lu rd / %lu wr (%lu err) | frames %lu/%lu free\n",
+           s_pass, s_fail, s_skip, static_cast<unsigned long> (sds.read_pages),
            static_cast<unsigned long> (sds.write_pages),
            static_cast<unsigned long> (sds.errors),
            static_cast<unsigned long> (st.free_frames),
