@@ -122,6 +122,7 @@ target_compile_definitions (
           "OS_NCPU=2"
           "OS_USE_SMP_SCHEDULER=1"
           "INTERACTIVE_SHELL=$<BOOL:${INTERACTIVE_SHELL}>"
+          "TLB_PSRAM_SWAP_OFF=${CFG_TLB_PSRAM_SWAP_OFF}u" # libtlb_smmu: swap after the library windows
           ${EXTRA_DEFS}
 )
 

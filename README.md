@@ -399,6 +399,7 @@ string; each key has a `doc` line.
 | `guest_max_tasks` | `4` | mailbox task slots for guests on Core 1: a guest uses the one of its process slot's index, so at least `max_procs`; at most 14 (the 1 KB mailbox) |
 | `app_area_base`, `app_area_kb` | `"0x11080000"`, `512` | the PSRAM app area (inside PSRAM's free gap `0x11080000`–`0x110FFFFF`) |
 | `app_area_align`, `app_area_blocks` | `32`, `16` | app-area block alignment, blocks in use at once |
+| `lib_window_base`, `lib_window_kb`, `lib_area_kb` | `"0x11100000"`, `64`, `512` | the libraries' globals: one window per slot ([docs/libraries.md](docs/libraries.md)); the PSRAM swap starts after `lib_area_kb` (6.5 MB) |
 | `flash_base`, `flash_mb` | `"0x10000000"`, `16` | the flash |
 | `app_store_base`, `app_store_mb` | `"0x10400000"`, `12` | steps 4–5: the app store (shown by `free`, not written yet) |
 
@@ -442,9 +443,12 @@ root runs with, but the RISC-V root has only been tested with its full
 | `uos_threads_per_proc` | yes, within the binds | 0 to 2 with 4 slots (configure checks `max_procs × (2 + n) ≤ 16`). Each costs 24 B of SRAM per slot; the threads' stacks come from the app's heap (`app_image_kb`), 4 KB each unless the app asks for another size. Only 2 has been tested |
 | `default_heap_kb`, `sram_pool_kb` | yes | no effect yet: step 2 |
 | `guest_max_tasks` | yes, from `max_procs` to 14 | above `max_procs` it only costs 64 B of mailbox and a few words in `rv_sup` / `arm_sup` per task, unused |
-| `app_area_base`, `app_area_kb` | yes, inside the gap | the largest app file and the code of all running apps share the area. Smaller: a file bigger than the largest free gap is refused (`is too big ... now`); when no 4 KB gap is left at all, `exec` loads the app into its slot instead (40,959 B file limit). `sdbench` needs a free 64 KB block, else it skips its PSRAM part. Below `0x11080000` are the L2 tables, from `0x11100000` the swap: configure refuses both |
+| `app_area_base`, `app_area_kb` | yes, inside the gap | the largest app file and the code of all running apps share the area. Smaller: a file bigger than the largest free gap is refused (`is too big ... now`); when no 4 KB gap is left at all, `exec` loads the app into its slot instead (40,959 B file limit). `sdbench` needs a free 64 KB block, else it skips its PSRAM part. Below `0x11080000` are the L2 tables, from `0x11100000` the library windows: configure refuses both |
 | `app_area_align` | yes, 8 or more | must be at least the largest section alignment in the apps' code (8 for the unwind table); 32 is safe. Bigger wastes up to that much per app |
 | `app_area_blocks` | yes | blocks in use at once: one per running app, one for a file while it loads, one for `sdbench`; keep at least `max_procs + 2`. When the table is full, `exec` loads into the slot instead |
+| `lib_window_base` | **no** | `0x11100000`, right above the app area's gap; configure refuses any other value |
+| `lib_window_kb` | yes, a multiple of 4 | the globals (`.data`, `.bss`) of all the libraries one app uses. Too small: `exec` fails with "loading its libraries: … out of memory" |
+| `lib_area_kb` | yes, at most 4096 | must hold `max_procs × lib_window_kb`. Every KB comes off the PSRAM swap tier (8 MB − 1 MB − `lib_area_kb`). `main.cpp` names the swap size for 512 only (`PSRAM_SWAP_MB_STR`): another value stops the build there, add its text |
 | `flash_base` | **no** | the hardware's XIP address |
 | `flash_mb` | only to match the chip | 16 MB on this board. Today only `free` uses it; from step 3 the flash writer will, and a value bigger than the chip would write past it. The build does not know the chip |
 | `app_store_base`, `app_store_mb` | yes today; with care from step 4 | must stay above the kernel image (the link checks it): the image ends at 557 KB (ARM, with the µOS++ export table) and 496 KB (RISC-V) with `--all`, so the 4 MB base leaves room. Not written until step 4; after that, moving or shrinking it loses what is stored there (cached code is rebuilt at the next `exec`, data files are gone) |
@@ -457,7 +461,7 @@ the mailbox (`0x2007A000` / `0x2007E000` up), the clock and SD options
 
 **After a change:** build both roots (`cmake --build --preset arm`,
 `--preset riscv`), which runs the three checks, then the boot self-test
-(`./shell.sh --root arm --all`: 94 pass / 0 fail; `--root riscv`: 90) and `--test` on the board.
+(`./shell.sh --root arm --all`: 115 pass / 0 fail; `--root riscv`: 111) and `--test` on the board.
 
 ## 6.7 What a build leaves
 
@@ -540,11 +544,13 @@ image is byte-identical whatever folder the project is in.
 
   | Image | ARM root | RISC-V root |
   |---|---|---|
-  | `--all` (28 apps; `--test` implies it) | 94 | 90 |
-  | 16 built-in apps (`--apps all`) | 72, 8 skipped (expected) | 72, 6 skipped |
-  | no apps (the default) | 16, 48 skipped | 16, 46 skipped |
+  | `--all` (30 apps + 16 libraries; `--test` implies it) | 115 | 111 |
+  | 16 built-in apps (`--apps all`) | 72, 11 skipped (expected) | 72, 9 skipped |
+  | no apps (the default) | 16, 51 skipped | 16, 49 skipped |
 
-  Each app adds one install check. The 2 CPPDEMO checks and the 2 CPPEH
+  Each app or library file adds one install check. The 3 library checks
+  (LIBT, `docs/libraries.md`) are skipped when LIBT or one of its `.LIB`
+  files is not in the image. The 2 CPPDEMO checks and the 2 CPPEH
   checks are skipped when the `.ELF` file is not in the image; so are the
   4 UOSAPI checks of the ARM root (the app; the OS heap unchanged and no
   thread left after it), which the RISC-V root does not have; on the

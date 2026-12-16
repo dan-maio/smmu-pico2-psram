@@ -187,11 +187,11 @@ if [ "$MODE" = "flash" ]; then
   [ "$EXTRA_ACTION" = "test" ] && ALL_APPS=1
   if [ "$ALL_APPS" = 1 ]; then
     # All apps: the built-in ones, plus the standalone examples (built here,
-    # all .ELF).
+    # .ELF apps) and the libraries (libs/: .LIB files and their test app).
     APPS="all"
-    for d in calc oper tpc tpc-split cppdemo cppeh uosapi; do
+    for d in calc oper tpc tpc-split cppdemo cppeh uosapi libs; do
       make -s -C "$TOOLS_DIR/$d"
-      for f in "$(pwd)/$TOOLS_DIR/$d"/*.ELF; do
+      for f in "$(pwd)/$TOOLS_DIR/$d"/*.ELF "$(pwd)/$TOOLS_DIR/$d"/*.LIB; do
         [ -e "$f" ] || continue
         EXTRA_APPS="${EXTRA_APPS:+$EXTRA_APPS;}$f"
       done

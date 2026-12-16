@@ -57,6 +57,8 @@
 /* SCL's scl::reloc loads .ELF apps (ET_REL objects, docs/cpp_apps_design.md). */
 #include <span>
 #include <string_view>
+#include <cmath>
+#include <new>
 #include "reloc/reloc-loader.hpp"
 #include "scl/log.h"
 #include "scl/os-hooks.h"
@@ -346,6 +348,13 @@ need (int n, const char* what, std::initializer_list<const char*> apps)
  * completely independent of the 2 Cortex-M33 cores!)
  * ------------------------------------------------------------------------- */
 
+/* The PSRAM swap tier's size, as text ("6.5 MB"): 8 MB minus
+ * TLB_PSRAM_SWAP_OFF (os_config.json: after the library windows). */
+#if TLB_PSRAM_SWAP_OFF == 1572864u
+#define PSRAM_SWAP_MB_STR "6.5 MB"
+#else
+#error "PSRAM_SWAP_MB_STR: add the swap size of this lib_area_kb"
+#endif
 constexpr unsigned kMaxProcs          = MAX_PROCS; /* os_config.json */
 /* A guest runs in the mailbox task of its process slot's index. */
 static_assert (GUEST_MAX_TASKS >= MAX_PROCS, "os_config.json: guest_max_tasks must be >= max_procs");
@@ -412,6 +421,11 @@ struct proc_slot_t
   uint32_t       init_count;
   uint32_t       fini_base;   /* .fini_array */
   uint32_t       fini_count;
+  /* Its libraries (.LIB, native apps): their code follows the app's in
+   * code_blk; their globals and their constructor table are in the slot's
+   * PSRAM library window (lib_rt_of()). */
+  uint32_t       lib_code_base; /* run address of their code, or 0 */
+  uint8_t        nlibs;
   uint8_t*       heap_lo;     /* [heap_lo, heap_hi): the process heap */
   uint8_t*       heap_hi;
   struct { void (*fn) (void*); void* arg; } atx[16]; /* __aeabi_atexit & co */
@@ -943,6 +957,7 @@ static const app_export_t g_app_exports[] = {
   APP_EXPORT ("_ZdaPv", app_delete),                   /* delete[] */
   APP_EXPORT ("_ZdlPvj", app_delete_sized),            /* sized delete */
   APP_EXPORT ("_ZdaPvj", app_delete_sized),            /* sized delete[] */
+  APP_EXPORT ("_ZSt7nothrow", &std::nothrow),          /* std::nothrow */
   APP_EXPORT ("_ZdlPvRKSt9nothrow_t", app_delete_sized),
   APP_EXPORT ("_ZdaPvRKSt9nothrow_t", app_delete_sized),
   /* C allocation, on the same heap. */
@@ -1388,11 +1403,355 @@ app_export_resolve (void*, std::string_view name)
 /* For an app with no C++ runtime behind it (a guest on Core 1, or any app
  * on the RISC-V root): an import is never found. Apps built with libunix
  * import nothing; they call the OS through the table given to app_entry. */
-static loader::result<uint32_t>
+[[maybe_unused]] static loader::result<uint32_t>
 app_no_import (void*, std::string_view name)
 {
   (void)name;
   return loader::unexpected (loader::error::SYMBOL_NOT_FOUND);
+}
+
+/* -------------------------------------------------------------------------
+ * Libraries (.LIB files, docs/libraries.md). A library is built like an
+ * app, without crt0; a native app uses one by calling it: at exec, its
+ * imports that the OS does not give are looked up in the .LIB files of its
+ * ISA on the SD root (NAME.LIB: ARM, NAME-RV.LIB: RISC-V), and so are the
+ * imports of the libraries found, in turn. They are loaded as one group
+ * (scl::reloc: they may import each other, cycles too): code after the
+ * app's in its app-area block, globals in the slot's library window
+ * (os_config.json: lib_window_base + slot x lib_window_kb, PSRAM).
+ * ------------------------------------------------------------------------- */
+
+constexpr unsigned kMaxLibs     = 16u; /* in one app's group */
+constexpr unsigned kMaxLibFiles = 24u; /* .LIB files of the ISA looked at */
+constexpr uint32_t kLibWindow   = LIB_WINDOW_KB * 1024u;
+static_assert (kMaxLibs == static_cast<unsigned> (reloc::MAX_SET),
+               "kMaxLibs: one scl::reloc module set");
+static_assert (LIB_WINDOW_BASE == 0x11100000u && kMaxProcs * LIB_WINDOW_KB <= LIB_AREA_KB,
+               "the library windows: max_procs x lib_window_kb in lib_area_kb (os_config.json)");
+
+/* A library's constructors and destructors, in constructor order: a
+ * table at the start of the slot's library window (no SRAM: the RISC-V
+ * root's heap is small); the libraries' globals follow it. */
+struct lib_rt_t
+{
+  uint32_t init_base, init_count, fini_base, fini_count;
+};
+constexpr uint32_t kLibRtBytes = kMaxLibs * sizeof (lib_rt_t);
+
+static uint8_t*
+lib_window_of (unsigned slot)
+{
+  return reinterpret_cast<uint8_t*> (static_cast<uintptr_t> (LIB_WINDOW_BASE + slot * kLibWindow));
+}
+
+/* libunix's __unix_sys, for the libraries (they have no crt0): the OS's
+ * API table, the one native apps get. Set by lib_load(). */
+static const unix_api_t* s_unix_sys = nullptr;
+
+/* What the OS gives libraries and native apps on both roots, before the
+ * C++ runtime (ARM root): __unix_sys and the single-precision math and
+ * log of its libm (a library must not link libm: errno, size). */
+struct lib_export_t
+{
+  const char* name;
+  uintptr_t   addr;
+};
+#define LIB_EXPORT(n, f) { n, reinterpret_cast<uintptr_t> (f) }
+static const lib_export_t g_lib_exports[] = {
+  LIB_EXPORT ("__unix_sys", &s_unix_sys),
+  LIB_EXPORT ("sinf", static_cast<float (*) (float)> (::sinf)),
+  LIB_EXPORT ("cosf", static_cast<float (*) (float)> (::cosf)),
+  LIB_EXPORT ("logf", static_cast<float (*) (float)> (::logf)),
+  LIB_EXPORT ("sqrtf", static_cast<float (*) (float)> (::sqrtf)),
+  LIB_EXPORT ("log", static_cast<double (*) (double)> (::log)),
+};
+#undef LIB_EXPORT
+
+/* The OS's exports for libraries and native apps. */
+static loader::result<uint32_t>
+lib_base_resolve (void*, std::string_view name)
+{
+  for (const lib_export_t& e : g_lib_exports)
+    if (name == e.name)
+      return static_cast<uint32_t> (e.addr);
+#if ELF_NATIVE_RT
+  return app_export_resolve (nullptr, name);
+#else
+  return loader::unexpected (loader::error::SYMBOL_NOT_FOUND);
+#endif
+}
+
+/* A native app's imports: the OS's, then its libraries (ctx: the loaded
+ * group, or null). */
+static loader::result<uint32_t>
+app_lib_resolve (void* ctx, std::string_view name)
+{
+  auto r = lib_base_resolve (nullptr, name);
+  if (r)
+    return r;
+  if (ctx != nullptr)
+    if (uint32_t a = reloc::sym (*static_cast<const reloc::module_set*> (ctx), name))
+      return a;
+  return loader::unexpected (loader::error::SYMBOL_NOT_FOUND);
+}
+
+static uint32_t
+elf_rd32 (const uint8_t* f, uint32_t flen, uint32_t o)
+{
+  uint32_t v = 0u;
+  if (o + 4u <= flen)
+    std::memcpy (&v, f + o, 4u);
+  return v;
+}
+
+static uint32_t
+elf_rd16 (const uint8_t* f, uint32_t flen, uint32_t o)
+{
+  return (o + 2u <= flen) ? static_cast<uint32_t> (f[o] | (f[o + 1u] << 8)) : 0u;
+}
+
+/* Calls fn (name, defined) for each global or weak symbol of the ELF
+ * relocatable file f (flen bytes); fn returns false to stop. */
+template <class F>
+static void
+elf_each_global (const uint8_t* f, uint32_t flen, F fn)
+{
+  const uint32_t shoff = elf_rd32 (f, flen, 32u), shentsize = elf_rd16 (f, flen, 46u),
+                 shnum = elf_rd16 (f, flen, 48u);
+  for (uint32_t i = 0u; i < shnum; ++i)
+    {
+      const uint32_t sh = shoff + i * shentsize;
+      if (elf_rd32 (f, flen, sh + 4u) != 2u) /* SHT_SYMTAB */
+        continue;
+      const uint32_t off = elf_rd32 (f, flen, sh + 16u), size = elf_rd32 (f, flen, sh + 20u);
+      const uint32_t ssh  = shoff + elf_rd32 (f, flen, sh + 24u) * shentsize;
+      const uint32_t soff = elf_rd32 (f, flen, ssh + 16u), ssize = elf_rd32 (f, flen, ssh + 20u);
+      if (off + size > flen || soff + ssize > flen || ssize == 0u || f[soff + ssize - 1u] != 0u)
+        return;
+      for (uint32_t o = 16u; o + 16u <= size; o += 16u)
+        {
+          const uint32_t sy = off + o;
+          const uint32_t nm = elf_rd32 (f, flen, sy);
+          if ((f[sy + 12u] >> 4) == 0u || nm == 0u || nm >= ssize) /* STB_LOCAL */
+            continue;
+          if (!fn (reinterpret_cast<const char*> (f + soff + nm), elf_rd16 (f, flen, sy + 14u) != 0u))
+            return;
+        }
+      return;
+    }
+}
+
+static bool
+elf_defines (const uint8_t* f, uint32_t flen, const char* name)
+{
+  bool found = false;
+  elf_each_global (f, flen, [&] (const char* n, bool def) {
+    found = def && std::strcmp (n, name) == 0;
+    return !found;
+  });
+  return found;
+}
+
+struct lib_file_t
+{
+  char           name[13];
+  uint32_t       size;
+  const uint8_t* f; /* read, and of the ISA; else null */
+};
+
+struct lib_list_t
+{
+  lib_file_t* v;
+  unsigned    n;
+  unsigned    more; /* past kMaxLibFiles */
+};
+
+/* The root's .LIB files of the root's ISA (NAME-RV.LIB: RISC-V). */
+static void
+lib_list_cb (const fat32_dirent_info_t* e, void* ctx)
+{
+  lib_list_t*  l = static_cast<lib_list_t*> (ctx);
+  const size_t n = std::strlen (e->name);
+  if ((e->attr & 0x10u) != 0u || n < 5u || std::strcmp (e->name + n - 4u, ".LIB") != 0)
+    return;
+  const bool rv = n >= 8u && std::strncmp (e->name + n - 7u, "-RV", 3u) == 0;
+  if (rv != (ROOT_RV != 0))
+    return;
+  if (l->n == kMaxLibFiles)
+    {
+      l->more++;
+      return;
+    }
+  std::snprintf (l->v[l->n].name, sizeof l->v[l->n].name, "%s", e->name);
+  l->v[l->n].size = e->size;
+  l->v[l->n].f    = nullptr;
+  l->n++;
+}
+
+static const char* scl_error_name (loader::error e);
+
+/* For the native app file `app` (alen bytes): load the libraries it needs
+ * (none: returns 0 at once). Below `top` (the app file) in the area go the
+ * group's module set (*set: elf_load() links the app against it; 4 KB,
+ * kept out of SRAM), then the library files: both are dead once the app
+ * is loaded. Their code goes to area[code_at...]; *code_end: where it
+ * ends. Fills p->lib_code_base, nlibs and the slot's constructor table
+ * (a library after those it imports from). -1: an error, printed. */
+static int
+lib_load (proc_slot_t* p, unsigned slot, const char* filename, const uint8_t* app,
+          uint32_t alen, uint8_t* area, uint32_t code_at, uint32_t top, uint32_t* code_end,
+          const unix_api_t* sys, reloc::module_set** set)
+{
+  *code_end  = code_at;
+  *set       = nullptr;
+  s_unix_sys = sys;
+  unsigned need = 0u;
+  elf_each_global (app, alen, [&] (const char* n, bool def) {
+    need += (!def && !lib_base_resolve (nullptr, n)) ? 1u : 0u;
+    return true;
+  });
+  if (need == 0u)
+    return 0;
+
+  /* The module set, then the candidates, from the top of the free part
+   * down. */
+  const uint32_t set_at = (top - sizeof (reloc::module_set)) & ~7u;
+  if (top < sizeof (reloc::module_set) || set_at < code_at + 4096u)
+    {
+      shprintf ("exec: '%s': no room in the app area to look for its libraries\n", filename);
+      return -1;
+    }
+  reloc::module_set& ls = *new (area + set_at) reloc::module_set{};
+  lib_file_t files[kMaxLibFiles];
+  lib_list_t ll{ files, 0u, 0u };
+  uint32_t   lo = set_at;
+  s_fs_mtx.lock ();
+  (void)fat32_list_root (&g_fs, lib_list_cb, &ll);
+  for (unsigned i = 0u; i < ll.n; ++i)
+    {
+      const uint32_t sz = files[i].size;
+      if (sz < 52u || sz > lo || ((lo - sz) & ~3u) < code_at + 4096u)
+        continue;
+      const uint32_t at  = (lo - sz) & ~3u;
+      uint32_t       got = 0u;
+      if (fat32_read_file (&g_fs, files[i].name, area + at, sz, &got) != 0 || got != sz)
+        continue;
+      const uint8_t* f = area + at;
+      if (f[0] != 0x7Fu || f[1] != 'E' || f[2] != 'L' || f[3] != 'F'
+          || elf_rd16 (f, sz, 16u) != 1u /* ET_REL */
+          || elf_rd16 (f, sz, 18u) != (ROOT_RV ? 243u : 40u))
+        {
+          shprintf ("exec: '%s' is not a library of this ISA: not used\n", files[i].name);
+          continue;
+        }
+      files[i].f = f;
+      lo         = at;
+    }
+  s_fs_mtx.unlock ();
+  if (ll.more)
+    shprintf ("exec: more than %u .LIB files: %u not looked at\n", kMaxLibFiles, ll.more);
+
+  /* The closure: the app's imports, then those of each library taken. */
+  uint8_t  order[kMaxLibs];
+  bool     dep[kMaxLibs][kMaxLibs] = {};
+  bool     taken[kMaxLibFiles]     = {};
+  unsigned n                       = 0u;
+  bool     full                    = false;
+  for (int k = -1; k < static_cast<int> (n) && !full; ++k)
+    {
+      const lib_file_t* m  = k < 0 ? nullptr : &files[order[k]];
+      const uint8_t*    mf = m ? m->f : app;
+      const uint32_t    ml = m ? m->size : alen;
+      elf_each_global (mf, ml, [&] (const char* s, bool def) {
+        if (def || lib_base_resolve (nullptr, s))
+          return true;
+        int j = -1;
+        for (unsigned q = 0u; q < n && j < 0; ++q)
+          if (elf_defines (files[order[q]].f, files[order[q]].size, s))
+            j = static_cast<int> (q);
+        for (unsigned i = 0u; i < ll.n && j < 0; ++i)
+          if (files[i].f && !taken[i] && elf_defines (files[i].f, files[i].size, s))
+            {
+              if (n == kMaxLibs)
+                {
+                  full = true;
+                  return false;
+                }
+              taken[i] = true;
+              order[n] = static_cast<uint8_t> (i);
+              j        = static_cast<int> (n++);
+            }
+        if (j >= 0 && k >= 0)
+          dep[k][j] = true;
+        return true; /* not found: the loader names it */
+      });
+    }
+  if (full)
+    {
+      shprintf ("exec: '%s' needs more than %u libraries\n", filename, kMaxLibs);
+      return -1;
+    }
+  if (n == 0u)
+    return 0;
+
+  std::span<const std::byte> imgs[kMaxLibs];
+  for (unsigned q = 0u; q < n; ++q)
+    imgs[q] = std::span<const std::byte> (reinterpret_cast<const std::byte*> (files[order[q]].f),
+                                          files[order[q]].size);
+  uint8_t* const        win = lib_window_of (slot);
+  const loader::error e   = reloc::load_split_set_no_init (
+      std::span<const std::span<const std::byte>> (imgs, n),
+      reloc::area{ std::span<std::byte> (reinterpret_cast<std::byte*> (area + code_at), lo - code_at), 0u },
+      reloc::area{ std::span<std::byte> (reinterpret_cast<std::byte*> (win + kLibRtBytes),
+                                         kLibWindow - kLibRtBytes),
+                   0u },
+      loader::symbol_source{ lib_base_resolve, nullptr }, ls);
+  if (ls.n > 0 && ls.mods[0].code_run != 0u)
+    p->lib_code_base = ls.mods[0].code_run;
+  if (e != loader::error::OK)
+    {
+      shprintf ("exec: '%s': loading its libraries:", filename);
+      for (unsigned q = 0u; q < n; ++q)
+        shprintf (" %s", files[order[q]].name);
+      shprintf (": %s\n", scl_error_name (e));
+      return -1;
+    }
+  *code_end = code_at + ls.mods[0].used;
+
+  /* Constructor order: depth first, a library after those it imports
+   * from (a cycle: in the order met). */
+  uint8_t  ctor[kMaxLibs];
+  unsigned nc            = 0u;
+  bool     seen[kMaxLibs] = {};
+  auto     visit         = [&] (auto& self, unsigned q) -> void {
+    if (seen[q])
+      return;
+    seen[q] = true;
+    for (unsigned d = 0u; d < n; ++d)
+      if (dep[q][d])
+        self (self, d);
+    ctor[nc++] = static_cast<uint8_t> (q);
+  };
+  for (unsigned q = 0u; q < n; ++q)
+    visit (visit, q);
+  for (unsigned c = 0u; c < nc; ++c)
+    {
+      const reloc::module& m = ls.mods[ctor[c]];
+      reloc::section_range ia{}, fa{};
+      const uint32_t       ni = reloc::section_ranges (m, reloc::SHT_INIT_ARRAY_TYPE, &ia, 1u);
+      const uint32_t       nf = reloc::section_ranges (m, reloc::SHT_FINI_ARRAY_TYPE, &fa, 1u);
+      if (ni > 1u || nf > 1u)
+        {
+          shprintf ("exec: '%s': more than one .init_array/.fini_array section\n",
+                    files[order[ctor[c]]].name);
+          return -1;
+        }
+      reinterpret_cast<lib_rt_t*> (win)[c] = { ni ? ia.base : 0u, ni ? ia.size / 4u : 0u,
+                                               nf ? fa.base : 0u, nf ? fa.size / 4u : 0u };
+    }
+  p->nlibs = static_cast<uint8_t> (n);
+  *set     = &ls;
+  return 0;
 }
 
 #if ROOT_RV
@@ -1711,15 +2070,15 @@ elf_split_bytes (const uint8_t* f, uint32_t flen, uint32_t* code, uint32_t* data
 static int
 elf_load (proc_slot_t* p, const char* filename, const uint8_t* file, uint32_t flen,
           uint32_t* entry_off, const unix_api_t* sys, bool guest, uint8_t* code_blk,
-          uint32_t code_sz)
+          uint32_t code_sz, const reloc::module_set* libs)
 {
   /* Imports: a native app on the ARM root links against the OS's C++
    * runtime, an ARM guest on the RISC-V root against arm_sup's (Core 1);
    * RISC-V apps (C, libunix) import nothing. */
 #if ELF_NATIVE_RT
-  auto resolve = guest ? app_no_import : app_export_resolve;
+  auto resolve = guest ? app_no_import : app_lib_resolve;
 #else
-  auto resolve = guest ? arm_sup_resolve : app_no_import;
+  auto resolve = guest ? arm_sup_resolve : app_lib_resolve;
 #endif
   const std::span<const std::byte> img (reinterpret_cast<const std::byte*> (file), flen);
   const std::span<std::byte> slot (reinterpret_cast<std::byte*> (p->image), sizeof (p->image));
@@ -1727,7 +2086,8 @@ elf_load (proc_slot_t* p, const char* filename, const uint8_t* file, uint32_t fl
                ? reloc::load_split_no_init (
                      img,
                      reloc::area{ std::span<std::byte> (reinterpret_cast<std::byte*> (code_blk), code_sz), 0u },
-                     reloc::area{ slot, 0u }, loader::symbol_source{ resolve, nullptr })
+                     reloc::area{ slot, 0u },
+                     loader::symbol_source{ resolve, const_cast<reloc::module_set*> (libs) })
                : reloc::load_no_init (img, slot, loader::symbol_source{ resolve, nullptr });
   if (!r)
     {
@@ -1799,9 +2159,50 @@ elf_release (proc_slot_t* p)
 {
   if (p->is_elf || p->code_blk)
     dl_exidx_unregister (p->code_base);
+  if (p->lib_code_base != 0u)
+    dl_exidx_unregister (p->lib_code_base);
+  p->lib_code_base = 0u;
+  p->nlibs         = 0u;
   app_area_free (p->code_blk);
   p->code_blk = nullptr;
   p->is_elf   = false;
+}
+
+static void
+run_array (uint32_t base, uint32_t count, bool reverse)
+{
+  const uint32_t* a = reinterpret_cast<const uint32_t*> (base);
+  for (uint32_t i = 0u; i < count; ++i)
+    {
+      const uint32_t f = a[reverse ? count - 1u - i : i];
+      if (f != 0u && f != 0xFFFFFFFFu)
+        reinterpret_cast<void (*) (void)> (f) ();
+    }
+}
+
+/* In the app's own thread, before the app's constructors: its libraries'
+ * (a library after those it imports from) ... */
+static const lib_rt_t*
+lib_rt_of (const proc_slot_t* p)
+{
+  return reinterpret_cast<const lib_rt_t*> (lib_window_of (static_cast<unsigned> (p - s_procs)));
+}
+
+static void
+lib_run_init (proc_slot_t* p)
+{
+  const lib_rt_t* rt = lib_rt_of (p);
+  for (unsigned i = 0u; i < p->nlibs; ++i)
+    run_array (rt[i].init_base, rt[i].init_count, false);
+}
+
+/* ... and their destructors after the app's, in reverse. */
+static void
+lib_run_fini (proc_slot_t* p)
+{
+  const lib_rt_t* rt = lib_rt_of (p);
+  for (unsigned i = p->nlibs; i > 0u; --i)
+    run_array (rt[i - 1u].fini_base, rt[i - 1u].fini_count, true);
 }
 
 /* In the app's own thread: constructors before app_entry ... */
@@ -2399,10 +2800,16 @@ proc_trampoline (void* arg)
   upic_entry_fn entry      = reinterpret_cast<upic_entry_fn> (entry_addr | ENTRY_ISA_BIT);
 
   if (p->is_elf)
-    elf_run_init (p); /* global constructors, in the app's own thread */
+    {
+      lib_run_init (p); /* its libraries' constructors, then its own, */
+      elf_run_init (p); /* in the app's own thread */
+    }
   int rc = entry (&g_unix_api, p->arg);
   if (p->is_elf)
-    elf_run_fini (p); /* global destructors */
+    {
+      elf_run_fini (p); /* global destructors, then its libraries' */
+      lib_run_fini (p);
+    }
 #if ELF_NATIVE_RT
   if (p->is_elf && !p->is_guest)
     uos_proc_end (p); /* the threads and timers it left (µOS++ API) */
@@ -2945,8 +3352,10 @@ proc_spawn (unsigned slot, const char* filename, int nargs, char* const* args)
    * file may be longer: the limit is the area - 1. */
   static_assert (offsetof (proc_slot_t, stack0) == offsetof (proc_slot_t, image) + sizeof (p->image),
                  "exec reads the app file into image + stack0: they must be contiguous");
-  p->code_blk  = nullptr;
-  p->code_base = static_cast<uint32_t> (reinterpret_cast<uintptr_t> (p->image));
+  p->code_blk      = nullptr;
+  p->lib_code_base = 0u;
+  p->nlibs         = 0u;
+  p->code_base     = static_cast<uint32_t> (reinterpret_cast<uintptr_t> (p->image));
   uint8_t* area    = p->image;
   uint32_t area_sz = static_cast<uint32_t> (sizeof (p->image) + sizeof (p->stack0));
   uint8_t* gap     = nullptr; /* the reserved app-area gap, while loading */
@@ -2965,6 +3374,10 @@ proc_spawn (unsigned slot, const char* filename, int nargs, char* const* args)
         }
     }
   auto fail = [&] (int rc) {
+    if (p->lib_code_base != 0u)
+      dl_exidx_unregister (p->lib_code_base);
+    p->lib_code_base = 0u;
+    p->nlibs         = 0u;
     app_area_free (gap);
     p->code_blk = nullptr;
     return rc;
@@ -3047,14 +3460,24 @@ proc_spawn (unsigned slot, const char* filename, int nargs, char* const* args)
           return fail (-3);
         }
     }
-  if (elf_load (p, filename, area + file_at, flen, &entry_off,
-                is_guest_app ? nullptr : &g_unix_api, is_guest_app, gap, code_sz)
-      != 0)
+  /* A native app's libraries (with PSRAM): their code after the app's,
+   * in the same block. */
+  const bool         use_libs = gap != nullptr && !is_guest_app;
+  uint32_t           code_end = code_sz;
+  reloc::module_set* libs     = nullptr;
+  int lr = use_libs ? lib_load (p, slot, filename, area + file_at, flen, area, code_sz, file_at,
+                                &code_end, &g_unix_api, &libs)
+                    : 0;
+  int er = (lr == 0) ? elf_load (p, filename, area + file_at, flen, &entry_off,
+                                 is_guest_app ? nullptr : &g_unix_api, is_guest_app, gap, code_sz,
+                                 libs)
+                     : -1;
+  if (er != 0)
     return fail (-3);
   if (gap != nullptr)
     {
-      /* The file is dead: the block keeps only the code. */
-      app_area_shrink (gap, code_sz);
+      /* The files are dead: the block keeps only the code. */
+      app_area_shrink (gap, (code_end + kAppAreaAlign - 1u) & ~(kAppAreaAlign - 1u));
       p->code_blk = gap;
     }
   p->is_elf = true;
@@ -3476,9 +3899,28 @@ cmd_wait (void)
  * Shell commands
  * ------------------------------------------------------------------------- */
 
+/* Set while a command typed at the shell runs (not the boot self-test's
+ * run_shell_cmd()): only then does ls wait for a key. */
+static bool s_shell_typed = false;
+static char uart0_getc (void);
+
+/* ls pauses after every kLsPage lines when typed at the shell: RETURN
+ * shows the next ones. */
+constexpr unsigned kLsPage = 20u;
+#define LS_MORE "-- more: RETURN --"
+
 static void
-ls_cb (const fat32_dirent_info_t* e, void*)
+ls_cb (const fat32_dirent_info_t* e, void* ctx)
 {
+  unsigned& lines = *static_cast<unsigned*> (ctx);
+  if (s_shell_typed && lines > 0u && lines % kLsPage == 0u)
+    {
+      shprintf (LS_MORE);
+      for (char c = 0; c != '\r' && c != '\n';)
+        c = uart0_getc ();
+      shprintf ("\r%*s\r", static_cast<int> (sizeof (LS_MORE) - 1u), "");
+    }
+  lines++;
   shprintf ("  %-12s %8lu B  (clus %lu)\n", e->name,
             static_cast<unsigned long> (e->size),
             static_cast<unsigned long> (e->first_clus));
@@ -3636,7 +4078,7 @@ cmd_free (void)
   tlb_tiered_stats_t ts;
   if (tlb_uos_tiered_stats (&ts))
     {
-      shprintf ("  Tiered Swap: %4lu MiB  %4lu KB   %4lu MiB  (PSRAM 7 MB: %lu rd/%lu wr | SD: %lu rd/%lu wr, %lu err)\n",
+      shprintf ("  Tiered Swap: %4lu MiB  %4lu KB   %4lu MiB  (PSRAM " PSRAM_SWAP_MB_STR ": %lu rd/%lu wr | SD: %lu rd/%lu wr, %lu err)\n",
                 static_cast<unsigned long> (st.max_swap_slots >> 8),
                 static_cast<unsigned long> (st.used_swap_slots * 4u),
                 static_cast<unsigned long> ((st.max_swap_slots - st.used_swap_slots) >> 8),
@@ -4128,7 +4570,8 @@ run_shell_cmd (const char* line, bool echo_prompt = true)
     }
   if (std::strcmp (argv[0], "ls") == 0)
     {
-      int n = fat32_list_root (&g_fs, ls_cb, nullptr);
+      unsigned lines = 0u;
+      int      n     = fat32_list_root (&g_fs, ls_cb, &lines);
       shprintf ("  (%d entries on %lu MiB FAT32 Partition 1)\n", n,
                 static_cast<unsigned long> (g_fs.part_sectors / 2048u));
       return (n >= 0) ? 0 : -1;
@@ -4633,7 +5076,9 @@ interactive_uart_loop (void)
                              line);
               hist_count++;
             }
+          s_shell_typed = true;
           (void)run_shell_cmd (line, false);
+          s_shell_typed = false;
         }
     }
 }
@@ -4706,7 +5151,7 @@ os_main (int argc, char* argv[])
   if (tlb_uos_psram_ok ())
     {
       uint32_t phz = tlb_uos_psram_hz ();
-      aprintf ("Storage: SD %s @ %u.%02u MHz + 7 MB PSRAM DMA @ %u.%01u MHz\n",
+      aprintf ("Storage: SD %s @ %u.%02u MHz + " PSRAM_SWAP_MB_STR " PSRAM DMA @ %u.%01u MHz\n",
 #if defined(SD_PIO_SDIO) && SD_PIO_SDIO
                "PIO-SDIO 4-bit",
 #else
@@ -4868,6 +5313,42 @@ os_main (int argc, char* argv[])
       check (!left, "UOSAPI.ELF: the thread it left running was killed and left the process");
     }
 #endif
+  /* Libraries (.LIB, tests/rp2350-unix-mixt/libs): LIBT calls functions
+   * it does not define; exec finds the .LIB files that define them (and
+   * what those import: a cycle among C1, C2, CPP3 on ARM), loads them as
+   * one group and links LIBT against it. LIBT returns its failed checks.
+   * Their code is in LIBT's app-area block: freed with it. */
+#if ROOT_RV
+#define N_LIBT "LIBT-RV.ELF"
+  if (need (3, "libraries " N_LIBT,
+            { N_LIBT, "FMIF-RV.LIB", "MYL1-RV.LIB", "MYL2-RV.LIB", "PROV-RV.LIB", "CONS-RV.LIB" }))
+#else
+#define N_LIBT "LIBT.ELF"
+  if (need (3, "libraries " N_LIBT,
+            { N_LIBT, "FMIF.LIB", "MYL1.LIB", "MYL2.LIB", "PROV.LIB", "CONS.LIB", "C1.LIB",
+              "C2.LIB", "CPP3.LIB", "CPPEH.LIB", "EHX.LIB", "CPPSH.LIB" }))
+#endif
+    {
+      uint32_t at = 0u;
+      s_area_mtx.lock ();
+      const uint32_t gap0 = app_area_largest_l (&at);
+      s_area_mtx.unlock ();
+      check (run_shell_cmd ("exec " N_LIBT) == 0,
+             "cmd: exec /" N_LIBT " (its imports found in .LIB files, loaded as one group)");
+      proc_slot_t* lp = nullptr; /* by name: it may be reaped already */
+      for (unsigned i = 0u; i < kMaxProcs; ++i)
+        if (std::strcmp (s_procs[i].name, N_LIBT) == 0)
+          lp = &s_procs[i];
+      for (unsigned t = 0u; lp && lp->active && !lp->done && t < 1000u; ++t)
+        sysclock.sleep_for (5);
+      const int rc = lp ? lp->exit_code : -999;
+      check (run_shell_cmd ("wait") == 0 && rc == 0,
+             N_LIBT ": its checks of the libraries pass (exit 0)");
+      s_area_mtx.lock ();
+      const uint32_t gap1 = app_area_largest_l (&at);
+      s_area_mtx.unlock ();
+      check (gap1 == gap0, N_LIBT ": the app area is as before (the libraries' code left with it)");
+    }
   /* .ELF apps of both ISAs from one source (OPER, tests/rp2350-unix-mixt):
    * on either root, one runs natively and the other as a guest on Core 1,
    * each placed and linked by scl::reloc (ARM and RISC-V relocations).

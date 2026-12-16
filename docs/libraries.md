@@ -1,0 +1,113 @@
+# Libraries (.LIB files)
+
+A library is code that several apps share without each one linking it in.
+It is a file on the SD card, `NAME.LIB` (ARM) or `NAME-RV.LIB` (RISC-V),
+next to the apps. An app uses a library by calling its functions or using
+its data: nothing else is declared. This is stage A of "libraries in flash"
+(`psram_flash_apps_design.md`): library code still comes from the SD card
+on each exec. Stage C will keep it in the flash store.
+
+## What a library is
+
+A library is built like an app (`tests/rp2350-unix-mixt/elf-app.mk`): one
+ELF relocatable object (`-r`), with libunix and libgcc linked in, but
+without crt0, because it has no `main`.
+
+- Its global symbols are what it **exports**.
+- Its undefined symbols are what it **imports**: from the OS, and from other
+  libraries.
+
+```make
+X.LIB: x.c libunix
+	$(ARM_CC) $(ARM_FLAGS) $(C_FLAGS) $< \
+	    $(LIBUNIX)/build-arm/libunix-arm.a $(LIBUNIX)/build-arm/libgcc-app-arm.a -o $@.full
+	$(ARM_OBJCOPY) $(ARM_STRIP) $@.full $@
+```
+
+For RISC-V, use `$(RV_CC) $(RV_FLAGS)` and `libunix-rv.a -lgcc`, and name
+the file `X-RV.LIB`. A file name has at most 8 characters before the dot,
+so a library name that needs a RISC-V copy has at most 5 (`NAME-RV`).
+
+What the OS gives libraries and native apps:
+
+| Roots | Symbols |
+|---|---|
+| both | `__unix_sys` (libunix's API table pointer), `sinf`, `cosf`, `logf`, `sqrtf`, `log` (the OS's libm) |
+| ARM | also the C++ runtime of `.ELF` apps: `malloc`/`free`, `new`/`delete`, `std::nothrow`, exceptions, RTTI, and the µOS++ API (`new_app.md`) |
+
+Don't link libm into a library: it needs `errno`, and on RISC-V it makes
+the file about 50 KB. The OS's math functions are used instead. C++
+libraries are ARM only, because a RISC-V app has no C++ runtime.
+
+## What exec does
+
+Only for native apps, and only with PSRAM (the app area).
+
+1. **What the OS lacks.** The app's undefined symbols that the OS doesn't
+   export. If there are none, nothing more is done.
+2. **Candidates.** The `.LIB` files of the root's ISA on the SD root, at
+   most 24. They are read into the app's app-area gap, below the app file.
+   A file that isn't an ELF relocatable object of the ISA is skipped, with
+   a message.
+3. **Closure.** Each missing symbol is taken from the first candidate that
+   exports it. That library's own imports are then looked up the same way,
+   until nothing more is found. At most 16 libraries per app. A symbol that
+   no library exports is left for the loader, which names it.
+4. **Load.** The libraries are loaded as one group, with SCL's
+   `reloc::load_split_set_no_init()` (patch 0005). Libraries may import
+   each other, cycles included (C1 → C2 → CPP3 → C2 …).
+   - Their code goes right after the app's code, in the app's own app-area
+     block.
+   - Their globals go in the slot's **library window**: `lib_window_base +
+     slot × lib_window_kb` (PSRAM, `os_config.json`).
+   - Their imports resolve to the group's exports first, then the OS's.
+     Their `.ARM.exidx` sections become one sorted table, registered for
+     the group's code.
+5. **The app** is linked against the OS's exports first, then the group's.
+6. **The block shrinks** to the app's and the libraries' code. The files
+   are dead once loaded.
+7. **Constructors and destructors**, in the app's thread:
+   - first the libraries' constructors (a library after those it imports
+     from, depth first; within a cycle, in the order found);
+   - then the app's;
+   - at exit, the app's destructors, then the libraries' in reverse.
+8. **At exit** the block goes back to the app area, with the libraries'
+   code. Their unwind table is unregistered, and the window is reused by
+   the slot's next app.
+
+Each process gets its own copy of a library: its code in the block and its
+globals in the window. Libraries are not shared between running apps yet.
+
+## PSRAM
+
+| PSRAM offset | Size | Use |
+|---|---|---|
+| 0 – 512 KB | 512 KB | L2 page tables |
+| 512 KB – 1 MB | 512 KB | app area (app and library code) |
+| 1 MB – 1.5 MB | 512 KB (`lib_area_kb`) | library windows, `lib_window_kb` (64 KB) per slot |
+| 1.5 MB – 8 MB | 6.5 MB | swap tier (1664 slots of 4 KB) |
+
+The swap tier starts where the windows end (`TLB_PSRAM_SWAP_OFF`, computed
+by `cmake/os-config.cmake`), so `lib_area_kb` is taken from the swap. It
+was 7 MB before.
+
+## The fixtures (tests/rp2350-unix-mixt/libs)
+
+The fixtures are SCL's (`SCL-TESTS-shared-new/relocatable-shared/test/
+fixtures-src`), unchanged. `fmiface/` defines what SCL's test programs
+("main") give them.
+
+| Library | ISAs | Shows |
+|---|---|---|
+| `FMIF` | both | main's symbols: `fm_var`, `fm_info`, `fm_callback`, `trace_*`, `AA`, `BB`, `s1`, `f`, `w` |
+| `MYL1`, `MYL2` | both | constructors, `printf` in a library, `log`, `strcat`; they import from FMIF |
+| `PROV`, `CONS` | both | a library that imports from another |
+| `C1`, `C2`, `CPP3` | ARM | a cycle; C++, hard float, `malloc` and `new` from the OS |
+| `CPPEH`, `EHX` | ARM | an exception thrown in CPPEH and caught in EHX |
+| `CPPSH` | ARM | a C++ constructor, a vtable, `new`/`delete` |
+
+`LIBT.ELF` / `LIBT-RV.ELF` (`libt.c`) call them all and check the results.
+The expected values come from the sources, in LIBT's call order: they were
+checked by building the same sources for the PC and running them. The boot
+self-test runs LIBT. `shell.sh --all` builds `libs/` and puts its `.LIB`
+and `.ELF` files on the card.

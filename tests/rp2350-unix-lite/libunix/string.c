@@ -84,6 +84,13 @@ strcpy (char* dst, const char* src)
 }
 
 char*
+strcat (char* dst, const char* src)
+{
+  strcpy (dst + strlen (dst), src);
+  return dst;
+}
+
+char*
 strncpy (char* dst, const char* src, size_t n)
 {
   size_t i = 0u;

@@ -23,6 +23,8 @@ import time
 # The shell prompt is "rp2350-arm:/# " on the ARM root and "rp2350-riscv:/# "
 # on the RISC-V root: match on the end they share.
 PROMPT = ":/# "
+# ls pauses after every 20 lines until RETURN (main.cpp, LS_MORE).
+LS_MORE = "-- more: RETURN --"
 
 
 def open_serial(dev: str, baud: int = termios.B115200) -> int:
@@ -44,6 +46,7 @@ def open_serial(dev: str, baud: int = termios.B115200) -> int:
 
 def read_until(fd: int, needle: str, timeout: float = 8.0, end_only: bool = False) -> str:
     buf = []
+    more = 0  # ls pauses answered with RETURN
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         rem = max(0.05, deadline - time.monotonic())
@@ -57,6 +60,9 @@ def read_until(fd: int, needle: str, timeout: float = 8.0, end_only: bool = Fals
                 text = chunk.decode("utf-8", errors="replace").replace("\r", "")
                 buf.append(text)
                 joined = "".join(buf)
+                if joined.count(LS_MORE) > more:
+                    more = joined.count(LS_MORE)
+                    os.write(fd, b"\r")
                 if end_only:
                     if joined.endswith(needle) and "\n" in joined:
                         return joined

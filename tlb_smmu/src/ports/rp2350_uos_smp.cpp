@@ -55,8 +55,16 @@ namespace
   constexpr uint32_t kPsramSize      = 8u << 20;
   constexpr uint32_t kPsramL2Offset  = 0u;        /* first 512 KB for L2 pool */
   constexpr uint32_t kPsramL2Tables  = 256u;      /* 256 x 2 KB = 512 KB = 256 MB! */
-  constexpr uint32_t kPsramSwapOff   = 1u << 20;  /* upper 7 MB for PSRAM swap */
-  constexpr uint32_t kPsramSwapBytes = 7u << 20;
+  /* The PSRAM swap tier: from TLB_PSRAM_SWAP_OFF (the OS's build sets it
+   * after its library data windows: 1.5 MB) to the end of the 8 MB. */
+#ifndef TLB_PSRAM_SWAP_OFF
+#define TLB_PSRAM_SWAP_OFF (1u << 20)
+#endif
+  constexpr uint32_t kPsramSwapOff   = TLB_PSRAM_SWAP_OFF;
+  constexpr uint32_t kPsramSwapBytes = (8u << 20) - kPsramSwapOff;
+  static_assert (kPsramSwapOff >= (1u << 20) && kPsramSwapOff % 4096u == 0u
+                     && kPsramSwapBytes >= (1u << 20),
+                 "TLB_PSRAM_SWAP_OFF: 4 KB aligned, from 1 MB, leaving at least 1 MB of swap");
 
   constexpr unsigned kMaxThreadBinds = 16u;
 

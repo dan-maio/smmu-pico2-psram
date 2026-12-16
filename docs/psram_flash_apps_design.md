@@ -18,7 +18,7 @@ The choices (decided):
    writes it there; every later `exec` runs it straight from flash, with no
    loading, across reboots. Flash is written only when an app is new or
    changed: a rare event.
-2. **PSRAM stays the swap tier** (7 MB, unchanged). Only the free 512 KB
+2. **PSRAM stays the swap tier** (6.5 MB since the libraries, option A: 1–1.5 MB holds their data windows). Only the free 512 KB
    below it is used: a small code area for an app while it is not (yet) in
    flash, and the globals of the apps whose code is in flash.
 3. **Flash in the VRAM machinery:** a data file kept in flash can be mapped
@@ -36,7 +36,7 @@ itself (no probe needed), and Section 12 the questions still open.
 |---|---|
 | Both roots run the kernel from flash (XIP): `main` and `proc_spawn` are at `0x1000xxxx`; only `libtlb_smmu` is copied to SRAM. (Some docs say the ARM root runs from SRAM: only true of the MMU code.) | `unix.ld`, `unix_rv.ld`; `nm` of both builds |
 | The kernel image takes about 557 KB of flash on the ARM root (`0x10000000`–`0x1008B0A0`, all 28 apps built in, with the µOS++ export table; 496 KB on the RISC-V root). OpenOCD's `program` erases only the sectors it writes, so flash above the image survives a reflash. | `objdump -h`; `shell.sh` (`program $ELF verify`) |
-| PSRAM (8 MB, QMI chip select 1) is mapped at `0x11000000` (cached) and `0x15000000` (uncached). Used today: 0–512 KB the L2 page tables (cached alias), 1–8 MB the 7 MB swap tier (uncached alias, DMA). 512 KB–1 MB is free, except `sdbench`'s scratch at `0x150E0000`. | `tlb_smmu/src/ports/rp2350_uos_smp.cpp` |
+| PSRAM (8 MB, QMI chip select 1) is mapped at `0x11000000` (cached) and `0x15000000` (uncached). Used today: 0–512 KB the L2 page tables (cached alias), 1–1.5 MB the library data windows (`docs/libraries.md`), 1.5–8 MB the 6.5 MB swap tier (uncached alias, DMA; it was 1–8 MB, 7 MB, before the libraries). 512 KB–1 MB is the app area, which `sdbench` borrows a 64 KB block of. | `tlb_smmu/src/ports/rp2350_uos_smp.cpp` |
 | Apps run privileged (ARM: MPU with `PRIVDEFENA`; RISC-V: M-mode, PMP entry 1 is RWX for all memory). Code may run from PSRAM or flash without protection changes. | `tlb_mpu.c`, `tlb_pmp_rv.c` |
 | VRAM (`0x60000000`) is emulated: every load / store traps (about 2 µs). It can hold data but never code. | `tlb_emulate.c`, `tlb_emulate_rv.c` |
 | `libtlb_smmu` already maps a direct ROM / flash pointer into VRAM (`TLB_MAP_DIRECT`, `TLB_SRC_DIRECT`): a fault copies the 4 KB page from the source into a frame; a clean page is dropped on eviction (only dirty pages are written back); a write to a private mapping is copy-on-write. | `posix.h`, `tlb_vma.c`, `tlb_core.c` (fill, `evict`) |
@@ -119,7 +119,7 @@ or PSRAM are no problem.
 
 - `0x11080000`–`0x110FFFFF`: the gap between the page tables and the swap
   tier, unused today (except `sdbench`'s scratch, which then borrows a free
-  block of it). The swap tier keeps its 7 MB.
+  block of it). The swap tier kept its 7 MB until the libraries took 512 KB of it (option A: 6.5 MB).
 - Two uses, one first-fit allocator (32-byte granularity, under a mutex):
   - the **code of a loaded app** (not in flash yet, or not cacheable:
     Section 6.2), freed when it ends;
@@ -412,7 +412,7 @@ image. Everything `flash_op` needs, the OS reads on the board itself:
 |---|---|
 | How code gets into flash | **decided:** automatic code cache at `exec` |
 | Flash in the VRAM machinery | **decided:** read-only (copy-on-write) VRAM views of data files in flash |
-| PSRAM | **decided:** swap tier kept at 7 MB; only the free 512 KB gap is used |
+| PSRAM | **decided:** swap tier kept at 7 MB, then 6.5 MB for the library windows (option A, done) |
 | App store location and size | proposed: `0x10400000`, 12 MB, shared by all apps |
 | Directory | **decided:** 256 entries (apps and data files) |
 | Default needs of an app | proposed: main stack 16 KB, heap 8 KB, second-thread stack 4 KB |
@@ -420,7 +420,20 @@ image. Everything `flash_op` needs, the OS reads on the board itself:
 | Max processes | proposed: 8 |
 
 
-# Before step 2: libraries in flash, the µOS++ API, newlib (agreed design; the µOS++ API is implemented, the rest is not)
+# Before step 2: libraries in flash, the µOS++ API, newlib (agreed design; the µOS++ API and stage A of the libraries are implemented)
+
+**Libraries, stage A (implemented, `libraries.md`):** `.LIB` files on the
+SD card, loaded at each exec. Their code comes after the app's code in
+its PSRAM app-area block (not flash yet), and their globals go in the
+slot's 64 KB PSRAM window. Stage B (`flash_op`) and stage C (code in the
+flash store, `lib ls` / `lib rm`) are still to do. Differences from the
+plan below, as agreed:
+- **Cycles are supported.** Mutually importing libraries are loaded as one
+  group (SCL patch 0005).
+- **Each library gets its own copy per process.** A library is loaded
+  again for every exec.
+- **The RISC-V root has libraries too**, the C ones only. RISC-V apps have
+  no C++ runtime.
 
 Replaces the earlier mutex/semaphore proposal: apps get the whole µOS++
 API instead.
@@ -653,9 +666,10 @@ Step 2 replaces the 4 fixed slots by one pool (`sram_pool_kb`).
 ![PSRAM today and with the library windows (option A)](figures/mem-psram.svg){width=100%}
 
 The swap base and size are `libtlb_smmu` port constants
-(`kPsramSwapOff`, `kPsramSwapBytes` in `rp2350_uos_smp*.cpp`): option A
-moves them to 1.5 MB / 6.5 MB and puts the window base and size in
-`os_config.json`.
+(`kPsramSwapOff`, `kPsramSwapBytes` in `rp2350_uos_smp*.cpp`). Option A
+(done) moved them to 1.5 MB / 6.5 MB: the OS build sets
+`TLB_PSRAM_SWAP_OFF` from `os_config.json` (`lib_window_base`,
+`lib_window_kb`, `lib_area_kb`).
 
 ### Flash (16 MB at `0x10000000`, XIP through the 16 KB cache)
 
@@ -671,6 +685,6 @@ Code never runs from VRAM.
 ## Open points
 
 - `os_config.json`: `lib_window_kb` (64), the window base; the swap tier
-  constants follow (option A, agreed: swap 7 MB becomes 6.5 MB).
+  constants follow (option A, agreed and done: swap 7 MB became 6.5 MB; `os_config.json` `lib_area_kb`, `TLB_PSRAM_SWAP_OFF`).
 - Order: libraries (and the µOS++ API, newlib) before step 2; step 2 must
   keep a fixed window per slot index.
