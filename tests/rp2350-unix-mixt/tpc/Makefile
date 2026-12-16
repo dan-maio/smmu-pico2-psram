@@ -19,6 +19,6 @@ TPC-RV.ELF: tpc.c libunix
 	rm -f $@.full
 
 clean:
-	rm -f *.ELF *.ELF.full *.elf *.BIN
+	rm -f *.ELF *.ELF.full *.elf
 
 .PHONY: all clean

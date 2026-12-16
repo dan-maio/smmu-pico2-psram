@@ -6,14 +6,16 @@ date: "16 December 2026"
 
 # 1. What this is
 
-`micro-os-tlb-smmu-elf` is the branch of `micro-os-tlb-smmu` for the ELF app
-loader (full C++ apps, `docs/cpp_apps_design.md`). In so far: native ARM
-`.ELF` C++ apps with exceptions and RTTI on the ARM root, and **every ARM
-app an `.ELF`**, a normal C program with `main (argc, argv)` and `printf`
-(libunix), run natively on the ARM root and as a guest on the RISC-V root.
-The RISC-V apps are `.ELF` too, built-ins and examples: **every app is an
-`.ELF`**, and the flat `.BIN` format is gone. It is a self-contained, portable copy of **RP2350-UnixMixt**,
-the OS of `mmu/tlb_smmu/tests/rp2350-unix-mixt` in the original tree. It runs on µOS++ IIIe SMP with
+`micro-os-tlb-smmu-elf` is the branch of `micro-os-tlb-smmu` with the ELF
+app loader. **Every app is an `.ELF`**: an ELF relocatable object, a normal
+C or C++ program with `main (argc, argv)` and `printf` (libunix), placed and
+linked at `exec` by SCL's `scl::reloc`. ARM and RISC-V apps run on both
+roots: natively when the app is of the root's ISA, else as a guest on
+Core 1. ARM C++ apps (globals, `new`/`delete`, exceptions, RTTI) run on
+both roots: the C++ runtime is in the ARM root's kernel, and in `arm_sup`
+on the RISC-V root (`docs/cpp_apps_design.md`, `docs/elf_combinations.md`).
+It is a self-contained, portable copy of **RP2350-UnixMixt**, the OS of
+`mmu/tlb_smmu/tests/rp2350-unix-mixt` in the original tree. It runs on µOS++ IIIe SMP with
 the software MMU library `libtlb_smmu`, and is built with CMake. One set of
 sources gives two firmware images, called *roots*:
 
@@ -28,8 +30,8 @@ also carry apps, which it writes to the SD card at every boot. By default
 - the 16 built-in apps: 7 Arm and 7 RISC-V apps (`HELLO.ELF` …
   `QUIET-RV.ELF`), plus the two 1000x1000 solvers, `MAT-ARM.ELF` and
   `MAT-RV.ELF`;
-- the standalone examples CALC, OPER, TPC and TPC-SPLIT
-  (`tests/rp2350-unix-mixt/`, `docs/new_app.md`).
+- the standalone examples CALC, OPER, TPC and TPC-SPLIT, and the C++ apps
+  CPPDEMO and CPPEH (`tests/rp2350-unix-mixt/`, `docs/new_app.md`).
 
 **Tested on the board:** both images were flashed and used with
 `./shell.sh --root arm --mux` and `./shell.sh --root riscv --mux` (Waveshare
@@ -361,7 +363,8 @@ cmake --preset arm -DSD_PIO_SDIO=ON -DSD_SPI_MHZ=25 && cmake --build --preset ar
 |---|---|
 | `build/<root>/*.elf` | the image to flash (`rp2350-unix-lite.elf` / `rp2350-unix-mixt-rv.elf`) |
 | `build/<root>/*.map` | the linker map |
-| `build/<root>/apps/*.elf`, `*.bin` | every app and the guest supervisor |
+| `build/<root>/apps/*.ELF` | every built-in app |
+| `build/<root>/apps/arm_sup.bin` / `rv_sup.bin` | the guest supervisor (a raw binary copied to Core 1's address; not an app) |
 | `build/<root>/gen/seed_apps*.h` | the seed header |
 
 `__FILE__` is relative to the project (`-fmacro-prefix-map`), so the flash
@@ -440,9 +443,9 @@ image is byte-identical whatever folder the project is in.
   | no apps (the default) | 16, 46 skipped | 16, 46 skipped |
 
   Each app adds one install check. The 2 CPPDEMO checks and the 2 CPPEH
-  checks are skipped when the `.ELF` file is not in the image, and always on
-  the RISC-V root, which runs ARM `.ELF` apps only as C guests (no C++
-  runtime on Core 1 yet). The 2 OPER checks (`spawn OPER.ELF OPER-RV.ELF`,
+  checks are skipped when the `.ELF` file is not in the image; on the
+  RISC-V root they run as ARM guests on Core 1, with `arm_sup`'s C++
+  runtime. The 2 OPER checks (`spawn OPER.ELF OPER-RV.ELF`,
   one native and one guest) need both files. The microSD swap check needs a VMEM app to have run
   (the "3-app spawn" or "4-app mix" group); without one it is skipped.
 - **Prompt:** with `--mux`, `mux.py` waits for the idle prompt, then switches
@@ -477,15 +480,17 @@ onto the SD card, and running it. It uses three example apps in
 two threads) and TPC-SPLIT (`tpc-split/`, two apps over shared memory).
 A fourth one, CALC (`calc/`, ARM only, FPU sum over 8 MB of virtual memory),
 has a Makefile of the same kind.
-**ARM apps are `.ELF` files:** a relocatable ELF object (`gcc ... -r`),
+**Apps are `.ELF` files:** a relocatable ELF object (`gcc ... -r`),
 loaded by SCL's `scl::reloc` in the OS. A C app is a normal program,
 `int main (int argc, char** argv)` with `printf`, `mmap`, `getpid`, ...
 from **libunix** (`tests/rp2350-unix-lite/libunix/`, `new_app.md` §4);
 `exec MYAPP.ELF a b c` passes the arguments. A C++ app may also use global
 objects with constructors and destructors, `new` / `delete`, virtual
 functions, exceptions and RTTI: CPPDEMO (`cppdemo/`) and CPPEH (`cppeh/`),
-in `new_app.md` §12. The design and its steps are in
-`docs/cpp_apps_design.md`. The same C source also builds as a RISC-V
+in `new_app.md` §12. They are ARM apps and run on both roots (natively on
+the ARM root, as guests on the RISC-V root). The design is in
+`docs/cpp_apps_design.md`, the four ARM/RISC-V cases and the limits in
+`docs/elf_combinations.md`. The same C source also builds as a RISC-V
 `.ELF` (`OPER-RV.ELF`, ...): `tests/rp2350-unix-mixt/elf-app.mk` holds
 the flags of both ISAs.
 In short:
@@ -515,11 +520,14 @@ The result is printed as `[PASS]` / `[FAIL]` lines per check, then a summary.
 
 | Order | Test | What it checks |
 |---|---|---|
-| 1 | `mux.py --test` | It waits for the idle prompt (after a flash, the boot self-test runs first), then switches to framed mode (`mux on`). It checks that `exec SMPAPP.ELF` returns at once, that `ps` and `kill` work, and that three apps at once (`spawn HELLO.ELF VMEM.ELF SMPAPP.ELF`) open and close windows 1, 2 and 3. It also checks the cross-ISA shared-memory ring of `PROD.ELF` / `CONS.ELF` on `ipc0`, and `shm rm`. It checks that the headless `QUIET.ELF` opens no window and writes `/XXX.TXT`, then the keyboard input of a window (`CASE.ELF`), and that `free` shows 32/32 frames and 0 SD errors. At the end it switches back with `mux off`. |
-| 2 | `test-shell.py` | Plain mode. It checks the shell commands: `help`, `uname`, `echo`, `ls`, then `write` / `cat` / `rm` on FAT32. Then the apps: `exec HELLO.ELF` and `wait` (exit `0x10`, `/HELLO.LOG`), `kill SMPAPP.ELF` (both cores), `spawn PROD.ELF CONS.ELF` with `shm` and `kill`, three apps with `kill all`. Then `vtest` (16 MiB `new[]` / `delete[]` + 16 MiB `.vram_bss`), `ps`, `free`, an unknown command, and line editing (backspace, Left arrow, Up-arrow history). |
+| 1 | `mux.py --test` | It waits for the idle prompt (after a flash, the boot self-test runs first), then switches to framed mode (`mux on`). It checks that `exec` of the two-thread app returns at once, that `ps` and `kill` work (`cpus=0+1`), and that three apps at once (`spawn HELLO.ELF VMEM.ELF <smp>`) each open and close a window. It also checks the cross-ISA shared-memory ring of `PROD.ELF` / `CONS.ELF` on `ipc0`, and `shm rm`. It checks that the headless `QUIET.ELF` opens no window and writes `/XXX.TXT`, then the keyboard input of a window (`CASE.ELF`), and that `free` shows 32/32 frames and 0 SD errors. At the end it switches back with `mux off`. |
+| 2 | `test-shell.py` | Plain mode. It checks the shell commands: `help`, `uname`, `echo`, `ls`, then `write` / `cat` / `rm` on FAT32. Then the apps: `exec HELLO.ELF` and `wait` (exit `0x100` + ASID, `/HELLO.LOG`), `kill <smp>` (both cores), `spawn PROD.ELF CONS.ELF` with `shm` and `kill`, three apps with `kill all`. Then `vtest` (16 MiB `new[]` / `delete[]` + 16 MiB `.vram_bss`), `ps`, `free`, an unknown command, and line editing (backspace, Left arrow, Up-arrow history). |
 
-Both tests use the 7 ARM apps `HELLO VMEM SMPAPP PROD CONS QUIET CASE`.
-With `--root`, `--test` therefore implies `--all` (Section 7.7). Without
+Both tests use the ARM apps `HELLO VMEM PROD CONS QUIET CASE`, and the
+two-thread app `<smp>` native to the root: `SMPAPP.ELF` on the ARM root,
+`SMP-RV.ELF` on the RISC-V root (a guest on Core 1 gets no threads). The
+scripts choose it from the prompt. With `--root`, `--test` therefore
+implies `--all` (Section 7.7). Without
 `--root`, those apps must already be on the card.
 
 `mux.py --test` runs first because it waits for the end of the boot, and it
@@ -618,8 +626,7 @@ build the apps into the image, and `main.cpp` writes them at every boot:
 - **They are rewritten at every boot.** Building without them does not
   delete anything: files already on the card (from an earlier `--all` or
   `--push`) stay until you `rm` them. `rm` takes several names and the
-  wildcards `*` and `?`: `rm *.BIN` removes the `.BIN` files left by
-  older builds (the OS no longer runs them). The apps built
+  wildcards `*` and `?` (e.g. `rm *.LOG`). The apps built
   into the image come back at the next boot, as they are written at every
   boot.
 - **`README.TXT`** (a one-line banner) is still written by `main.cpp` at
@@ -658,7 +665,7 @@ tests/rp2350-unix-mixt/     elf-app.mk, arm_sup/, shared/, solver/, calc/, oper/
 shell.sh                    build + flash + terminal / board tests
 README.md, README.pdf       this document
 docs/                       ABSTRACT, ABSTRACT_explained, TLB-SMMU-MIXT, new_app,
-                            cpp_apps_design (+ PDFs, build-pdf.sh)
+                            cpp_apps_design, elf_combinations (+ PDFs, build-pdf.sh)
 xpacks/                     (not in git) the linked tools
 build/xpacks/               (not in git) the µOS++ and SCL clones
 build/arm, build/riscv      (not in git) the two builds
@@ -688,8 +695,9 @@ It is now an example of its own, `tests/rp2350-unix-mixt/calc/`, with a
 `Makefile` like the others.
 
 The example apps in `tests/rp2350-unix-mixt/` (`calc/`, `oper/`, `tpc/`,
-`tpc-split/`) use this folder as their `SDK` (`make SDK=...`), for
-`unix_abi.h`, `rv_bridge.h` and the two app linker scripts. The ARM image
+`tpc-split/`, `cppdemo/`, `cppeh/`) use this folder as their `SDK`
+(`make SDK=...`), through `elf-app.mk`: libunix, `unix_abi.h` and
+`apps/app_elf.ld`. The ARM image
 also keeps the name: `build/arm/rp2350-unix-lite.elf`.
 
 # 9. Differences from the Makefile build in `mmu/tlb_smmu/tests/`
@@ -702,7 +710,7 @@ also keeps the name: `build/arm/rp2350-unix-lite.elf`.
 | `libtlb_smmu` | `libtlb_smmu.a` / `libtlb_smmu_rv.a`, `--whole-archive` | INTERFACE target, compiled into the image; placed in SRAM by object path |
 | Tools | absolute paths in the Makefiles and `shell.sh` | xPacks of `package.json`, in `xpacks/.bin` |
 | Build folders | one per clock / SD mode (`build-arm-interactive-250000-spi42`, ...) | one per root; the options reconfigure it |
-| Apps, solvers, supervisors | — | byte-identical to the Makefile build |
+| Apps | the original tree's own format | `.ELF` relocatable objects, loaded by `scl::reloc` (Section 6.4) |
 
 # 10. When something goes wrong
 

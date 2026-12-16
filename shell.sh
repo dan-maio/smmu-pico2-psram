@@ -187,7 +187,7 @@ if [ "$MODE" = "flash" ]; then
   [ "$EXTRA_ACTION" = "test" ] && ALL_APPS=1
   if [ "$ALL_APPS" = 1 ]; then
     # All apps: the built-in ones, plus the standalone examples (built here,
-    # all .ELF; a .BIN left over from an older build is not taken).
+    # all .ELF).
     APPS="all"
     for d in calc oper tpc tpc-split cppdemo cppeh; do
       make -s -C "$TOOLS_DIR/$d"

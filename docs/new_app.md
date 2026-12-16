@@ -45,8 +45,8 @@ simplest to the most involved:
 | **OPER** (C++) | `OPER.ELF`, `OPER-RV.ELF` | the smallest app: `add()` and `prod()` templates for `int` and `float`; ARM hard float vs RISC-V soft float | 3 |
 | **TPC** (C) | `TPC.ELF`, `TPC-RV.ELF` | two threads of one process: producer/consumer through a mailbox | 5, 8 |
 | **TPC-SPLIT** (C) | `TSND.ELF`, `TRCV.ELF`, `TSND-RV.ELF`, `TRCV-RV.ELF` | two processes, any ISA pair: ping-pong through two mailboxes in shared memory | 10 |
-| **CALC** (C) | `CALC.ELF` | ARM only: a float sum on the FPU over 8 MB of virtual memory | 11 |
-| **CPPDEMO**, **CPPEH** (C++) | `CPPDEMO.ELF`, `CPPEH.ELF` | ARM only: global objects, `new` / `delete`, virtual functions; exceptions and RTTI | 12 |
+| **CALC** (C) | `CALC.ELF` | ARM build only (runs on both roots): a float sum on the FPU over 8 MB of virtual memory | 11 |
+| **CPPDEMO**, **CPPEH** (C++) | `CPPDEMO.ELF`, `CPPEH.ELF` | ARM build only (runs on both roots): global objects, `new` / `delete`, virtual functions; exceptions and RTTI | 12 |
 
 ```
 tests/rp2350-unix-mixt/
@@ -63,8 +63,7 @@ tests/rp2350-unix-lite/libunix/          the C library of the apps (Section 4)
 
 The 16 built-in apps (`tests/rp2350-unix-lite/apps/`, `apps_rv/` and
 `tests/rp2350-unix-mixt/solver/`, built by CMake) are `.ELF` apps the same
-way: every app is an `.ELF`. The flat `.BIN` format of earlier versions is
-gone (Section 15).
+way: every app is an `.ELF`.
 
 All commands below run from the project folder `micro-os-tlb-smmu-elf/`,
 unless a step says otherwise.
@@ -510,18 +509,21 @@ threads, and `TPC.ELF` runs as the guest with one thread.
    `CALL_PLT`, `PCREL_HI20` / `PCREL_LO12_I` / `_S`, `BRANCH`, `JAL`,
    `RVC_BRANCH`, `RVC_JUMP`, `ADD32` / `SUB32`, ...). Either root loads
    either kind: it is data work.
-5. **Imports:** only a native ARM app on the ARM root may import from the
-   OS (`g_app_exports[]`: `new`, `delete`, `__cxa_*`, ...; Section 12). For
-   a guest, and on the RISC-V root, an import is refused. libunix apps
-   import nothing.
+5. **Imports:** only an ARM app may import, the C++ runtime (`new`,
+   `delete`, `__cxa_*`, ...; Section 12): on the ARM root from the OS
+   (`g_app_exports[]`), on the RISC-V root from `arm_sup`, which runs it on
+   Core 1 (the names in `tests/rp2350-unix-mixt/shared/arm_sup_exports.h`).
+   A RISC-V app may import nothing. libunix apps import nothing.
 6. **Record:** the address of `app_entry`, the `.init_array` /
-   `.fini_array`, and for a native ARM app the heap (the rest of the 24 KB).
-   libunix's `__unix_sys` is set to the OS table before the constructors
-   run, so a C++ constructor may already call `printf`.
+   `.fini_array`, and for an ARM app the heap (the rest of the 24 KB) and
+   its sorted unwind table. libunix's `__unix_sys` is set to the OS table
+   (to `arm_sup`'s for an ARM guest) before the constructors run, so a C++
+   constructor may already call `printf`.
 7. **Run:** natively, in the process's µOS++ thread: the constructors,
    then `app_entry` (crt0: `main (argc, argv)`), then the destructors. As
-   a guest, Core 1 switches ISA and the supervisor calls `app_entry` with
-   its own table; a guest with constructors or destructors is refused.
+   a guest, Core 1 switches ISA and the supervisor runs the app with its
+   own table: `arm_sup` runs an ARM guest's constructors and destructors
+   too; `rv_sup` refuses a RISC-V guest that has any.
 
 The file itself is not kept: its part in `stack0` becomes the thread's
 stack, its part in the image area becomes heap or stays unused. So what
@@ -792,13 +794,14 @@ CALC PID=5 CPU=0 ASID=1 SUM=340 OK
 
 (from the source; not yet on the board).
 
-# 12. C++ with a runtime: CPPDEMO and CPPEH (ARM root)
+# 12. C++ with a runtime: CPPDEMO and CPPEH (ARM apps, both roots)
 
-A native ARM app on the ARM root may use C++ that needs a runtime. The
-runtime is in the OS, once for all apps, and the app imports it by name
-(the only case where an app has imports):
+An ARM app may use C++ that needs a runtime. The runtime exists once per
+root, for all apps, and the app imports it by name (the only case where an
+app has imports): on the ARM root it is in the OS; on the RISC-V root, where
+an ARM app is a guest on Core 1, it is in `arm_sup` (Section 12.3).
 
-| | C++ in any app | C++ in a native ARM app on the ARM root |
+| | C++ in any app | C++ in an ARM app (either root) |
 |---|---|---|
 | templates, classes, virtual functions | yes | yes |
 | global variables (`.data`, `.bss`) | yes | yes |
@@ -850,8 +853,8 @@ cppdemo: global destructor ran
 cppdemo: global destructor ran
 ```
 
-(from QEMU's Cortex-M33 board; the boot self-test runs it when it is in
-the image, 2 checks).
+(from QEMU's Cortex-M33 board; the boot self-test runs it on both roots
+when it is in the image, 2 checks).
 
 ## 12.2 CPPEH: exceptions and RTTI
 
@@ -862,14 +865,15 @@ and `catch (...)`, an exception from a constructor under `new` (the memory
 is freed), a class derived from `std::exception`, `dynamic_cast` and
 `typeid`. The app carries only its unwind tables (`.ARM.exidx`,
 `.ARM.extab`); the loader sorts the table and registers it. The rest is in
-the OS:
+the OS on the ARM root, and in `arm_sup` on the RISC-V root:
 
 - the unwinder (libgcc) and the C++ runtime: the **full** `libsupc++`, as
   the newlib nano one is built without unwind tables;
-- three parts of it are replaced in `main.cpp`: the exception state is per
-  app thread (two apps can throw at once on the two cores); exception
+- three parts of it are replaced (`main.cpp`, `arm_sup/arm_rt.c`): the
+  exception state is per app thread (per task in `arm_sup`); exception
   objects go on the process heap; an uncaught exception ends only the app
-  thread (`fatal: uncaught C++ exception`), not the OS.
+  thread (`fatal: uncaught C++ exception`; in `arm_sup`, `[ARM guest]
+  fatal: ...`), not the OS.
 - Apps link `libgcc-app-arm.a` (libunix): libgcc without its unwinder, so
   the app does not carry a second copy (CPPEH would be 17 KB).
 
@@ -879,7 +883,7 @@ The C++ runtime is ARM code, and it exists twice: in the ARM root's kernel
 for native apps, and in `arm_sup` for ARM apps run as guests on Core 1 of
 the RISC-V root (`arm_sup/arm_rt.c`: the heap, `new`/`delete`,
 constructors and destructors, `atexit`, exceptions and RTTI, with the same
-names; `docs/cpp_apps_design.md` Section 21). So an ARM C++ app such as
+names; `docs/cpp_apps_design.md` Sections 7 and 9). So an ARM C++ app such as
 CPPDEMO or CPPEH runs on either root without being rebuilt.
 
 A RISC-V app has no C++ runtime behind it, natively on the RISC-V root or
@@ -904,7 +908,7 @@ constructors or destructors is refused too. A C++ app that uses none of it
 | Message / symptom | Cause / fix |
 |---|---|
 | `exec: cannot read 'X' from FAT32` | not on the card, or the name is not 8.3 upper case: `ls` |
-| `exec: 'X' is not an .ELF app` | not an ELF object: e.g. a `.BIN` of an older build (Section 15); `rm *.BIN` removes them |
+| `exec: 'X' is not an .ELF app` | not an ELF relocatable object (it must start with `\x7fELF`): rebuild it with `elf-app.mk` |
 | `exec: 'X' is too big (an app file is at most 40959 bytes)` | the file itself is too big (it includes symbols and relocations) |
 | `exec: 'X' needs N bytes in the slot; with its M-byte file, K fit` | what the loader places, plus the file while it loads, does not fit in 40 KB (or placed > 24 KB): make it smaller, or move big data to `mmap` / `sys_vmalloc` |
 | `[scl] unresolved import: foo` + `an import the OS does not export` | the app uses something the OS does not give (`nm -u`): a libc / libstdc++ function. The ARM root and `arm_sup` (ARM guests on the RISC-V root) export the same C++ runtime; native RISC-V apps and RISC-V guests: any import |
@@ -917,20 +921,3 @@ constructors or destructors is refused too. A C++ app that uses none of it
 | `[TPC] received 0/10 FAIL`, exit negative | a side gave up after 2 s |
 | `TPC.ELF` replaced after a reboot | it was built into the firmware (`--app`); the flash copy is written at every boot |
 | `--push` says the port is busy | another program has the serial port: quit `--mux`, `screen`, ... |
-
-# 15. The older format: flat `.BIN` apps (removed)
-
-Earlier versions ran **flat `.BIN` apps**: raw position-independent code
-(`-fPIC`, `objcopy -O binary`) behind a 16-byte header (magic `UPIC` for
-ARM, `URV3` for RISC-V, the entry offset), with `app_entry (sys, arg)` and
-no global variables or C library. Every app is now an `.ELF`, so `exec`
-refuses a `.BIN` (`is not an .ELF app`), and the header, the two magics and
-the linker scripts `app.ld` / `app_rv.ld` are gone. A `.BIN` left on the
-card by an older build is removed with `rm *.BIN`.
-
-To bring an old `.BIN` app over: keep its code, replace `app_entry (sys,
-arg)` by `main (argc, argv)` with `#include "unix.h"`, and the `sys->...`
-calls by libunix's (`printf`, `mmap`, `usleep`, `sys_should_stop`, ...;
-Section 4.4). Its hand-made strings and number formatting become `printf`.
-The seven RISC-V built-ins (`apps_rv/`) were converted that way, with the
-same output, log files and exit codes.

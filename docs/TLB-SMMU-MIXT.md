@@ -112,6 +112,8 @@ reset the probe's internal UART ring buffer automatically on open (Section 6.5.8
 | CMake preset → build folder | `arm` → `build/arm/` | `riscv` → `build/riscv/` |
 | ELF | `rp2350-unix-lite.elf` | `rp2350-unix-mixt-rv.elf` |
 | Boot self-test with the 16 built-in apps (board, 250 MHz) | **71/71 PASS** (`0` SD err, `32/32` frames free) | **71/71 PASS** (`0` SD err, `32/32` frames free) |
+| Boot self-test with all 27 apps, `--all` (board, 250 MHz) | **89 pass / 0 fail** | expected 89 / 0 (CPPDEMO and CPPEH as ARM guests) |
+| `mux.py --test` / `test-shell.py` (board) | PASS / 26 of 26 | PASS / 26 of 26 |
 
 Both roots share the guest mailbox at `0x2007F000` (1 KB) and the guest
 stack top at `0x20080000`.
@@ -122,16 +124,18 @@ The CMake images of this folder were flashed and used on the board with
 `./shell.sh --root arm --mux` and `./shell.sh --root riscv --mux`
 (16 December 2026).
 
-**SRAM use.** ARM root: ≈369 KB of its 504 KB (`367.2 KB` automated / `369.1 KB`
-interactive, stack top `0x2005D750`), plus the top 8 KB for the RISC-V guest.
-RISC-V root: `.data` 21.1 KB + `.bss` 336.8 KB (+ 16 KB stacks) of then 496 KB
-(the kernel code, 48.8 KB, stays in flash), plus 12 KB at `0x2007C000` for the
-Arm guest (now 488 KB, plus 20 KB at `0x2007A000`: `arm_sup` carries the C++
-runtime of ARM guests; its µOS++ heap is 48 KB). These numbers are from before the `.ELF` loader. The four app
-slots now take 186 KB (each: a 24 KB image area for the app's code, data and
-heap, `APP_IMAGE_KB`; 16 KB main stack; 4 KB second-thread stack); the ARM
-root then has 54,416 B free above its stack, and the RISC-V root's µOS++ heap
-is 41,264 B (`docs/cpp_apps_design.md` §8).
+**SRAM use** (the CMake builds, `--all`). ARM root: RAM is 504 KB
+(`0x20000000`–`0x2007E000`; the top 8 KB are for the RISC-V guest
+supervisor, the mailbox and its stack). `.data` + `.bss` end at
+`0x20067798`, then the 16 KB µOS++ heap and the 8 KB stack, top
+`0x2006D798`: 67,688 B stay free. RISC-V root: RAM is 488 KB
+(`0x20000000`–`0x2007A000`; the top 24 KB are `arm_sup`, 20 KB with the C++
+runtime of ARM guests, the mailbox and its stack). `.data` + `.bss` end at
+`0x20069F70`, then the irq and boot stacks (16 KB), and the rest is the
+µOS++ heap: 49,296 B (`0x2006DF70`–`0x2007A000`). The kernel code stays in
+flash on both. The four app slots take 186 KB of that (each: a 24 KB image
+area for the app's code, data and heap, `APP_IMAGE_KB`; 16 KB main stack;
+4 KB second-thread stack; `docs/cpp_apps_design.md` §8).
 
 # 4. One Source File, Two Builds: What Actually Differs
 
@@ -428,8 +432,7 @@ build the apps into the image, and `main.cpp` writes them at every boot:
 - **They are rewritten at every boot.** Building without them does not
   delete anything: files already on the card (from an earlier `--all` or
   `--push`) stay until you `rm` them. `rm` takes several names and the
-  wildcards `*` and `?`: `rm *.BIN` removes the `.BIN` files left by
-  older builds (the OS no longer runs them). The apps built
+  wildcards `*` and `?` (e.g. `rm *.LOG`). The apps built
   into the image come back at the next boot, as they are written at every
   boot.
 - **`README.TXT`** (a one-line banner) is still written by `main.cpp` at
@@ -881,11 +884,15 @@ rows below passed **`71/71` boot self-test checks** with **`0` SD errors**,
 
 ### Measured 1000×1000 Float Solver Benchmarks (ARM Root, 7 MB PSRAM DMA @ 125 MHz + 41.66 MHz SPI1 SD)
 
+Measured with the Makefile build of the original tree; the solvers' code
+(`solver/mat_arm.c`, `mat_rv.c`) is the same in `MAT-ARM.ELF` and
+`MAT-RV.ELF`.
+
 | Workload | Working Set | Measured Time | Accuracy | Swap Traffic (PSRAM / SD) |
 |---|---:|---:|---|---|
-| `exec MAT-RV.BIN` (Hazard3 Core 1 guest, soft-float SOR) | 4.0 MB | **13.44 s** (10 sweeps; was 15.23 s @ 62.5 MHz) | `max|x-x_true| = 4.172e-06` **PASS** | **100% PSRAM**: `10,000 rd / 1,000 wr` \| **SD: `0 rd / 0 wr`** |
-| `exec MAT-ARM.BIN` (Cortex-M33 native, hw FPU Block LU) | 6.4 MB | **23.63 s** (39 steps; was 33.73 s @ 62.5 MHz) | `max|x-x_true| = 4.768e-06` **PASS** | **100% PSRAM**: `42,604 rd / 22,840 wr` \| **SD: `0 rd / 0 wr`** |
-| `spawn MAT-ARM.BIN MAT-RV.BIN` (concurrent ARM + RV32) | **10.4 MB** (`> 7 MB` fast tier!) | **`MAT-RV`: 35.87 s** (measured @ 62.5 MHz while `MAT-ARM` ran to step 12/39) | `MAT-RV` **PASS**; clean `kill all` | Automatic cold spill to microSD: **SD `8,090 rd / 809 wr` (`0 err`)**, `32/32` frames free |
+| `exec MAT-RV.ELF` (Hazard3 Core 1 guest, soft-float SOR) | 4.0 MB | **13.44 s** (10 sweeps; was 15.23 s @ 62.5 MHz) | `max|x-x_true| = 4.172e-06` **PASS** | **100% PSRAM**: `10,000 rd / 1,000 wr` \| **SD: `0 rd / 0 wr`** |
+| `exec MAT-ARM.ELF` (Cortex-M33 native, hw FPU Block LU) | 6.4 MB | **23.63 s** (39 steps; was 33.73 s @ 62.5 MHz) | `max|x-x_true| = 4.768e-06` **PASS** | **100% PSRAM**: `42,604 rd / 22,840 wr` \| **SD: `0 rd / 0 wr`** |
+| `spawn MAT-ARM.ELF MAT-RV.ELF` (concurrent ARM + RV32) | **10.4 MB** (`> 7 MB` fast tier!) | **`MAT-RV`: 35.87 s** (measured @ 62.5 MHz while `MAT-ARM` ran to step 12/39) | `MAT-RV` **PASS**; clean `kill all` | Automatic cold spill to microSD: **SD `8,090 rd / 809 wr` (`0 err`)**, `32/32` frames free |
 
 Every solo solver (`4.0 MB` and `6.4 MB`) fits completely inside the 7 MB
 PSRAM fast swap tier with **zero microSD wear**, slashing solve time from
@@ -1000,7 +1007,8 @@ on both roots**: on one root natively, on the other as a guest on Core 1.
 The OS decides by the file (the ELF `e_machine`); your app does not have
 to know. The return value of `main` becomes the exit code shown by `ps`,
 `wait` and `kill`. Step by step: `docs/new_app.md`; the design:
-`docs/cpp_apps_design.md` §16 to §20.
+`docs/cpp_apps_design.md`; the four ARM/RISC-V cases and the limits:
+`docs/elf_combinations.md`.
 
 Underneath, libunix's start code defines the entry the loader looks for,
 
@@ -1092,7 +1100,8 @@ memory, the same ASID and the same swap.
 | `oper/` | `OPER.ELF`, `OPER-RV.ELF` | the smallest app (C++): `add()` / `prod()` templates, ARM hard float vs RISC-V soft float |
 | `tpc/` | `TPC.ELF`, `TPC-RV.ELF` | two threads of one process, a mailbox in `mmap` memory |
 | `tpc-split/` | `TSND.ELF`, `TRCV.ELF`, `TSND-RV.ELF`, `TRCV-RV.ELF` | two apps, any ISA pair, two mailboxes in named shared memory |
-| `calc/` | `CALC.ELF` | ARM only: a C program with `main` and `printf` (libunix); an FPU sum over 8 MB of virtual memory |
+| `calc/` | `CALC.ELF` | ARM build only: a C program with `main` and `printf` (libunix); an FPU sum over 8 MB of virtual memory |
+| `cppdemo/`, `cppeh/` | `CPPDEMO.ELF`, `CPPEH.ELF` | ARM C++ with a runtime: global objects, `new` / `delete`; exceptions and RTTI (both roots) |
 
 In short: copy a folder, rename the source and the names in the Makefile,
 run `make` there (it uses the compilers in `xpacks/.bin`, libunix and
@@ -1114,6 +1123,7 @@ the flags of `elf-app.mk`), then `./shell.sh --push MYAPP.ELF` and
 | Runs on | either core, moves between them | Core 1 only |
 | Scheduling | µOS++ threads, preemptive | guest supervisor, cooperative round-robin (up to 4 guest apps) |
 | `thread_create` | works (1 extra thread) | returns `-1` |
+| C++ runtime (constructors, `new`, exceptions) | ARM apps: from the ARM root's OS; RISC-V apps: none | ARM guests: from `arm_sup`; RISC-V guests: none, constructors refused |
 | VRAM access | trapped locally | trapped on Core 1, served by `guest-proxy` on Core 0 (slower) |
 | Everything else | identical | identical |
 
@@ -1186,12 +1196,12 @@ its own), but the same binary is a guest on the other root.
 - Measured time (Section 6.6): **23.63 s** solo with the default 125 MHz DMA
   7 MB PSRAM fast swap tier (was 33.73 s @ 62.5 MHz CPU memcpy; several minutes
   on SD-only swap; `42,604` PSRAM reads / `22,840` writes, `0` SD swaps,
-  `max|x-x_true| = 4.768e-06 PASS`). `MAT-RV.BIN` finishes solo in **13.44 s**
+  `max|x-x_true| = 4.768e-06 PASS`). `MAT-RV.ELF` finishes solo in **13.44 s**
   (10 sweeps, `max|x-x_true| = 4.172e-06 PASS`). When spawned concurrently
   (10.4 MB combined), pages above 7 MB spill transparently to microSD.
 
 **`MAT-RV.ELF`: iterative SOR with under-relaxation, software float**
-(`solver/mat_rv.c`, 7,508 B, of which about 4 KB is libgcc's float code)
+(`solver/mat_rv.c`; 29,580 B, 10,856 B placed, much of it libgcc's float code)
 
 - Each matrix row is in its own 4 KB virtual page: 1,000 floats, then
   `b(i)`. 1,000 pages = 4 MB.
@@ -1215,12 +1225,12 @@ its own), but the same binary is a guest on the other root.
    (`mat_arm.c`, `mat_rv.c` and the shared `mat_common.h`: matrix
    generator, `fabs`, number printing).
 2. Building a root (`shell.sh` does it; the rules are in
-   `cmake/guest-apps.cmake`) compiles them into `mat_arm.bin`
-   and `mat_rv.bin`:
-   - ARM root: `build/arm/apps/mat_arm.bin` and `build/arm/apps/mat_rv.bin`;
-   - RISC-V root: `build/riscv/apps/mat_arm.bin` and
-     `build/riscv/apps/mat_rv.bin` (byte-for-byte the same files).
-3. `cmake/seed-apps.py` turns every app `.bin` into a C byte array in
+   `cmake/guest-apps.cmake`, `app_elf()`) compiles each with libunix into a
+   relocatable `.ELF`:
+   - ARM root: `build/arm/apps/mat_arm.ELF` and `build/arm/apps/mat_rv.ELF`;
+   - RISC-V root: `build/riscv/apps/mat_arm.ELF` and
+     `build/riscv/apps/mat_rv.ELF` (the same files).
+3. `cmake/seed-apps.py` turns every app `.ELF` into a C byte array in
    `build/arm/gen/seed_apps.h` (`build/riscv/gen/seed_apps_rv.h` for the
    RISC-V root), with the table `g_seed_apps[]` that names them
    (`"MAT-ARM.ELF"`, `"MAT-RV.ELF"`, ...).
@@ -1251,7 +1261,7 @@ prebuilt with `--app FILE.ELF`, or simply copied to a running board with
 | `run.sh` ends without `RESULT:` | the shell finished on Core 1 | read `s_fail`/`s_pass` over SWD (7.4) |
 | OpenOCD cannot flash after a RISC-V run | Arm debug ports unavailable | rescue reset (7.1), then flash |
 | RISC-V root hangs at SD initialisation | Hazard3 cycle counter stopped (`mcountinhibit`) | fixed in the RISC-V port (cleared on both harts) |
-| `exec: '...' is not an .ELF app` | a file that is not an ELF object (e.g. a `.BIN` of an older build) | rebuild it as an `.ELF` (`new_app.md`); `rm *.BIN` removes the old ones |
+| `exec: '...' is not an .ELF app` | a file that is not an ELF relocatable object | rebuild it with `elf-app.mk` (`new_app.md`) |
 | `exec: all 4 process slots busy` | 4 apps already running | `ps`, then `kill` |
 | An app's thread call returns `-1` | it runs as a guest | threads exist only for native apps |
 | `tlb_sd_init` returns `-5` (`TLB_E_IO`) right after switching to `--sdio` | microSD card is still latched in SPI mode from an earlier `--spi` run (SD spec) | power-cycle the board once (unplug/replug USB or re-insert the microSD card); subsequent SDIO flashes need no power cycle |
