@@ -382,16 +382,17 @@ build the apps into the image, and `main.cpp` writes them at every boot:
 
 ```sh
 ./shell.sh --root arm                                   # no app
-./shell.sh --root arm --all                             # all apps (22)
+./shell.sh --root arm --all                             # all apps (24)
 ./shell.sh --root arm --apps "HELLO MAT-ARM MAT-RV"     # only these 3 built-in apps
 ./shell.sh --root riscv --app ../MYAPP.BIN              # only your app
 ./shell.sh --root arm --apps "HELLO H-RV" --app ~/x/A.BIN --app ~/x/B.BIN
 ```
 
 - **`--all`**: all apps. These are the 16 built-in apps, plus the
-  standalone examples TPC (`TPC.BIN`, `TPC-RV.BIN`) and TPC-SPLIT
-  (`TSND.BIN`, `TRCV.BIN`, `TSND-RV.BIN`, `TRCV-RV.BIN`). `shell.sh` runs
-  `make` in `tests/rp2350-unix-mixt/tpc/` and `tpc-split/` first, then adds
+  standalone examples OPER (`OPER.BIN`, `OPER-RV.BIN`), TPC (`TPC.BIN`,
+  `TPC-RV.BIN`) and TPC-SPLIT (`TSND.BIN`, `TRCV.BIN`, `TSND-RV.BIN`,
+  `TRCV-RV.BIN`): 24 in all. `shell.sh` runs `make` in
+  `tests/rp2350-unix-mixt/oper/`, `tpc/` and `tpc-split/` first, then adds
   their `.BIN` files as with `--app`. Combined with `--app`, a file of the
   same name is refused as given twice.
 - **`--test` with `--root` implies `--all`**: the board tests run the

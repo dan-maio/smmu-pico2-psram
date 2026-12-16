@@ -412,13 +412,14 @@ rp2350-arm:/# wait
 
 ## 7.4 A new app without reflashing
 
-`docs/new_app.md` (and `.pdf`) goes through it step by step, with an
-example app, `TPC.BIN` / `TPC-RV.BIN` in `tests/rp2350-unix-mixt/tpc/`
-(and a second one, TPC-SPLIT, two apps over shared memory, in `tpc-split/`):
-the rules for apps, building on its own with `make`, checking the binary,
-the three ways onto the SD card, and running it. In short:
+`docs/new_app.md` (and `.pdf`) goes through it step by step: the rules for
+apps, building on its own with `make`, checking the binary, the three ways
+onto the SD card, and running it. It uses three example apps in
+`tests/rp2350-unix-mixt/`: OPER (`oper/`, the smallest, C++), TPC (`tpc/`,
+two threads) and TPC-SPLIT (`tpc-split/`, two apps over shared memory).
+In short:
 
-1. Build the `.BIN` on its own: copy `tests/rp2350-unix-mixt/tpc/` (source +
+1. Build the `.BIN` on its own: copy `tests/rp2350-unix-mixt/oper/` (source +
    `Makefile`) and run `make` there.
 2. Copy it to the board with `./shell.sh --push MYAPP.BIN` (Section 7.6).
 3. Run `exec MYAPP.BIN` or `spawn MYAPP.BIN` in the shell.
@@ -507,16 +508,17 @@ build the apps into the image, and `main.cpp` writes them at every boot:
 
 ```sh
 ./shell.sh --root arm                                   # no app
-./shell.sh --root arm --all                             # all apps (22)
+./shell.sh --root arm --all                             # all apps (24)
 ./shell.sh --root arm --apps "HELLO MAT-ARM MAT-RV"     # only these 3 built-in apps
 ./shell.sh --root riscv --app ../MYAPP.BIN              # only your app
 ./shell.sh --root arm --apps "HELLO H-RV" --app ~/x/A.BIN --app ~/x/B.BIN
 ```
 
 - **`--all`**: all apps. These are the 16 built-in apps, plus the
-  standalone examples TPC (`TPC.BIN`, `TPC-RV.BIN`) and TPC-SPLIT
-  (`TSND.BIN`, `TRCV.BIN`, `TSND-RV.BIN`, `TRCV-RV.BIN`). `shell.sh` runs
-  `make` in `tests/rp2350-unix-mixt/tpc/` and `tpc-split/` first, then adds
+  standalone examples OPER (`OPER.BIN`, `OPER-RV.BIN`), TPC (`TPC.BIN`,
+  `TPC-RV.BIN`) and TPC-SPLIT (`TSND.BIN`, `TRCV.BIN`, `TSND-RV.BIN`,
+  `TRCV-RV.BIN`): 24 in all. `shell.sh` runs `make` in
+  `tests/rp2350-unix-mixt/oper/`, `tpc/` and `tpc-split/` first, then adds
   their `.BIN` files as with `--app`. Combined with `--app`, a file of the
   same name is refused as given twice.
 - **`--test` with `--root` implies `--all`**: the board tests run the
@@ -568,7 +570,7 @@ patches/micro-os-plus-iii/  the two kernel patches
 tlb_smmu/                   libtlb_smmu (include/, src/, CMakeLists.txt)
 tests/rp2350-unix-lite/     main.cpp (the OS, both roots), fat32, unix_abi.h, unix.ld,
                             apps/, apps_rv/, rv_sup/
-tests/rp2350-unix-mixt/     arm_sup/, shared/, solver/, tpc/, tpc-split/, root-rv/ (unix_rv.ld, include/),
+tests/rp2350-unix-mixt/     arm_sup/, shared/, solver/, oper/, tpc/, tpc-split/, root-rv/ (unix_rv.ld, include/),
                             mux.py, xfer.py, term.py, test-shell.py
 shell.sh                    build + flash + terminal / board tests
 README.md, README.pdf       this document

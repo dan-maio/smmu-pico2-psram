@@ -5,3 +5,5 @@ tests/rp2350-unix-mixt/tpc/*.elf
 tests/rp2350-unix-mixt/tpc/*.BIN
 tests/rp2350-unix-mixt/tpc-split/*.elf
 tests/rp2350-unix-mixt/tpc-split/*.BIN
+tests/rp2350-unix-mixt/oper/*.elf
+tests/rp2350-unix-mixt/oper/*.BIN
