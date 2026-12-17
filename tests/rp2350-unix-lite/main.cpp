@@ -428,6 +428,7 @@ struct proc_slot_t
   uint32_t       flash_extent; /* app-store offset of its cache entry, or 0 */
   volatile bool  ready;
   volatile bool  done;
+  uint32_t       t_run0, t_run1; /* sysclock ticks (ms): launched, done (bench) */
   volatile bool  stop_req;
   volatile int   exit_code;
   volatile bool  active;
@@ -772,6 +773,7 @@ app_fatal (const char* what)
         {
           uos_proc_end (p);
           p->exit_code = -1;
+          p->t_run1    = static_cast<uint32_t> (sysclock.now ());
           cpu_mb ();
           p->done = true;
         }
@@ -2617,12 +2619,41 @@ dir_ent_at (int copy, unsigned idx)
       kAppStoreBase + static_cast<uint32_t> (copy) * kFlashDirBytes + idx * 64u);
 }
 
+/* The superblock (entry 0) of a directory copy, format 2 (kind == 2):
+ * key_size, key_crc, key_build, extent = the CRC32 of each of its 4
+ * sectors (sector 0 from byte 64, after the superblock). A copy is valid
+ * only if all four match: a power cut that tears page 0 after the
+ * superblock but before entries 1-3, or any later sector, leaves the copy
+ * invalid, so the other one is used. Format 1 (kind == 0, written before)
+ * has no sector CRCs; it is still read, and the next write replaces it. */
+constexpr uint32_t kDirFormatCrcs = 2u;
+
+static uint32_t
+dir_sector_crc (const uint8_t* sec, unsigned idx)
+{
+  const uint32_t skip = idx == 0u ? sizeof (flash_dir_ent) : 0u;
+  return crc32_ieee (sec + skip, MU_FLASH_SECTOR - skip);
+}
+
 static bool
 dir_super (int copy, uint32_t* gen)
 {
   flash_dir_ent s;
   std::memcpy (&s, dir_ent_at (copy, 0u), sizeof (s));
   if (s.magic != kDirMagic || s.state != 0xFFFFFFFFu || s.crc != ent_crc (s))
+    return false;
+  if (s.kind == kDirFormatCrcs)
+    {
+      const uint32_t want[4] = { s.key_size, s.key_crc, s.key_build, s.extent };
+      for (unsigned k = 0u; k < 4u; ++k)
+        if (dir_sector_crc (reinterpret_cast<const uint8_t*> (
+                                kAppStoreBase + static_cast<uint32_t> (copy) * kFlashDirBytes
+                                + k * MU_FLASH_SECTOR),
+                            k)
+            != want[k])
+          return false;
+    }
+  else if (s.kind != 0u)
     return false;
   *gen = s.generation;
   return true;
@@ -2767,6 +2798,84 @@ flash_unpark_core1 (void)
   port_smp_ipi (1u);
 }
 
+/* Freeze times (item 13), in µs: the longest XIP-off call (Core 0's
+ * interrupts off, nothing runs from flash or PSRAM), and the last and
+ * longest transaction (Core 1 parked, from the park to the unpark). */
+static uint32_t g_xipoff_max_us, g_freeze_last_us, g_freeze_max_us;
+static uint32_t s_txn_c0;
+
+static inline uint32_t
+cycles_to_us (uint32_t c)
+{
+  return static_cast<uint32_t> ((static_cast<uint64_t> (c) * 1000000u) / app_cpu_hz ());
+}
+
+/* Power-cut injection (flash pctest): when s_cut_at != 0, the flash
+ * operations are counted, and the s_cut_at-th one is cut: a page program
+ * writes only its first s_cut_tear bytes (a torn page); an erase leaves
+ * some of the sector's old 0 bits (a half-done erase: old data | a mask).
+ * Every operation after it is skipped (the power is gone) until the test
+ * "reboots" the store. s_cut_old: a 4 KB SRAM buffer for the old sector. */
+static uint32_t  s_cut_at, s_cut_count, s_cut_tear;
+static bool      s_cut_done;
+static uint8_t*  s_cut_old;
+static uint8_t   s_cut_page[MU_FLASH_PAGE];
+
+static void
+flash_run_cut (const mu_flash_op* ops, uint32_t n)
+{
+  for (uint32_t i = 0u; i < n; ++i)
+    {
+      if (s_cut_done)
+        return;
+      const mu_flash_op& op = ops[i];
+      if (++s_cut_count != s_cut_at)
+        {
+          mu_flash_run (&op, 1u);
+          continue;
+        }
+      s_cut_done = true;
+      if (op.data != nullptr)
+        {
+          for (uint32_t k = 0u; k < MU_FLASH_PAGE; ++k)
+            s_cut_page[k] = k < s_cut_tear ? op.data[k] : 0xFFu;
+          const mu_flash_op t{ op.offset, MU_FLASH_PAGE, s_cut_page };
+          mu_flash_run (&t, 1u);
+        }
+      else
+        {
+          /* The old sector (XIP, read before the erase), then erased, then
+           * programmed back with some of its 0 bits: old | mask. */
+          std::memcpy (s_cut_old,
+                       reinterpret_cast<const void*> (MU_FLASH_XIP_BASE + op.offset),
+                       MU_FLASH_SECTOR);
+          mu_flash_run (&op, 1u);
+          for (uint32_t k = 0u; k < MU_FLASH_SECTOR; ++k)
+            s_cut_old[k] |= static_cast<uint8_t> (0x5Au + k * 7u + s_cut_tear);
+          for (uint32_t pg = 0u; pg < MU_FLASH_SECTOR / MU_FLASH_PAGE; ++pg)
+            {
+              const mu_flash_op t{ op.offset + pg * MU_FLASH_PAGE, MU_FLASH_PAGE,
+                                   s_cut_old + pg * MU_FLASH_PAGE };
+              mu_flash_run (&t, 1u);
+            }
+        }
+    }
+}
+
+/* mu_flash_run, timed (Core 1 is parked: this runs on Core 0). */
+static void
+flash_run (const mu_flash_op* ops, uint32_t n)
+{
+  const uint32_t c0 = app_cycles ();
+  if (s_cut_at != 0u)
+    flash_run_cut (ops, n);
+  else
+    mu_flash_run (ops, n);
+  const uint32_t us = cycles_to_us (app_cycles () - c0);
+  if (us > g_xipoff_max_us)
+    g_xipoff_max_us = us;
+}
+
 /* One flash transaction: exclude exec and other writers, park Core 1, and
  * hold the swap/page-fault lock. mu_flash_run() may be called any number of
  * times in between (it re-enters XIP after each). */
@@ -2792,6 +2901,7 @@ flash_txn_begin (void)
       s_flash_mtx.unlock ();
       return false;
     }
+  s_txn_c0 = app_cycles ();
   return true;
 }
 
@@ -2799,6 +2909,9 @@ static void
 flash_txn_end (void)
 {
   mu_flash_xip_flush ();
+  g_freeze_last_us = cycles_to_us (app_cycles () - s_txn_c0);
+  if (g_freeze_last_us > g_freeze_max_us)
+    g_freeze_max_us = g_freeze_last_us;
   flash_unpark_core1 ();
   scl_loader_unlock ();
   blk_free (pool (), s_flash_stage);
@@ -2821,7 +2934,7 @@ flash_sector_write_raw (uint32_t offset, const uint8_t* data, bool page0_last = 
           = mu_flash_op{ offset + pg * MU_FLASH_PAGE, MU_FLASH_PAGE,
                          data + pg * MU_FLASH_PAGE };
     }
-  mu_flash_run (s_flash_ops, 1u + MU_FLASH_SECTOR / MU_FLASH_PAGE);
+  flash_run (s_flash_ops, 1u + MU_FLASH_SECTOR / MU_FLASH_PAGE);
 }
 
 /* Write len bytes at a 4 KB-aligned flash offset, staging each sector
@@ -2866,6 +2979,8 @@ dir_commit (const flash_dir_ent* add, unsigned add_idx,
   const int      dst = (s_dir_copy < 0) ? 0 : 1 - s_dir_copy;
   const uint32_t gen = s_dir_gen + 1u;
   constexpr unsigned kSecs = kFlashDirBytes / MU_FLASH_SECTOR;
+  static_assert (kSecs == 4u, "the superblock holds 4 sector CRCs");
+  uint32_t secrc[kSecs] = {};
   for (unsigned k = 1u; k <= kSecs; ++k)
     {
       const unsigned sec = k % kSecs; /* 1, 2, 3, then 0 */
@@ -2891,11 +3006,18 @@ dir_commit (const flash_dir_ent* add, unsigned add_idx,
       if (add != nullptr && add_idx / (MU_FLASH_SECTOR / 64u) == sec)
         std::memcpy (s_flash_stage + (add_idx % (MU_FLASH_SECTOR / 64u)) * 64u,
                      add, sizeof (*add));
+      secrc[sec] = dir_sector_crc (s_flash_stage, sec);
       if (sec == 0u)
         {
+          /* Last: sectors 1-3 are written, their CRCs known. */
           flash_dir_ent s{};
           s.magic      = kDirMagic;
           s.state      = 0xFFFFFFFFu;
+          s.kind       = kDirFormatCrcs;
+          s.key_size   = secrc[0];
+          s.key_crc    = secrc[1];
+          s.key_build  = secrc[2];
+          s.extent     = secrc[3];
           s.generation = gen;
           s.crc        = ent_crc (s);
           std::memcpy (s_flash_stage, &s, sizeof (s));
@@ -2911,6 +3033,20 @@ dir_commit (const flash_dir_ent* add, unsigned add_idx,
 
 /* Add `e` to the directory and drop the entries `drop` (ndrop indices)
  * in the same directory write. */
+/* A free directory entry? */
+static bool
+dir_has_free (void)
+{
+  for (unsigned i = 1u; i < kFlashDirEntries; ++i)
+    {
+      flash_dir_ent x;
+      std::memcpy (&x, dir_ent_at (s_dir_copy < 0 ? 0 : s_dir_copy, i), sizeof (x));
+      if (!ent_valid (x))
+        return true;
+    }
+  return false;
+}
+
 static int
 dir_add (const flash_dir_ent& e, const unsigned* drop = nullptr, unsigned ndrop = 0u,
          unsigned* out_idx = nullptr)
@@ -3056,6 +3192,10 @@ cache_evict_one (void)
   return true;
 }
 
+/* Where new extents must end: kFlashExtentLimit, lowered only by
+ * `flash evtest` to fill the store quickly. */
+static uint32_t s_extent_limit = kFlashExtentLimit;
+
 /* First fit in the extent area; when full, drop the oldest app cache entry
  * that is not running and retry. Data files are never dropped here. */
 static int
@@ -3103,8 +3243,10 @@ extent_alloc (uint32_t bytes, uint32_t* out)
       uint32_t cur = kFlashExtentBase;
       for (unsigned i = 0u; i <= n; ++i)
         {
-          const uint32_t end = (i < n) ? iv[i][0] : kFlashExtentLimit;
-          if (end - cur >= bytes)
+          uint32_t end = (i < n) ? iv[i][0] : s_extent_limit;
+          if (end > s_extent_limit)
+            end = s_extent_limit; /* a gap running past the limit */
+          if (end > cur && end - cur >= bytes)
             {
               *out = cur;
               return 0;
@@ -3376,14 +3518,14 @@ flash_selftest (void)
   if (!flash_txn_begin ())
     return -1;
   s_flash_ops[0] = mu_flash_op{ off, MU_FLASH_SECTOR, nullptr };
-  mu_flash_run (s_flash_ops, 1u);
+  flash_run (s_flash_ops, 1u);
   for (unsigned pg = 0u; pg < MU_FLASH_SECTOR / MU_FLASH_PAGE; ++pg)
     {
       for (unsigned i = 0u; i < MU_FLASH_PAGE; ++i)
         page[i] = static_cast<uint8_t> ((pg * MU_FLASH_PAGE + i) * 7u + 3u);
       s_flash_ops[0] = mu_flash_op{ off + pg * MU_FLASH_PAGE, MU_FLASH_PAGE,
                                     page };
-      mu_flash_run (s_flash_ops, 1u);
+      flash_run (s_flash_ops, 1u);
     }
   flash_txn_end ();
 
@@ -3397,7 +3539,7 @@ flash_selftest (void)
   if (!flash_txn_begin ())
     return -1;
   s_flash_ops[0] = mu_flash_op{ off, MU_FLASH_SECTOR, nullptr };
-  mu_flash_run (s_flash_ops, 1u);
+  flash_run (s_flash_ops, 1u);
   flash_txn_end ();
   shprintf ("  flash: scratch sector erase/program/read back: %s (XIP via %s)\n",
             bad == 0 ? "OK" : "FAIL",
@@ -3955,6 +4097,10 @@ cache_build (unsigned slot, const char* filename, const uint8_t* file, uint32_t 
    * extents are free after it, their globals blocks freed here. */
   unsigned      old_idx[4];
   flash_dir_ent old_ent[4];
+  /* A full directory (data files take entries too): drop old apps. */
+  while (!dir_has_free () && cache_evict_one ())
+    {
+    }
   const unsigned nold = cache_same_name (filename, old_idx, old_ent, 4u);
   unsigned       new_idx = 0u;
   if (dir_add (e, old_idx, nold, &new_idx) != 0)
@@ -4790,6 +4936,7 @@ proc_trampoline (void* arg)
 #endif
   p->seen_cpu[port_cpu_id () & 1u] = 1u;
   p->exit_code                     = rc;
+  p->t_run1                        = static_cast<uint32_t> (sysclock.now ());
   cpu_mb ();
   p->done = true;
   return nullptr;
@@ -5069,6 +5216,7 @@ guest_proxy_func (void*)
               && b->tasks[i].state == RV_TASK_DONE)
             {
               s_procs[i].exit_code = b->tasks[i].exit_code;
+              s_procs[i].t_run1    = static_cast<uint32_t> (sysclock.now ());
               cpu_mb ();
               s_procs[i].done = true;
             }
@@ -5341,6 +5489,10 @@ guest_proxy_func (void*)
 static int proc_launch (unsigned slot, const char* filename, int nargs,
                         char* const* args, bool is_guest_app, uint32_t flen);
 
+/* bench only: 0 as usual (the flash cache), 1 code in PSRAM (no cache),
+ * 2 code in SRAM (as UNIX_CODE_IN_SRAM). */
+static unsigned s_force_place;
+
 static int
 proc_spawn (unsigned slot, const char* filename, int nargs, char* const* args)
 {
@@ -5464,7 +5616,7 @@ proc_spawn (unsigned slot, const char* filename, int nargs, char* const* args)
   /* UNIX_CODE_IN_SRAM: the whole app in its pool block, as without PSRAM.
    * The file moves from the app-area gap into the pool's largest block,
    * and the gap is given back: no cache, no libraries. */
-  if (gap != nullptr && nd.code_in_sram)
+  if (gap != nullptr && (nd.code_in_sram || s_force_place == 2u))
     {
       uint32_t psz = 0u;
       uint8_t* pa  = blk_take_largest (pool (), 4096u, &psz);
@@ -5490,7 +5642,7 @@ proc_spawn (unsigned slot, const char* filename, int nargs, char* const* args)
   /* The code cache (steps 4 and 5): a hit runs from flash; a miss links
    * the app and its libraries for flash and writes the entry. Any failure
    * falls back to the usual loader below. */
-  if (gap != nullptr && s_flash_ready && app_area_ok ())
+  if (gap != nullptr && s_flash_ready && app_area_ok () && s_force_place == 0u)
     {
       pool_tmp<cache_hit_t> ht;
       const int lk = ht.p != nullptr
@@ -5661,6 +5813,8 @@ proc_launch (unsigned slot, const char* filename, int nargs, char* const* args,
   p->th[1]         = nullptr;
   p->ready         = false;
   p->done          = false;
+  p->t_run0        = static_cast<uint32_t> (sysclock.now ());
+  p->t_run1        = p->t_run0;
   p->stop_req      = false;
   p->exit_code     = -999;
   p->rx_head       = 0u;
@@ -6865,6 +7019,9 @@ flash_put (const char* file, const char* name)
   e.data_bytes   = sz;
   e.generation   = s_dir_gen + 1u;
   e.crc          = ent_crc (e);
+  while (!dir_has_free () && cache_evict_one ())
+    {
+    }
   if (dir_add (e) != 0)
     return -1;
   shprintf ("  flash: '%s' stored (%lu bytes at 0x%08lx)\n", name,
@@ -6873,9 +7030,496 @@ flash_put (const char* file, const char* name)
   return 0;
 }
 
+static int run_shell_cmd (const char* line, bool echo_prompt = true);
+
+/* Run an app to its end; its exit code (-999: it did not start). */
+static int
+app_run_rc (const char* app)
+{
+  char cmd[80];
+  std::snprintf (cmd, sizeof cmd, "exec %s", app);
+  if (run_shell_cmd (cmd) != 0)
+    return -999;
+  proc_slot_t* lp = nullptr; /* the running one of that name */
+  for (unsigned i = 0u; i < kMaxProcs; ++i)
+    if (s_procs[i].active && std::strcmp (s_procs[i].name, app) == 0)
+      lp = &s_procs[i];
+  for (unsigned t = 0u; lp && lp->active && !lp->done && t < 2000u; ++t)
+    sysclock.sleep_for (5);
+  const int rc = lp ? lp->exit_code : -999;
+  (void)run_shell_cmd ("wait");
+  return rc;
+}
+
+/* A FAT32 file into a pool block (n bytes + `extra` spare); null if
+ * missing. The caller frees it. */
+static uint8_t*
+file_load_blk (const char* name, uint32_t extra, uint32_t* n)
+{
+  uint32_t sz = 0u, crc = 0u;
+  if (!file_key (name, &sz, &crc))
+    return nullptr;
+  uint8_t* b = blk_alloc (pool (), sz + extra);
+  if (b == nullptr)
+    return nullptr;
+  s_fs_mtx.lock ();
+  const int r = fat32_read_file (&g_fs, name, b, sz, n);
+  s_fs_mtx.unlock ();
+  if (r != 0 || *n != sz)
+    {
+      blk_free (pool (), b);
+      return nullptr;
+    }
+  return b;
+}
+
+static bool
+file_store_blk (const char* name, const uint8_t* b, uint32_t n)
+{
+  s_fs_mtx.lock ();
+  const int r = fat32_write_file (&g_fs, name, b, n);
+  s_fs_mtx.unlock ();
+  return r == 0;
+}
+
+/* The app entries in the directory: all (*apps) and those named EVnn
+ * (*ev); the highest extent end (*top). */
+static void
+evtest_count (unsigned* apps, unsigned* ev, uint32_t* top)
+{
+  *apps = *ev = 0u;
+  *top        = kFlashExtentBase;
+  if (s_dir_copy < 0)
+    return;
+  pool_tmp<flash_obj_hdr> ht;
+  for (unsigned i = 1u; i < kFlashDirEntries; ++i)
+    {
+      flash_dir_ent e;
+      std::memcpy (&e, dir_ent_at (s_dir_copy, i), sizeof (e));
+      if (!ent_valid (e))
+        continue;
+      if (e.extent + e.extent_bytes > *top)
+        *top = e.extent + e.extent_bytes;
+      if (e.kind != FK_APP)
+        continue;
+      (*apps)++;
+      if (ht.p != nullptr && obj_read (e, ht.p) && strncasecmp (ht.p->name, "EV", 2) == 0)
+        (*ev)++;
+    }
+}
+
+/* flash evtest (by hand, not in the boot self-test: about 60 directory
+ * writes). Fills the cache past its limits with copies of calc-arm.elf
+ * (EV00-ARM.ELF ...), then drops them; other cached apps may be evicted
+ * on the way and are cached again at their next exec.
+ *   1. 50 different apps: never more than 48 app entries; the oldest
+ *      evicted, the newest still a hit; the cache stays on.
+ *   2. The extent area limited to 4 extents of that size: 8 more apps fit
+ *      only by evicting; each new extent below the limit.
+ * Prints [PASS] / [FAIL] lines and a total. */
+static int
+flash_evtest (void)
+{
+  /* calc returns 0x300 + its ASID when its check passed (calc.c). */
+  auto calc_ok = [] (int rc) { return rc >= 0x300; };
+  constexpr unsigned kApps = 50u;
+  unsigned           pass = 0u, fail = 0u;
+  auto               ck   = [&] (bool ok, const char* what) {
+    shprintf ("  [%s] evtest: %s\n", ok ? "PASS" : "FAIL", what);
+    (ok ? pass : fail)++;
+  };
+  uint32_t n = 0u;
+  uint8_t* b = file_load_blk ("calc-arm.elf", 4u, &n);
+  if (b == nullptr)
+    {
+      shprintf ("  evtest: calc-arm.elf is not on the card (shell.sh --all)\n");
+      return -1;
+    }
+  char name[16];
+  /* 1. The 48-app limit. */
+  unsigned       apps = 0u, ev = 0u, max_apps = 0u;
+  uint32_t       top  = 0u;
+  bool           runs = true, files = true;
+  const uint32_t m0   = g_cache_misses;
+  for (unsigned k = 0u; k < kApps; ++k)
+    {
+      std::snprintf (name, sizeof name, "EV%02u-ARM.ELF", k);
+      std::memcpy (b + n, &k, 4u); /* a different file each time */
+      files = file_store_blk (name, b, n + 4u) && files;
+      runs  = calc_ok (app_run_rc (name)) && runs;
+      evtest_count (&apps, &ev, &top);
+      if (apps > max_apps)
+        max_apps = apps;
+      shprintf ("  evtest: %s cached, %u app entries\n", name, apps);
+    }
+  ck (files && runs, "50 copies of calc-arm.elf written and run");
+  ck (g_cache_misses - m0 == kApps, "each was a miss");
+  ck (max_apps <= kMaxCachedApps, "never more than 48 app entries");
+  ck (!cache_current ("EV00-ARM.ELF", 40u) && !cache_current ("EV01-ARM.ELF", 40u),
+      "the oldest (EV00, EV01) evicted");
+  {
+    const uint32_t h0 = g_cache_hits;
+    ck (calc_ok (app_run_rc ("EV49-ARM.ELF")) && g_cache_hits > h0,
+        "the newest (EV49) still cached: a hit");
+  }
+  ck (!s_cache_disabled, "the cache stays on");
+
+  /* 2. A full extent area: room for 4 extents of this app's size. */
+  evtest_count (&apps, &ev, &top);
+  uint32_t ext = 0u;
+  {
+    pool_tmp<flash_obj_hdr> ht;
+    flash_dir_ent           e;
+    if (ht.p != nullptr && flash_find_entry ("EV49-ARM.ELF", &e, ht.p, nullptr))
+      ext = e.extent_bytes;
+  }
+  s_extent_limit       = kFlashExtentBase + 4u * ext;
+  const unsigned ev0   = ev;
+  bool           runs2 = ext != 0u, below = ext != 0u;
+  for (unsigned k = kApps; k < kApps + 8u; ++k)
+    {
+      std::snprintf (name, sizeof name, "EV%02u-ARM.ELF", k);
+      std::memcpy (b + n, &k, 4u);
+      runs2 = file_store_blk (name, b, n + 4u) && calc_ok (app_run_rc (name)) && runs2;
+      pool_tmp<flash_obj_hdr> ht;
+      flash_dir_ent           e;
+      below = ht.p != nullptr && flash_find_entry (name, &e, ht.p, nullptr)
+              && e.extent + e.extent_bytes <= s_extent_limit && below;
+    }
+  unsigned apps2 = 0u, ev2 = 0u;
+  uint32_t top2  = 0u;
+  evtest_count (&apps2, &ev2, &top2);
+  shprintf ("  evtest: extent %lu B, limit 0x%08lx; EV entries %u -> %u\n",
+            static_cast<unsigned long> (ext),
+            static_cast<unsigned long> (kAppStoreBase + s_extent_limit), ev0, ev2);
+  ck (runs2, "8 more apps run with the extent area limited to 4 extents");
+  ck (below, "each new extent cached below the limit");
+  ck (ev2 < ev0 + 8u, "older entries evicted to make room");
+  ck (cache_current ("EV57-ARM.ELF", 40u), "the last one cached");
+  s_extent_limit = kFlashExtentLimit;
+
+  /* Clean up: drop every EVnn entry in one directory write, delete the
+   * files. */
+  {
+    struct idx_t
+    {
+      unsigned v[kFlashDirEntries];
+      flash_dir_ent e[kMaxCachedApps];
+    };
+    pool_tmp<idx_t>         it;
+    pool_tmp<flash_obj_hdr> ht;
+    unsigned                nd = 0u;
+    if (it.p != nullptr && ht.p != nullptr && s_dir_copy >= 0)
+      for (unsigned i = 1u; i < kFlashDirEntries && nd < kMaxCachedApps; ++i)
+        {
+          flash_dir_ent e;
+          std::memcpy (&e, dir_ent_at (s_dir_copy, i), sizeof (e));
+          if (ent_valid (e) && e.kind == FK_APP && !extent_running (e)
+              && obj_read (e, ht.p) && strncasecmp (ht.p->name, "EV", 2) == 0)
+            {
+              it.p->e[nd]   = e;
+              it.p->v[nd++] = i;
+            }
+        }
+    bool dropped = false;
+    if (nd != 0u && flash_txn_begin ())
+      {
+        dropped = dir_commit (nullptr, 0u, it.p->v, nd) == 0;
+        flash_txn_end ();
+        if (dropped)
+          for (unsigned k = 0u; k < nd; ++k)
+            cache_data_block_free (it.p->v[k], it.p->e[k]);
+      }
+    for (unsigned k = 0u; k < kApps + 8u; ++k)
+      {
+        std::snprintf (name, sizeof name, "EV%02u-ARM.ELF", k);
+        s_fs_mtx.lock ();
+        (void)fat32_remove_file (&g_fs, name);
+        s_fs_mtx.unlock ();
+      }
+    evtest_count (&apps, &ev, &top);
+    ck (dropped && ev == 0u, "clean-up: the EVnn entries dropped, their files deleted");
+  }
+  blk_free (pool (), b);
+  shprintf ("  evtest: %u passed, %u failed\n", pass, fail);
+  return fail == 0u ? 0 : -1;
+}
+
+/* bench APP [runs]: the app's time with its code in flash (the cache,
+ * after one run to cache it), in PSRAM (no cache) and in SRAM
+ * (UNIX_CODE_IN_SRAM); the best of `runs` (default 3). "run": from its
+ * launch to its end; "exec": from the exec command, loading included. */
+static int
+cmd_bench (const char* app, unsigned runs)
+{
+  static const char* const kMode[3] = { "flash", "PSRAM", "SRAM" };
+  shprintf ("  bench %s, best of %u:\n", app, runs);
+  for (unsigned m = 0u; m < 3u; ++m)
+    {
+      s_force_place = m;
+      if (m == 0u)
+        (void)app_run_rc (app); /* cache it */
+      uint32_t best_run = 0xFFFFFFFFu, best_exec = 0xFFFFFFFFu;
+      bool     ok       = true;
+      for (unsigned k = 0u; k < runs && ok; ++k)
+        {
+          char cmd[80];
+          std::snprintf (cmd, sizeof cmd, "exec %s", app);
+          const uint32_t t0 = static_cast<uint32_t> (sysclock.now ());
+          if (run_shell_cmd (cmd) != 0)
+            {
+              ok = false;
+              break;
+            }
+          proc_slot_t* lp = nullptr;
+          for (unsigned i = 0u; i < kMaxProcs; ++i)
+            if (s_procs[i].active && std::strcmp (s_procs[i].name, app) == 0)
+              lp = &s_procs[i];
+          for (unsigned t = 0u; lp && lp->active && !lp->done && t < 600000u; ++t)
+            sysclock.sleep_for (1);
+          if (lp == nullptr || !lp->done || lp->exit_code != 0)
+            ok = false;
+          else
+            {
+              const uint32_t run  = lp->t_run1 - lp->t_run0;
+              const uint32_t exec = lp->t_run1 - t0;
+              best_run  = run < best_run ? run : best_run;
+              best_exec = exec < best_exec ? exec : best_exec;
+            }
+          (void)run_shell_cmd ("wait");
+        }
+      if (ok)
+        shprintf ("  code in %-5s: run %lu ms, exec %lu ms\n", kMode[m],
+                  static_cast<unsigned long> (best_run), static_cast<unsigned long> (best_exec));
+      else
+        shprintf ("  code in %-5s: n/a (did not run to a 0 exit)\n", kMode[m]);
+    }
+  s_force_place = 0u;
+  return 0;
+}
+
+/* flash check: the store is consistent (after a power cut too): each valid
+ * entry's object header reads back (its CRC), its extent is 4 KB aligned,
+ * inside the extent area and overlaps no other; a data file's bytes match
+ * its CRC. Prints each problem; 0: none. */
+static int
+flash_check (bool quiet = false)
+{
+  if (s_dir_copy < 0)
+    {
+      shprintf ("  flash check: no valid directory copy\n");
+      return -1;
+    }
+  struct iv_t
+  {
+    uint32_t v[kFlashDirEntries][2];
+  };
+  pool_tmp<iv_t>          ivt;
+  pool_tmp<flash_obj_hdr> ht;
+  if (ivt.p == nullptr || ht.p == nullptr)
+    return -1;
+  unsigned n = 0u, bad = 0u, apps = 0u, data = 0u;
+  for (unsigned i = 1u; i < kFlashDirEntries; ++i)
+    {
+      flash_dir_ent e;
+      std::memcpy (&e, dir_ent_at (s_dir_copy, i), sizeof (e));
+      if (!ent_valid (e))
+        continue;
+      const bool in_area = e.extent >= kFlashExtentBase && (e.extent & (MU_FLASH_SECTOR - 1u)) == 0u
+                           && e.extent_bytes != 0u && e.extent + e.extent_bytes <= kFlashExtentLimit;
+      if (!in_area || !obj_read (e, ht.p) || (e.kind != FK_APP && e.kind != FK_DATA))
+        {
+          shprintf ("  flash check: entry %u: bad extent or object header\n", i);
+          bad++;
+          continue;
+        }
+      if (e.kind == FK_DATA)
+        {
+          data++;
+          const flash_obj_hdr& h = *ht.p;
+          const uint8_t* d = reinterpret_cast<const uint8_t*> (kAppStoreBase + e.extent + h.data_off);
+          if (h.data_off + h.data_bytes > e.extent_bytes || crc32_ieee (d, h.data_bytes) != h.file_crc)
+            {
+              shprintf ("  flash check: entry %u ('%s'): its data does not match its CRC\n", i, h.name);
+              bad++;
+            }
+        }
+      else
+        apps++;
+      for (unsigned k = 0u; k < n; ++k)
+        if (e.extent < ivt.p->v[k][1] && ivt.p->v[k][0] < e.extent + e.extent_bytes)
+          {
+            shprintf ("  flash check: entry %u overlaps another extent\n", i);
+            bad++;
+            break;
+          }
+      ivt.p->v[n][0] = e.extent;
+      ivt.p->v[n][1] = e.extent + e.extent_bytes;
+      n++;
+    }
+  if (!quiet || bad != 0u)
+    shprintf ("  flash check: directory copy %d generation %lu, %u apps, %u data files: %s\n",
+              s_dir_copy, static_cast<unsigned long> (s_dir_gen), apps, data,
+              bad == 0u ? "OK" : "PROBLEMS");
+  return bad == 0u ? 0 : -1;
+}
+
+/* The other entries of the store, as one order-independent sum (each
+ * valid entry but `skip`: its extent, kind, key and name hash). */
+static uint32_t
+store_sum (const char* skip, unsigned* n)
+{
+  uint32_t sum = 0u;
+  *n           = 0u;
+  if (s_dir_copy < 0)
+    return 0u;
+  const uint32_t sh = name_hash_ci (skip);
+  for (unsigned i = 1u; i < kFlashDirEntries; ++i)
+    {
+      flash_dir_ent e;
+      std::memcpy (&e, dir_ent_at (s_dir_copy, i), sizeof (e));
+      if (!ent_valid (e) || e.name_hash == sh)
+        continue;
+      uint32_t h = fnv1a (2166136261u, &e.extent, 4u);
+      h          = fnv1a (h, &e.kind, 4u);
+      h          = fnv1a (h, &e.key_crc, 4u);
+      h          = fnv1a (h, &e.name_hash, 4u);
+      sum += h;
+      (*n)++;
+    }
+  return sum;
+}
+
+/* The store as a power-on finds it: read the directory again and reserve
+ * the cached apps' globals blocks again (no app runs during the test). */
+static void
+store_reboot (void)
+{
+  {
+    blk_guard g{ s_cdata };
+    s_cdata.n = 0u;
+  }
+  std::memset (s_blk_owned, 0, sizeof s_blk_owned);
+  s_cache_disabled = false;
+  flash_store_init ();
+}
+
+/* flash pctest: a power cut at every flash operation of a data file's
+ * put and of its rm (each sector erase and page program, in turn): the cut
+ * operation is torn (see flash_run_cut), the rest never happen; then the
+ * store is read as at a power-on and must be consistent (flash check),
+ * every other entry unchanged, and the file either whole (its bytes) or
+ * absent. No real reboot is needed: the store's state is all in flash. */
+static int
+flash_pctest (void)
+{
+  for (const proc_slot_t& x : s_procs)
+    if (x.active)
+      {
+        shprintf ("  pctest: end every app first (ps, kill all)\n");
+        return -1;
+      }
+  constexpr uint32_t kSz = 6000u; /* 2 data sectors, the last one partly */
+  static const char  kName[] = "PCTEST.DAT";
+  uint8_t*           b       = blk_alloc (pool (), kSz);
+  s_cut_old                  = blk_alloc (pool (), MU_FLASH_SECTOR);
+  if (b == nullptr || s_cut_old == nullptr)
+    {
+      blk_free (pool (), b);
+      blk_free (pool (), s_cut_old);
+      s_cut_old = nullptr;
+      return -1;
+    }
+  for (uint32_t i = 0u; i < kSz; ++i)
+    b[i] = static_cast<uint8_t> (i * 31u + 7u);
+  bool ok = file_store_blk (kName, b, kSz);
+  /* The file's state: 1 whole, 0 absent, -1 wrong. */
+  auto file_state = [&] () -> int {
+    uint32_t addr = 0u, sz = 0u;
+    if (!flash_data_find (kName, &addr, &sz))
+      return 0;
+    return (sz == kSz
+            && std::memcmp (reinterpret_cast<const void*> (static_cast<uintptr_t> (addr)), b, kSz) == 0)
+               ? 1
+               : -1;
+  };
+  auto quiet_put = [&] () { return flash_put (kName, kName); };
+  auto quiet_rm  = [&] () {
+    pool_tmp<flash_obj_hdr> ht;
+    flash_dir_ent           e;
+    unsigned                idx = 0u;
+    if (ht.p == nullptr || !flash_find_entry (kName, &e, ht.p, &idx))
+      return 0;
+    return dir_drop (idx);
+  };
+  unsigned points = 0u, bad = 0u, whole = 0u, absent = 0u;
+  for (unsigned phase = 0u; phase < 2u && ok; ++phase)
+    {
+      /* phase 0: put (the file absent before); phase 1: rm (present). */
+      for (uint32_t k = 1u;; ++k)
+        {
+          (void)quiet_rm ();
+          if (phase == 1u && quiet_put () != 0)
+            {
+              ok = false;
+              break;
+            }
+          unsigned       n0 = 0u;
+          const uint32_t s0 = store_sum (kName, &n0);
+          s_cut_count = 0u;
+          s_cut_done  = false;
+          s_cut_tear  = 1u + (k * 97u) % 255u;
+          s_cut_at    = k;
+          (void)(phase == 0u ? quiet_put () : quiet_rm ());
+          const bool cut = s_cut_done;
+          s_cut_at       = 0u;
+          if (!cut)
+            break; /* k is past the last operation: every point done */
+          store_reboot ();
+          points++;
+          unsigned       n1 = 0u;
+          const uint32_t s1 = store_sum (kName, &n1);
+          const int      fs = file_state ();
+          const bool     good = s_dir_copy >= 0 && flash_check (true) == 0 && s1 == s0
+                            && n1 == n0 && fs >= 0;
+          if (fs == 1)
+            whole++;
+          else if (fs == 0)
+            absent++;
+          if (!good)
+            {
+              bad++;
+              shprintf ("  pctest: %s, cut at operation %lu: FAIL (dir copy %d, others %s, file %s)\n",
+                        phase == 0u ? "put" : "rm", static_cast<unsigned long> (k), s_dir_copy,
+                        s1 == s0 && n1 == n0 ? "kept" : "CHANGED",
+                        fs == 1 ? "whole" : fs == 0 ? "absent" : "WRONG");
+            }
+        }
+      shprintf ("  pctest: %s: every flash operation cut in turn\n", phase == 0u ? "put" : "rm");
+    }
+  (void)quiet_rm ();
+  s_fs_mtx.lock ();
+  (void)fat32_remove_file (&g_fs, kName);
+  s_fs_mtx.unlock ();
+  store_reboot ();
+  blk_free (pool (), s_cut_old);
+  s_cut_old = nullptr;
+  blk_free (pool (), b);
+  const bool pass = ok && bad == 0u && flash_check () == 0;
+  shprintf ("  pctest: %u cut points (file whole after %u, absent after %u), %u bad: %s\n",
+            points, whole, absent, bad, pass ? "PASS" : "FAIL");
+  return pass ? 0 : -1;
+}
+
 static int
 cmd_flash (int argc, char* argv[])
 {
+  if (argc >= 2 && std::strcmp (argv[1], "check") == 0)
+    return flash_check ();
+  if (argc >= 2 && std::strcmp (argv[1], "pctest") == 0)
+    return flash_pctest ();
+  if (argc >= 2 && std::strcmp (argv[1], "evtest") == 0)
+    return flash_evtest ();
   if (argc >= 2 && std::strcmp (argv[1], "test") == 0)
     return flash_selftest ();
   if (argc >= 2 && std::strcmp (argv[1], "stress") == 0)
@@ -6989,6 +7633,10 @@ cmd_flash (int argc, char* argv[])
   shprintf ("  %u entr%s, cache hits %lu / misses %lu\n", n,
             n == 1u ? "y" : "ies", static_cast<unsigned long> (g_cache_hits),
             static_cast<unsigned long> (g_cache_misses));
+  shprintf ("  freeze: longest XIP-off call %lu us; Core 1 parked: last %lu us, longest %lu us\n",
+            static_cast<unsigned long> (g_xipoff_max_us),
+            static_cast<unsigned long> (g_freeze_last_us),
+            static_cast<unsigned long> (g_freeze_max_us));
   return 0;
 }
 
@@ -7190,7 +7838,7 @@ sys_flash_mmap_rw (const char* name, uint32_t* size)
 }
 
 static int
-run_shell_cmd (const char* line, bool echo_prompt = true)
+run_shell_cmd (const char* line, bool echo_prompt)
 {
   if (echo_prompt)
     shprintf (SHELL_PROMPT "%s\n", line);
@@ -7215,7 +7863,8 @@ run_shell_cmd (const char* line, bool echo_prompt = true)
                 "            rx <f> <sz>, tx <f>, free, ps, shm [rm <n>|clear],\n"
                 "            exec <bin>, spawn <b1> [b2..], kill <pid|name|all> [...],\n"
                 "            wait, mux [on|off], vtest, sdbench, exit,\n"
-                "            flash [ls|test|put <f> [name]|rm <name>|clear],\n"
+                "            flash [ls|test|check|put <f> [name]|rm <name>|clear|evtest|pctest],\n"
+                "            bench <app> [runs],\n"
                 "            lib [ls|rm <name.lib>]\n");
       return 0;
     }
@@ -7506,6 +8155,8 @@ run_shell_cmd (const char* line, bool echo_prompt = true)
     }
   if (std::strcmp (argv[0], "lib") == 0)
     return cmd_lib (argc, argv);
+  if (std::strcmp (argv[0], "bench") == 0 && argc >= 2)
+    return cmd_bench (argv[1], argc >= 3 ? static_cast<unsigned> (std::strtoul (argv[2], nullptr, 10)) : 3u);
   if (std::strcmp (argv[0], "flash") == 0)
     {
       return cmd_flash (argc, argv);
@@ -7958,6 +8609,8 @@ os_main (int argc, char* argv[])
   /* The flash writer (step 3) and the code cache / data files (steps 4-5). */
   check (run_shell_cmd ("flash test") == 0,
          "flash: erase/program/read back the app store's scratch sector");
+  check (flash_check () == 0,
+         "flash: the store is consistent (entries, headers, extents, data CRCs; after a power cut too)");
   {
     /* The JEDEC id read at boot: a real manufacturer, a known size that
      * holds the store, and the same id read again. */
@@ -7970,45 +8623,12 @@ os_main (int argc, char* argv[])
            "flash: JEDEC id read (0x9F), size known, holds the store, read twice the same");
   }
   /* Run an app to its end; its exit code (-999: it did not start). */
-  auto app_rc = [&] (const char* app) -> int {
-    char cmd[80];
-    std::snprintf (cmd, sizeof cmd, "exec %s", app);
-    if (run_shell_cmd (cmd) != 0)
-      return -999;
-    proc_slot_t* lp = nullptr; /* the running one of that name */
-    for (unsigned i = 0u; i < kMaxProcs; ++i)
-      if (s_procs[i].active && std::strcmp (s_procs[i].name, app) == 0)
-        lp = &s_procs[i];
-    for (unsigned t = 0u; lp && lp->active && !lp->done && t < 2000u; ++t)
-      sysclock.sleep_for (5);
-    const int rc = lp ? lp->exit_code : -999;
-    (void)run_shell_cmd ("wait");
-    return rc;
+  auto app_rc     = [] (const char* app) { return app_run_rc (app); };
+  auto file_load  = [] (const char* name, uint32_t extra, uint32_t* n) {
+    return file_load_blk (name, extra, n);
   };
-  /* A FAT32 file into a pool block (n bytes + `extra` spare); null if
-   * missing. The caller frees it. */
-  auto file_load = [&] (const char* name, uint32_t extra, uint32_t* n) -> uint8_t* {
-    uint32_t sz = 0u, crc = 0u;
-    if (!file_key (name, &sz, &crc))
-      return nullptr;
-    uint8_t* b = blk_alloc (pool (), sz + extra);
-    if (b == nullptr)
-      return nullptr;
-    s_fs_mtx.lock ();
-    const int r = fat32_read_file (&g_fs, name, b, sz, n);
-    s_fs_mtx.unlock ();
-    if (r != 0 || *n != sz)
-      {
-        blk_free (pool (), b);
-        return nullptr;
-      }
-    return b;
-  };
-  auto file_store = [&] (const char* name, const uint8_t* b, uint32_t n) -> bool {
-    s_fs_mtx.lock ();
-    const int r = fat32_write_file (&g_fs, name, b, n);
-    s_fs_mtx.unlock ();
-    return r == 0;
+  auto file_store = [] (const char* name, const uint8_t* b, uint32_t n) {
+    return file_store_blk (name, b, n);
   };
   if (need (7, "flash code cache", { "calc-arm.elf" }))
     {
@@ -8123,6 +8743,24 @@ os_main (int argc, char* argv[])
 #undef CHG_APP
 #undef CHG_LIB
 #undef CHG_LIB2
+  /* A big app: code over 24 KB, file over 40 KB (big/: 1,000 functions
+   * and a 16 KB table), native and as a guest, from the flash cache. */
+#if ROOT_RV
+#define BIG_NATIVE "big-riscv.elf"
+#else
+#define BIG_NATIVE "big-arm.elf"
+#endif
+  if (need (3, "a big app", { "big-arm.elf", "big-riscv.elf" }))
+    {
+      check (app_rc ("big-arm.elf") == 0,
+             "big-arm.elf: a big app (code > 24 KB, file > 40 KB) runs (2 checks)");
+      check (app_rc ("big-riscv.elf") == 0,
+             "big-riscv.elf: a big app (code > 24 KB, file > 40 KB) runs (2 checks)");
+      const uint32_t h0 = g_cache_hits;
+      check (app_rc (BIG_NATIVE) == 0 && g_cache_hits > h0,
+             BIG_NATIVE ": run again from the flash cache (a hit)");
+    }
+#undef BIG_NATIVE
   /* UNIX_CODE_IN_SRAM: loaded whole into the SRAM pool, never cached. */
   if (need (3, "code in SRAM", { "insram-arm.elf", "insram-riscv.elf" }))
     {
@@ -8165,6 +8803,9 @@ os_main (int argc, char* argv[])
       fat32_remove_file (&g_fs, "FMAP.DAT");
       s_fs_mtx.unlock ();
     }
+  aprintf ("  flash: freeze so far: longest XIP-off call %lu us, longest Core 1 park %lu us\n",
+           static_cast<unsigned long> (g_xipoff_max_us),
+           static_cast<unsigned long> (g_freeze_max_us));
   check (run_shell_cmd ("flash put README.TXT README.TXT") == 0,
          "flash: a data file is stored in the app store");
   check (run_shell_cmd ("flash rm README.TXT") == 0,

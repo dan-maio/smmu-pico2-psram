@@ -69,7 +69,11 @@ QMI, and one 16 KB XIP cache.
   not an app whose code is in PSRAM. The routine itself must run from SRAM.
 - **Durations** (typical for a 16 MB QSPI NOR flash; the exact chip's
   datasheet to be checked): erasing a 4 KB sector about 45 ms (up to
-  400 ms), programming a 256 B page about 1 ms. During an erase the whole
+  400 ms), programming a 256 B page about 1 ms. *Measured (the board's
+  Puya chip, JEDEC `85 20 18`; `flash ls` shows them): one sector (erase
+  and 16 pages, one XIP-off call, Core 0's interrupts off) up to 76 ms;
+  Core 1 parked for a whole transaction up to 742 ms (caching a 48 KB
+  app: its extent and the directory).* During an erase the whole
   board is frozen; the UART's 32-byte receive FIFO overflows after about
   3 ms at 115200 baud, so typed input can be lost.
 
@@ -336,7 +340,10 @@ stale or not, free space); `flash rm NAME`; `flash clear`.
   other copy, and the old one is erased: 4 sector erases per 256 fills.
   *As implemented: every change writes the whole other copy (4 sector
   erases per change), its superblock last; Section 9. An entry keeps a
-  hash of the name; the name is in the extent's header.*
+  hash of the name; the name is in the extent's header. The superblock
+  holds the CRC32 of each of the copy's 4 sectors: a copy is valid only if
+  all match (a torn page 0 could otherwise keep a valid superblock and
+  lose entries 1-3; found by `flash pctest`).*
 - Extents are 4 KB aligned, first fit. When there is no room, entries of
   apps that are not running are dropped, oldest first. A sector is erased
   only when it is reused (flash endures about 100,000 erases per sector).
@@ -504,6 +511,22 @@ RISC-V 150 pass / 0 fail):
   **Differs from Section 6.4:** every change (an entry added or dropped)
   writes the whole other copy, its superblock last, and the newer valid
   copy wins at boot: 4 sector erases per change, not per 256 changes.
+  The superblock (format 2) holds the CRC32 of each of the 4 sectors; a
+  copy is valid only if all match. Format 1 (no sector CRCs, written
+  before) is still read; the next change replaces it.
+- **Power cuts, tested** (`flash pctest`, by hand): a data file's put
+  and its rm are cut at every flash operation in turn (187 points: each
+  sector erase and page program). The cut operation is torn (a page
+  programmed only in part; an erase that leaves some old bits), the rest
+  never happen; then the store is read again as at a power-on. Each time:
+  `flash check` passes, every other entry is unchanged, the file is whole
+  or absent. Both roots pass. A real power cut during the boot self-test
+  was also followed by a clean boot (187 checks).
+- **Store full, tested** (`flash evtest`, by hand: about 60 directory
+  writes): 50 different apps (never more than 48 app entries; the oldest
+  evicted; the newest a hit; the cache on), then the extent area limited
+  to 4 extents (8 more apps fit only by evicting). A full directory (data
+  files take entries too) evicts an app as well.
   Extents follow at 32 KB, 4 KB aligned, first fit; the store's last
   sector is the writer's scratch sector (`flash test`). When the store is
   full, the oldest app entry that is not running is dropped.
@@ -596,8 +619,13 @@ image. Everything `flash_op` needs, the OS reads on the board itself:
    store that does not fit in the chip is refused.
 3. **The mailbox** (computed): 72 B + 80 B per task slot: 392 B with 4
    slots, 552 B with the 6 of step 2, within the 1 KB at `0x2007F000`.
-4. **Speed:** MAT-ARM's time and the boot self-test time with code in
-   SRAM, PSRAM (after step 1) and flash (after step 4).
+4. **Speed:** `bench APP` runs an app with its code in flash (the cache),
+   PSRAM and SRAM (best of N; run time, and exec time with loading).
+   Measured on the RISC-V root: `mat-riscv.elf` 21.98 s (flash), 20.80 s
+   (PSRAM), 13.81 s (SRAM); `mat-arm.elf` 24.7 s from SRAM (ARM root).
+   Flash and PSRAM code share the 16 KB XIP cache with MAT's PSRAM
+   data. Small apps (`big-*`, `cppeh-arm`: 16-49 ms) show no difference:
+   their time is printing.
 
 # 12. Decided, and still open
 
