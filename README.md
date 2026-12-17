@@ -545,8 +545,8 @@ image is byte-identical whatever folder the project is in.
   | Image | ARM root | RISC-V root |
   |---|---|---|
   | `--all` (35 apps + 18 libraries; `--test` implies it) | 140 | 136 |
-  | 16 built-in apps (`--apps all`) | 72, 29 skipped (expected) | 72, 27 skipped |
-  | no apps (the default) | 16, 69 skipped | 16, 67 skipped |
+  | 16 built-in apps (`--apps all`) | 72, 31 skipped (expected) | 72, 27 skipped |
+  | no apps (the default) | 16, 71 skipped | 16, 67 skipped |
 
   Each app or library file adds one install check. Each of the 7 library
   test apps (`docs/libraries.md`; on both roots, the other ISA's as

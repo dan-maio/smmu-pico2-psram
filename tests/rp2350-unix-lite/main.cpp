@@ -511,8 +511,8 @@ struct os_alloc_scope
 
 /* The C++ runtime of native .ELF apps (heap, new/delete, atexit, guards,
  * exceptions) and their export table: the ARM root. The loader itself
- * (further down) is on both roots: the RISC-V root uses it for ARM guests,
- * which import nothing. */
+ * (further down) is on both roots: the RISC-V root uses it for its own
+ * apps and for ARM guests (whose runtime is arm_sup's). */
 #define ELF_NATIVE_RT (!ROOT_RV)
 
 #if ELF_NATIVE_RT
@@ -1401,16 +1401,6 @@ app_export_resolve (void*, std::string_view name)
  * shell; loads are serialised (the lock must be recursive). */
 #endif /* ELF_NATIVE_RT */
 
-/* For an app with no C++ runtime behind it (a guest on Core 1, or any app
- * on the RISC-V root): an import is never found. Apps built with libunix
- * import nothing; they call the OS through the table given to app_entry. */
-[[maybe_unused]] static loader::result<uint32_t>
-app_no_import (void*, std::string_view name)
-{
-  (void)name;
-  return loader::unexpected (loader::error::SYMBOL_NOT_FOUND);
-}
-
 /* -------------------------------------------------------------------------
  * Libraries (.LIB files, docs/libraries.md). A library is built like an
  * app, without crt0; a native app uses one by calling it: at exec, its
@@ -2132,16 +2122,18 @@ elf_split_bytes (const uint8_t* f, uint32_t flen, uint32_t* code, uint32_t* data
 /* Load the .ELF app `file` (flen bytes) into p->image, or, when `code_blk`
  * is given (code_sz bytes in the PSRAM app area), its code there and its
  * globals into p->image. Fills the slot's ELF fields; *entry_off = offset of app_entry
- * in image. `guest`: an app of the other ISA, run on Core 1 (no imports,
- * no constructors); `sys`: the table libunix's __unix_sys gets (native). */
+ * in image. `guest`: an app of the other ISA, run on Core 1 (its
+ * supervisor runs the constructors); `sys`: the table libunix's
+ * __unix_sys gets. */
 static int
 elf_load (proc_slot_t* p, const char* filename, const uint8_t* file, uint32_t flen,
           uint32_t* entry_off, const unix_api_t* sys, bool guest, uint8_t* code_blk,
           uint32_t code_sz, const reloc::module_set* libs)
 {
-  /* Imports: a native app on the ARM root links against the OS's C++
-   * runtime, an ARM guest on the RISC-V root against arm_sup's (Core 1);
-   * RISC-V apps (C, libunix) import nothing. */
+  /* Imports (app_resolve): what runs the app first (a native app on the
+   * ARM root: the OS's C++ runtime and math exports; an ARM guest on the
+   * RISC-V root: arm_sup's runtime, Core 1; a native RISC-V app: the OS's
+   * math exports; a RISC-V guest: nothing), then its libraries. */
   lib_link_t link{ guest, 0u, libs };
   const std::span<const std::byte> img (reinterpret_cast<const std::byte*> (file), flen);
   const std::span<std::byte> slot (reinterpret_cast<std::byte*> (p->image), sizeof (p->image));
@@ -5369,7 +5361,7 @@ os_main (int argc, char* argv[])
    * threads, linked at exec against the generated µOS++ export table. It
    * exits with a thread and a timer running: the OS ends them, and its
    * µOS++ objects were in its own memory, so the OS heap is as before. */
-  if (need (2, "µOS++ API app uosapi-arm.elf", { "uosapi-arm.elf" }))
+  if (need (4, "µOS++ API app uosapi-arm.elf", { "uosapi-arm.elf" }))
     {
       const std::size_t os_heap = s_app_uos_res.os_res->allocated_bytes ();
       elf_app_test ("uosapi-arm.elf", "the µOS++ API: sync objects, clock, C API, threads");

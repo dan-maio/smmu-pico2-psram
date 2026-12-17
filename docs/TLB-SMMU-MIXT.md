@@ -127,13 +127,13 @@ The CMake images of this folder were flashed and used on the board with
 **SRAM use** (the CMake builds, `--all`). ARM root: RAM is 504 KB
 (`0x20000000`–`0x2007E000`; the top 8 KB are for the RISC-V guest
 supervisor, the mailbox and its stack). `.data` + `.bss` end at
-`0x20067798`, then the 16 KB µOS++ heap and the 8 KB stack, top
-`0x2006D798`: 67,688 B stay free. RISC-V root: RAM is 488 KB
+`0x20067B60`, then the 16 KB µOS++ heap and the 8 KB stack, top
+`0x2006DB60`: 66,720 B stay free. RISC-V root: RAM is 488 KB
 (`0x20000000`–`0x2007A000`; the top 24 KB are `arm_sup`, 20 KB with the C++
 runtime of ARM guests, the mailbox and its stack). `.data` + `.bss` end at
-`0x20069F70`, then the irq and boot stacks (16 KB), and the rest is the
-µOS++ heap: 49,296 B (`0x2006DF70`–`0x2007A000`). The kernel code stays in
-flash on both. The four app slots take 186 KB of that (each: a 24 KB image
+`0x2006B010`, then the irq and boot stacks (16 KB), and the rest is the
+µOS++ heap: 45,040 B (`0x2006F010`–`0x2007A000`). The kernel code stays in
+flash on both. The four app slots take about 188 KB of that (each: a 24 KB image
 area for the app's data and heap, and its code without PSRAM, `app_image_kb`; 16 KB main stack;
 4 KB second-thread stack; `docs/cpp_apps_design.md` §8).
 
@@ -1148,7 +1148,7 @@ the flags of `elf-app.mk`), then `./shell.sh --push myapp-arm.elf` and
 | Runs on | either core, moves between them | Core 1 only |
 | Scheduling | µOS++ threads, preemptive | guest supervisor, cooperative round-robin (up to 4 guest apps) |
 | `thread_create` | works (1 extra thread) | returns `-1` |
-| C++ runtime (constructors, `new`, exceptions) | ARM apps: from the ARM root's OS; RISC-V apps: none | ARM guests: from `arm_sup`; RISC-V guests: none, constructors refused |
+| C++ runtime (constructors, `new`, exceptions) | ARM apps: from the ARM root's OS; RISC-V apps: constructors only | ARM guests: from `arm_sup`; RISC-V guests: constructors only (`rv_sup`) |
 | VRAM access | trapped locally | trapped on Core 1, served by `guest-proxy` on Core 0 (slower) |
 | Everything else | identical | identical |
 

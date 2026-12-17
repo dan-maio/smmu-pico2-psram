@@ -515,11 +515,14 @@ threads, and `tpc-arm.elf` runs as the guest with one thread.
    `CALL_PLT`, `PCREL_HI20` / `PCREL_LO12_I` / `_S`, `BRANCH`, `JAL`,
    `RVC_BRANCH`, `RVC_JUMP`, `ADD32` / `SUB32`, ...). Either root loads
    either kind: it is data work.
-5. **Imports:** only an ARM app may import, the C++ runtime (`new`,
-   `delete`, `__cxa_*`, ...; Section 12): on the ARM root from the OS
-   (`g_app_exports[]`), on the RISC-V root from `arm_sup`, which runs it on
-   Core 1 (the names in `tests/rp2350-unix-mixt/shared/arm_sup_exports.h`).
-   A RISC-V app may import nothing. libunix apps import nothing.
+5. **Imports:** what runs the app first, then the exports of its
+   libraries (`libraries.md`). An ARM app may import the C++ runtime (`new`, `delete`, `__cxa_*`,
+   ...; Section 12): on the ARM root from the OS (`g_app_exports[]`), on
+   the RISC-V root from `arm_sup`, which runs it on Core 1 (the names in
+   `tests/rp2350-unix-mixt/shared/arm_sup_exports.h`). A native app may
+   also import 5 math functions of the OS (`sinf`, `cosf`, `logf`,
+   `sqrtf`, `log`); a RISC-V guest only its libraries. libunix itself
+   imports nothing.
 6. **Record:** the address of `app_entry`, the `.init_array` /
    `.fini_array`, and for an ARM app the heap (the rest of the 24 KB after
    the globals, or after everything without PSRAM) and
@@ -529,8 +532,8 @@ threads, and `tpc-arm.elf` runs as the guest with one thread.
 7. **Run:** natively, in the process's µOS++ thread: the constructors,
    then `app_entry` (crt0: `main (argc, argv)`), then the destructors. As
    a guest, Core 1 switches ISA and the supervisor runs the app with its
-   own table: `arm_sup` runs an ARM guest's constructors and destructors
-   too; `rv_sup` refuses a RISC-V guest that has any.
+   own table: `arm_sup` and `rv_sup` run the guest's constructors and
+   destructors too (its libraries' first).
 
 The file itself is not kept: its part in `stack0` becomes the thread's
 stack, its part in the image area becomes heap or stays unused. So what
@@ -894,9 +897,10 @@ names; `docs/cpp_apps_design.md` Sections 7 and 9). So an ARM C++ app such as
 CPPDEMO or CPPEH runs on either root without being rebuilt.
 
 A RISC-V app has no C++ runtime behind it, natively on the RISC-V root or
-as a guest on the ARM root: an import is refused, and a RISC-V guest with
-constructors or destructors is refused too. A C++ app that uses none of it
-(as OPER) runs everywhere.
+as a guest on the ARM root: no heap, no exceptions, no `atexit`, so a global
+object with a destructor is refused at load. Constructors and
+`.fini_array` destructors run. A C++ app that needs no runtime (as OPER)
+runs everywhere.
 
 ## 12.4 The µOS++ API: UOSAPI (ARM root, native only)
 

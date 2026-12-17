@@ -59,8 +59,10 @@ functions. A guest's can't (they are code of the other ISA), so they get
 them from `m-arm.lib` / `m-riscv.lib` (`libs/m`): libm's `sinf`, `cosf`,
 `logf`, `sqrtf` and `log` with an `errno` of its own (ARM about 9 KB of
 code, RISC-V about 24 KB, soft float). It is found by symbol like any
-library; app names don't list it. C++ libraries are ARM only, because a
-RISC-V app has no C++ runtime.
+library; app names don't list it. `m-riscv.lib` (73,684 B) is bigger
+than what `shell.sh --push` sends (40,960 B): it reaches the card with
+`--all` or `--app` (libraries up to 256 KB). C++ libraries are ARM only,
+because a RISC-V app has no C++ runtime.
 
 ## What exec does
 
@@ -72,8 +74,8 @@ app area). The libraries are of the app's ISA.
 2. **Candidates.** The library files of the app's ISA on the SD root
    (`*-arm.lib` or `*-riscv.lib`), at
    most 24. They are read into the app's app-area gap, below the app file.
-   A file that isn't an ELF relocatable object of the ISA is skipped, with
-   a message.
+   A file that isn't an ELF relocatable object of the ISA, can't be read,
+   or doesn't fit in what is left of the gap is skipped, with a message.
 3. **Closure.** Each missing symbol is taken from the first candidate that
    exports it. That library's own imports are then looked up the same way,
    until nothing more is found. At most 16 libraries per app. A symbol that

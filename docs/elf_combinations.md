@@ -279,8 +279,8 @@ is slower. `sys_vread` / `sys_vwrite` (one call per block) help most there.
 | Scheduling | µOS++, preemptive | µOS++, preemptive | cooperative | cooperative |
 | Relocations | `SHT_REL` | `SHT_RELA` | `SHT_RELA` | `SHT_REL` |
 | Floats | hardware FPU | libgcc (software) | libgcc (software) | hardware FPU |
-| Imports | full C++ runtime (with exceptions), in the OS | none | none | full C++ runtime (with exceptions), in `arm_sup` on Core 1 |
-| Constructors / destructors | yes | yes (but no `atexit` import) | refused | yes |
+| Imports | full C++ runtime (with exceptions), in the OS; its libraries | its libraries; 5 math functions of the OS | its libraries only | full C++ runtime (with exceptions), in `arm_sup` on Core 1; its libraries |
+| Constructors / destructors | yes | yes (but no `atexit` import) | yes, run by `rv_sup` (no `atexit` import) | yes |
 | Slot heap (`new`, `malloc`) | yes | no | no | yes |
 | OS calls | direct | direct | mailbox `0x2007F000` | mailbox `0x2007F000` |
 | VRAM traps | MPU, local | PMP, local | PMP on Core 1, served by Core 0 | MPU on Core 1, served by Core 0 |
@@ -314,9 +314,10 @@ is slower. `sys_vread` / `sys_vwrite` (one call per block) help most there.
 ## 7. Putting apps on the card
 
 - **`./shell.sh --app` / `--all`** put apps on the card at build time.
-  `--all` takes only `*.ELF` files.
+  `--all` takes the `*.elf` and `*.lib` files of the example folders.
 - **`./shell.sh --push FILE`** sends one file over the serial line. The
-  limit is the same 40,960 bytes per file, the largest app file + 1.
+  limit is 40,960 bytes per file, the largest app file + 1 (a library
+  built in with `--app` / `--all` may be up to 256 KB).
   - The board has no fixed transfer buffer: `rx` / `tx` borrow the 40 KB
     `image` + `stack0` area of a free process slot.
   - So one of the 4 slots must be free during a transfer.
@@ -490,13 +491,16 @@ files.
   - Exporting the soft-float routines from the OS, as the ARM root exports
     its C++ runtime, would remove them from every app.
 
-### 9.11 RISC-V apps: no imports, no C++ runtime
+### 9.11 RISC-V apps: no C++ runtime
 
 - **What:**
-  - native RISC-V apps, and RISC-V guests on the ARM root, can't import
-    anything: no `new`, no `malloc`, no exceptions;
-  - RISC-V guests on the ARM root can't even have constructors (refused
-    at load).
+  - native RISC-V apps import only their libraries and 5 math functions
+    of the OS (`sinf`, `cosf`, `logf`, `sqrtf`, `log`); RISC-V guests on
+    the ARM root only their libraries (`m-riscv.lib` for math). No `new`,
+    no `malloc`, no exceptions, no `atexit`;
+  - constructors and `.fini_array` destructors run (natively, and in
+    `rv_sup` for guests), but a global object with a destructor needs
+    `atexit`, so such an app is refused at load.
 - **Why:**
   - Only the ARM root has a C++ runtime for its native apps
     (`ELF_NATIVE_RT`), and now `arm_sup` for ARM guests.
@@ -510,7 +514,8 @@ files.
 ### 9.12 Imports are limited to the export list
 
 - **What:** an app can import only the names in the OS's export table (or
-  `arm_sup_exports.h` for ARM guests). Anything else is refused at load.
+  `arm_sup_exports.h` for ARM guests) and those of its libraries
+  (`libraries.md`). Anything else is refused at load.
 - **Why:** there is no full libc or libstdc++ behind the apps on purpose.
   Each name exported is code kept in the OS, and each must behave per app
   (heap per slot, exception state per thread).
@@ -608,9 +613,9 @@ files.
    compiler registers them with `atexit`. That is an import, and the
    RISC-V root has none, so such an app would fail to load. Should the
    RISC-V root get the same small runtime (heap, `atexit`) as `arm_sup`?
-2. **Constructors in RISC-V guests on the ARM root** are still refused. Is
-   that wanted long-term, or should `rv_sup` get the same runtime as
-   `arm_sup`?
+2. **Constructors in RISC-V guests on the ARM root (answered).** `rv_sup`
+   runs them now (`rv_task_run`: the libraries' constructors, the app's,
+   `app_entry`, then the destructors), since the libraries.
 3. **Step 2 memory (answered).** `arm_sup` grew to 18,256 bytes used in a
    20 KB area at `0x2007A000`. The RISC-V root's RAM went from 496 KB to
    488 KB, and its µOS++ heap is now 48 KB (`0x2006df70`–`0x2007a000`):

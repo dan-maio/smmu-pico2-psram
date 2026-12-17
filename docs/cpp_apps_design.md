@@ -202,7 +202,10 @@ that prints carries libgcc's soft float (about 7 KB placed) for `printf`'s
    kind, it is data work). The resolver (Section 7):
    - native ARM app on the ARM root: the OS's export table;
    - ARM guest on the RISC-V root: `arm_sup`'s export table;
-   - any RISC-V app: none, every import is refused.
+   - native RISC-V app on the RISC-V root: the 5 math functions of the OS
+     (`sinf`, `cosf`, `logf`, `sqrtf`, `log`);
+   - RISC-V guest on the ARM root: none;
+   - every app: also the exports of its libraries (`libraries.md`).
 5. **Record**, while the file is still there (`reloc::sym` reads its
    symbol table): `app_entry`, the `.init_array` / `.fini_array` ranges,
    the heap (from the end of what was placed in the image area to the end
@@ -218,8 +221,11 @@ that prints carries libgcc's soft float (about 7 KB placed) for `printf`'s
    - ARM guest: Core 0 fills the task slot of the mailbox (code, entry,
      argument block, stack, heap, `.init_array` / `.fini_array`, the unwind
      table) and Core 1's `arm_sup` does the same in `arm_task_run`;
-   - RISC-V guest on the ARM root: `rv_sup` runs `app_entry`; a RISC-V
-     guest with constructors or destructors is refused at load.
+   - RISC-V guest on the ARM root: Core 0 fills the task slot the same way
+     and `rv_sup` runs the constructors, `app_entry`, then the destructors
+     (`rv_task_run`; no `atexit` list).
+   - With libraries, their constructors run first and their destructors
+     last (the slot's `lib_hdr_t`).
 7. **End:** the slot is reused whole, so a leak in an app cannot leak the
    system. The unwind table is unregistered when the slot is reaped.
 
@@ -276,8 +282,8 @@ app's registers and stack and Core 0 is a RISC-V core.
 
 ![Where an app lives: with PSRAM, its code is in the app area; without, everything is in the slot](figures/slot-layout.svg){width=100%}
 
-- `s_procs` is 191,616 B: 4 slots of 47,904 B (image 24 KB, `stack0`
-  16 KB, `stack1` 4 KB, bookkeeping) *(measured)*.
+- `s_procs` is 192,128 B on ARM: 4 slots of 48,032 B (image 24 KB,
+  `stack0` 16 KB, `stack1` 4 KB, bookkeeping) *(measured)*.
 - The heap is the rest of the image area. `operator new` finds the process
   from the calling thread (`current_proc()`, native) or the running task
   (`g_cur_slot`, `arm_sup`).
@@ -302,19 +308,23 @@ app's registers and stack and Core 0 is a RISC-V core.
     (`g_seed_arm_sup_bin`), so linking needs no running Core 1.
 - Core 0 writes word 8 into the app's `__unix_sys`.
 - **The task slot** (`rv_task_slot_t`, in both `rv_sup/rv_bridge.h` and
-  `shared/guest_bridge.h`, which describe the same mailbox; 64 bytes,
+  `shared/guest_bridge.h`, which describe the same mailbox; 80 bytes,
   checked by a `static_assert`): code address, entry offset, argument,
-  stack top, the command / state / exit / stop words, and for C++ guests
-  the heap bounds, `.init_array` / `.fini_array` and the unwind table.
+  stack top, the command / state / exit / stop words, for C++ guests
+  the heap bounds, `.init_array` / `.fini_array` and the unwind table, and
+  for the libraries `lib_hdr` (their window header), `lib_code` and their
+  unwind table.
   SCL's loader builds the sorted `.ARM.exidx` table and registers it on
   Core 0; Core 0 reads it back with `__gnu_Unwind_Find_exidx (image base)`
-  and puts it in the task slot. `rv_sup` ignores these fields.
+  and puts it in the task slot. `rv_sup` uses only the constructor and
+  library fields.
 - **`arm_task_run`** (Core 1, on the task's stack): clears the task's
   exception state and atexit list, sets up the heap, runs `.init_array`,
   calls `app_entry`, runs the atexit list and `.fini_array`, and ends the
   task with the exit code.
 - **RISC-V guests** (`rv_sup`, on the ARM root) have no runtime: no
-  imports, and constructors / destructors are refused.
+  imports but their libraries' (no heap, no `atexit`); `rv_sup` runs the
+  constructors and `.fini_array`.
 - A guest gets no threads (`thread_create` returns `-1`) and shares Core 1
   cooperatively with the other guests.
 
@@ -360,7 +370,7 @@ app's registers and stack and Core 0 is a RISC-V core.
 | RAM in the linker script | 504 KB (top 8 KB: `rv_sup`, mailbox, its stack) | 488 KB (top 24 KB: `arm_sup` 20 KB, mailbox, its stack) |
 | guest supervisor | `rv_sup.bin`, 3,112 B | `arm_sup.bin`, 18,380 B: the supervisor and the C++ runtime of ARM guests (libsupc++, the unwinder; built with `-ffunction-sections -Wl,--gc-sections`) |
 | C++ runtime in the kernel | the full libsupc++ and the unwinder, about 14 KB of flash | none |
-| what is left | 67,688 B free above the stack (the µOS++ heap is a fixed 16 KB) | the µOS++ heap: 49,296 B |
+| what is left | 66,720 B free above the stack (the µOS++ heap is a fixed 16 KB) | the µOS++ heap: 45,040 B |
 
 The RISC-V root's µOS++ heap is what is left between its `.bss` and
 `arm_sup`. µOS++ allocates the 8 KB main and idle stacks from it before
@@ -401,7 +411,7 @@ so exit 0 is a pass.
 |---|---|---|
 | templates, classes, virtual functions | yes | yes |
 | global variables (`.data`, `.bss`) | yes | yes |
-| global objects with constructors / destructors | yes | no (no runtime: an `atexit` import is refused) |
+| global objects with constructors / destructors | yes | constructors yes; a destructor needs `atexit`, which is refused at load |
 | `new` / `delete`, `malloc` / `free` | yes, on the slot heap | no |
 | function-local statics (guarded) | yes | only with `-fno-threadsafe-statics` and no destructor |
 | exceptions, RTTI | yes (`-fexceptions -frtti`) | no |

@@ -458,8 +458,8 @@ Clock-LRU eviction, zero-IPI shootdown, and 3-tier swapping:
 *Explanation: Subtracting the window base gives the relative address; shifting right by 12 gives VPN 0x205. Its high byte is L1 index 2, low byte is L2 index 5, byte offset is 0x28, the combined ASID/VPN tag is 0x00030205, and the hash selects TLB set 6.*
 
 2. **Fast path (TLB hit, `~2.12 µs`):** `G.tlb[0][6]` matches `0x00030205` →
-   SRAM frame #17 (`0x20021000`). The handler reads 4 bytes from
-   `0x20021028` into `s0`, advances `PC += 4`, and returns with zero PSRAM or
+   SRAM frame #17 (`0x20017000`). The handler reads 4 bytes from
+   `0x20017028` into `s0`, advances `PC += 4`, and returns with zero PSRAM or
    SD traffic.
 
 *Codebase involved:*
@@ -482,9 +482,9 @@ Clock-LRU eviction, zero-IPI shootdown, and 3-tier swapping:
 
 *Explanation: With a miss and no free frames, the handler walks to the L2 table in PSRAM and sees the page is swapped to slot 412, which lies in the PSRAM fast tier at computed offset 0x1531C000.*
 
-   - Clock-LRU picks dirty victim frame #17 (`0x20021000`, `VPN = 0x0014`),
+   - Clock-LRU picks dirty victim frame #17 (`0x20017000`, `VPN = 0x0014`),
      shoots down `0x00030014` in both Core 0 and Core 1 TLBs, allocates free
-     fast-tier PSRAM slot #519 (`0x15307000`), and **DMA CH0** writes 4 KB at
+     fast-tier PSRAM slot #519 (`0x15387000`), and **DMA CH0** writes 4 KB at
      125 MHz in **`71 µs`** (or spills to microSD Partition 2 slot `>= 1664`
      if >6.5 MB is swapped out).
 
@@ -496,9 +496,9 @@ Clock-LRU eviction, zero-IPI shootdown, and 3-tier swapping:
 
 *Explanation: A modified victim page is chosen, removed from both cores’ TLBs, given a free PSRAM swap slot, and copied out by DMA. The page’s PTE is updated to say it now lives in that swap slot.*
 
-   - **DMA CH0** reads slot #412 (`0x1531C000 → 0x20021000`) in **`89 µs`**,
+   - **DMA CH0** reads slot #412 (`0x1531C000 → 0x20017000`) in **`89 µs`**,
      marks `pte[5]` resident, inserts `0x00030205` into `G.tlb[0][6]`, loads
-     `s0` from `0x20021028`, and resumes (`~160 µs` total vs `~3.3 ms` on SD).
+     `s0` from `0x20017028`, and resumes (`~160 µs` total vs `~3.3 ms` on SD).
 
 *Codebase involved:*
 
@@ -1577,7 +1577,7 @@ cd ../../..                        # back to micro-os-tlb-smmu-elf-opt
 ## 6.5 Built-In Apps and Libraries (35 `.elf` and 18 `.lib` files)
 
 When built in (`shell.sh --all`, or `--apps`), every boot seeds these apps
-onto FAT32 Partition 1: 8 ARM + 8 RISC-V from `rp2350-unix-lite`, and 11
+onto FAT32 Partition 1: the 16 built-in apps (7 ARM + 7 RISC-V from `rp2350-unix-lite`, `mat-arm` and `mat-riscv` from `rp2350-unix-mixt/solver`), and 11
 from `rp2350-unix-mixt` (`oper-arm`/`oper-riscv`, `tpc-arm`/`tpc-riscv`, `tsnd-arm`+`trcv-arm` /
 `tsnd-riscv`+`trcv-riscv`, `calc-arm`, `cppdemo-arm`, `cppeh-arm`; see `docs/TLB-SMMU-MIXT.md`
 §8.5), plus `uosapi-arm` (the µOS++ API), the 7 library test apps and the
