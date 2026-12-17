@@ -113,13 +113,15 @@ def write_paced(fd: int, text: str) -> None:
 
 
 def rx_limit() -> int:
-    """The board's rx buffer: a slot's image area + main stack, from the
-    project's os_config.json (app_image_kb + default_stack_kb); 40960 when
-    the file is not found."""
+    """The largest file the board can receive: rx borrows the largest free
+    block of its SRAM pool, at most the smaller root's pool
+    (sram_pool_kb_arm / sram_pool_kb_riscv in the project's os_config.json;
+    the board answers RX_ERR with its real limit); 40960 when the file is
+    not found."""
     cfg = pathlib.Path(__file__).resolve().parents[2] / "os_config.json"
     try:
         sram = json.loads(cfg.read_text())["sram"]
-        return (int(sram["app_image_kb"]["value"]) + int(sram["default_stack_kb"]["value"])) * 1024
+        return min(int(sram["sram_pool_kb_arm"]["value"]), int(sram["sram_pool_kb_riscv"]["value"])) * 1024
     except (OSError, KeyError, ValueError, TypeError):
         return 40960
 
@@ -129,7 +131,7 @@ def do_push(fd: int, local_path: str, remote_name: str) -> int:
     size = len(data)
     full_crc = zlib.crc32(data) & 0xFFFFFFFF
     limit = rx_limit()
-    if size == 0 or size > limit:  # the board's rx buffer: an app file's limit + 1
+    if size == 0 or size > limit:  # the board's rx buffer: its SRAM pool
         print(f"ERROR: file size {size} out of range (1..{limit} B)")
         return 1
 

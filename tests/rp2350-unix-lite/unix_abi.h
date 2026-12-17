@@ -37,6 +37,21 @@ extern "C" {
 #define U_SHM_EXCL    (1u << 1)
 #define U_SHM_TRUNC   (1u << 2)
 
+/* What an app needs from the SRAM pool (UNIX_APP_NEEDS in unix.h): a
+ * record in the section .unix_needs of its file, read by exec. A field
+ * left 0 takes the OS's default (os_config.json). Sizes in bytes. */
+#define UNIX_NEEDS_MAGIC   0x4E58554Eu /* "NUXN" */
+#define UNIX_NEEDS_VERSION 1u
+typedef struct unix_needs
+{
+  uint32_t magic;        /* UNIX_NEEDS_MAGIC */
+  uint32_t version;      /* UNIX_NEEDS_VERSION */
+  uint32_t stack;        /* main-thread stack (at most 64 KB) */
+  uint32_t heap;         /* malloc / new (ARM apps; RISC-V apps have no heap) */
+  uint32_t thread_stack; /* second-thread stack, taken at thread_create (at most 64 KB) */
+  uint32_t flags;        /* none yet: 0 */
+} unix_needs_t;
+
 struct unix_api;
 typedef int (*upic_thread_fn) (const struct unix_api* sys, uint32_t arg);
 

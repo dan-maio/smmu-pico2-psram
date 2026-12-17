@@ -161,7 +161,7 @@ cold 4 KB pages onto a dedicated raw partition on the onboard microSD card:
    by `fat32.cpp`) completely untouched by paging traffic.
 2. **32 KB unified swap bitmap (`g_swap_bitmap[8192]`):** tracks all
    `262,144` × 4 KB slots (`1 bit/slot`). On every dirty eviction,
-   `swap_alloc_l()` always checks PSRAM slots `0..1,791` first via
+   `swap_alloc_l()` always checks PSRAM slots `0..1,663` first via
    `__builtin_ctz`. Only when all 6.5 MB of PSRAM are full does a **circular
    rover** (`G.swap_hand`) allocate across SD slots `1,664..262,143`, spreading
    writes evenly across the partition on top of the card's internal FTL.
@@ -217,14 +217,14 @@ selects `ROOT_RV = 1`):
 ## 3.2 Interactive Shell Commands
 
 The shell provides full line editing (arrow keys, Home/End, Delete, 16-entry
-history, `Ctrl-C`, `Ctrl-L`) and non-blocking multitasking for up to **4
-concurrent processes** (`kMaxProcs = 4`):
+history, `Ctrl-C`, `Ctrl-L`) and non-blocking multitasking for up to **6
+concurrent processes** (`kMaxProcs`, `max_procs` in `os_config.json`):
 
 | Group | Commands | Purpose |
 |---|---|---|
 | Files (FAT32 Part 1) | `ls`, `cat <f>`, `write <f> <txt>`, `rm <f>` | Inspect and edit files on the SD card |
 | Host file transfer | `rx <f> <sz>`, `tx <f>` | CRC32-checked UART0 upload/download (`xfer.py`) |
-| Process control | `exec <app> [args]`, `spawn <a1..a4>`, `ps`, `kill <id\|name\|all>`, `wait` | Launch any mix of ARM + RV32 `.ELF` apps; prompt returns immediately |
+| Process control | `exec <app> [args]`, `spawn <a1..a6>`, `ps`, `kill <id\|name\|all>`, `wait` | Launch any mix of ARM + RV32 `.ELF` apps; prompt returns immediately |
 | Memory & IPC | `free`, `shm [rm\|clear]`, `vtest`, `sdbench` | Live SRAM/PSRAM/SD/TLB counters, SHM segments, 16 MiB `new[]` test, 256 KB SD + PSRAM DMA benchmark |
 | System & terminals | `uname`, `arch`, `mux [on\|off]`, `help`, `exit` | Root ISA/clocks, live `ARCHSEL_STATUS` & switch count, framed mux mode |
 
@@ -391,7 +391,7 @@ folder, and CMake recompiles only what the change affects:
 
 4. **The apps:** `cmake/guest-apps.cmake` (`app_elf()`) builds libunix for
    both ISAs, then every app of `apps/`, `apps_rv/`, `solver/` and
-   `tests/rp2350-unix-mixt/` into a relocatable `.ELF` (at most 40,959 B).
+   `tests/rp2350-unix-mixt/` into a relocatable `.ELF` (at most the root's SRAM pool − 1 B).
    Then `cmake/seed-apps.py` packs them into `build/<root>/gen/seed_apps.h`
    (`seed_apps_rv.h` for the RISC-V root), so the board seeds FAT32
    Partition 1 at boot. Only the apps chosen with `APPS` / `EXTRA_APPS` are
@@ -479,20 +479,22 @@ the compiler makes with `-r` (`ET_REL`), with no packer and no host tool. At
 `exec`, the OS:
 
 - reads it into the PSRAM app area (512 KB at `0x11080000`; without PSRAM,
-  into the free slot's image area and main stack, 40 KB, so a file is at
-  most **40,959 B**);
+  into the largest free block of the **SRAM pool**: 184 KB on the ARM root,
+  164 KB on the RISC-V root);
 - runs it natively if its `e_machine` is the root's ISA, else as a guest on
   Core 1 — the app source does not need to know which root is booted;
-- places its code in the app area and its globals in the slot's **24 KB
-  image area** (the rest is the app's heap; without PSRAM the code goes
-  there too), resolves its imports by name and
+- places its code in the app area and its globals in **one block of the
+  SRAM pool**, followed by its heap (8 KB, ARM apps) and its main stack
+  (sizes from `UNIX_APP_NEEDS`, or the defaults; without PSRAM the code
+  goes in the block too); up to 6 apps run at once; it resolves its imports by name and
   applies its relocations (SCL's `scl::reloc`; ARM `SHT_REL`, RISC-V
   `SHT_RELA`);
 - calls `app_entry (sys, arg)`: libunix's `crt0` keeps `sys` and calls
   `main (argc, argv)`. The value `main` returns is the exit code.
 
 **Stacks & float:** 16 KB main stack (4 KB for a native app's optional second
-thread). Arm apps use the hardware single-precision FPU (`-mfloat-abi=hard
+thread, taken from the pool when the app creates it; an app can ask for
+other sizes with `UNIX_APP_NEEDS`). Arm apps use the hardware single-precision FPU (`-mfloat-abi=hard
 -mfpu=fpv5-sp-d16`); Hazard3 has no FPU, so RISC-V apps link libgcc's soft
 float into the app (`-lgcc`).
 

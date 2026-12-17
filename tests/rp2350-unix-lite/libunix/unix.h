@@ -13,6 +13,22 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "../unix_abi.h" /* unix_needs_t */
+
+/* What the app needs from the OS's SRAM pool, at file scope, once:
+ *   UNIX_APP_NEEDS (.stack = 8192, .heap = 32768, .thread_stack = 4096);
+ * (in C++, the fields in this order). A field left out takes the OS's
+ * default (16 KB stack, 8 KB heap, 4 KB second-thread stack). Without it,
+ * the app gets the defaults. */
+#define UNIX_APP_NEEDS(...)                                                    \
+  _Pragma ("GCC diagnostic push")                                              \
+  _Pragma ("GCC diagnostic ignored \"-Wmissing-field-initializers\"")          \
+  __attribute__ ((used, section (".unix_needs"))) static const unix_needs_t   \
+      unix_app_needs_ = { .magic = UNIX_NEEDS_MAGIC,                           \
+                          .version = UNIX_NEEDS_VERSION, __VA_ARGS__ };        \
+  _Pragma ("GCC diagnostic pop")                                               \
+  struct unix_app_needs_semicolon_
+
 #ifdef __cplusplus
 extern "C" {
 #endif

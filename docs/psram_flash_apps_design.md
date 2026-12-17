@@ -5,11 +5,12 @@ date: "16 December 2026"
 
 # 1. Goal
 
-Today an app lives entirely in a fixed SRAM slot: a 24 KB image area
-(code, data, `.bss`, heap), a 16 KB main stack and a 4 KB second-thread
-stack, 4 slots, 186 KB of SRAM. So an app's code is at most about 20 KB,
-its file at most 40,959 B, and at most 4 apps run, although the board has
-16 MB of flash, 8 MB of PSRAM and a 256 MB virtual window.
+Before this design, an app lived entirely in a fixed SRAM slot: a 24 KB
+image area (code, data, `.bss`, heap), a 16 KB main stack and a 4 KB
+second-thread stack, 4 slots, 186 KB of SRAM. So an app's code was at most
+about 20 KB, its file at most 40,959 B, and at most 4 apps ran, although
+the board has 16 MB of flash, 8 MB of PSRAM and a 256 MB virtual window.
+Steps 1 and 2 (Section 9) have removed those limits.
 
 The choices (decided):
 
@@ -41,7 +42,7 @@ itself (no probe needed), and Section 12 the questions still open.
 | VRAM (`0x60000000`) is emulated: every load / store traps (about 2 µs). It can hold data but never code. | `tlb_emulate.c`, `tlb_emulate_rv.c` |
 | `libtlb_smmu` already maps a direct ROM / flash pointer into VRAM (`TLB_MAP_DIRECT`, `TLB_SRC_DIRECT`): a fault copies the 4 KB page from the source into a frame; a clean page is dropped on eviction (only dirty pages are written back); a write to a private mapping is copy-on-write. | `posix.h`, `tlb_vma.c`, `tlb_core.c` (fill, `evict`) |
 | No flash-write code exists in the project. | `grep` |
-| `max_procs` = 4 and `guest_max_tasks` = 4 by default (`os_config.json`; `kMaxProcs`, `RV_MAX_TASKS`; mailbox at `0x2007F000`, 1 KB: 72 B + 80 B per task), 8 terminal channels, 16 address spaces (`TLB_MAX_SPACES`). | `os_config.json`, `main.cpp`, `guest_bridge.h`, `rv_bridge.h`, `tlb_smmu.h` |
+| `max_procs` = 4 and `guest_max_tasks` = 4 by default before step 2 (6 and 6 now) (`os_config.json`; `kMaxProcs`, `RV_MAX_TASKS`; mailbox at `0x2007F000`, 1 KB: 72 B + 80 B per task), 8 terminal channels, 16 address spaces (`TLB_MAX_SPACES`). | `os_config.json`, `main.cpp`, `guest_bridge.h`, `rv_bridge.h`, `tlb_smmu.h` |
 | A process's threads take their stacks from the slot (`th_stack_address`); a guest's stack top is passed in its task slot. Any address works. | `main.cpp` |
 
 ## 2.1 Flash and PSRAM at the same time
@@ -129,8 +130,8 @@ or PSRAM are no problem.
 - Accessed through the **cached** alias only, so both cores see the same
   bytes; the swap DMA uses the uncached alias of other addresses.
 - **The file is read into the top of the largest free block** (implemented;
-  without PSRAM, into the slot), so the file is no longer limited to
-  40,959 B. An app's libraries are read below it (`libraries.md`).
+  without PSRAM, into the SRAM pool's largest free block), so the file is
+  no longer limited to 40,959 B. An app's libraries are read below it (`libraries.md`).
 
 ## 4.3 Speed
 
@@ -151,7 +152,9 @@ is then loaded entirely into the pool, as today, and never cached.
   only: name, pid, threads, address space, input ring, C++ state; about
   0.6 KB per entry) and a **process pool**: one SRAM area of `POOL_KB`
   (CMake option; 184 KB on both roots to start with, the same SRAM as
-  today).
+  today). *As implemented: about 3 KB per entry (the thread objects and
+  the TLB space are most of it), and `os_config.json` keys
+  `sram_pool_kb_arm` 184 / `sram_pool_kb_riscv` 164 (Section 9).*
 - Each process takes **one contiguous block** from the pool at `exec`,
   sized from what it needs:
 
@@ -168,7 +171,7 @@ is then loaded entirely into the pool, as today, and never cached.
 - `kMaxProcs` rises from 4 to **8**: the 8 terminal channels and the 16
   address spaces already allow it; `guest_max_tasks` rises to 8 (the task
   slots grow from 320 B to 640 B: the mailbox becomes 712 B of its 1 KB);
-  `spawn` takes up to 8 names.
+  `spawn` takes up to 8 names. *As implemented: 6 (Section 9).*
 
 ## 5.2 How an app says what it needs
 
@@ -180,8 +183,9 @@ UNIX_APP_NEEDS (.stack = 8192, .heap = 32768, .thread_stack = 4096);
 ```
 
 - It defines a small, read-only record `unix_needs_t` in a section of its
-  own, `.unix_needs` (not placed: the loader reads it from the file, like
-  the symbol table). Fields: a magic and version, `stack`, `heap`,
+  own, `.unix_needs` (the loader reads it from the file, like the symbol
+  table; the compiler marks the section allocated, so its 24 bytes are
+  also placed, unused). Fields: a magic and version, `stack`, `heap`,
   `thread_stack`, and flags (`UNIX_CODE_IN_SRAM`).
 - **Defaults** (Section 12): main stack 16 KB (what every app has today),
   heap 8 KB, second-thread stack 4 KB.
@@ -195,8 +199,8 @@ UNIX_APP_NEEDS (.stack = 8192, .heap = 32768, .thread_stack = 4096);
 
 A typical app today uses well under its 44 KB: HELLO places 8 KB of code
 and data and needs no heap. With its code in flash and the defaults, it
-takes about 24 KB from the pool (16 KB stack, 8 KB heap), so the 184 KB pool holds the 8
-processes the table allows, with room left; an app that needs 100 KB of
+takes about 24 KB from the pool (16 KB stack, 8 KB heap), so the 184 KB pool holds the 6
+processes the table allows (8 in this proposal), with room left; an app that needs 100 KB of
 heap can have it, alone.
 
 # 6. Flash
@@ -336,9 +340,9 @@ stale or not, free space); `flash rm NAME`; `flash clear`.
 | `rp2350_uos_smp.cpp` | app area constants; `sdbench` scratch from the app area |
 | libunix | `UNIX_APP_NEEDS`, `unix_needs_t`; `sys_flash_map`, `sys_flash_mmap` |
 | `unix_abi.h` | the two calls appended; `unix_needs_t` |
-| `os_config.json` | `max_procs` and `guest_max_tasks` 8 |
+| `os_config.json` | `max_procs` and `guest_max_tasks` 8 (done at step 2: 6) |
 | `rv_sup`, `arm_sup` | park on `sup_halt_req` (for `flash_op`) |
-| `os_config.json` | done: every size is a key there (`sram_pool_kb`, `default_heap_kb`, `app_store_mb`, `app_area_kb`, ...), `gen/os_config.h` at configure time; `app_image_kb` goes at step 2 |
+| `os_config.json` | done: every size is a key there (`sram_pool_kb_arm`, `sram_pool_kb_riscv`, `default_heap_kb`, `app_store_mb`, `app_area_kb`, ...), `gen/os_config.h` at configure time; `app_image_kb` went at step 2 |
 | tests | self-test: a big app (file > 40 KB, code > 24 KB), 8 processes, a cache miss then a hit (and after a changed file), a stale entry, `sys_flash_map` / `sys_flash_mmap`; the mixt scripts |
 
 # 9. Steps
@@ -375,6 +379,46 @@ the board, and committed on its own.
   also with the code linked for another address than its buffer (the flash
   case): ARM (CPPEH, CPPDEMO, OPER) and RISC-V (OPER-RV, TPC-RV, MAT-RV).
 
+**Step 2, as implemented** (built for both roots; not yet run on the board):
+
+- **6 processes**, not 8 (decided after the first build: 8 apps of 16 KB
+  stack each did not fit the pool without PSRAM). `max_procs` 6,
+  `guest_max_tasks` 6 (mailbox 552 B); `spawn` takes up to 6 names.
+- `os_config.json`: `app_image_kb` is gone; `default_stack_kb` 16,
+  `thread_stack_kb` 4, `default_heap_kb` 8; the pool is per root,
+  `sram_pool_kb_arm` 184 and `sram_pool_kb_riscv` 164 (so the RISC-V
+  µOS++ heap keeps the rest of RAM: 53,168 B). libtlb_smmu's thread binds
+  are sized from the file: `TLB_MAX_THREAD_BINDS` = `max_procs × (2 +
+  uos_threads_per_proc)` = 24 (configure refuses more than 64).
+- `main.cpp`: the process table entry is bookkeeping only (2,980 B on
+  ARM, 2,932 B on RISC-V; the threads' `os::rtos::thread` objects, the
+  TLB space and the input ring are most of it). One allocator serves the
+  PSRAM app area and the SRAM pool (`blk_area_t`: first fit, a sorted
+  table of used blocks, alignment per area: 32 B for the pool; up to
+  `2 × max_procs + 4` pool blocks).
+- `exec`: the needs come from the file (`elf_needs`: the `.unix_needs`
+  section by name, magic and version checked; a field left 0 takes the
+  default; stacks capped at 64 KB; RISC-V apps get no heap, they have no
+  allocator). With PSRAM the pool block is globals + heap + main stack.
+  Without PSRAM the file is read into the pool's largest free block, the
+  loader places everything from its start, and the block shrinks to what
+  was placed + heap + stack. `exec` refuses an app that does not fit,
+  naming what it needs and the largest free block.
+- The second thread's stack is a pool block taken at `thread_create`
+  (`-1` when the pool has no room) and freed at `thread_join` or when the
+  process ends. Every block of a process is freed when it is reaped.
+- `rx` / `tx` borrow the pool's largest free block (no longer a free
+  slot), shrunk to the file. `xfer.py` stops above the smaller pool
+  (164 KB); the seed limit is the root's pool − 1.
+- `free`: the line for the TLB frames is now `TLB Frames`; a new `Proc
+  Pool` line shows the pool's use and its largest free block.
+- `UNIX_APP_NEEDS` and `unix_needs_t` in libunix / `unix_abi.h`;
+  `uosapi-arm.elf` declares a 16 KB heap (its threads' stacks).
+- Self-test: 6 `case` apps at once (3 native, 3 guests), then `kill all`
+  and the pool empty again (4 checks); "zero leaked SRAM pool blocks" (1).
+  `UNIX_CODE_IN_SRAM` is defined in the record (flags) but not used yet:
+  without the code cache (step 4) there is nothing to opt out of.
+
 # 10. Limits that remain
 
 - An app runs from flash one instance at a time; a second instance is
@@ -385,7 +429,8 @@ the board, and committed on its own.
   a slow erase); typed input during a cache fill can be lost.
 - Code in flash or PSRAM is slower than in SRAM when it does not fit in the
   16 KB cache, which it shares with the kernel.
-- The SRAM pool still bounds the sum of all stacks and heaps (184 KB).
+- The SRAM pool still bounds the sum of all stacks and heaps (184 KB on
+  ARM, 164 KB on RISC-V).
 - Code can never run from VRAM.
 
 # 11. What the OS finds out by itself (no probe needed)
@@ -403,8 +448,8 @@ image. Everything `flash_op` needs, the OS reads on the board itself:
 2. **The flash chip's JEDEC id** (command `0x9F`, sent by the same SRAM
    routine): printed at boot and by `uname`, so its real erase and program
    times can be looked up in its datasheet.
-3. **The mailbox** (computed): `rv_bridge_t` is 328 B with 4 task slots;
-   8 slots make it 584 B, within the 1 KB at `0x2007F000`.
+3. **The mailbox** (computed): 72 B + 80 B per task slot: 392 B with 4
+   slots, 552 B with the 6 of step 2, within the 1 KB at `0x2007F000`.
 4. **Speed:** MAT-ARM's time and the boot self-test time with code in
    SRAM, PSRAM (after step 1) and flash (after step 4).
 
@@ -417,9 +462,9 @@ image. Everything `flash_op` needs, the OS reads on the board itself:
 | PSRAM | **decided:** swap tier kept at 7 MB, then 6.5 MB for the library windows (option A, done) |
 | App store location and size | proposed: `0x10400000`, 12 MB, shared by all apps |
 | Directory | **decided:** 256 entries (apps and data files) |
-| Default needs of an app | proposed: main stack 16 KB, heap 8 KB, second-thread stack 4 KB |
-| Pool size | proposed: 184 KB on both roots (as today); more on the ARM root (67 KB free)? |
-| Max processes | proposed: 8 |
+| Default needs of an app | **decided:** main stack 16 KB, heap 8 KB, second-thread stack 4 KB |
+| Pool size | **decided:** 184 KB on ARM, 164 KB on RISC-V (its µOS++ heap keeps the rest) |
+| Max processes | **decided:** 6 (8 was proposed) |
 
 
 # Before step 2: libraries in flash, the µOS++ API, newlib (agreed design; the µOS++ API and stage A of the libraries are implemented)
@@ -597,10 +642,10 @@ walk of at most 24 KB.
 **Limits.**
 
 - **Thread count.** An app may have `uos_threads_per_proc` µOS++ threads
-  at once (`os_config.json`, default 2). libtlb_smmu has 16 thread binds,
-  and each process uses `2 + uos_threads_per_proc` of them, so
-  `max_procs × (2 + uos_threads_per_proc) ≤ 16`. Configure and compile
-  both check this. One thread more ends the app's thread with `too many
+  at once (`os_config.json`, default 2). Each process uses `2 +
+  uos_threads_per_proc` of libtlb_smmu's thread binds, which the build
+  sizes to `max_procs × (2 + uos_threads_per_proc)` (24 today; configure
+  refuses more than 64). One thread more ends the app's thread with `too many
   µOS++ threads`.
 - **The app can break the OS.** Apps run privileged and µOS++ trusts its
   callers. An app that misuses the API can still stop the OS. µOS++
@@ -656,12 +701,13 @@ free the slot.
 
 Today's addresses (`--all` builds); *planned* marks what this design adds.
 
-### SRAM (512 KB at `0x20000000`): the OS's data, the process slots
+### SRAM (512 KB at `0x20000000`): the OS's data, the process pool
 
 ![SRAM of both roots](figures/mem-sram.svg){width=100%}
 
 The OS's code runs from flash; only `libtlb_smmu`'s hot code is in SRAM.
-Step 2 replaces the 4 fixed slots by one pool (`sram_pool_kb`).
+Step 2 replaced the 4 fixed slots by one pool (`sram_pool_kb_arm`,
+`sram_pool_kb_riscv`).
 
 ### PSRAM (8 MB; `0x11000000` cached, `0x15000000` uncached)
 

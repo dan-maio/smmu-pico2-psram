@@ -40,7 +40,7 @@ project's compilers (`xpacks/.bin`).
 
 1. **No packer and no host tool.** The app file is what the compiler and
    linker produce. All the work is done at `exec`, by code in the OS.
-2. **The app's data lives in its SRAM slot**, next to its code.
+2. **The app's data lives in its block of the SRAM pool**, next to its code without PSRAM.
 3. **The C++ runtime is in the system, once:** `operator new` / `delete`,
    the `__cxa_*` functions and the unwinder. Apps import them by name; they
    do not carry them.
@@ -68,12 +68,12 @@ What `scl::reloc` does, and why it fits:
 
 | `scl::reloc` | Here |
 |---|---|
-| loads an `ET_REL` object into a RAM arena the caller gives | the arena is the slot's image area |
-| copies only the `SHF_ALLOC` sections; `.bss` is zeroed, not stored | data goes into the slot |
+| loads an `ET_REL` object into a RAM arena the caller gives | the arena is the process's block of the SRAM pool (and its PSRAM app-area block for the code) |
+| copies only the `SHF_ALLOC` sections; `.bss` is zeroed, not stored | data goes into the pool block |
 | resolves undefined symbols through a resolver the caller gives | the OS's (or `arm_sup`'s) export table |
 | applies the relocations; no GOT, no PLT | the app's code is plain code after loading |
 | sorts the `.ARM.exidx` sections into one table and registers it (`dl_exidx_register`) | exceptions |
-| keeps no global state of its own; calls `scl_loader_lock` / `unlock` (recursive) | 4 slots, 2 cores |
+| keeps no global state of its own; calls `scl_loader_lock` / `unlock` (recursive) | 6 processes, 2 cores |
 
 The patches:
 
@@ -179,24 +179,25 @@ that prints carries libgcc's soft float (about 7 KB placed) for `printf`'s
 
 1. **Read** the file: with PSRAM, into the largest free gap of the PSRAM
    app area (512 KB at `0x11080000`, a table of up to 16 used blocks, first
-   fit), reserved while the app loads. Without PSRAM, into the slot's image
-   area and main stack together (`p->image` + `p->stack0`, 24 + 16 KB,
-   contiguous, checked by a `static_assert`); the thread has not started,
-   so this costs no memory, and the file limit is 40,959 B. The seed
-   (`seed-apps.py --max`), `rx` / `tx` and `xfer.py` keep 40,959 B. Anything not starting with `\x7fELF` is refused (`is not an
-   .ELF app`).
+   fit), reserved while the app loads. Without PSRAM, into the largest
+   free block of the SRAM pool, which becomes the process's block. The
+   seed (`seed-apps.py --max`) allows the root's pool − 1 byte; `rx` / `tx`
+   borrow the pool's largest free block; `xfer.py` stops above 164 KB.
+   Anything not starting with `\x7fELF` is refused (`is not an .ELF app`).
 2. **Native or guest:** `e_machine` 40 (ARM) or 243 (RISC-V). Of the root's
    ISA the app runs natively, else as a guest on Core 1. Any other value is
    refused.
 3. **Make room:** the file is moved to the end of the area (4-byte
    aligned). With PSRAM, `elf_split_bytes` gives the code (sections that
    are not writable, plus the sorted `.ARM.exidx`), which must stay below
-   the file, and the globals, which must fit in 24 KB. Without PSRAM,
-   `elf_placed_bytes` adds up everything; it must stay below the file and
-   within 24 KB.
+   the file. The app's needs come from its `.unix_needs` section
+   (`elf_needs`, `UNIX_APP_NEEDS`; the defaults otherwise). With PSRAM, a
+   pool block of globals + heap + main stack is taken. Without PSRAM,
+   `elf_placed_bytes` adds up everything; it must stay below the file, and
+   placed + heap + main stack must fit in the block.
 4. **Load:** `reloc::load_split_no_init()` places the code from the start
-   of the gap and the globals from the start of the image area (without
-   PSRAM, `reloc::load_no_init()` places everything in the image area),
+   of the gap and the globals from the start of the pool block (without
+   PSRAM, `reloc::load_no_init()` places everything in the pool block),
    zeroes `.bss`, resolves the imports and applies the
    relocations (ARM `SHT_REL` or RISC-V `SHT_RELA`: either root loads either
    kind, it is data work). The resolver (Section 7):
@@ -208,10 +209,11 @@ that prints carries libgcc's soft float (about 7 KB placed) for `printf`'s
    - every app: also the exports of its libraries (`libraries.md`).
 5. **Record**, while the file is still there (`reloc::sym` reads its
    symbol table): `app_entry`, the `.init_array` / `.fini_array` ranges,
-   the heap (from the end of what was placed in the image area to the end
-   of the 24 KB), `p->code_base` (where the code runs) and `p->code_blk`
-   (its app-area block: the gap shrinks to the code; it is freed, and the
-   unwind table unregistered, when the slot is reaped).
+   the heap (from the end of what was placed to the main stack: the
+   declared or default heap), `p->code_base` (where the code runs) and `p->code_blk`
+   (its app-area block: the gap shrinks to the code; without PSRAM the pool
+   block shrinks to placed + heap + stack; the blocks are freed, and the
+   unwind table unregistered, when the process is reaped).
    libunix's `__unix_sys` is set now (the OS's table, or `arm_sup`'s for an
    ARM guest), so a constructor may already call `printf`.
 6. **Run:**
@@ -226,8 +228,9 @@ that prints carries libgcc's soft float (about 7 KB placed) for `printf`'s
      (`rv_task_run`; no `atexit` list).
    - With libraries, their constructors run first and their destructors
      last (the slot's `lib_hdr_t`).
-7. **End:** the slot is reused whole, so a leak in an app cannot leak the
-   system. The unwind table is unregistered when the slot is reaped.
+7. **End:** every block of the process goes back to the pool whole, so a
+   leak in an app cannot leak the system. The unwind table is unregistered
+   when the process is reaped.
 
 # 7. The C++ runtime and what is exported
 
@@ -278,19 +281,23 @@ each call to the RISC-V OS would make every `new` a round trip between the
 cores; and the unwinder cannot run on Core 0 at all, since it walks the ARM
 app's registers and stack and Core 0 is a RISC-V core.
 
-# 8. The slot: code, data, heap and stacks
+# 8. A process: code, data, heap and stacks
 
-![Where an app lives: with PSRAM, its code is in the app area; without, everything is in the slot](figures/slot-layout.svg){width=100%}
+![Where an app lives: with PSRAM, its code is in the app area; without, everything is in its pool block](figures/slot-layout.svg){width=100%}
 
-- `s_procs` is 192,128 B on ARM: 4 slots of 48,032 B (image 24 KB,
-  `stack0` 16 KB, `stack1` 4 KB, bookkeeping) *(measured)*.
-- The heap is the rest of the image area. `operator new` finds the process
+- `s_procs` is bookkeeping only: 6 entries of 2,980 B on ARM, 2,932 B on
+  RISC-V *(measured)*. The memory is one block of the SRAM pool per
+  process (globals, heap, main stack; the code too without PSRAM), and a
+  second block for the second thread's stack while that thread exists.
+- The heap follows the globals in the block: 8 KB by default (ARM apps;
+  RISC-V apps have none), or what the app declares with `UNIX_APP_NEEDS`. `operator new` finds the process
   from the calling thread (`current_proc()`, native) or the running task
   (`g_cur_slot`, `arm_sup`).
 - Big data belongs in virtual memory (`mmap`, `sys_vmalloc`), not in the
-  slot heap.
-- The sizes are in `os_config.json`: `app_image_kb` (24), `default_stack_kb`
-  (16), `thread_stack_kb` (4), `max_procs` (4) (README §6.6).
+  process heap.
+- The sizes are in `os_config.json`: `default_stack_kb` (16),
+  `thread_stack_kb` (4), `default_heap_kb` (8), `sram_pool_kb_arm` (184),
+  `sram_pool_kb_riscv` (164), `max_procs` (6) (README §6.6).
 
 # 9. Guest apps (the other ISA, on Core 1)
 
@@ -359,8 +366,9 @@ app's registers and stack and Core 0 is a RISC-V core.
 - **No unload while code runs:** a slot is reused only after all its
   threads (or its guest task) ended; the unwind registration is removed
   then.
-- **The unwinder's table list** (SCL's registry, at most 8 entries, enough
-  for 4 slots) is shared by both cores and changed under the loader lock.
+- **The unwinder's table list** (SCL's registry: `DL_EXIDX_MAX` entries,
+  `2 × max_procs` and at least 16, one for an app's code and one for its
+  libraries) is shared by both cores and changed under the loader lock.
 - **No lazy binding:** everything is bound at load.
 
 # 12. Memory (measured)
@@ -368,16 +376,16 @@ app's registers and stack and Core 0 is a RISC-V core.
 | | ARM root | RISC-V root |
 |---|---|---|
 | RAM in the linker script | 504 KB (top 8 KB: `rv_sup`, mailbox, its stack) | 488 KB (top 24 KB: `arm_sup` 20 KB, mailbox, its stack) |
-| guest supervisor | `rv_sup.bin`, 3,112 B | `arm_sup.bin`, 18,380 B: the supervisor and the C++ runtime of ARM guests (libsupc++, the unwinder; built with `-ffunction-sections -Wl,--gc-sections`) |
+| guest supervisor | `rv_sup.bin`, 3,136 B | `arm_sup.bin`, 18,392 B: the supervisor and the C++ runtime of ARM guests (libsupc++, the unwinder; built with `-ffunction-sections -Wl,--gc-sections`) |
 | C++ runtime in the kernel | the full libsupc++ and the unwinder, about 14 KB of flash | none |
-| what is left | 66,720 B free above the stack (the µOS++ heap is a fixed 16 KB) | the µOS++ heap: 45,040 B |
+| what is left | 52,320 B free above the stack (the µOS++ heap is a fixed 16 KB) | the µOS++ heap: 53,168 B |
 
 The RISC-V root's µOS++ heap is what is left between its `.bss` and
 `arm_sup`. µOS++ allocates the 8 KB main and idle stacks from it before
 `main`: below about 17 KB the root does not boot at all (no output). So a
 new static SRAM buffer on that root must be weighed against this heap; the
 shell's `rx` / `tx` have no buffer of their own for that reason, they
-borrow a free slot's 40 KB.
+borrow the SRAM pool's largest free block.
 
 # 13. Tests
 
@@ -428,9 +436,9 @@ library: they need parts of libstdc++ that are not exported.
 | file format | the compiler's relocatable object, `.elf`, long names (`name-arm.elf`, `name-riscv.elf`) |
 | loader | SCL's `scl::reloc`, cloned and patched by `scripts/clone-deps.sh` |
 | program support | on the app side, libunix (`crt0`: `main (argc, argv)`) |
-| slot image | 24 KB, `app_image_kb` in `os_config.json`: globals and heap (and the code without PSRAM) |
-| app code | the PSRAM app area, 512 KB at `0x11080000` (in the slot without PSRAM) |
-| file limit | the largest free gap of the app area; without PSRAM 40,959 B (the image area and the main stack together); seeded and pushed files 40,959 B |
+| process memory | one block of the SRAM pool (184 KB ARM, 164 KB RISC-V): globals, heap, main stack (and the code without PSRAM); sizes from `UNIX_APP_NEEDS` or the defaults |
+| app code | the PSRAM app area, 512 KB at `0x11080000` (in the pool block without PSRAM) |
+| file limit | the largest free gap of the app area; without PSRAM the pool's largest free block; seeded files the root's pool − 1 B; pushed files 164 KB (`xfer.py`) |
 | libgcc soft float for RISC-V | in the app (`-lgcc` with `-r`), so one `.ELF` runs on both roots |
 | C++ runtime for ARM guests | in `arm_sup` on Core 1, with the same names as the ARM root's OS |
 | guest `new` / `delete` | in the supervisor, on the slot heap; nothing goes to Core 0 |

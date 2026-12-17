@@ -113,7 +113,7 @@ main ()
   check (sum == 4950, "new[]: sum 0..99 = ", sum);
 
   /* delete gives the memory back: 100 x 4 KB = 400 KB through a heap of
-   * about 23 KB works only if each block is reused. */
+   * 8 KB (the default_heap_kb) works only if each block is reused. */
   int rounds = 0;
   for (int r = 0; r < 100; ++r)
     {

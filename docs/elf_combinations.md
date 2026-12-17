@@ -19,8 +19,12 @@ the same or the other ISA. It describes the current tree (branch
   A small **guest supervisor** then runs on Core 1:
   - `rv_sup` for RISC-V guests on the ARM root;
   - `arm_sup` for ARM guests on the RISC-V root.
-- **Slot.** One of the 4 process slots. Each slot has a 24 KB `image` area
-  (`app_image_kb`, `os_config.json`) and a 16 KB `stack0` area that follows it directly.
+- **Slot.** One of the 6 entries of the process table (`max_procs`,
+  `os_config.json`): bookkeeping only. A process's memory is **one block
+  of the SRAM pool** (184 KB on the ARM root, 164 KB on the RISC-V root):
+  its globals, heap and main stack (its code too without PSRAM), sized
+  from its `UNIX_APP_NEEDS` record or the defaults (16 KB stack, 8 KB heap
+  for ARM apps, none for RISC-V apps).
 
 ## 2. The four combinations at a glance
 
@@ -71,24 +75,25 @@ With PSRAM (`reloc::load_split_no_init`):
    at `0x11080000`), reserved while the app loads.
 2. Move the file to the end of the gap.
 3. Check, with `elf_split_bytes`, that the code (the sections that are not
-   writable, and the merged unwind table) stays below the file and the
-   globals (the writable sections) fit in the 24 KB `image`.
+   writable, and the merged unwind table) stays below the file, then take
+   a pool block for the globals (the writable sections) + heap + main
+   stack; `exec` says how much it needs if the pool has no such block.
 4. Place the code from the start of the gap and the globals from the start
-   of `image`, and apply the relocations.
+   of the pool block, and apply the relocations.
 5. The file is then dead: the gap shrinks to the code. The block is freed
    when the process is reaped.
 
 Without PSRAM (`reloc::load_no_init`):
 
-1. Read the file into the slot's `image` + `stack0` area (40 KB in a row).
-   The file must be **smaller than 40,960 bytes**, so at most 40,959.
-2. Move the file to the end of that area.
+1. Read the file into the largest free block of the SRAM pool; it becomes
+   the process's block. The file must be smaller than that block.
+2. Move the file to the end of the block.
 3. Check, with `elf_placed_bytes`, that what the loader will place from the
-   start stays below the file and within the 24 KB `image`. Otherwise the
-   OS says how many bytes it needs.
-4. Place the sections from the start of `image` and apply the
+   start stays below the file, and that placed + heap + main stack fit in
+   the block. Otherwise the OS says how many bytes it needs.
+4. Place the sections from the start of the block and apply the
    relocations.
-5. The file is then dead: `stack0` becomes the app's stack.
+5. The file is then dead: the block shrinks to placed + heap + stack.
 
 ### 3.3 Relocations: they depend on the app's ISA, not on the root
 
@@ -135,15 +140,14 @@ is slower. `sys_vread` / `sys_vwrite` (one call per block) help most there.
 ### 3.6 Size limits
 
 - With PSRAM: the file fits in the largest free gap of the app area (up to
-  512 KB, less the code of the running apps); the globals (data, bss) fit
-  in the 24 KB `image`, whose rest is the heap (ARM root and ARM guests).
-- Without PSRAM: the file is at most 40,959 bytes, and what the loader
-  places (code, data, bss, the merged unwind table) must fit in the 24 KB
-  `image`. On the ARM root and for ARM guests, the rest of `image` is the
-  app's heap.
-- Built-in and pushed apps keep the 40,959 B limit (they must load without
-  PSRAM too; `rx` / `tx` borrow a slot's 40 KB).
-- The stack is `stack0`, 16 KB.
+  512 KB, less the code of the running apps); the globals (data, bss), the
+  heap (ARM apps) and the main stack take one pool block.
+- Without PSRAM: the file must fit in the pool's largest free block, and
+  what the loader places (code, data, bss, the merged unwind table) + heap
+  + stack must fit in it too.
+- Built-in apps: at most the root's pool − 1 byte. Pushed files: at most
+  164 KB (`xfer.py`; `rx` / `tx` borrow the pool's largest free block).
+- The main stack is 16 KB unless the app declares another size.
 
 ## 4. Each combination in detail
 
@@ -200,7 +204,7 @@ is slower. `sys_vread` / `sys_vwrite` (one call per block) help most there.
   - The switch happens when the first guest starts; Core 1 returns to
     µOS++ when the last guest ends.
   - While guests run, the native apps run on Core 0 only.
-- **Scheduling:** `rv_sup`'s cooperative round-robin, up to 4 guests. A
+- **Scheduling:** `rv_sup`'s cooperative round-robin, up to `guest_max_tasks` guests (6). A
   guest gives up Core 1 only when it calls `yield`, `sleep` or a blocking
   read. Long loops must sleep or yield.
 - **Threads:** none: `thread_create` returns -1.
@@ -217,7 +221,7 @@ is slower. `sys_vread` / `sys_vwrite` (one call per block) help most there.
 
 - **Runs on:** Core 1 only, switched to Cortex-M33. Same switching rules
   as 4.3.
-- **Scheduling:** `arm_sup`'s cooperative round-robin, up to 4 guests.
+- **Scheduling:** `arm_sup`'s cooperative round-robin, up to `guest_max_tasks` guests (6).
 - **Threads:** none: `thread_create` returns -1. This is why `smp-arm.elf`
   (two threads) stops at once with exit -2 on this root, and why the board
   tests use `smp-riscv.elf` there.
@@ -229,7 +233,7 @@ is slower. `sys_vread` / `sys_vwrite` (one call per block) help most there.
   but it runs on Core 1, inside `arm_sup` (`arm_sup/arm_rt.c`). A call is
   a plain function call on the same core, not a round trip to Core 0.
   - **Allocation:** `new` / `delete` and `malloc` / `free` on the slot
-    heap (the rest of the 24 KB image).
+    heap (8 KB by default, after its globals in its pool block).
   - **Global objects:** `atexit` / `__aeabi_atexit` / `__cxa_atexit`, and
     `__cxa_guard_*` for function-local statics. The guards need no lock,
     because Core 1 runs one guest at a time.
@@ -316,28 +320,30 @@ is slower. `sys_vread` / `sys_vwrite` (one call per block) help most there.
 - **`./shell.sh --app` / `--all`** put apps on the card at build time.
   `--all` takes the `*.elf` and `*.lib` files of the example folders.
 - **`./shell.sh --push FILE`** sends one file over the serial line. The
-  limit is 40,960 bytes per file, the largest app file + 1 (a library
+  limit is 164 KB per file (`xfer.py`: the smaller root's pool; a library
   built in with `--app` / `--all` may be up to 256 KB).
-  - The board has no fixed transfer buffer: `rx` / `tx` borrow the 40 KB
-    `image` + `stack0` area of a free process slot.
-  - So one of the 4 slots must be free during a transfer.
+  - The board has no fixed transfer buffer: `rx` / `tx` borrow the largest
+    free block of the SRAM pool, shrunk to the file.
+  - So the transfer fails when running apps leave no block big enough.
   - The earlier fixed 40 KB buffer took the RISC-V root's heap down to
     16.5 KB. That was too little for µOS++'s start-up stacks, and the root
     printed nothing.
 
 ## 8. What the self-test covers on each root
 
-- **ARM root: 140 checks** with `--all`. They
+- **ARM root: 145 checks** with `--all`. They
   include `cppdemo-arm.elf` and `cppeh-arm.elf` (native), `oper-arm.elf` +
   `oper-riscv.elf` (one native, one guest), `uosapi-arm.elf`, the µOS++ API
   (4 checks: the app, its exit, the OS heap unchanged, no thread left),
   the 5 ARM library test apps natively and the 2 RISC-V ones as guests
   (3 checks each, `libraries.md`).
-- **RISC-V root: 136 checks** with `--all` (0 skipped). `cppdemo-arm.elf` and
+- **RISC-V root: 141 checks** with `--all` (0 skipped). `cppdemo-arm.elf` and
   `cppeh-arm.elf` run as guests on Core 1. `uosapi-arm.elf` is only installed
   (1 check): the RISC-V root has no µOS++ API for apps. The 2 RISC-V
   library test apps run natively, the 5 ARM ones as guests with their ARM
   libraries (3 checks each).
+- Both roots: step 2's 6 apps at once (3 native, 3 guests; with PSRAM
+  `max_procs`) and the SRAM pool empty after (5 checks).
 - Each app or library file in the image adds one install check.
 
 ## 9. Limitations: why they exist, and how they could be removed
@@ -346,62 +352,63 @@ Each limitation below has three parts: what it is, why it exists (the cause
 in the code or the hardware), and how it could be removed or relaxed, with
 the cost.
 
-### 9.1 Four process slots
+### 9.1 Six processes
 
-- **What:** at most 4 apps at a time by default (`max_procs` and
+- **What:** at most 6 apps at a time by default (`max_procs` and
   `guest_max_tasks` in `os_config.json`: `kMaxProcs`, `RV_MAX_TASKS`).
-- **Why:** each slot is a fixed block of SRAM, reserved at build time. It
-  holds a 24 KB image, a 16 KB main stack, a 4 KB second stack and its
-  bookkeeping, so about 47 KB per slot and 188 KB for all 4, out of
-  520 KB of SRAM.
-- **How to relax:** more slots cost about 47 KB of SRAM each, which the
-  RISC-V root's heap can't spare. A real fix is to allocate slots on
-  demand, or to make the image smaller per slot. Both mean changing how
-  slots are laid out, and the mailbox (at most 11 guest tasks).
+- **Why:** each process has a fixed table entry (about 3 KB of SRAM:
+  its thread objects, TLB space, input ring), and the mailbox holds at
+  most 11 guest tasks. Its memory comes from the shared SRAM pool.
+- **How to relax:** raise `max_procs` and `guest_max_tasks` together (up
+  to 11). 8 is built and fits: 8 `case` apps take 164,352 B of the pool
+  with PSRAM; without PSRAM, each block also holds the app's code, so
+  only about 6 fit. More processes share the same pool; only 8 terminal
+  channels exist (a 9th app runs without a `mux` terminal).
 
-### 9.2 24 KB image, 40 KB area, 40,959-byte file (without PSRAM)
+### 9.2 The SRAM pool (and, without PSRAM, the file in it)
 
 With PSRAM (step 1 of `psram_flash_apps_design.md`) the code goes to the
-PSRAM app area and only the globals and the heap use the 24 KB `image`;
-the limits below apply when PSRAM is missing, and to the seeded and pushed
-files.
+PSRAM app area and only the globals, the heap and the stack use the pool.
 
 - **What:**
-  - what the loader places (code, data, bss, unwind table) must fit in
-    24 KB (`app_image_kb`);
-  - the file itself must be under 40,960 bytes.
+  - the sum of all running apps' blocks must fit in the pool (184 KB on
+    the ARM root, 164 KB on the RISC-V root);
+  - without PSRAM, what the loader places (code, data, bss, unwind table)
+    + heap + stack must fit in one free block, and so must the file.
 - **Why:**
-  - `exec` reads the file into the slot's `image` + `stack0`, the 40 KB
-    area that comes next, then places it from the start of `image`. The
-    file must fit in that area, and the placed part must stay below the
-    file.
+  - `exec` reads the file into the pool's largest free block, then places
+    it from the block's start: the placed part must stay below the file.
   - No other buffer is used, so loading costs no extra SRAM.
 - **How to relax:**
-  - `app_image_kb` is set in `os_config.json`, but every KB more is 4 KB
-    of SRAM across 4 slots.
+  - `sram_pool_kb_arm` / `sram_pool_kb_riscv` in `os_config.json`: the ARM
+    root has about 51 KB of SRAM left; on the RISC-V root every KB comes
+    off its µOS++ heap.
   - Reading the file in pieces (section by section from the SD card) would
     drop the file limit, but the loader needs the whole file in memory
     today.
-  - Placing code in PSRAM lifts the 24 KB limit: done when PSRAM is found
+  - Placing code in PSRAM lifts most of it: done when PSRAM is found
     (code runs from the XIP cache; virtual memory cannot hold code).
 
 ### 9.3 16 KB stack (4 KB for the second thread)
 
-- **What:** the main thread has 16 KB, the second thread 4 KB
-  (`stack0`, `stack1`).
-- **Why:** fixed arrays in the slot, like the image. `stack0` is also the
-  space the file is read into.
-- **How to relax:** bigger arrays, at 4× the cost in SRAM. Big data
-  belongs in virtual memory (`mmap`, `sys_vmalloc`) instead.
+- **What:** by default the main thread has 16 KB, the second thread 4 KB.
+- **Why:** the defaults of `os_config.json` (`default_stack_kb`,
+  `thread_stack_kb`); an app may declare other sizes with `UNIX_APP_NEEDS`
+  (up to 64 KB each). Nothing detects an overflow.
+- **How to relax:** declare a bigger stack in the app (it costs pool
+  space while the app runs). Big data belongs in virtual memory (`mmap`,
+  `sys_vmalloc`) instead.
 
 ### 9.4 Two threads per native app
 
 - **What:** `thread_create` gives one extra thread, no more
   (`kMaxThreadsPerProc = 2`).
-- **Why:** each thread needs a stack inside the slot, and per-thread state
-  (`th[2]`, `eh_globals[2]`) is sized for 2.
-- **How to relax:** more stacks in the slot (SRAM), or stacks taken from
-  the slot heap. µOS++ itself has no such limit.
+- **Why:** the second thread's stack is one pool block, and the
+  per-thread state of the `sys` threads (`th[0..1]`, `eh_globals`) is sized
+  for 2. (On the ARM root an app may create `uos_threads_per_proc` more
+  threads through the µOS++ API, with stacks from its heap.)
+- **How to relax:** more pool blocks per process, or stacks taken from
+  the app's heap, as the µOS++ API does. µOS++ itself has no such limit.
 
 ### 9.5 Guests: cooperative, no threads, Core 1 only
 
@@ -561,13 +568,13 @@ files.
     reprogramming at each switch.
   - A better allocator is easy, but the heap is small.
 
-### 9.16 `rx` / `tx` need a free slot
+### 9.16 `rx` / `tx` need a free pool block
 
-- **What:** a file transfer over the serial line fails if all 4 slots are
-  busy.
-- **Why:** to save 40 KB of SRAM, the transfer borrows a free slot's 40 KB
-  area instead of having its own buffer.
-- **How to relax:** a separate buffer costs 40 KB of SRAM; a streamed
+- **What:** a file transfer over the serial line fails if the running apps
+  leave no pool block as big as the file.
+- **Why:** to save SRAM, the transfer borrows the SRAM pool's largest free
+  block instead of having its own buffer.
+- **How to relax:** a separate buffer costs its size in SRAM; a streamed
   transfer (write to the card chunk by chunk) needs only a few hundred
   bytes, but the whole-file CRC check would have to be done after
   writing.
@@ -575,7 +582,8 @@ files.
 ### 9.17 The RISC-V root's heap budget
 
 - **What:** the RISC-V root's µOS++ heap is what's left between its
-  `.bss` + stacks and `arm_sup`. It is 48 KB now.
+  `.bss` + stacks and `arm_sup`. It is 53,168 B now (with `max_procs` 6;
+  44,912 B with 8).
 - **Why:**
   - Every static buffer, and the `arm_sup` area, comes out of it.
   - µOS++ allocates its 8 KB thread stacks from it before `main`.
@@ -584,13 +592,14 @@ files.
   after any new static buffer. Smaller default stacks (the ARM root uses
   4 KB) would give some back.
 
-### 9.18 At most 8 unwind tables registered
+### 9.18 A bounded number of unwind tables
 
-- **What:** SCL's registry holds at most 8 loaded images' unwind tables
-  (`DL_EXIDX_MAX`).
-- **Why:** a fixed array in `unwind-find-exidx.c`.
-- **How to relax:** it is enough for 4 slots. Raising the constant costs
-  20 bytes per entry.
+- **What:** SCL's registry holds at most `DL_EXIDX_MAX` loaded images'
+  unwind tables: `2 × max_procs`, at least 16 (the build sets it).
+- **Why:** a fixed array in `unwind-find-exidx.c`; a full registry drops a
+  table without an error.
+- **How to relax:** it already follows `max_procs` (an app's code block
+  and its libraries' block each register one). Each entry costs 20 bytes.
 
 ### 9.19 SD card names, and serial speed
 

@@ -11,17 +11,17 @@
 
   "sram": {
     "frames_kb":        { "value": 128, "doc": "SRAM page frames of the TLB (4 KB each)" },
-    "max_procs":        { "value": 4,   "doc": "process slots: apps running at once (each slot costs app_image_kb + default_stack_kb + thread_stack_kb of SRAM)" },
-    "app_image_kb":     { "value": 24,  "doc": "per-slot image area: the app's globals and heap (and its code without PSRAM)" },
-    "default_stack_kb": { "value": 16,  "doc": "main-thread stack of an app" },
-    "thread_stack_kb":  { "value": 4,   "doc": "second-thread stack of an app" },
-    "uos_threads_per_proc": { "value": 2, "doc": "threads an app may create through the µOS++ API (ARM root), besides its main and second threads; their stacks come from its heap. max_procs x (2 + this) must be <= 16 (the TLB's thread binds)" },
-    "default_heap_kb":  { "value": 8,   "doc": "step 2: heap of an app that declares no needs" },
-    "sram_pool_kb":     { "value": 184, "doc": "step 2: the SRAM pool that replaces the fixed slots" }
+    "max_procs":        { "value": 6,   "doc": "processes at once: each has a table entry (about 3 KB of SRAM) and takes what it needs from the SRAM pool" },
+    "default_stack_kb": { "value": 16,  "doc": "main-thread stack of an app that declares no needs (UNIX_APP_NEEDS)" },
+    "thread_stack_kb":  { "value": 4,   "doc": "second-thread stack of an app that declares no needs; taken from the pool when it calls thread_create" },
+    "uos_threads_per_proc": { "value": 2, "doc": "threads an app may create through the µOS++ API (ARM root), besides its main and second threads; their stacks come from its heap. The TLB gets max_procs x (2 + this) thread binds" },
+    "default_heap_kb":  { "value": 8,   "doc": "heap of an app that declares no needs" },
+    "sram_pool_kb_arm":   { "value": 184, "doc": "ARM root: the SRAM pool the processes take their blocks from (globals, heap, stacks; and code without PSRAM)" },
+    "sram_pool_kb_riscv": { "value": 164, "doc": "RISC-V root: the same pool, smaller so that its µOS++ heap (the rest of RAM) stays about 45 KB" }
   },
 
   "guest": {
-    "guest_max_tasks":  { "value": 4,   "doc": "mailbox task slots for guests on Core 1: a guest uses the one of its process slot's index, so at least max_procs; 72 + 80 per task must fit the 1 KB mailbox: at most 11" }
+    "guest_max_tasks":  { "value": 6,   "doc": "mailbox task slots for guests on Core 1: a guest uses the one of its process slot's index, so at least max_procs; 72 + 80 per task must fit the 1 KB mailbox: at most 11" }
   },
 
   "psram": {

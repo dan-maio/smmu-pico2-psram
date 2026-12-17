@@ -66,7 +66,13 @@ namespace
                      && kPsramSwapBytes >= (1u << 20),
                  "TLB_PSRAM_SWAP_OFF: 4 KB aligned, from 1 MB, leaving at least 1 MB of swap");
 
-  constexpr unsigned kMaxThreadBinds = 16u;
+  /* Threads bound to a private address space (every thread of every
+   * process): the OS's build sets TLB_MAX_THREAD_BINDS, else 16. Searched
+   * linearly at every trap. */
+#ifndef TLB_MAX_THREAD_BINDS
+#define TLB_MAX_THREAD_BINDS 16u
+#endif
+  constexpr unsigned kMaxThreadBinds = TLB_MAX_THREAD_BINDS;
 
   struct thread_bind_t
   {

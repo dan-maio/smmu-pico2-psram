@@ -246,9 +246,9 @@ foreach (_x ${_extra})
   list (APPEND SEED_BINS "${_x}")
 endforeach ()
 
-# The largest app file: exec reads it into the slot's image area and main
-# stack (app_image_kb + default_stack_kb, os_config.json), main.cpp.
-math (EXPR _app_max "(${CFG_APP_IMAGE_KB} + ${CFG_DEFAULT_STACK_KB}) * 1024 - 1")
+# The largest app file: without PSRAM, exec reads it into the largest free
+# block of the SRAM pool (this root's sram_pool_kb_*, os_config.json).
+math (EXPR _app_max "${CFG_SRAM_POOL_KB} * 1024 - 1")
 add_custom_command (
   OUTPUT "${SEED_HEADER}"
   COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/gen"

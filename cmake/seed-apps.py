@@ -5,15 +5,15 @@ header the OS installs its apps from:
 - `g_seed_apps[]` / `g_seed_napps`: the apps written to the SD card at
   boot, name + bytes, in the order given.
 --max: the largest app file exec takes without PSRAM (it reads the file into
-the slot's image area + main stack, proc_slot_t in main.cpp; with PSRAM it
-takes bigger ones, but a seeded app must load either way); default 40959.
+the largest free block of the SRAM pool, main.cpp; with PSRAM it takes
+bigger ones, but a seeded app must load either way); default 40959.
 A library (.lib) loads only with PSRAM, read into the app area: at most
 LIB_MAX bytes."""
 import pathlib
 import re
 import sys
 
-APP_MAX = 40959  # image + stack0 (24 + 16 KB); CMake passes --max from os_config.json
+APP_MAX = 40959  # CMake passes --max: the root's SRAM pool - 1 (os_config.json)
 LIB_MAX = 262144  # half the 512 KB app area: the app and its other libraries need room too
 
 def c_array(var, data):

@@ -59,9 +59,9 @@ functions. A guest's can't (they are code of the other ISA), so they get
 them from `m-arm.lib` / `m-riscv.lib` (`libs/m`): libm's `sinf`, `cosf`,
 `logf`, `sqrtf` and `log` with an `errno` of its own (ARM about 9 KB of
 code, RISC-V about 24 KB, soft float). It is found by symbol like any
-library; app names don't list it. `m-riscv.lib` (73,684 B) is bigger
-than what `shell.sh --push` sends (40,960 B): it reaches the card with
-`--all` or `--app` (libraries up to 256 KB). C++ libraries are ARM only,
+library; app names don't list it. `m-riscv.lib` (73,684 B) reaches the
+card with `--all` or `--app` (libraries up to 256 KB), or with
+`shell.sh --push` (up to 164 KB) when the pool has a block that big free. C++ libraries are ARM only,
 because a RISC-V app has no C++ runtime.
 
 ## What exec does
@@ -157,3 +157,17 @@ boot self-test runs every test app on both roots, the root's natively and
 the other's as guests (3 checks each: exec, its checks pass, the app area
 is as before). `shell.sh --all` builds
 `libs/` and puts its `.lib` and `.elf` files on the card.
+
+**Testing `m-riscv.lib` by hand** (ARM root, flashed with `--all`). On the
+ARM root `myl-fmif-myl1-myl2-riscv.elf` is a guest, so `log` (called by
+`myl1-riscv.lib`) can only come from `m-riscv.lib`:
+
+1. In the shell: `rm m-riscv.lib`, then `exec myl-fmif-myl1-myl2-riscv.elf`:
+   it fails with `unresolved import: log`.
+2. From the PC: `./shell.sh --push tests/rp2350-unix-mixt/libs/m-riscv.lib`
+   (73,684 B: it also checks that `rx` takes a file over 40 KB, step 2).
+3. `exec myl-fmif-myl1-myl2-riscv.elf` again: its 8 checks print `[PASS]`
+   and it exits with 0.
+
+On the RISC-V root the same app is native and takes `log` from the OS, so
+it does not need the library.

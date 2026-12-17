@@ -27,6 +27,10 @@
 using namespace os;
 using namespace os::rtos;
 
+/* Its threads take their stacks from its heap (os_thread_new: the 4 KB
+ * default), so more than the default 8 KB of heap. */
+UNIX_APP_NEEDS (.heap = 16384);
+
 static int g_failed = 0;
 
 /* What a thread of the app reports. */

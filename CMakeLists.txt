@@ -123,6 +123,8 @@ target_compile_definitions (
           "OS_USE_SMP_SCHEDULER=1"
           "INTERACTIVE_SHELL=$<BOOL:${INTERACTIVE_SHELL}>"
           "TLB_PSRAM_SWAP_OFF=${CFG_TLB_PSRAM_SWAP_OFF}u" # libtlb_smmu: swap after the library windows
+          "TLB_MAX_THREAD_BINDS=${CFG_TLB_MAX_THREAD_BINDS}u" # libtlb_smmu: every thread of every process
+          "DL_EXIDX_MAX=${CFG_DL_EXIDX_MAX}" # SCL: an app's and its libraries' unwind tables, per process
           ${EXTRA_DEFS}
 )
 

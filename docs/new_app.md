@@ -76,9 +76,10 @@ unless a step says otherwise.
 | A relocatable object: `gcc -r` with `app_elf.ld` (the flags of `elf-app.mk`) | the OS places it at an address it knows only at run time, and links it there |
 | Plain code: `-fno-pic`; on ARM `-mlong-calls`; on RISC-V `-mcmodel=medany -mno-relax -msmall-data-limit=0` | the loader writes the real addresses into the code; RISC-V code must reach everything PC-relative, and the loader does not relax |
 | No C library (`-ffreestanding -nostdlib`): libunix gives `printf`, the string functions and the calls into the OS | there is no newlib on the board for apps |
-| Global and static variables are fine | `.data` and `.bss` are placed in the slot with the code |
+| Global and static variables are fine | `.data` and `.bss` are placed in the process's block of the SRAM pool |
 | C or C++. C++ without a runtime on RISC-V: no `new`, no exceptions, no RTTI, no global objects with constructors | the C++ runtime (`new`, `__cxa_*`, the unwinder) is in the ARM root's OS, for native ARM apps only (Section 12) |
-| With PSRAM: the file fits in the largest free gap of the 512 KB PSRAM app area (`free`), and the globals (`.data`, `.bss`) in **24 KB**. Without PSRAM: the file is at most **40,959 bytes**, and the file plus what the loader places must fit in **40 KB** (24 KB at most placed). Built-in and pushed apps keep the 40,959 B limit | `exec` reads the file into the app area (or the slot's image area and main stack, 24 + 16 KB) and places the sections from the start (Section 7) |
+| With PSRAM: the file fits in the largest free gap of the 512 KB PSRAM app area (`free`), and globals + heap + main stack in a free block of the **SRAM pool** (184 KB ARM, 164 KB RISC-V, shared by up to 6 apps). Without PSRAM: the file, and what the loader places + heap + stack, must fit in the pool's largest free block. Built-in apps: at most the root's pool − 1 B; pushed: 164 KB | `exec` reads the file into the app area (or the pool) and places the sections from the start (Section 7) |
+| Stack 16 KB, heap 8 KB (ARM apps; RISC-V apps have no heap), second-thread stack 4 KB, unless the app declares other sizes with `UNIX_APP_NEEDS` (Section 13) | `exec` sizes the app's pool block from the declaration |
 | A file name `name-arm.elf` / `name-riscv.elf` (at most 63 characters; with libraries `name-lib1-lib2-arm.elf`), e.g. `tpc-riscv.elf` | the convention for every app (`libraries.md`); the board's FAT32 code reads long names in the root folder |
 | Check `sys_should_stop()` in long loops | that is how `kill` and Ctrl-C stop an app |
 
@@ -416,9 +417,10 @@ board runs and nothing else has the serial port open (quit `--mux` /
 
 `xfer.py` sends the file with the shell's `rx` command, in 64-byte chunks
 checked with CRC32. The board checks a CRC32 of the whole file, then
-writes it to FAT32 under the same name. The limit is 40,960 bytes per file,
-the largest app file + 1: the board receives into the image area and main
-stack of a free process slot (so `rx` needs one of the 4 slots free).
+writes it to FAT32 under the same name. `xfer.py` sends at most 164 KB
+per file (the smaller root's SRAM pool): the board receives into the
+largest free block of its pool, so `rx` fails (`RX_ERR`) when running apps
+leave no block big enough.
 
 **With a card reader** (no reflash): power off, take the micro-SD card
 out, copy the files into the root folder of partition 1 (an ordinary FAT32
@@ -493,23 +495,26 @@ threads, and `tpc-arm.elf` runs as the guest with one thread.
 
 1. **Read:** with PSRAM, the file is read into the largest free gap of the
    PSRAM app area (512 KB at `0x11080000`), reserved while the app loads.
-   Without PSRAM, it is read into the process slot, into its image area and
-   main stack together (`p->image` + `p->stack0`, 24 + 16 KB, with
-   `app_image_kb` = 24 in `os_config.json`): the thread has not started yet. It starts with
+   Without PSRAM, it is read into the largest free block of the SRAM pool,
+   which becomes the process's block: the thread has not started yet. It starts with
    `\x7fELF`; anything else is refused (`is not an .ELF app`).
 2. **Which ISA:** `e_machine` 40 is ARM, 243 is RISC-V. Of the root's ISA
    it runs natively, else as a guest on Core 1.
 3. **Make room:** the file is moved to the end of the area (4-byte
    aligned). From the section headers, `exec` adds up what the loader will
-   place. With PSRAM: the code (the sections that are not writable, plus
-   the sorted copy of `.ARM.exidx`) must stay below the file, and the
-   globals (the writable sections) within 24 KB. Without PSRAM: everything
-   must stay below the file and within 24 KB. Else `exec` refuses the app.
+   place, and reads the app's needs (its `.unix_needs` record, or the
+   defaults). With PSRAM: the code (the sections that are not writable,
+   plus the sorted copy of `.ARM.exidx`) must stay below the file, and a
+   pool block of globals (the writable sections) + heap + main stack is
+   taken. Without PSRAM: everything must stay below the file, and placed +
+   heap + stack must fit in the block. Else `exec` refuses the app, naming
+   what it needs and the pool's largest free block.
 4. **Load:** `reloc::load_split_no_init()` (SCL) copies the code to the
-   start of the app-area gap and the globals to the image area, and zeroes
+   start of the app-area gap and the globals to the pool block, and zeroes
    `.bss`; the gap then shrinks to the code, and the file's space is free
    again. Without PSRAM, `reloc::load_no_init()` copies all the sections
-   into the image area from its start. It resolves the imports
+   into the pool block from its start; the block then shrinks to placed +
+   heap + stack. It resolves the imports
    and applies the relocations: ARM `SHT_REL` (`ABS32`, `THM_CALL`,
    `THM_JUMP24`, `MOVW`/`MOVT`, ...) or RISC-V `SHT_RELA` (`32`,
    `CALL_PLT`, `PCREL_HI20` / `PCREL_LO12_I` / `_S`, `BRANCH`, `JAL`,
@@ -524,8 +529,8 @@ threads, and `tpc-arm.elf` runs as the guest with one thread.
    `sqrtf`, `log`); a RISC-V guest only its libraries. libunix itself
    imports nothing.
 6. **Record:** the address of `app_entry`, the `.init_array` /
-   `.fini_array`, and for an ARM app the heap (the rest of the 24 KB after
-   the globals, or after everything without PSRAM) and
+   `.fini_array`, and for an ARM app the heap (after the globals, or after
+   everything without PSRAM, up to the main stack) and
    its sorted unwind table. libunix's `__unix_sys` is set to the OS table
    (to `arm_sup`'s for an ARM guest) before the constructors run, so a C++
    constructor may already call `printf`.
@@ -535,9 +540,10 @@ threads, and `tpc-arm.elf` runs as the guest with one thread.
    own table: `arm_sup` and `rv_sup` run the guest's constructors and
    destructors too (its libraries' first).
 
-The file itself is not kept: its part in `stack0` becomes the thread's
-stack, its part in the image area becomes heap or stays unused. So what
-counts for memory is what the loader places, not the file size.
+The file itself is not kept: with PSRAM its space in the app area is
+freed; without PSRAM the pool block shrinks once it is loaded. So what
+counts for memory is what the loader places (+ heap + stack), not the file
+size.
 
 | App | File | Placed |
 |---|---|---|
@@ -547,8 +553,9 @@ counts for memory is what the loader places, not the file size.
 | `mat-arm.elf` / `mat-riscv.elf` | 8,900 / 29,580 B | 5,440 / 10,856 B |
 | `cppeh-arm.elf` | 7,608 B | 3,592 B |
 
-`mat-riscv.elf` is the tightest: 29,580 + 10,856 = 40,436 of the 40,960
-bytes.
+Without PSRAM, `mat-riscv.elf` needs the biggest block while it loads:
+its 29,580-byte file above the 10,856 placed bytes, about 40 KB; once
+loaded, it keeps 10,856 + 16 KB of stack (a RISC-V app has no heap).
 
 # 8. How the OS runs TPC's threads, and why `main.cpp` knows nothing about it
 
@@ -564,11 +571,12 @@ makes one.
 After loading (Section 7), it creates one µOS++ thread for the process:
 
 ```cpp
-p->th[0] = new thread (p->name, proc_trampoline, p, attr);  // stack p->stack0
+p->th[0] = new thread (p->name, proc_trampoline, p, attr);  // stack p->stack_lo
 tlb_uos_bind_thread (p->th[0], &p->space);
 ```
 
-- `new thread(...)` is an ordinary µOS++ thread. Its stack is `p->stack0`.
+- `new thread(...)` is an ordinary µOS++ thread. Its stack is the top of
+  the process's pool block (`p->stack_lo`, `p->stack_sz` bytes).
 - `tlb_uos_bind_thread` attaches the thread to the process's private
   virtual memory (`p->space`). From then on, when this thread touches an
   address like `0x60000000`, the soft MMU knows whose memory that is.
@@ -596,7 +604,7 @@ that runs libunix's trampoline with the table index. That lands in
 ```cpp
 p->worker_fn  = fn;      // libunix's trampoline (inside TPC)
 p->worker_arg = arg;     // its table index
-p->th[1] = new thread ("upic-w", worker_trampoline, p, attr);  // stack p->stack1
+p->th[1] = new thread ("upic-w", worker_trampoline, p, attr);  // stack p->tstack
 tlb_uos_bind_thread (p->th[1], &p->space);   // the SAME memory as th[0]
 return 1;                                    // tid = 1
 ```
@@ -631,8 +639,10 @@ return rc;
 Then TPC prints `received 10/10 OK` and returns `0x2a`.
 
 Limits: **2 threads per process** (`kMaxThreadsPerProc = 2`): while the
-worker is active, a second `thread_create` returns `-1`. **4 processes at
-once:** the 4 slots.
+worker is active, a second `thread_create` returns `-1`; so does one when
+the SRAM pool has no block for its stack (`p->tstack`, taken at
+`thread_create`, freed at `thread_join`). **6 processes at once**
+(`max_procs`).
 
 ## 8.6 As a guest: no µOS++ threads
 
@@ -816,7 +826,7 @@ an ARM app is a guest on Core 1, it is in `arm_sup` (Section 12.3).
 | templates, classes, virtual functions | yes | yes |
 | global variables (`.data`, `.bss`) | yes | yes |
 | global objects with constructors / destructors | no | yes, run by the process's own thread |
-| `new` / `delete`, `malloc` / `free` | no | yes, on the process heap (the rest of the slot) |
+| `new` / `delete`, `malloc` / `free` | no | yes, on the process heap (8 KB by default, in its pool block) |
 | function-local statics (guarded) | no | yes |
 | exceptions, RTTI | no | yes |
 
@@ -924,8 +934,8 @@ What to know:
   `os_thread_new`, ...) belong to your process: `getpid`, `mmap` /
   VRAM and exceptions work in them. You may have at most 2 at once
   (`uos_threads_per_proc` in `os_config.json`). If you give no stack,
-  its 4 KB (or the size you ask for) comes from your heap (24 KB with
-  your globals).
+  its 4 KB (or the size you ask for) comes from your heap (8 KB by
+  default: declare more with `UNIX_APP_NEEDS (.heap = ...)`, Section 13).
 - **Memory.** `new` of µOS++ objects, `os_*_new` and queue storage come
   from your heap too.
 - **At the end** the OS kills the threads you left (`[APP] thread 'x'
@@ -955,16 +965,40 @@ The design: `docs/psram_flash_apps_design.md`, "The µOS++ API for apps".
    uses the ARM C++ runtime).
 5. `./shell.sh --push myapp-arm.elf`, then `exec myapp-arm.elf a b c` in the shell.
 
+**If it needs more (or less) memory** than the defaults (16 KB main
+stack, 8 KB heap, 4 KB second-thread stack), say so once, at file scope:
+
+```c
+#include "unix.h"
+UNIX_APP_NEEDS (.heap = 32768); /* the stacks keep their defaults */
+```
+
+One per app; any of the fields, e.g. `UNIX_APP_NEEDS (.stack = 8192,
+.thread_stack = 2048);` for smaller stacks.
+
+- It writes a 24-byte record `unix_needs_t` (`unix_abi.h`: a magic, a
+  version, `stack`, `heap`, `thread_stack`, `flags`) in the section
+  `.unix_needs`; `exec` reads it from the file. A field left out (0) takes
+  the default of `os_config.json`.
+- `exec` rounds each size up to 32 bytes; a stack is capped at 64 KB. A
+  RISC-V app gets no heap whatever it asks (it has no allocator).
+- Everything comes out of the SRAM pool while the app runs, so ask only
+  for what the app uses; `free` shows the pool (`Proc Pool`). Big buffers
+  belong in virtual memory (`mmap`, `sys_vmalloc`).
+- Example: `uosapi-arm.elf` declares a 16 KB heap, because its µOS++
+  threads take their stacks from it.
+
 # 14. Troubleshooting and errors
 
 | Message / symptom | Cause / fix |
 |---|---|
 | `exec: cannot read 'X' from FAT32` | not on the card, or a different name: `ls` |
 | `exec: 'X' is not an .ELF app` | not an ELF relocatable object (it must start with `\x7fELF`): rebuild it with `elf-app.mk` |
-| `exec: 'X' is too big (an app file is at most N bytes now)` | with PSRAM: the file does not fit in the largest free gap of the app area (other apps' code takes the rest: `free`) |
-| `exec: 'X' is too big (an app file is at most 40959 bytes)` | without PSRAM: the file itself is too big (it includes symbols and relocations) |
-| `exec: 'X' needs N bytes of code (K fit below its M-byte file) and G of globals (24576 fit)` | with PSRAM: the code plus the file does not fit in the gap, or the globals exceed 24 KB: move big data to `mmap` / `sys_vmalloc` |
-| `exec: 'X' needs N bytes in the slot; with its M-byte file, K fit` | without PSRAM: what the loader places, plus the file while it loads, does not fit in 40 KB (or placed > 24 KB): make it smaller, or move big data to `mmap` / `sys_vmalloc` |
+| `exec: 'X' is too big (an app file is at most N bytes now)` | the file does not fit in the largest free gap of the app area (with PSRAM: other apps' code takes the rest) or in the SRAM pool's largest free block (without PSRAM): `free` |
+| `exec: 'X' needs N bytes of code (K fit below its M-byte file)` | with PSRAM: the code plus the file does not fit in the gap |
+| `exec: 'X' needs N bytes of SRAM (globals G, heap H, stack S); the pool's largest free block is L` | with PSRAM: no pool block for globals + heap + stack: end other apps (`ps`, `kill`), declare smaller needs (`UNIX_APP_NEEDS`), or move big data to `mmap` / `sys_vmalloc` |
+| `exec: 'X' needs N bytes of SRAM (placed P, heap H, stack S; the M-byte file must stay above what is placed); …` | without PSRAM: what the loader places + heap + stack, or the file while it loads, does not fit in the pool's largest free block: the same remedies |
+| `exec: no free SRAM in the pool (N KB) to load 'X'` | without PSRAM: no pool block of at least 4 KB is free: end other apps |
 | `[scl] unresolved import: foo` + `an import the OS does not export` | the app uses something the OS does not give (`nm -u`): a libc / libstdc++ function. The ARM root and `arm_sup` (ARM guests on the RISC-V root) export the same C++ runtime; native RISC-V apps and RISC-V guests: any import |
 | `not a relocatable object (build it with -r)` | linked as an executable: build with `-r` |
 | `[scl] riscv: unsupported relocation type NN` | a RISC-V object built without the flags of `elf-app.mk` (e.g. without `-mno-relax`, or with `-mcmodel=medlow` and TLS) |

@@ -1,0 +1,73 @@
+From a1c801dfe1e242096af54507dc1afd1313424a33 Mon Sep 17 00:00:00 2001
+From: dan <dan.maio56@gmail.com>
+Date: Thu, 17 Dec 2026 08:13:28 +0200
+Subject: [PATCH] pico2 psram: no ++ on a volatile loop counter (C++20
+ -Wvolatile)
+
+The PSRAM reset delays count with a volatile j; ++j on a volatile is
+deprecated in C++20, and so is using the value of an assignment to one
+(j = j + 1 as the for increment). The increment is now a statement in
+the loop body: the same volatile load, add and store, so the delays do
+not change.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ tests/platforms/cortexm-pico2/glue/psram.cpp | 6 ++++--
+ tests/platforms/riscv-pico2/src/psram.cpp    | 6 ++++--
+ 2 files changed, 8 insertions(+), 4 deletions(-)
+
+diff --git a/tests/platforms/cortexm-pico2/glue/psram.cpp b/tests/platforms/cortexm-pico2/glue/psram.cpp
+index 2941f2a8..c299c0d9 100644
+--- a/tests/platforms/cortexm-pico2/glue/psram.cpp
++++ b/tests/platforms/cortexm-pico2/glue/psram.cpp
+@@ -123,8 +123,9 @@ namespace psram
+         reg (QMI_DIRECT_TX) = cmd;
+         wait_until (reg (QMI_DIRECT_CSR), D_BUSY, false);
+         reg (QMI_DIRECT_CSR) &= ~D_CS1N;
+-        for (volatile std::uint32_t j = 0; j < 20; ++j)
++        for (volatile std::uint32_t j = 0; j < 20;)
+           {
++            j = j + 1;
+           }
+         (void) reg (QMI_DIRECT_RX);
+       }
+@@ -201,8 +202,9 @@ namespace psram
+         reg (QMI_DIRECT_TX) = (i == 0) ? CMD_RSTEN : CMD_RST;
+         wait_until (reg (QMI_DIRECT_CSR), D_BUSY, false);
+         reg (QMI_DIRECT_CSR) &= ~D_CS1N;
+-        for (volatile std::uint32_t j = 0; j < 200; ++j)
++        for (volatile std::uint32_t j = 0; j < 200;)
+           {
++            j = j + 1;
+           }
+         (void) reg (QMI_DIRECT_RX);
+       }
+diff --git a/tests/platforms/riscv-pico2/src/psram.cpp b/tests/platforms/riscv-pico2/src/psram.cpp
+index 659788b9..f3790b94 100644
+--- a/tests/platforms/riscv-pico2/src/psram.cpp
++++ b/tests/platforms/riscv-pico2/src/psram.cpp
+@@ -147,8 +147,9 @@ namespace psram
+         reg (QMI_DIRECT_TX) = cmd;
+         wait_until (reg (QMI_DIRECT_CSR), D_BUSY, false);
+         reg (QMI_DIRECT_CSR) &= ~D_CS1N;
+-        for (volatile std::uint32_t j = 0; j < 20; ++j)
++        for (volatile std::uint32_t j = 0; j < 20;)
+           {
++            j = j + 1;
+           }
+         drain_rx ();
+       }
+@@ -205,8 +206,9 @@ namespace psram
+         reg (QMI_DIRECT_TX) = (i == 0) ? CMD_RSTEN : CMD_RST;
+         wait_until (reg (QMI_DIRECT_CSR), D_BUSY, false);
+         reg (QMI_DIRECT_CSR) &= ~D_CS1N;
+-        for (volatile std::uint32_t j = 0; j < 200; ++j)
++        for (volatile std::uint32_t j = 0; j < 200;)
+           {
++            j = j + 1;
+           }
+         drain_rx ();
+       }
+-- 
+2.56.1
+

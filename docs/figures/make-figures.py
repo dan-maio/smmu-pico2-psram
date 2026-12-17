@@ -110,34 +110,37 @@ def column(svg, x, y, w, title, regions, end_addr, addr_w=88):
 # ---------------------------------------------------------------- memory maps
 def mem_sram():
     s = Svg(820, 700)
-    s.text(410, 24, "SRAM (512 KB at 0x20000000): the OS's data and the process slots", 14, weight="bold")
+    s.text(410, 24, "SRAM (512 KB at 0x20000000): the OS's data and the process pool", 14, weight="bold")
     arm = [
         ("0x20000000", 30, "os", [".data / .bss of the OS"]),
         ("0x20006000", 112, "vm", ["TLB page frames (s_frames)", "128 KB: 32 frames of 4 KB",
                                    "hold the resident VRAM pages"]),
-        ("0x20026000", 150, "app", ["process slots (s_procs) 187 KB", "4 slots, each:",
-                                    "24 KB image: app globals + heap", "16 KB main stack, 4 KB 2nd stack"]),
-        ("0x20054C80", 64, "os", ["rest of .data / .bss", "(TLB tables, buffers, ...)"]),
-        ("0x20067848", 34, "os", ["µOS++ heap 16 KB"]),
-        ("0x2006B848", 26, "os", ["boot stack 8 KB"]),
-        ("0x2006D848", 70, "free", ["free 67 KB"]),
+        ("0x20026000", 150, "app", ["SRAM pool (s_pool) 184 KB", "one block per process:",
+                                    "globals + heap + main stack", "(+ code without PSRAM);",
+                                    "2nd-thread stacks, rx / tx buffer"]),
+        ("0x20054000", 64, "os", ["rest of .data / .bss: process", "table 6 x 2,980 B, TLB, buffers"]),
+        ("0x2006B3A0", 34, "os", ["µOS++ heap 16 KB"]),
+        ("0x2006F3A0", 26, "os", ["boot stack 8 KB"]),
+        ("0x200713A0", 70, "free", ["free 51 KB"]),
         ("0x2007E000", 30, "guest", ["rv_sup 4 KB", "(RISC-V guests on Core 1)"]),
         ("0x2007F000", 30, "guest", ["mailbox 1 KB + rv_sup stack 3 KB"]),
     ]
     rv = [
         ("0x20000000", 40, "os", [".data / .bss of the OS"]),
-        ("0x2000A380", 150, "app", ["process slots (s_procs) 187 KB", "4 slots, each:",
-                                    "24 KB image: app globals + heap", "16 KB main stack, 4 KB 2nd stack"]),
-        ("0x2003A000", 112, "vm", ["TLB page frames (s_frames)", "128 KB: 32 frames of 4 KB"]),
-        ("0x2005A000", 64, "os", ["rest of .bss,", "irq + boot stacks (16 KB)"]),
-        ("0x2006EF70", 60, "os", ["µOS++ heap 45 KB", "(the rest of RAM)"]),
+        ("0x200093A0", 140, "app", ["SRAM pool (s_pool) 164 KB", "one block per process:",
+                                    "globals + heap + main stack", "(+ code without PSRAM);",
+                                    "2nd-thread stacks, rx / tx buffer"]),
+        ("0x200323A0", 30, "os", ["process table 6 x 2,932 B, ..."]),
+        ("0x20038000", 112, "vm", ["TLB page frames (s_frames)", "128 KB: 32 frames of 4 KB"]),
+        ("0x20058000", 64, "os", ["rest of .bss,", "irq + boot stacks (16 KB)"]),
+        ("0x2006D050", 60, "os", ["µOS++ heap 52 KB", "(the rest of RAM)"]),
         ("0x2007A000", 70, "guest", ["arm_sup 20 KB", "(ARM guests on Core 1,", "their C++ runtime)"]),
         ("0x2007F000", 30, "guest", ["mailbox 1 KB + arm_sup stack 3 KB"]),
     ]
     column(s, 120, 70, 270, "ARM root", arm, "0x20080000")
     column(s, 530, 70, 270, "RISC-V root", rv, "0x20080000")
     s.text(410, 655, "The OS's code runs from flash (only libtlb_smmu's hot code is in SRAM). "
-           "Step 2 turns the 4 fixed slots into one pool.", 11, fill="#555")
+           "Up to 6 processes share the pool (step 2).", 11, fill="#555")
     legend(s, 150, 684, ["os", "app", "vm", "guest", "free"])
     s.save("mem-sram")
 
@@ -284,7 +287,7 @@ def sd_layout():
 
 def slot_layout():
     s = Svg(820, 330)
-    s.text(410, 24, "Where an app lives (one process slot)", 14, weight="bold")
+    s.text(410, 24, "Where an app lives (one process)", 14, weight="bold")
     # with PSRAM
     s.text(40, 62, "With PSRAM (the usual case)", 12.5, "start", "bold")
     y = 74
@@ -293,14 +296,15 @@ def slot_layout():
     s.rect(300, y, 90, 54, "app", fill="#cfe6c4")
     s.lines(345, y + 27, ["globals", ".data .bss"], 10.5)
     s.rect(390, y, 150, 54, "app", fill="#eef7ea")
-    s.lines(465, y + 27, ["heap  ->", "(the rest)"], 10.5)
+    s.lines(465, y + 27, ["heap  ->", "8 KB (ARM apps)"], 10.5)
     s.rect(550, y, 140, 54, "os")
     s.lines(620, y + 27, ["main stack", "16 KB"], 10.5)
-    s.rect(700, y, 80, 54, "os")
-    s.lines(740, y + 27, ["2nd stack", "4 KB"], 10.5)
-    s.text(420, y + 72, "slot image 24 KB (SRAM)", 10.5, fill="#555")
-    s.path(f"M300,{y + 62} L540,{y + 62}", stroke="#888")
+    s.rect(710, y, 70, 54, "os")
+    s.lines(745, y + 27, ["2nd stack", "4 KB"], 10.5)
+    s.text(495, y + 72, "one block of the SRAM pool (sizes: UNIX_APP_NEEDS or the defaults)", 10.5, fill="#555")
+    s.path(f"M300,{y + 62} L690,{y + 62}", stroke="#888")
     s.text(155, y + 72, "code: one block per app", 10.5, fill="#555")
+    s.text(745, y + 72, "own block", 10.5, fill="#555")
     s.text(410, y + 94, "exec reads the file into the largest free gap of the app area; the gap then shrinks to the code",
            10.5, fill="#555", italic=True)
     # without PSRAM
@@ -309,15 +313,15 @@ def slot_layout():
     s.rect(40, y, 330, 54, "app")
     s.lines(205, y + 27, ["everything the loader places", ".text .rodata .data .bss .init/.fini, exidx"], 10.5)
     s.rect(370, y, 170, 54, "app", fill="#eef7ea")
-    s.lines(455, y + 27, ["heap  ->", "(the rest)"], 10.5)
+    s.lines(455, y + 27, ["heap  ->", "8 KB (ARM apps)"], 10.5)
     s.rect(550, y, 140, 54, "os")
     s.lines(620, y + 27, ["main stack", "16 KB"], 10.5)
-    s.rect(700, y, 80, 54, "os")
-    s.lines(740, y + 27, ["2nd stack", "4 KB"], 10.5)
-    s.path(f"M40,{y + 62} L540,{y + 62}", stroke="#888")
-    s.text(290, y + 76, "slot image 24 KB", 10.5, fill="#555")
-    s.path(f"M40,{y + 88} L690,{y + 88}", stroke="#a84a4a", dash=True)
-    s.text(365, y + 102, "the file is read here at exec (image + main stack, 40 KB), then dropped", 10.5,
+    s.rect(710, y, 70, 54, "os")
+    s.lines(745, y + 27, ["2nd stack", "4 KB"], 10.5)
+    s.path(f"M40,{y + 62} L690,{y + 62}", stroke="#888")
+    s.text(365, y + 76, "one block of the SRAM pool", 10.5, fill="#555")
+    s.path(f"M40,{y + 88} L780,{y + 88}", stroke="#a84a4a", dash=True)
+    s.text(410, y + 102, "the file is read into the pool's largest free block at exec, then dropped: the block shrinks", 10.5,
            fill="#a84a4a", italic=True)
     s.save("slot-layout")
 
@@ -327,7 +331,7 @@ def pool_block():
     s.text(410, 22, "Step 2: one contiguous block of the SRAM pool per process, sized from its needs", 13, weight="bold")
     y = 40
     s.rect(40, y, 330, 50, "app", fill="#cfe6c4")
-    s.lines(205, y + 25, [".data .bss .init/.fini_array", "(apps loaded in PSRAM only)"], 11)
+    s.lines(205, y + 25, [".data .bss", "(+ the code, without PSRAM)"], 11)
     s.rect(370, y, 230, 50, "app", fill="#eef7ea")
     s.lines(485, y + 25, ["heap", "(UNIX_APP_NEEDS .heap)"], 11)
     s.rect(600, y, 180, 50, "os")

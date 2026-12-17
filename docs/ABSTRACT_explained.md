@@ -570,7 +570,7 @@ cold 4 KB pages onto a dedicated raw partition on the onboard microSD card:
 
 2. **32 KB unified swap bitmap (`g_swap_bitmap[8192]`):** tracks all
    `262,144` × 4 KB slots (`1 bit/slot`). On every dirty eviction,
-   `swap_alloc_l()` always checks PSRAM slots `0..1,791` first via
+   `swap_alloc_l()` always checks PSRAM slots `0..1,663` first via
    `__builtin_ctz`. Only when all 6.5 MB of PSRAM are full does a **circular
    rover** (`G.swap_hand`) allocate across SD slots `1,664..262,143`, spreading
    writes evenly across the partition on top of the card's internal FTL.
@@ -740,12 +740,12 @@ RISC-V apps run natively on both cores; Arm apps hot-switch
 ## 3.2 Interactive Shell Commands
 
 The shell provides full line editing (arrow keys, Home/End, Delete, 16-entry
-history, `Ctrl-C`, `Ctrl-L`) and non-blocking multitasking for up to **4
-concurrent processes** (`kMaxProcs = 4`):
+history, `Ctrl-C`, `Ctrl-L`) and non-blocking multitasking for up to **6
+concurrent processes** (`kMaxProcs`, `max_procs` in `os_config.json`):
 
 *Codebase involved:*
 
-- shell implementation in `tests/rp2350-unix-lite/main.cpp` (`kMaxProcs = 4`, process slots, line-editor/parser)
+- shell implementation in `tests/rp2350-unix-lite/main.cpp` (`kMaxProcs`, the process table and SRAM pool, line-editor/parser)
 - terminal scripts under `rp2350-unix-mixt/`
 
 *Explanation: The shell reads/edit commands interactively with history and control keys, and it can keep up to four process slots active simultaneously without blocking the prompt on one app.*
@@ -1201,7 +1201,7 @@ folder, and CMake recompiles only what the change affects:
 
 4. **The apps:** `cmake/guest-apps.cmake` (`app_elf()`) builds libunix for
    both ISAs, then every app of `apps/`, `apps_rv/`, `solver/` and
-   `tests/rp2350-unix-mixt/` into a relocatable `.ELF` (at most 40,959 B).
+   `tests/rp2350-unix-mixt/` into a relocatable `.ELF` (at most the root's SRAM pool − 1 B).
    Then `cmake/seed-apps.py` packs them into `build/<root>/gen/seed_apps.h`
    (`seed_apps_rv.h` for the RISC-V root), so the board seeds FAT32
    Partition 1 at boot. Only the apps chosen with `APPS` / `EXTRA_APPS` are
@@ -1412,13 +1412,14 @@ the compiler makes with `-r` (`ET_REL`), with no packer and no host tool. At
 `exec`, the OS:
 
 - reads it into the PSRAM app area (512 KB at `0x11080000`; without PSRAM,
-  into the free slot's image area and main stack, 40 KB, so a file is at
-  most **40,959 B**);
+  into the largest free block of the **SRAM pool**: 184 KB on the ARM root,
+  164 KB on the RISC-V root);
 - runs it natively if its `e_machine` is the root's ISA, else as a guest on
   Core 1 — the app source does not need to know which root is booted;
-- places its code in the app area and its globals in the slot's **24 KB
-  image area** (the rest is the app's heap; without PSRAM the code goes
-  there too), resolves its imports by name and
+- places its code in the app area and its globals in **one block of the
+  SRAM pool**, followed by its heap (8 KB, ARM apps) and its main stack
+  (sizes from `UNIX_APP_NEEDS`, or the defaults; without PSRAM the code
+  goes in the block too); up to 6 apps run at once; it resolves its imports by name and
   applies its relocations (SCL's `scl::reloc`; ARM `SHT_REL`, RISC-V
   `SHT_RELA`);
 - calls `app_entry (sys, arg)`: libunix's `crt0` keeps `sys` and calls
@@ -1426,24 +1427,25 @@ the compiler makes with `-r` (`ET_REL`), with no packer and no host tool. At
 
 *Codebase involved:*
 
-- `tests/rp2350-unix-lite/main.cpp` (`proc_spawn`, `elf_load`, `elf_placed_bytes`, `proc_slot_t`)
+- `tests/rp2350-unix-lite/main.cpp` (`proc_spawn`, `elf_load`, `elf_placed_bytes`, `elf_needs`, `blk_alloc`, `proc_slot_t`)
 - SCL `scl::reloc` (`build/xpacks/@dan-maio/SCL-shared-new`, patches in `patches/SCL-shared-new/`)
 - `tests/rp2350-unix-lite/libunix/crt0.c`
 - `unix_args_t`, `unix_api_t` in `tests/rp2350-unix-lite/unix_abi.h`
 
-*Explanation: The app file is what the compiler produces: sections, symbols and relocations, not yet at an address. The OS decides where the app goes (a free slot), copies its sections there and fixes every address in it, so an app can use global variables, constant tables with pointers and C++ vtables. The ELF header's machine field says whether it is ARM or RISC-V code, which decides native execution or the guest supervisor.*
+*Explanation: The app file is what the compiler produces: sections, symbols and relocations, not yet at an address. The OS decides where the app goes (a block of the SRAM pool, and the PSRAM app area for its code), copies its sections there and fixes every address in it, so an app can use global variables, constant tables with pointers and C++ vtables. The ELF header's machine field says whether it is ARM or RISC-V code, which decides native execution or the guest supervisor.*
 
 **Stacks & float:** 16 KB main stack (4 KB for a native app's optional second
-thread). Arm apps use the hardware single-precision FPU (`-mfloat-abi=hard
+thread, taken from the pool when the app creates it; an app can ask for
+other sizes with `UNIX_APP_NEEDS`). Arm apps use the hardware single-precision FPU (`-mfloat-abi=hard
 -mfpu=fpv5-sp-d16`); Hazard3 has no FPU, so RISC-V apps link libgcc's soft
 float into the app (`-lgcc`).
 
 *Codebase involved:*
 
-- `proc_slot_t` (`stack0`, `stack1`) in `main.cpp`
+- `proc_slot_t` (`stack_lo`, `stack_sz`, `tstack`), `elf_needs`, `sys_thread_create` in `main.cpp`
 - `tests/rp2350-unix-mixt/elf-app.mk` (`ARM_FLAGS`, `RV_LIBS`)
 
-*Explanation: Each app has its own stacks in its slot. Floating point is done in hardware on Cortex-M33 and by library routines on Hazard3; those routines are inside each RISC-V app, so the same file runs on both roots.*
+*Explanation: Each app has its own stacks in the SRAM pool. Floating point is done in hardware on Cortex-M33 and by library routines on Hazard3; those routines are inside each RISC-V app, so the same file runs on both roots.*
 
 **C++:** ARM apps may use global objects, `new` / `delete`, exceptions and
 RTTI. The runtime is not in the app: it is in the ARM root's OS for native

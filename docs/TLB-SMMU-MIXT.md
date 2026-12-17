@@ -112,7 +112,7 @@ reset the probe's internal UART ring buffer automatically on open (Section 6.5.8
 | CMake preset → build folder | `arm` → `build/arm/` | `riscv` → `build/riscv/` |
 | ELF | `rp2350-unix-lite.elf` | `rp2350-unix-mixt-rv.elf` |
 | Boot self-test with the 16 built-in apps (board, 250 MHz) | **71/71 PASS** (`0` SD err, `32/32` frames free) | **71/71 PASS** (`0` SD err, `32/32` frames free) |
-| Boot self-test with all 35 apps and 18 libraries, `--all` (board, 250 MHz) | **140 checks** (with uosapi-arm, the µOS++ API, and the 7 library test apps, 2 as guests) | **136 checks** (cppdemo-arm and cppeh-arm as ARM guests; the 7 library test apps, 5 as guests) |
+| Boot self-test with all 35 apps and 18 libraries, `--all` (board, 250 MHz) | **145 checks** (with uosapi-arm, the µOS++ API, and the 7 library test apps, 2 as guests) | **141 checks** (cppdemo-arm and cppeh-arm as ARM guests; the 7 library test apps, 5 as guests) |
 | `mux.py --test` / `test-shell.py` (board) | PASS / 26 of 26 | PASS / 26 of 26 |
 
 Both roots share the guest mailbox at `0x2007F000` (1 KB) and the guest
@@ -127,15 +127,16 @@ The CMake images of this folder were flashed and used on the board with
 **SRAM use** (the CMake builds, `--all`). ARM root: RAM is 504 KB
 (`0x20000000`–`0x2007E000`; the top 8 KB are for the RISC-V guest
 supervisor, the mailbox and its stack). `.data` + `.bss` end at
-`0x20067B60`, then the 16 KB µOS++ heap and the 8 KB stack, top
-`0x2006DB60`: 66,720 B stay free. RISC-V root: RAM is 488 KB
+`0x2006B3A0`, then the 16 KB µOS++ heap and the 8 KB stack, top
+`0x200713A0`: 52,320 B stay free. RISC-V root: RAM is 488 KB
 (`0x20000000`–`0x2007A000`; the top 24 KB are `arm_sup`, 20 KB with the C++
 runtime of ARM guests, the mailbox and its stack). `.data` + `.bss` end at
-`0x2006B010`, then the irq and boot stacks (16 KB), and the rest is the
-µOS++ heap: 45,040 B (`0x2006F010`–`0x2007A000`). The kernel code stays in
-flash on both. The four app slots take about 188 KB of that (each: a 24 KB image
-area for the app's data and heap, and its code without PSRAM, `app_image_kb`; 16 KB main stack;
-4 KB second-thread stack; `docs/cpp_apps_design.md` §8).
+`0x20069050`, then the irq and boot stacks (16 KB), and the rest is the
+µOS++ heap: 53,168 B (`0x2006D050`–`0x2007A000`). The kernel code stays in
+flash on both. The apps' memory is the SRAM pool inside `.bss`: 184 KB on
+ARM, 164 KB on RISC-V, one block per process (globals, heap, main stack;
+its code too without PSRAM) and the second-thread stacks; the process
+table adds 6 entries of about 3 KB (`docs/cpp_apps_design.md` §8).
 
 # 4. One Source File, Two Builds: What Actually Differs
 
@@ -283,11 +284,14 @@ the µOS++ tests:
 | `micro-os-plus-iii-devices-rp2xxx` | `smp` | `micro-os-plus::soc-rp2350` (ARM root) |
 | `micro-os-plus-iii-riscv` | `smp` | `micro-os-plus::riscv` (RISC-V root) |
 
-Then it commits the two local kernel patches of `patches/micro-os-plus-iii/`,
+Then it commits the four local patches of `patches/micro-os-plus-iii/`,
 on a branch named `tlb-smmu-local` in the kernel clone:
 - `scheduler::cpu_online()`, CPU hot-plug: Core 1 leaves scheduling for a
   guest app and joins it again afterwards (Section 5);
-- wake placement (Section 5.4).
+- wake placement (Section 5.4);
+- two fixes of the platforms' PSRAM code: no `++` on a volatile delay
+  counter (`-Wvolatile`), and the ARM root really drains the direct-mode
+  RX FIFO (README §5.1).
 
 Running the script again changes nothing. The branches and the URL can be
 changed with `UOS_KERNEL_BRANCH`, `UOS_CORTEXM_BRANCH`, `UOS_RISCV_BRANCH`,
@@ -316,8 +320,8 @@ its own options:
 | `APPS` | `all` (`shell.sh`: `none`) | built-in apps in the image and on the card: `all`, `none`, or names (`--all`, `--apps`, 6.2.1) |
 | `EXTRA_APPS` | empty | your own prebuilt apps, absolute paths, a `;` list (`--app`, 6.2.1) |
 
-The OS's sizes (`frames_kb`, `max_procs`, `app_image_kb`, the stacks, the
-guest tasks, the PSRAM app area, the flash and app store) are not `-D`
+The OS's sizes (`frames_kb`, `max_procs`, the SRAM pool, the default
+stacks and heap, the guest tasks, the PSRAM app area, the flash and app store) are not `-D`
 options: they are in `os_config.json`, turned into `gen/os_config.h` at
 configure time (README §6.6).
 
@@ -427,9 +431,9 @@ build the apps into the image, and `main.cpp` writes them at every boot:
   name. A relative path is taken from the folder `shell.sh` is called
   from. The name is at most 63 characters of letters, digits, `-` and `_`,
   with one dot (`myapp-arm.elf`), and must not be one of
-  the chosen built-in apps or `README.TXT`, and the file must be 1 to 40,959
-  bytes (so it also loads without PSRAM, when `exec` reads it into the
-  slot's image area and main stack before the app starts). Otherwise the build stops with a message. The build doesn't check
+  the chosen built-in apps or `README.TXT`, and the file must be 1 byte to
+  the root's SRAM pool − 1 (188,415 B on ARM, 167,935 B on RISC-V), so it
+  can also be read without PSRAM, into the pool's largest free block. Otherwise the build stops with a message. The build doesn't check
   the app itself: `exec` does (an ARM or RISC-V ELF relocatable object).
 - **Only the chosen apps are compiled** and put in flash. The boot log
   lists them under `Installed apps (N):` (`N = 0` by default).
@@ -508,12 +512,12 @@ Prompt `rp2350-arm:/# ` (ARM root) or `rp2350-riscv:/# ` (RISC-V root), full lin
 | `ls`, `cat <f>`, `write <f> <text>`, `rm <f> [...]` | FAT32 files on partition 1; `rm` takes several names and the wildcards `*` / `?` (`rm *.LOG`) |
 | `rx <f> <size>`, `tx <f>` | CRC32-checked file transfer (used by `xfer.py`) |
 | `exec <bin> [arg]` | start one app in the background (native or guest, decided by its header) |
-| `spawn <b1> [b2..b4]` | start up to 4 apps at once |
+| `spawn <b1> [b2..]` | start up to 6 apps at once (`max_procs`) |
 | `ps` | processes: PID, ARCH, TTY, threads, affinity, ASID, state |
 | `kill <pid>`, `kill <name>`, `kill all` (several allowed) | ask apps to stop (they see `should_stop()`), then reap them |
 | `wait` | wait until all apps have finished (`Ctrl-C` aborts) |
 | `shm`, `shm rm <name>`, `shm clear` | list / remove shared-memory segments |
-| `free` | SRAM frames, VRAM, flash (kernel image, app store), the PSRAM app area, tiered swap (PSRAM 6.5 MB vs SD cold spill), and TLB statistics |
+| `free` | TLB frames, the SRAM process pool (`Proc Pool`), VRAM, flash (kernel image, app store), the PSRAM app area, tiered swap (PSRAM 6.5 MB vs SD cold spill), and TLB statistics |
 | `sdbench` | live 256 KB (`64 × 4 KB`) microSD write/read + word-verify + 4 KB PSRAM benchmark (Section 6.6) |
 | `vtest` | 16 MiB `new[]`/`delete[]` + 16 MiB `.vram_bss` test of the kernel's own virtual memory |
 | `mux on`, `mux off` | framed multi-terminal mode (used by `mux.py`) |
@@ -558,7 +562,7 @@ The board has exactly **one** text connection to the PC:
 - **On the PC:** that bridge appears as **`/dev/ttyACM0`**.
 
 The shell, every app, and the boot self-test all share this one line. Up to
-4 apps can run at once and each may print and read the keyboard, so the
+6 apps can run at once and each may print and read the keyboard, so the
 output must be kept apart and every key must reach the right program.
 **Multiplexing** ("muxing") does that: each piece of text that crosses the
 line carries a small label that says which terminal it belongs to.
@@ -745,7 +749,7 @@ The OS keeps running meanwhile: a pushed app can be run with `exec` at once.
 
 | Way | Reflash? | Notes |
 |---|---|---|
-| `xfer.py push` (`./shell.sh --push FILE [NAME]`) | no | over the serial line; the card stays in the board; at most **40 KB** per file (the board receives into a free process slot's 40 KB, as an app file; one of the 4 slots must be free) |
+| `xfer.py push` (`./shell.sh --push FILE [NAME]`) | no | over the serial line; the card stays in the board; at most **164 KB** per file (`xfer.py`: the board receives into the largest free block of its SRAM pool; running apps can leave less) |
 | SD card in a PC card reader | no | partition 1 is ordinary FAT32: copy the files, put the card back, reset the board; no size limit |
 | built into the firmware (`./shell.sh --root … --app FILE`, 6.2.1) | yes | the way `hello-arm.elf` … `mat-riscv.elf` get there |
 
@@ -1045,15 +1049,17 @@ from `exec NAME args`).
 ## 8.2 The rules (both ISAs)
 
 - **Global and static variables are fine:** `.data` and `.bss` are placed
-  in the slot with the code.
+  in the process's block of the SRAM pool.
 - **No C library** from the toolchain: libunix gives `printf`, the string
   functions and the calls into the OS (`new_app.md` §4).
 - **Size limit:** with PSRAM, the file fits in the largest free gap of the
-  512 KB PSRAM app area, where the code goes, and the globals in the 24 KB
-  image area. Without PSRAM, the file is at most 40,959 bytes and what the
-  loader places at most 24 KB (`new_app.md` §7).
+  512 KB PSRAM app area, where the code goes, and globals + heap + main
+  stack in a block of the SRAM pool. Without PSRAM, the file and what the
+  loader places (+ heap + stack) must fit in the pool's largest free block
+  (`new_app.md` §7).
 - **Stack:** 16 KB for the app's main thread (on a guest too), 4 KB for the
-  second thread of a native app. Bigger data goes to VRAM, not the stack.
+  second thread of a native app, unless it declares other sizes
+  (`UNIX_APP_NEEDS`, `new_app.md` §13). Bigger data goes to VRAM, not the stack.
 - **Float:** Arm apps have the hardware FPU (single precision,
   `-mfloat-abi=hard -mfpu=fpv5-sp-d16`). **Hazard3 has no FPU**: a RISC-V app
   is linked with `-lgcc`, which adds the software float routines; libunix's
@@ -1146,7 +1152,7 @@ the flags of `elf-app.mk`), then `./shell.sh --push myapp-arm.elf` and
 | | Native app | Guest app |
 |---|---|---|
 | Runs on | either core, moves between them | Core 1 only |
-| Scheduling | µOS++ threads, preemptive | guest supervisor, cooperative round-robin (up to 4 guest apps) |
+| Scheduling | µOS++ threads, preemptive | guest supervisor, cooperative round-robin (up to `guest_max_tasks` guest apps, 6) |
 | `thread_create` | works (1 extra thread) | returns `-1` |
 | C++ runtime (constructors, `new`, exceptions) | ARM apps: from the ARM root's OS; RISC-V apps: constructors only | ARM guests: from `arm_sup`; RISC-V guests: constructors only (`rv_sup`) |
 | VRAM access | trapped locally | trapped on Core 1, served by `guest-proxy` on Core 0 (slower) |
@@ -1287,7 +1293,8 @@ prebuilt with `--app FILE.ELF`, or simply copied to a running board with
 | OpenOCD cannot flash after a RISC-V run | Arm debug ports unavailable | rescue reset (7.1), then flash |
 | RISC-V root hangs at SD initialisation | Hazard3 cycle counter stopped (`mcountinhibit`) | fixed in the RISC-V port (cleared on both harts) |
 | `exec: '...' is not an .ELF app` | a file that is not an ELF relocatable object | rebuild it with `elf-app.mk` (`new_app.md`) |
-| `exec: all 4 process slots busy` | 4 apps already running | `ps`, then `kill` |
+| `exec: all 6 process slots busy` | 6 apps already running (`max_procs`) | `ps`, then `kill` |
+| `exec: 'X' needs N bytes of SRAM (…); the pool's largest free block is L` | the SRAM pool is too full for this app | `ps`, then `kill`; or declare smaller needs (`new_app.md` §13) |
 | An app's thread call returns `-1` | it runs as a guest | threads exist only for native apps |
 | `tlb_sd_init` returns `-5` (`TLB_E_IO`) right after switching to `--sdio` | microSD card is still latched in SPI mode from an earlier `--spi` run (SD spec) | power-cycle the board once (unplug/replug USB or re-insert the microSD card); subsequent SDIO flashes need no power cycle |
 | UART output lags by ~1 KB or stops mid-line until Enter is pressed | XV-Link (`0416:5951`) internal 1 KB CDC-ACM ring buffer overflowed while `/dev/ttyACMx` was closed (Section 6.5.8) | fixed automatically in `mux.py`, `term.py`, and `xfer.py` (`9600 -> 115200` `SET_LINE_CODING` bounce on open + 2 s startup pause in `main.cpp`); for external tools like `tio`, run `stty -F /dev/ttyACMx 9600 && stty -F /dev/ttyACMx 115200` |
