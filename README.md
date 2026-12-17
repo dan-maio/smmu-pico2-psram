@@ -536,12 +536,13 @@ image is byte-identical whatever folder the project is in.
 3. **Build:**
    `cmake --preset <root> -DSYS_KHZ=… -DSD_SPI_MHZ=… -DSD_PIO_SDIO=… -DINTERACTIVE_SHELL=ON -DAPPS=… -DEXTRA_APPS=…`,
    then `cmake --build --preset <root>`.
-   **If the image is unchanged, steps 4 and 5 are skipped.** `shell.sh`
+   **If the image is unchanged, the flash is skipped.** `shell.sh`
    keeps the root and a SHA-256 of the ELF it last flashed in
    `build/.flashed`. When the new build has the same root and the same
-   hash, it prints `Image unchanged since the last flash ...: not flashing`
-   and goes on to step 6. The board is not reset either: it keeps running,
-   with what is on its SD card. Every change that matters changes the ELF:
+   hash, it prints `Image unchanged since the last flash ...: not flashing`,
+   resets the board over SWD (the same rescue reset and `reset run`, without
+   `program`), so it boots again and the boot self-test runs, and goes on
+   to step 6. Every change that matters changes the ELF:
    sources, `--sdio` / `--sd-mhz`, `--all` / `--apps` / `--app`.
    `--flash` flashes anyway; use it when something else flashed the board
    since (`run.sh`, another tool, another copy of the project), because

@@ -32,7 +32,8 @@
 #
 # Flashing: shell.sh flashes only when the built image differs from the one
 # it flashed last (root + SHA-256 of the ELF, kept in build/.flashed). If
-# nothing changed, it skips the flash and goes on to the terminal / tests.
+# nothing changed, it skips the flash but still resets the board over SWD,
+# so it boots again and the boot self-test runs; then the terminal / tests.
 #   --flash                            # flash anyway (e.g. after run.sh or
 #                                      # another tool flashed the board)
 
@@ -207,7 +208,34 @@ if [ "$MODE" = "flash" ]; then
   FLASH_STAMP="build/.flashed"
   IMG_ID="${ROOT_ISA} $(sha256sum "$ELF" | cut -d' ' -f1)"
   if [ "$FORCE_FLASH" = 0 ] && [ -f "$FLASH_STAMP" ] && [ "$(cat "$FLASH_STAMP")" = "$IMG_ID" ]; then
-    echo "==> Image unchanged since the last flash (root=${ROOT_ISA}): not flashing (--flash forces it)."
+    echo "==> Image unchanged since the last flash (root=${ROOT_ISA}): not flashing (--flash forces it); resetting over SWD..."
+    # The same two steps as the flash below, without "program": the rescue
+    # reset, then halt Core 0 and "reset run" (the boot ROM starts the image,
+    # ARM or RISC-V). As there, a RISC-V image takes the Cortex-M33 debug
+    # ports away after the reset and OpenOCD exits 1: success is the halt.
+    "$OPENOCD" \
+      -f interface/cmsis-dap.cfg -c "cmsis-dap vid_pid 0x0416 0x5951" \
+      -c "adapter speed 2000" -c "set FLASHSIZE 0x1000000" \
+      -c "set RESCUE 1" -c "gdb port disabled" -c "telnet port disabled" -c "tcl port disabled" \
+      -f target/rp2350.cfg -c "init; shutdown" >/dev/null 2>&1 || true
+    OCD_LOG="${TMPDIR:-/tmp}/rp2350-reset.$$.log"
+    "$OPENOCD" \
+      -f interface/cmsis-dap.cfg -c "cmsis-dap vid_pid 0x0416 0x5951" \
+      -c "adapter speed 2000" -c "set FLASHSIZE 0x1000000" \
+      -c "set USE_CORE { cm0 cm1 }" -c "set USE_SMP 0" \
+      -c "gdb port disabled" -c "telnet port disabled" -c "tcl port disabled" \
+      -f target/rp2350.cfg \
+      -c "init" \
+      -c "targets rp2350.cm0; halt; mww 0x40120158 0; mww 0x40018004 0x01000000; mww 0x40018004 0; rp2350.cm1 arp_examine" \
+      -c "reset run" \
+      -c "shutdown" >"$OCD_LOG" 2>&1 || true
+    if grep -q "halted" "$OCD_LOG"; then
+      echo "==> Board reset (${ROOT_ISA} root): the boot self-test runs again."
+    else
+      echo "WARNING: the SWD reset failed; the board was not restarted (OpenOCD log follows)"
+      cat "$OCD_LOG"
+    fi
+    rm -f "$OCD_LOG"
   else
     rm -f "$FLASH_STAMP"   # kept only after a verified flash
     echo "==> Flashing ${ELF} (root=${ROOT_ISA}) to Waveshare RP2350-PiZero..."
