@@ -31,7 +31,7 @@ exceptions and RTTI on both roots (Section 6).
 |---|---|---|
 | Virtual address window | 256 MB (`0x60000000`–`0x6FFFFFFF`), 4 KB pages | 255 MB private / ASID + 1 MB global SHM |
 | Page tables & Soft-TLB | 2-level demand `L1 → L2` (PSRAM) + per-core 32-entry 2-way ASID TLB | `~2.12 µs` TLB hit (`2.13×` vs 1-entry cache), `0 B` SRAM for L2 |
-| 3-tier memory backing | 128 KB SRAM cache + **6.5 MB PSRAM DMA (125 MHz)** + **1 GB microSD** | PSRAM **56.3 / 44.9 MB/s** (ARM), **54.1 / 43.5 MB/s** (RV32); SD **3.44 MB/s** SPI1 (default) / **4.93 MB/s** opt-in PIO 4-bit SDIO |
+| 3-tier memory backing | 128 KB SRAM cache + **5.5 MB (ARM) / 6.5 MB (RISC-V) PSRAM DMA (125 MHz)** + **1 GB microSD** | PSRAM **56.3 / 44.9 MB/s** (ARM), **54.1 / 43.5 MB/s** (RV32); SD **3.44 MB/s** SPI1 (default) / **4.93 MB/s** opt-in PIO 4-bit SDIO |
 | Dual-root SMP + cross-ISA | Unpinned µOS++ IIIe SMP; live `ARCHSEL` Core 1 switch | boot self-test with all 35 apps and 18 libraries: **140 checks** (`--all`, ARM root; 136 on the RISC-V root); `mux.py` and `test-shell.py` pass on both roots |
 | Real 1000×1000 float solvers | `mat-arm.elf` (6.4 MB, hw FPU) & `mat-riscv.elf` (4.0 MB, soft-float) | **23.6 s** (`mat-arm`) & **13.4 s** (`mat-riscv`), `max\|x-x_true\| < 5e-6 PASS`, `0` SD wear |
 
@@ -87,11 +87,11 @@ therefore keeps a **32-entry, 2-way set-associative Software TLB** (`16 sets ×
 | Tier | Physical Medium | Capacity | Role & Throughput |
 |---|---|---:|---|
 | **Tier 1 (Hot)** | Internal SRAM | `128 KB` (`32 × 4 KB` frames) | Resident active pages, Clock-LRU eviction |
-| **Tier 2 (Fast Swap)** | Uncached QSPI PSRAM (`0x15180000`) | **`6.5 MB`** (`1,664` slots) | Auto-tuned **125.0 MHz** QMI (`CLKDIV=2`, centered `RXDELAY`, 64 KB DMA-verified at boot) + **RP2350 32-bit DMA CH0**: **56.3 MB/s wr (`71 µs`) / 44.9 MB/s rd (`89 µs`)** on ARM; **54.1 / 43.5 MB/s** on RISC-V |
-| **Tier 3 (Cold Swap)** | microSD MBR Partition 2 (`0x82`) | **`1 GB`** (`262,080` slots) | Automatic spill when working sets exceed 6.5 MB; **SPI1 @ 41.66 MHz** default (**3.44 MB/s rd / ~2.0–2.5 MB/s wr**), or opt-in **PIO0 4-bit SDIO @ 41.66 MHz** (**4.93 MB/s rd / 2.7 MB/s wr**) |
+| **Tier 2 (Fast Swap)** | Uncached QSPI PSRAM (`0x15280000` ARM, `0x15180000` RISC-V) | **`5.5 MB`** ARM (`1,408` slots), **`6.5 MB`** RISC-V (`1,664` slots) | Auto-tuned **125.0 MHz** QMI (`CLKDIV=2`, centered `RXDELAY`, 64 KB DMA-verified at boot) + **RP2350 32-bit DMA CH0**: **56.3 MB/s wr (`71 µs`) / 44.9 MB/s rd (`89 µs`)** on ARM; **54.1 / 43.5 MB/s** on RISC-V |
+| **Tier 3 (Cold Swap)** | microSD MBR Partition 2 (`0x82`) | **`1 GB`** (`262,080` slots) | Automatic spill when working sets exceed the PSRAM tier; **SPI1 @ 41.66 MHz** default (**3.44 MB/s rd / ~2.0–2.5 MB/s wr**), or opt-in **PIO0 4-bit SDIO @ 41.66 MHz** (**4.93 MB/s rd / 2.7 MB/s wr**) |
 
-`swap_alloc_l()` always fills the 6.5 MB PSRAM bitmap first (`__builtin_ctz`) and
-spills to microSD only above 6.5 MB. Workloads up to 6.5 MB run with **zero microSD
+`swap_alloc_l()` always fills the PSRAM part of the bitmap first (`__builtin_ctz`) and
+spills to microSD only when it is full. Workloads that fit it (5.5 MB on ARM, 6.5 MB on RISC-V) run with **zero microSD
 wear**.
 
 ## 2.5 Kernel C++ Virtual Memory & POSIX Virtual-Memory API
@@ -132,12 +132,12 @@ Clock-LRU eviction, zero-IPI shootdown, and 3-tier swapping:
    SD traffic.
 3. **Cold swap path (TLB miss + all 32 SRAM frames full):**
    - Page walk reads `space->l1[2]` (SRAM) → L2 table at `0x11001800` (PSRAM)
-     → `pte[5]` = `SWAPPED(slot 412)` (`412 < 1664` → PSRAM `0x1531C000`).
+     → `pte[5]` = `SWAPPED(slot 412)` (`412 < 1,408`, ARM root → PSRAM `0x1541C000`).
    - Clock-LRU picks dirty victim frame #17 (`0x20017000`, `VPN = 0x0014`),
      shoots down `0x00030014` in both Core 0 and Core 1 TLBs, allocates free
      fast-tier PSRAM slot #519 (`0x15387000`), and **DMA CH0** writes 4 KB at
-     125 MHz in **`71 µs`** (or spills to microSD Partition 2 slot `>= 1664`
-     if >6.5 MB is swapped out).
+     125 MHz in **`71 µs`** (or spills to microSD Partition 2 slot `>= 1,408`
+     if more than 5.5 MB is swapped out).
    - **DMA CH0** reads slot #412 (`0x1531C000 → 0x20017000`) in **`89 µs`**,
      marks `pte[5]` resident, inserts `0x00030205` into `G.tlb[0][6]`, loads
      `s0` from `0x20017028`, and resumes (`~160 µs` total vs `~3.3 ms` on SD).
@@ -146,7 +146,7 @@ Clock-LRU eviction, zero-IPI shootdown, and 3-tier swapping:
 
 ## 2.7 How the 1 GB microSD Swap Works
 
-When total swapped-out memory exceeds the 6.5 MB PSRAM fast tier (for example
+When total swapped-out memory exceeds the PSRAM fast tier (for example
 during `vtest` 16 MiB or `vmem-arm.elf` 16 MB), `libtlb_smmu` seamlessly spills
 cold 4 KB pages onto a dedicated raw partition on the onboard microSD card:
 
@@ -161,9 +161,9 @@ cold 4 KB pages onto a dedicated raw partition on the onboard microSD card:
    by `fat32.cpp`) completely untouched by paging traffic.
 2. **32 KB unified swap bitmap (`g_swap_bitmap[8192]`):** tracks all
    `262,144` × 4 KB slots (`1 bit/slot`). On every dirty eviction,
-   `swap_alloc_l()` always checks PSRAM slots `0..1,663` first via
-   `__builtin_ctz`. Only when all 6.5 MB of PSRAM are full does a **circular
-   rover** (`G.swap_hand`) allocate across SD slots `1,664..262,143`, spreading
+   `swap_alloc_l()` always checks PSRAM slots `0..1,407` first (ARM; `0..1,663` on RISC-V) via
+   `__builtin_ctz`. Only when the PSRAM tier is full does a **circular
+   rover** (`G.swap_hand`) allocate across the SD slots after it (to `262,143`), spreading
    writes evenly across the partition on top of the card's internal FTL.
 3. **One multi-block transfer per 4 KB page:** each 4 KB page equals exactly
    **8 consecutive 512-byte sectors** (`LBA = part2_lba + (soff >> 9)`),
@@ -179,7 +179,7 @@ cold 4 KB pages onto a dedicated raw partition on the onboard microSD card:
      `41=D1`, `42=D2`, `43=D3/CS`) driven by hardware `SPI1` (`0x40088000`) —
      completely independent of QSPI Flash/PSRAM. `GPIO 5` flickers at `~20 Hz`
      strictly during SD transfers and stays dark whenever workloads fit inside
-     the 6.5 MB PSRAM tier.
+     the PSRAM tier.
 4. **Immediate reclamation, reboot reset & one-time card setup:** when an app
    calls `munmap`/`vfree` or exits, `swap_free_l()` clears its bitmap bits in
    both tiers (`free` returns to `0 KB` used). On every reboot, `tlb_init()`
@@ -367,7 +367,7 @@ folder, and CMake recompiles only what the change affects:
 | `SD_SPI_MHZ` | `42` (`41.66 MHz`) | microSD bus clock (`25`, `32`, or `42` MHz) |
 | `INTERACTIVE_SHELL` | `ON` (presets, `shell.sh`) | `ON` = run the boot self-test (140 checks on the ARM root, 136 on the RISC-V root, with all 35 apps and 18 libraries, `--all`) then open interactive board shell; `OFF` = automated exit via `run.sh` |
 | `frames_kb` (`os_config.json`, not `-D`) | `128` | Resident SRAM frame pool (`32 × 4 KB` frames) |
-| `UNIX_SWAP_KIND` | `TLB_SWAP_TIERED` | 6.5 MB PSRAM fast swap + 1 GB microSD cold spill (override with `-DEXTRA_DEFS=UNIX_SWAP_KIND=TLB_SWAP_SDCARD` or `TLB_SWAP_PSRAM`) |
+| `UNIX_SWAP_KIND` | `TLB_SWAP_TIERED` | PSRAM fast swap (5.5 MB ARM, 6.5 MB RISC-V) + 1 GB microSD cold spill (override with `-DEXTRA_DEFS=UNIX_SWAP_KIND=TLB_SWAP_SDCARD` or `TLB_SWAP_PSRAM`) |
 
 **What one root build compiles (µOS++-style INTERFACE libraries):**
 
@@ -590,8 +590,8 @@ optimized step by step:
 **Engineering notes from hardware testing:**
 
 - **Why `SPI1` 41.66 MHz is default (with `--sdio` opt-in):** for any workload
-  `<= 6.5 MB` (boot, `mat-arm`, `mat-riscv`, normal apps), 100% of swap stays in the
-  **56 MB/s** PSRAM tier so SD speed makes no difference; for `> 6.5 MB` cold
+  that fits the PSRAM tier (boot, `mat-arm`, `mat-riscv`, normal apps), 100% of swap stays in the
+  **56 MB/s** PSRAM tier so SD speed makes no difference; for a bigger cold
   spill, 41.66 MHz SPI1 delivers `3.44 MB/s` reads with zero power-cycle
   quirks, while `--sdio` remains available whenever `4.93 MB/s` cold SD reads
   are wanted.
@@ -600,8 +600,8 @@ optimized step by step:
   FIFO loop already saturates the SPI bus without RX-DREQ overrun risk.
 - **What remains if pushing even further later:** adding DMA + table-driven
   4-lane CRC-16 to `backend_sdio_pio.cpp` (expected `~9–11 MB/s` cold SDIO
-  reads) and background LRU cold-demotion from PSRAM to SD for `> 6.5 MB` working
-  sets.
+  reads) and background LRU cold-demotion from PSRAM to SD for working
+  sets bigger than the PSRAM tier.
 
 # 8. Further Reading in `docs/`
 
@@ -631,7 +631,7 @@ optimized step by step:
 - **ET_REL (relocatable ELF object):** What `gcc -r` produces: sections, symbols and relocations, not yet at a fixed address. Every app is one; the OS places it into a process slot and fixes its addresses at `exec`.
 - **PIO 4-bit SDIO:** Opt-in RP2350 `PIO0` (`GPIOBASE=16`) driver (`--sdio`) driving all 4 microSD data lines (`DAT0..3`) in parallel at up to 41.66 MHz (`4.93 MB/s` read); requires one board power cycle when switching from SPI mode.
 - **POSIX `mmap` / `shm`:** Unix-style virtual-memory API (`tlb_mmap`, `tlb_vmalloc`, `tlb_shm_open`) giving processes isolated 255 MB mappings plus a 1 MB named shared-memory region at `0x6FF00000` coherent across Arm and RISC-V.
-- **PSRAM & QMI:** External 8 MB Quad-SPI pseudo-static RAM (APS6404 on GP47) driven by RP2350's QMI controller (`M1`), auto-tuned at boot to 125 MHz for L2 page tables (512 KB) and the 6.5 MB fast swap tier.
+- **PSRAM & QMI:** External 8 MB Quad-SPI pseudo-static RAM (APS6404 on GP47) driven by RP2350's QMI controller (`M1`), auto-tuned at boot to 125 MHz for L2 page tables (512 KB), the app area, the library windows, the 1 MB app heap area (ARM) and the fast swap tier (5.5 MB ARM, 6.5 MB RISC-V).
 - **PTE (Page Table Entry):** An 8-byte record inside an L2 page table storing a 4 KB page's permissions, state (unmapped, resident in SRAM frame, or paged out to a swap slot), and backing location.
 - **PTY (Pseudo-Terminal):** A virtual Linux terminal device (`/tmp/rp2350-root`, `/tmp/rp2350-tty1..N`) created by `mux.py --pty` so standard Linux terminal programs (`screen`, `tio`, `cat`) can attach to individual RP2350 apps.
 - **`SET_LINE_CODING`:** USB CDC-ACM control request sent when serial baud/framing changes. Bouncing `9600 → 115200` on open forces Linux `cdc_acm` to send it, resetting XV-Link's internal 1 KB UART-RX ring buffer to 0-byte lag.

@@ -120,11 +120,13 @@ globals in the window. Libraries are not shared between running apps yet.
 | 0 – 512 KB | 512 KB | L2 page tables |
 | 512 KB – 1 MB | 512 KB | app area (app and library code) |
 | 1 MB – 1.5 MB | 512 KB (`lib_area_kb`) | library windows, `lib_window_kb` (64 KB) per slot |
-| 1.5 MB – 8 MB | 6.5 MB | swap tier (1664 slots of 4 KB) |
+| 1.5 MB – 2.5 MB | 1 MB (`psram_heap_kb`) | ARM root: the apps' heap area (heaps grow there when the SRAM pool is full); swap on the RISC-V root |
+| 2.5 MB – 8 MB | 5.5 MB | swap tier on the ARM root (1,408 slots of 4 KB); the RISC-V root's starts at 1.5 MB (6.5 MB, 1,664 slots) |
 
-The swap tier starts where the windows end (`TLB_PSRAM_SWAP_OFF`, computed
-by `cmake/os-config.cmake`), so `lib_area_kb` is taken from the swap. It
-was 7 MB before.
+The swap tier starts where the windows end, after the ARM root's heap area
+(`TLB_PSRAM_SWAP_OFF`, computed by `cmake/os-config.cmake`), so
+`lib_area_kb` (and `psram_heap_kb` on ARM) is taken from the swap. It was
+7 MB before.
 
 ## The fixtures (tests/rp2350-unix-mixt/libs)
 

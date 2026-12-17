@@ -57,7 +57,7 @@ endforeach ()
 # The checks: what the code relies on.
 foreach (_k FRAMES_KB MAX_PROCS DEFAULT_STACK_KB THREAD_STACK_KB UOS_THREADS_PER_PROC DEFAULT_HEAP_KB
             SRAM_POOL_KB_ARM SRAM_POOL_KB_RISCV GUEST_MAX_TASKS APP_AREA_BASE APP_AREA_KB APP_AREA_ALIGN
-            APP_AREA_BLOCKS LIB_WINDOW_BASE LIB_WINDOW_KB LIB_AREA_KB FLASH_BASE FLASH_MB
+            APP_AREA_BLOCKS LIB_WINDOW_BASE LIB_WINDOW_KB LIB_AREA_KB PSRAM_HEAP_KB FLASH_BASE FLASH_MB
             APP_STORE_BASE APP_STORE_MB)
   if (NOT DEFINED CFG_${_k})
     message (FATAL_ERROR "os_config.json: '${_k}' (lower case) is missing")
@@ -114,9 +114,24 @@ math (EXPR _ln "${CFG_MAX_PROCS} * ${CFG_LIB_WINDOW_KB}")
 _cfg_check ("lib_window_base must be 0x11100000 (right above the app area's gap; the swap follows the windows)" ${CFG_LIB_WINDOW_BASE} EQUAL 286261248)
 _cfg_check ("lib_window_kb must be a multiple of 4, at least 4" ${_lw} EQUAL 0 AND ${CFG_LIB_WINDOW_KB} GREATER_EQUAL 4)
 _cfg_check ("lib_area_kb must be a multiple of 4, at most 4096 (the swap keeps at least 3 MB), and hold max_procs x lib_window_kb (${_ln} KB)" ${_la} EQUAL 0 AND ${CFG_LIB_AREA_KB} LESS_EQUAL 4096 AND ${CFG_LIB_AREA_KB} GREATER_EQUAL ${_ln})
-# The PSRAM swap tier starts after the windows: its offset in PSRAM.
-math (EXPR CFG_TLB_PSRAM_SWAP_OFF "${CFG_LIB_WINDOW_BASE} - 285212672 + ${CFG_LIB_AREA_KB} * 1024")
-string (APPEND _defs "#define TLB_PSRAM_SWAP_OFF ${CFG_TLB_PSRAM_SWAP_OFF}u /* computed: the PSRAM swap tier starts after the library windows */\n")
+# The PSRAM heap area (ARM root: native apps' heaps grow there when the
+# SRAM pool is full) follows the windows; the RISC-V root has no use for
+# it and keeps it as swap.
+math (EXPR _ph "${CFG_PSRAM_HEAP_KB} % 4")
+math (EXPR _pl "${CFG_LIB_AREA_KB} + ${CFG_PSRAM_HEAP_KB}")
+_cfg_check ("psram_heap_kb must be a multiple of 4, and lib_area_kb + psram_heap_kb at most 4096 (the swap keeps at least 3 MB; now ${_pl})" ${_ph} EQUAL 0 AND ${_pl} LESS_EQUAL 4096)
+if (CMAKE_SYSTEM_PROCESSOR STREQUAL "riscv")
+  set (CFG_PSRAM_HEAP_ROOT_KB 0)
+else ()
+  set (CFG_PSRAM_HEAP_ROOT_KB "${CFG_PSRAM_HEAP_KB}")
+endif ()
+math (EXPR CFG_PSRAM_HEAP_BASE "${CFG_LIB_WINDOW_BASE} + ${CFG_LIB_AREA_KB} * 1024" OUTPUT_FORMAT HEXADECIMAL)
+string (APPEND _defs "#define PSRAM_HEAP_BASE ${CFG_PSRAM_HEAP_BASE}u /* computed: after the library windows */\n")
+string (APPEND _defs "#define PSRAM_HEAP_ROOT_KB ${CFG_PSRAM_HEAP_ROOT_KB}u /* this root's PSRAM heap area (0 on RISC-V) */\n")
+# The PSRAM swap tier starts after the windows and the heap area: its
+# offset in PSRAM.
+math (EXPR CFG_TLB_PSRAM_SWAP_OFF "${CFG_LIB_WINDOW_BASE} - 285212672 + (${CFG_LIB_AREA_KB} + ${CFG_PSRAM_HEAP_ROOT_KB}) * 1024")
+string (APPEND _defs "#define TLB_PSRAM_SWAP_OFF ${CFG_TLB_PSRAM_SWAP_OFF}u /* computed: the PSRAM swap tier starts after the library windows and the heap area */\n")
 math (EXPR _sb "${CFG_APP_STORE_BASE} % 4096")
 math (EXPR _se "${CFG_APP_STORE_BASE} + ${CFG_APP_STORE_MB} * 1048576")
 math (EXPR _fe "${CFG_FLASH_BASE} + ${CFG_FLASH_MB} * 1048576")
@@ -131,4 +146,4 @@ file (CONFIGURE OUTPUT "${OS_CONFIG_H}" CONTENT
 ${_defs}
 #endif /* OS_CONFIG_H */
 " @ONLY)
-message (STATUS "OS config: ${OS_CONFIG_JSON} -> ${OS_CONFIG_H} (max_procs ${CFG_MAX_PROCS}, SRAM pool ${CFG_SRAM_POOL_KB} KB, app defaults: stacks ${CFG_DEFAULT_STACK_KB}+${CFG_THREAD_STACK_KB} KB, heap ${CFG_DEFAULT_HEAP_KB} KB, app area ${CFG_APP_AREA_KB} KB)")
+message (STATUS "OS config: ${OS_CONFIG_JSON} -> ${OS_CONFIG_H} (max_procs ${CFG_MAX_PROCS}, SRAM pool ${CFG_SRAM_POOL_KB} KB, app defaults: stacks ${CFG_DEFAULT_STACK_KB}+${CFG_THREAD_STACK_KB} KB, heap ${CFG_DEFAULT_HEAP_KB} KB, app area ${CFG_APP_AREA_KB} KB, PSRAM heap ${CFG_PSRAM_HEAP_ROOT_KB} KB)")

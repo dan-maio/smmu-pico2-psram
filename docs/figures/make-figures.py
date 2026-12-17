@@ -118,19 +118,19 @@ def mem_sram():
         ("0x20026000", 150, "app", ["SRAM pool (s_pool) 184 KB", "one block per process:",
                                     "globals + heap + main stack", "(+ code without PSRAM);",
                                     "2nd-thread stacks, rx / tx buffer"]),
-        ("0x20054000", 64, "os", ["rest of .data / .bss: process", "table 6 x 2,980 B, TLB, buffers"]),
-        ("0x2006B3A0", 34, "os", ["µOS++ heap 16 KB"]),
-        ("0x2006F3A0", 26, "os", ["boot stack 8 KB"]),
-        ("0x200713A0", 70, "free", ["free 51 KB"]),
+        ("0x20054000", 64, "os", ["rest of .data / .bss: process", "table 6 x 3,068 B, TLB, buffers"]),
+        ("0x2006B820", 34, "os", ["µOS++ heap 16 KB"]),
+        ("0x2006F820", 26, "os", ["boot stack 8 KB"]),
+        ("0x20071820", 70, "free", ["free 49 KB"]),
         ("0x2007E000", 30, "guest", ["rv_sup 4 KB", "(RISC-V guests on Core 1)"]),
         ("0x2007F000", 30, "guest", ["mailbox 1 KB + rv_sup stack 3 KB"]),
     ]
     rv = [
         ("0x20000000", 40, "os", [".data / .bss of the OS"]),
-        ("0x200093A0", 140, "app", ["SRAM pool (s_pool) 164 KB", "one block per process:",
+        ("0x20009500", 140, "app", ["SRAM pool (s_pool) 164 KB", "one block per process:",
                                     "globals + heap + main stack", "(+ code without PSRAM);",
                                     "2nd-thread stacks, rx / tx buffer"]),
-        ("0x200323A0", 30, "os", ["process table 6 x 2,932 B, ..."]),
+        ("0x20032500", 30, "os", ["process table 6 x 3,020 B, ..."]),
         ("0x20038000", 112, "vm", ["TLB page frames (s_frames)", "128 KB: 32 frames of 4 KB"]),
         ("0x20058000", 64, "os", ["rest of .bss,", "irq + boot stacks (16 KB)"]),
         ("0x2006D050", 60, "os", ["µOS++ heap 52 KB", "(the rest of RAM)"]),
@@ -148,23 +148,26 @@ def mem_sram():
 def mem_psram():
     s = Svg(820, 580)
     s.text(410, 24, "PSRAM (8 MB): 0x11000000 cached, 0x15000000 uncached (offsets below)", 14, weight="bold")
-    today = [
-        ("0 KB", 60, "vm", ["L2 page tables 512 KB", "256 x 2 KB: the 256 MB window"]),
-        ("512 KB", 60, "app", ["app area 512 KB (cached)", "app code, one block per app"]),
-        ("1 MB", 300, "vm", ["swap tier 7 MB (uncached, DMA)", "4 KB VRAM pages evicted",
-                             "from the SRAM frames,", "before the SD card"]),
+    arm = [
+        ("0 KB", 50, "vm", ["L2 page tables 512 KB", "256 x 2 KB: the 256 MB window"]),
+        ("512 KB", 50, "app", ["app area 512 KB (cached)", "app code, one block per app"]),
+        ("1 MB", 50, "app", ["library data windows (cached)", "64 KB x max_procs, 512 KB"]),
+        ("1.5 MB", 60, "app", ["apps' heap area 1 MB (cached)", "heaps grow here when the", "SRAM pool is full"]),
+        ("2.5 MB", 200, "vm", ["swap tier 5.5 MB (uncached, DMA)", "1,408 slots: 4 KB VRAM pages",
+                               "evicted from the SRAM frames,", "before the SD card"]),
     ]
-    planned = [
-        ("0 KB", 60, "vm", ["L2 page tables 512 KB"]),
-        ("512 KB", 60, "app", ["app area 512 KB (cached)"]),
-        ("1 MB", 60, "planned", ["library data windows (cached)", "64 KB x max_procs = 512 KB"]),
-        ("1.5 MB", 240, "vm", ["swap tier 6.5 MB (uncached, DMA)"]),
+    rv = [
+        ("0 KB", 50, "vm", ["L2 page tables 512 KB"]),
+        ("512 KB", 50, "app", ["app area 512 KB (cached)"]),
+        ("1 MB", 50, "app", ["library data windows (cached)", "64 KB x max_procs, 512 KB"]),
+        ("1.5 MB", 260, "vm", ["swap tier 6.5 MB (uncached, DMA)", "1,664 slots",
+                               "(no heap area: native RISC-V", "apps have no heap)"]),
     ]
-    column(s, 110, 70, 270, "today", today, "8 MB")
-    column(s, 520, 70, 270, "planned (option A)", planned, "8 MB")
-    s.text(410, 530, "Option A moves the swap base and size (libtlb_smmu: kPsramSwapOff, kPsramSwapBytes) "
-           "to 1.5 MB / 6.5 MB.", 11, fill="#555")
-    legend(s, 190, 562, ["app", "vm", "planned"])
+    column(s, 110, 70, 270, "ARM root", arm, "8 MB")
+    column(s, 520, 70, 270, "RISC-V root", rv, "8 MB")
+    s.text(410, 530, "os_config.json: lib_area_kb and psram_heap_kb; the swap starts after them "
+           "(libtlb_smmu: TLB_PSRAM_SWAP_OFF).", 11, fill="#555")
+    legend(s, 250, 562, ["app", "vm"])
     s.save("mem-psram")
 
 
@@ -274,13 +277,14 @@ def sd_layout():
     s.text(410, 160, "One 32 KB swap bitmap: 262,144 slots of 4 KB = 1,024 MiB", 12.5, weight="bold")
     y2 = 180
     s.rect(60, y2, 170, 56, "vm")
-    s.lines(145, y2 + 28, ["slots 0 .. 1,791", "PSRAM 7 MB (0x15100000)"], 11)
+    s.lines(145, y2 + 28, ["slots 0 .. 1,407", "PSRAM 5.5 MB (0x15280000)"], 11)
     s.rect(240, y2, 520, 56, "store")
-    s.lines(500, y2 + 28, ["slots 1,792 .. 262,143", "SD partition 2: 1,017 MB, the cold spill"], 11)
+    s.lines(500, y2 + 28, ["slots 1,408 .. 262,143", "SD partition 2: 1,018.5 MB, the cold spill"], 11)
     s.line(740, 120, 740, 178, arrow=True, dash=True)
-    s.text(410, 268, "SD slot: soff = (slot - 1792) * 4096;   LBA = part2_lba + (soff >> 9)   (8 sectors a page)",
+    s.text(410, 268, "SD slot: soff = (slot - 1408) * 4096;   LBA = part2_lba + (soff >> 9)   (8 sectors a page)",
            11.5, mono=True)
-    s.text(410, 292, "PSRAM tier: DMA channel 0 at 125 MHz;  SD: SPI1 at 42 MHz (or PIO SDIO)", 11, fill="#555")
+    s.text(410, 292, "ARM root shown; the RISC-V root's PSRAM tier is 6.5 MB, slots 0 .. 1,663 (0x15180000), SD from 1,664.  "
+           "PSRAM: DMA CH0 at 125 MHz; SD: SPI1 at 42 MHz (or PIO SDIO)", 10, fill="#555")
     legend(s, 250, 318, ["app", "vm", "store"])
     s.save("sd-layout")
 

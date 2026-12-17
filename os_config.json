@@ -31,7 +31,8 @@
     "app_area_blocks":  { "value": 16,  "doc": "app-area blocks in use at once (one per running app, the file while it loads, sdbench)" },
     "lib_window_base":  { "value": "0x11100000", "doc": "library data windows (cached alias): one per process slot, right above the app area's gap" },
     "lib_window_kb":    { "value": 64,  "doc": "a slot's library data window: the .data and .bss of the libraries its app uses" },
-    "lib_area_kb":      { "value": 512, "doc": "PSRAM kept for the windows (max_procs x lib_window_kb must fit); taken from the swap tier, which starts after it" }
+    "lib_area_kb":      { "value": 512, "doc": "PSRAM kept for the windows (max_procs x lib_window_kb must fit); taken from the swap tier, which starts after it" },
+    "psram_heap_kb":    { "value": 1024, "doc": "ARM root: PSRAM right after the library windows where native apps' heaps grow when the SRAM pool is full; taken from the swap tier (the RISC-V root keeps it as swap)" }
   },
 
   "flash": {

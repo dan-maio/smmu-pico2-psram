@@ -19,7 +19,7 @@ The choices (decided):
    writes it there; every later `exec` runs it straight from flash, with no
    loading, across reboots. Flash is written only when an app is new or
    changed: a rare event.
-2. **PSRAM stays the swap tier** (6.5 MB since the libraries, option A: 1–1.5 MB holds their data windows). Only the free 512 KB
+2. **PSRAM stays the swap tier** (6.5 MB since the libraries, option A: 1–1.5 MB holds their data windows; 5.5 MB on the ARM root since the apps' heap area, Section 9). Only the free 512 KB
    below it is used: a small code area for an app while it is not (yet) in
    flash, and the globals of the apps whose code is in flash.
 3. **Flash in the VRAM machinery:** a data file kept in flash can be mapped
@@ -36,8 +36,8 @@ itself (no probe needed), and Section 12 the questions still open.
 | Fact | Where |
 |---|---|
 | Both roots run the kernel from flash (XIP): `main` and `proc_spawn` are at `0x1000xxxx`; only `libtlb_smmu` is copied to SRAM. (Some docs say the ARM root runs from SRAM: only true of the MMU code.) | `unix.ld`, `unix_rv.ld`; `nm` of both builds |
-| The kernel image takes about 792 KB of flash on the ARM root (`0x10000000`–`0x100C607C`, `--all`: 35 apps and 18 libraries built in, with the µOS++ export table; 746 KB on the RISC-V root). OpenOCD's `program` erases only the sectors it writes, so flash above the image survives a reflash. | `objdump -h`; `shell.sh` (`program $ELF verify`) |
-| PSRAM (8 MB, QMI chip select 1) is mapped at `0x11000000` (cached) and `0x15000000` (uncached). Used today: 0–512 KB the L2 page tables (cached alias), 1–1.5 MB the library data windows (`docs/libraries.md`), 1.5–8 MB the 6.5 MB swap tier (uncached alias, DMA; it was 1–8 MB, 7 MB, before the libraries). 512 KB–1 MB is the app area, which `sdbench` borrows a 64 KB block of. | `tlb_smmu/src/ports/rp2350_uos_smp.cpp` |
+| The kernel image takes about 797 KB of flash on the ARM root (`0x10000000`–`0x100C72B0`, `--all`: 35 apps and 18 libraries built in, with the µOS++ export table; 751 KB on the RISC-V root). OpenOCD's `program` erases only the sectors it writes, so flash above the image survives a reflash. | `objdump -h`; `shell.sh` (`program $ELF verify`) |
+| PSRAM (8 MB, QMI chip select 1) is mapped at `0x11000000` (cached) and `0x15000000` (uncached). Used today: 0–512 KB the L2 page tables (cached alias), 1–1.5 MB the library data windows (`docs/libraries.md`), on the ARM root 1.5–2.5 MB the apps' heap area, then the swap tier to 8 MB (5.5 MB on ARM, 6.5 MB on RISC-V) (uncached alias, DMA; it was 1–8 MB, 7 MB, before the libraries). 512 KB–1 MB is the app area, which `sdbench` borrows a 64 KB block of. | `tlb_smmu/src/ports/rp2350_uos_smp.cpp` |
 | Apps run privileged (ARM: MPU with `PRIVDEFENA`; RISC-V: M-mode, PMP entry 1 is RWX for all memory). Code may run from PSRAM or flash without protection changes. | `tlb_mpu.c`, `tlb_pmp_rv.c` |
 | VRAM (`0x60000000`) is emulated: every load / store traps (about 2 µs). It can hold data but never code. | `tlb_emulate.c`, `tlb_emulate_rv.c` |
 | `libtlb_smmu` already maps a direct ROM / flash pointer into VRAM (`TLB_MAP_DIRECT`, `TLB_SRC_DIRECT`): a fault copies the 4 KB page from the source into a frame; a clean page is dropped on eviction (only dirty pages are written back); a write to a private mapping is copy-on-write. | `posix.h`, `tlb_vma.c`, `tlb_core.c` (fill, `evict`) |
@@ -413,11 +413,40 @@ the board, and committed on its own.
 - `free`: the line for the TLB frames is now `TLB Frames`; a new `Proc
   Pool` line shows the pool's use and its largest free block.
 - `UNIX_APP_NEEDS` and `unix_needs_t` in libunix / `unix_abi.h`;
-  `uosapi-arm.elf` declares a 16 KB heap (its threads' stacks).
+  `uosapi-arm.elf` declared a 16 KB heap (its threads' stacks; since the
+  growing heap below, it no longer needs to).
 - Self-test: 6 `case` apps at once (3 native, 3 guests), then `kill all`
   and the pool empty again (4 checks); "zero leaked SRAM pool blocks" (1).
   `UNIX_CODE_IN_SRAM` is defined in the record (flags) but not used yet:
   without the code cache (step 4) there is nothing to opt out of.
+
+**After step 2: the heap grows, and overflows into PSRAM** (asked for
+after step 2; board, `--all`: ARM 148 pass, RISC-V 141 pass):
+
+- A native app's heap starts with its declared or default size (8 KB) in
+  its pool block. When `malloc` (or `new`, or a µOS++ object of the app)
+  finds no room, the OS adds a region: a block twice as big as the last
+  one (8, 16, 32 KB, ...; at least what the call needs), up to 7 regions.
+  A region that is entirely free again goes back at once, so memory an
+  app no longer uses serves the others. All of them go back when the app
+  ends.
+- Regions come from the SRAM pool first; when it has no room, from the
+  **PSRAM heap area**: 1 MB (`psram_heap_kb`) at `0x11180000`, right after
+  the library windows, taken from the swap tier, which now starts at
+  2.5 MB on the ARM root (5.5 MB, 1,408 slots). PSRAM is slower than SRAM
+  (it shares the 16 KB XIP cache with code) but much faster than VRAM.
+- The ARM root only: native RISC-V apps have no heap, and an ARM guest's
+  heap on the RISC-V root is run by `arm_sup` on Core 1, so it keeps its
+  fixed size. The RISC-V root keeps the 1 MB as swap (6.5 MB).
+- The pool now takes the µOS++ kernel lock on the ARM root (the heap grows
+  inside it, where a mutex cannot be taken); the RISC-V root keeps the
+  pool's mutex.
+- `free` shows a `PSRAM Heap` line. `UNIX_APP_NEEDS (.heap)` is now the
+  starting size; `uosapi-arm.elf` no longer declares one and checks that
+  its heap grows (6 x 8 KB, then 40,000 B). The ARM self-test checks a
+  growth from the pool, one into PSRAM, and that both go back (3 checks).
+- A cost of the 1 MB: `mat-arm`'s 6.4 MB working set fitted the 6.5 MB
+  swap tier; on the ARM root about 0.9 MB of it now spills to the SD card.
 
 # 10. Limits that remain
 
@@ -429,8 +458,9 @@ the board, and committed on its own.
   a slow erase); typed input during a cache fill can be lost.
 - Code in flash or PSRAM is slower than in SRAM when it does not fit in the
   16 KB cache, which it shares with the kernel.
-- The SRAM pool still bounds the sum of all stacks and heaps (184 KB on
-  ARM, 164 KB on RISC-V).
+- The SRAM pool still bounds the sum of all stacks (184 KB on ARM, 164 KB
+  on RISC-V); heaps of native ARM apps can also use the 1 MB PSRAM heap
+  area. An ARM guest's heap (RISC-V root) does not grow.
 - Code can never run from VRAM.
 
 # 11. What the OS finds out by itself (no probe needed)
@@ -459,7 +489,7 @@ image. Everything `flash_op` needs, the OS reads on the board itself:
 |---|---|
 | How code gets into flash | **decided:** automatic code cache at `exec` |
 | Flash in the VRAM machinery | **decided:** read-only (copy-on-write) VRAM views of data files in flash |
-| PSRAM | **decided:** swap tier kept at 7 MB, then 6.5 MB for the library windows (option A, done) |
+| PSRAM | **decided:** swap tier kept at 7 MB, then 6.5 MB for the library windows (option A, done), then 5.5 MB on the ARM root for the apps' 1 MB heap area (done) |
 | App store location and size | proposed: `0x10400000`, 12 MB, shared by all apps |
 | Directory | **decided:** 256 entries (apps and data files) |
 | Default needs of an app | **decided:** main stack 16 KB, heap 8 KB, second-thread stack 4 KB |
@@ -606,7 +636,7 @@ of them are OS code, with no µOS++ patch.
    - when the OS makes an object of its own from an app's thread (the
      second thread of `thread_create`, `exec`), it marks the process
      (`os_alloc_scope`), so the memory comes from the OS heap;
-   - if the slot heap is full, the allocation falls back to the OS heap.
+   - if the heap cannot grow (pool and PSRAM heap area full), the allocation falls back to the OS heap.
      That block is lost if the app ends without destroying the object.
 2. **Thread wrappers.** `exec` links the app's calls to the thread
    constructors (C++ `thread (...)`, `internal_construct_` for
@@ -711,13 +741,13 @@ Step 2 replaced the 4 fixed slots by one pool (`sram_pool_kb_arm`,
 
 ### PSRAM (8 MB; `0x11000000` cached, `0x15000000` uncached)
 
-![PSRAM today and with the library windows (option A)](figures/mem-psram.svg){width=100%}
+![PSRAM of both roots](figures/mem-psram.svg){width=100%}
 
 The swap base and size are `libtlb_smmu` port constants
 (`kPsramSwapOff`, `kPsramSwapBytes` in `rp2350_uos_smp*.cpp`). Option A
-(done) moved them to 1.5 MB / 6.5 MB: the OS build sets
-`TLB_PSRAM_SWAP_OFF` from `os_config.json` (`lib_window_base`,
-`lib_window_kb`, `lib_area_kb`).
+(done) moved them to 1.5 MB / 6.5 MB, and the apps' heap area to 2.5 MB /
+5.5 MB on the ARM root: the OS build sets `TLB_PSRAM_SWAP_OFF` from
+`os_config.json` (`lib_window_base`, `lib_area_kb`, `psram_heap_kb`).
 
 ### Flash (16 MB at `0x10000000`, XIP through the 16 KB cache)
 

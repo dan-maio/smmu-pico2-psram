@@ -18,6 +18,7 @@
  *     os_thread_new / os_thread_delete;
  *   - left running at exit, for the OS to end: a thread and a periodic
  *     timer (the OS kills the one and unlinks the other).
+ *   - the heap grows past the 8 KB it starts with (6 x 8 KB, then 40,000 B);
  * Returns 0 when every check passed, else the number that failed.
  */
 #include <cmsis-plus/rtos/os.h>
@@ -28,8 +29,10 @@ using namespace os;
 using namespace os::rtos;
 
 /* Its threads take their stacks from its heap (os_thread_new: the 4 KB
- * default), so more than the default 8 KB of heap. */
-UNIX_APP_NEEDS (.heap = 16384);
+ * default): more than the 8 KB the heap starts with, so it grows (no
+ * UNIX_APP_NEEDS needed). */
+extern "C" void* malloc (unsigned int n); /* the OS's, on the app's heap */
+extern "C" void  free (void* p);
 
 static int g_failed = 0;
 
@@ -204,6 +207,32 @@ main (int argc, char** argv)
       check (t && os_thread_join (t, nullptr) == os_ok, "os_thread_join ()");
       os_thread_delete (t);
     });
+  }
+
+  /* The heap grows: 6 x 8 KB is more than the 8 KB it starts with; the
+   * OS adds pool blocks, and takes them back once they are free. */
+  {
+    unsigned char* b[6] = {};
+    bool           ok   = true;
+    for (unsigned i = 0; i < 6; ++i)
+      {
+        b[i] = static_cast<unsigned char*> (malloc (8192u));
+        if (b[i] == nullptr)
+          ok = false;
+        else
+          for (unsigned k = 0; k < 8192u; ++k)
+            b[i][k] = static_cast<unsigned char> (i * 31u + k);
+      }
+    for (unsigned i = 0; i < 6 && ok; ++i)
+      for (unsigned k = 0; k < 8192u; ++k)
+        if (b[i][k] != static_cast<unsigned char> (i * 31u + k))
+          ok = false;
+    for (unsigned i = 0; i < 6; ++i)
+      free (b[i]);
+    check (ok, "the heap grows: 6 x 8 KB malloc beyond its 8 KB, intact, freed");
+    void* again = malloc (40000u);
+    check (again != nullptr, "the heap grows again: one 40,000-byte malloc");
+    free (again);
   }
 
   /* Left for the OS: a thread and a periodic timer, never destroyed. */

@@ -91,7 +91,7 @@ memory** (`0x6FF00000`–`0x6FFFFFFF`), a **FAT32 filesystem**, and its own
 |----------------------|--------------------------------------|----------------------------------------|
 | Virtual address window | 256 MB (`0x60000000`–`0x6FFFFFFF`), 4 KB pages | 255 MB private / ASID + 1 MB global SHM |
 | Page tables & Soft-TLB | 2-level demand `L1 → L2` (PSRAM) + per-core 32-entry 2-way ASID TLB | `~2.12 µs` TLB hit (`2.13×` vs 1-entry cache), `0 B` SRAM for L2 |
-| 3-tier memory backing | 128 KB SRAM cache + **6.5 MB PSRAM DMA (125 MHz)** + **1 GB microSD** | PSRAM **56.3 / 44.9 MB/s** (ARM), **54.1 / 43.5 MB/s** (RV32); SD **3.44 MB/s** SPI1 (default) / **4.93 MB/s** opt-in PIO 4-bit SDIO |
+| 3-tier memory backing | 128 KB SRAM cache + **5.5 MB (ARM) / 6.5 MB (RISC-V) PSRAM DMA (125 MHz)** + **1 GB microSD** | PSRAM **56.3 / 44.9 MB/s** (ARM), **54.1 / 43.5 MB/s** (RV32); SD **3.44 MB/s** SPI1 (default) / **4.93 MB/s** opt-in PIO 4-bit SDIO |
 | Dual-root SMP + cross-ISA | Unpinned µOS++ IIIe SMP; live `ARCHSEL` Core 1 switch | boot self-test with all 35 apps and 18 libraries: **140 checks** (`--all`, ARM root; 136 on the RISC-V root); `mux.py` and `test-shell.py` pass on both roots |
 | Real 1000×1000 float solvers | `mat-arm.elf` (6.4 MB, hw FPU) & `mat-riscv.elf` (4.0 MB, soft-float) | **23.6 s** (`mat-arm`) & **13.4 s** (`mat-riscv`), `max\|x-x_true\| < 5e-6 PASS`, `0` SD wear |
 
@@ -119,7 +119,7 @@ memory** (`0x6FF00000`–`0x6FFFFFFF`), a **FAT32 filesystem**, and its own
 - `backend_sdio_pio.cpp` (PIO SDIO)
 - config in `tlb_smmu/include/tlb_smmu/uos_smp.h`
 
-*Explanation: Memory is backed in three tiers: 32 hot 4 KB frames in SRAM, a 6.5 MB PSRAM swap tier using DMA, and a 1 GB microSD cold-swap tier. PSRAM is much faster than SD; SD has a default SPI mode and an optional 4-bit PIO SDIO mode.*
+*Explanation: Memory is backed in three tiers: 32 hot 4 KB frames in SRAM, a PSRAM swap tier using DMA (5.5 MB on the ARM root, 6.5 MB on the RISC-V root), and a 1 GB microSD cold-swap tier. PSRAM is much faster than SD; SD has a default SPI mode and an optional 4-bit PIO SDIO mode.*
 
 *Codebase involved:*
 
@@ -137,7 +137,7 @@ memory** (`0x6FF00000`–`0x6FFFFFFF`), a **FAT32 filesystem**, and its own
 - `mat_common.h`
 - `tests/rp2350-unix-lite/unix_abi.h` (`vread`/`vwrite`)
 
-*Explanation: Two real numerical workloads test the two ISAs: the Arm build uses hardware floating point, the RISC-V build uses software floating point. Both solve 1000×1000 problems, verify accuracy, and stay within the 6.5 MB PSRAM tier so the SD card is not written for swap.*
+*Explanation: Two real numerical workloads test the two ISAs: the Arm build uses hardware floating point, the RISC-V build uses software floating point. Both solve 1000×1000 problems, verify accuracy, and were measured within the 6.5 MB PSRAM tier (before the ARM root's tier became 5.5 MB for the app heap area), so the SD card is not written for swap.*
 
 # 2. Virtual Memory: Software MMU (`libtlb_smmu`) & Soft-TLB Techniques
 
@@ -276,8 +276,8 @@ therefore keeps a **32-entry, 2-way set-associative Software TLB** (`16 sets ×
 | Tier | Physical Medium | Capacity | Role & Throughput |
 |---------------|--------------------|-----------------|------------------------------------------------|
 | **Tier 1 (Hot)** | Internal SRAM | `128 KB` (`32 × 4 KB` frames) | Resident active pages, Clock-LRU eviction |
-| **Tier 2 (Fast Swap)** | Uncached QSPI PSRAM (`0x15180000`) | **`6.5 MB`** (`1,664` slots) | Auto-tuned **125.0 MHz** QMI (`CLKDIV=2`, centered `RXDELAY`, 64 KB DMA-verified at boot) + **RP2350 32-bit DMA CH0**: **56.3 MB/s wr (`71 µs`) / 44.9 MB/s rd (`89 µs`)** on ARM; **54.1 / 43.5 MB/s** on RISC-V |
-| **Tier 3 (Cold Swap)** | microSD MBR Partition 2 (`0x82`) | **`1 GB`** (`262,080` slots) | Automatic spill when working sets exceed 6.5 MB; **SPI1 @ 41.66 MHz** default (**3.44 MB/s rd / ~2.0–2.5 MB/s wr**), or opt-in **PIO0 4-bit SDIO @ 41.66 MHz** (**4.93 MB/s rd / 2.7 MB/s wr**) |
+| **Tier 2 (Fast Swap)** | Uncached QSPI PSRAM (`0x15280000` ARM, `0x15180000` RISC-V) | **`5.5 MB`** ARM (`1,408` slots), **`6.5 MB`** RISC-V (`1,664` slots) | Auto-tuned **125.0 MHz** QMI (`CLKDIV=2`, centered `RXDELAY`, 64 KB DMA-verified at boot) + **RP2350 32-bit DMA CH0**: **56.3 MB/s wr (`71 µs`) / 44.9 MB/s rd (`89 µs`)** on ARM; **54.1 / 43.5 MB/s** on RISC-V |
+| **Tier 3 (Cold Swap)** | microSD MBR Partition 2 (`0x82`) | **`1 GB`** (`262,080` slots) | Automatic spill when working sets exceed the PSRAM tier; **SPI1 @ 41.66 MHz** default (**3.44 MB/s rd / ~2.0–2.5 MB/s wr**), or opt-in **PIO0 4-bit SDIO @ 41.66 MHz** (**4.93 MB/s rd / 2.7 MB/s wr**) |
 
 *Codebase involved:*
 
@@ -294,7 +294,7 @@ therefore keeps a **32-entry, 2-way set-associative Software TLB** (`16 sets ×
 - swap slot layout and fast-tier count in `tlb_core.c`/`uos_smp.h`
 - boot tuning in `tests/rp2350-unix-lite/main.cpp` and platform code
 
-*Explanation: The second tier is 6.5 MB of the external PSRAM used as swap space. The QSPI controller is tuned at boot to run PSRAM at 125 MHz, and DMA channel 0 moves 4 KB pages between SRAM and PSRAM without CPU copy loops.*
+*Explanation: The second tier is part of the external PSRAM used as swap space: 5.5 MB on the ARM root (1 MB more is the apps' heap area), 6.5 MB on the RISC-V root. The QSPI controller is tuned at boot to run PSRAM at 125 MHz, and DMA channel 0 moves 4 KB pages between SRAM and PSRAM without CPU copy loops.*
 
 *Codebase involved:*
 
@@ -303,10 +303,10 @@ therefore keeps a **32-entry, 2-way set-associative Software TLB** (`16 sets ×
 - `backend_tiered.c`
 - `tlb_smmu/include/tlb_smmu/uos_smp.h` (`TLB_SWAP_*` configuration)
 
-*Explanation: The third tier is a raw Linux-swap-type partition on the SD card, giving 1 GB of cold page slots. Pages spill here only when more than 6.5 MB is swapped out. The default driver uses hardware SPI1; an optional PIO-driven 4-bit SDIO driver is faster but opt-in.*
+*Explanation: The third tier is a raw Linux-swap-type partition on the SD card, giving 1 GB of cold page slots. Pages spill here only when the PSRAM tier is full. The default driver uses hardware SPI1; an optional PIO-driven 4-bit SDIO driver is faster but opt-in.*
 
-`swap_alloc_l()` always fills the 6.5 MB PSRAM bitmap first (`__builtin_ctz`) and
-spills to microSD only above 6.5 MB. Workloads up to 6.5 MB run with **zero microSD
+`swap_alloc_l()` always fills the PSRAM part of the bitmap first (`__builtin_ctz`) and
+spills to microSD only when it is full. Workloads that fit it (5.5 MB on ARM, 6.5 MB on RISC-V) run with **zero microSD
 wear**.
 
 *Codebase involved:*
@@ -314,7 +314,7 @@ wear**.
 - `swap_alloc_l()` and `swap_free_l()` in `tlb_core.c` (PSRAM fast range then circular `swap_hand` across SD slots)
 - bitmap state in the port/init code
 
-*Explanation: Swap-slot allocation scans the fast PSRAM bitmap for a free bit first and only uses SD slots if all 1,664 PSRAM slots are occupied. Therefore workloads fitting in 6.5 MB never write swap pages to the card.*
+*Explanation: Swap-slot allocation scans the fast PSRAM bitmap for a free bit first and only uses SD slots if all PSRAM slots are occupied (1,408 on ARM, 1,664 on RISC-V). Therefore workloads that fit the PSRAM tier never write swap pages to the card.*
 
 ## 2.5 Kernel C++ Virtual Memory & POSIX Virtual-Memory API
 
@@ -472,7 +472,7 @@ Clock-LRU eviction, zero-IPI shootdown, and 3-tier swapping:
 
 3. **Cold swap path (TLB miss + all 32 SRAM frames full):**
    - Page walk reads `space->l1[2]` (SRAM) → L2 table at `0x11001800` (PSRAM)
-     → `pte[5]` = `SWAPPED(slot 412)` (`412 < 1664` → PSRAM `0x1531C000`).
+     → `pte[5]` = `SWAPPED(slot 412)` (`412 < 1,408`, ARM root → PSRAM `0x1541C000`).
 
 *Codebase involved:*
 
@@ -485,8 +485,8 @@ Clock-LRU eviction, zero-IPI shootdown, and 3-tier swapping:
    - Clock-LRU picks dirty victim frame #17 (`0x20017000`, `VPN = 0x0014`),
      shoots down `0x00030014` in both Core 0 and Core 1 TLBs, allocates free
      fast-tier PSRAM slot #519 (`0x15387000`), and **DMA CH0** writes 4 KB at
-     125 MHz in **`71 µs`** (or spills to microSD Partition 2 slot `>= 1664`
-     if >6.5 MB is swapped out).
+     125 MHz in **`71 µs`** (or spills to microSD Partition 2 slot `>= 1,408`
+     if more than 5.5 MB is swapped out).
 
 *Codebase involved:*
 
@@ -521,7 +521,7 @@ Clock-LRU eviction, zero-IPI shootdown, and 3-tier swapping:
 
 ## 2.7 How the 1 GB microSD Swap Works
 
-When total swapped-out memory exceeds the 6.5 MB PSRAM fast tier (for example
+When total swapped-out memory exceeds the PSRAM fast tier (for example
 during `vtest` 16 MiB or `vmem-arm.elf` 16 MB), `libtlb_smmu` seamlessly spills
 cold 4 KB pages onto a dedicated raw partition on the onboard microSD card:
 
@@ -570,9 +570,9 @@ cold 4 KB pages onto a dedicated raw partition on the onboard microSD card:
 
 2. **32 KB unified swap bitmap (`g_swap_bitmap[8192]`):** tracks all
    `262,144` × 4 KB slots (`1 bit/slot`). On every dirty eviction,
-   `swap_alloc_l()` always checks PSRAM slots `0..1,663` first via
-   `__builtin_ctz`. Only when all 6.5 MB of PSRAM are full does a **circular
-   rover** (`G.swap_hand`) allocate across SD slots `1,664..262,143`, spreading
+   `swap_alloc_l()` always checks PSRAM slots `0..1,407` first (ARM; `0..1,663` on RISC-V) via
+   `__builtin_ctz`. Only when the PSRAM tier is full does a **circular
+   rover** (`G.swap_hand`) allocate across the SD slots after it (to `262,143`), spreading
    writes evenly across the partition on top of the card's internal FTL.
 
 *Codebase involved:*
@@ -606,7 +606,7 @@ cold 4 KB pages onto a dedicated raw partition on the onboard microSD card:
      `41=D1`, `42=D2`, `43=D3/CS`) driven by hardware `SPI1` (`0x40088000`) —
      completely independent of QSPI Flash/PSRAM. `GPIO 5` flickers at `~20 Hz`
      strictly during SD transfers and stays dark whenever workloads fit inside
-     the 6.5 MB PSRAM tier.
+     the PSRAM tier.
 
 *Codebase involved:*
 
@@ -1102,7 +1102,7 @@ folder, and CMake recompiles only what the change affects:
 | `SD_SPI_MHZ` | `42` (`41.66 MHz`) | microSD bus clock (`25`, `32`, or `42` MHz) |
 | `INTERACTIVE_SHELL` | `ON` (presets, `shell.sh`) | `ON` = run the boot self-test (140 checks on the ARM root, 136 on the RISC-V root, with all 35 apps and 18 libraries, `--all`) then open interactive board shell; `OFF` = automated exit via `run.sh` |
 | `frames_kb` (`os_config.json`, not `-D`) | `128` | Resident SRAM frame pool (`32 × 4 KB` frames) |
-| `UNIX_SWAP_KIND` | `TLB_SWAP_TIERED` | 6.5 MB PSRAM fast swap + 1 GB microSD cold spill (override with `-DEXTRA_DEFS=UNIX_SWAP_KIND=TLB_SWAP_SDCARD` or `TLB_SWAP_PSRAM`) |
+| `UNIX_SWAP_KIND` | `TLB_SWAP_TIERED` | PSRAM fast swap (5.5 MB ARM, 6.5 MB RISC-V) + 1 GB microSD cold spill (override with `-DEXTRA_DEFS=UNIX_SWAP_KIND=TLB_SWAP_SDCARD` or `TLB_SWAP_PSRAM`) |
 
 *Codebase involved:*
 
@@ -1153,7 +1153,7 @@ folder, and CMake recompiles only what the change affects:
 - `backend_tiered.c`
 - configuration in `rp2350_uos_smp.cpp`/`rp2350_uos_smp_rv.cpp` and `main.cpp`
 
-*Explanation: Selects the swap backend configuration: tiered PSRAM+SD, SD-only, or PSRAM-only. The default uses PSRAM first and spills to SD only beyond 6.5 MB.*
+*Explanation: Selects the swap backend configuration: tiered PSRAM+SD, SD-only, or PSRAM-only. The default uses PSRAM first and spills to SD only when the PSRAM tier is full.*
 
 **What one root build compiles (µOS++-style INTERFACE libraries):**
 
@@ -1668,7 +1668,7 @@ case-swap)
 - `backend_sdcard.cpp`/`backend_sdio_pio.cpp`
 - `vtest` also in `main.cpp`
 
-*Explanation: This test touches 16 MB of virtual memory, deliberately exceeding the 6.5 MB PSRAM swap tier to exercise SD cold swap, PSRAM DMA, Clock-LRU eviction, and reclamation.*
+*Explanation: This test touches 16 MB of virtual memory, deliberately exceeding the PSRAM swap tier to exercise SD cold swap, PSRAM DMA, Clock-LRU eviction, and reclamation.*
 
 , and `mat-arm.elf` (6.4 MB tiled Block LU
 on Cortex-M33 FPU, **23.6 s**) + `mat-riscv.elf` (4.0 MB SOR on Hazard3 soft-float,
@@ -1682,7 +1682,7 @@ on Cortex-M33 FPU, **23.6 s**) + `mat-riscv.elf` (4.0 MB SOR on Hazard3 soft-flo
 - syscall `vread`/`vwrite` and `mmap` in `unix_abi.h`/`main.cpp`
 - performance notes in `docs/TLB-SMMU-MIXT.md`
 
-*Explanation: The two solver apps are realistic numerical benchmarks exercising VRAM, bulk copy syscalls, hardware vs software floating point, and the 6.5 MB PSRAM swap tier without SD wear.*
+*Explanation: The two solver apps are realistic numerical benchmarks exercising VRAM, bulk copy syscalls, hardware vs software floating point, and the PSRAM swap tier without SD wear (measured with the 6.5 MB tier).*
 
 .
 
@@ -1748,7 +1748,7 @@ optimized step by step:
 - `backend_memory.c`/`backend_sdcard.cpp`
 - configuration in `CMakeLists.txt`/`main.cpp`
 
-*Explanation: Putting the hot swap tier in PSRAM and using SD only for overflow drastically cuts boot and solver time and avoids SD writes for workloads under 6.5 MB.*
+*Explanation: Putting the hot swap tier in PSRAM and using SD only for overflow drastically cuts boot and solver time and avoids SD writes for workloads that fit the PSRAM tier.*
 
 *Codebase involved:*
 
@@ -1789,8 +1789,8 @@ optimized step by step:
 **Engineering notes from hardware testing:**
 
 - **Why `SPI1` 41.66 MHz is default (with `--sdio` opt-in):** for any workload
-  `<= 6.5 MB` (boot, `mat-arm`, `mat-riscv`, normal apps), 100% of swap stays in the
-  **56 MB/s** PSRAM tier so SD speed makes no difference; for `> 6.5 MB` cold
+  that fits the PSRAM tier (boot, `mat-arm`, `mat-riscv`, normal apps), 100% of swap stays in the
+  **56 MB/s** PSRAM tier so SD speed makes no difference; for a bigger cold
   spill, 41.66 MHz SPI1 delivers `3.44 MB/s` reads with zero power-cycle
   quirks, while `--sdio` remains available whenever `4.93 MB/s` cold SD reads
   are wanted.
@@ -1817,8 +1817,8 @@ optimized step by step:
 
 - **What remains if pushing even further later:** adding DMA + table-driven
   4-lane CRC-16 to `backend_sdio_pio.cpp` (expected `~9–11 MB/s` cold SDIO
-  reads) and background LRU cold-demotion from PSRAM to SD for `> 6.5 MB` working
-  sets.
+  reads) and background LRU cold-demotion from PSRAM to SD for working
+  sets bigger than the PSRAM tier.
 
 *Codebase involved:*
 
@@ -2048,7 +2048,7 @@ optimized step by step:
 
 *Explanation: The library exposes familiar memory-mapping and named shared-memory calls so processes get private isolated address spaces and a common coherent IPC region across both ISAs.*
 
-- **PSRAM & QMI:** External 8 MB Quad-SPI pseudo-static RAM (APS6404 on GP47) driven by RP2350's QMI controller (`M1`), auto-tuned at boot to 125 MHz for L2 page tables (512 KB) and the 6.5 MB fast swap tier.
+- **PSRAM & QMI:** External 8 MB Quad-SPI pseudo-static RAM (APS6404 on GP47) driven by RP2350's QMI controller (`M1`), auto-tuned at boot to 125 MHz for L2 page tables (512 KB), the app area, the library windows, the 1 MB app heap area (ARM) and the fast swap tier (5.5 MB ARM, 6.5 MB RISC-V).
 
 *Codebase involved:*
 
@@ -2057,7 +2057,7 @@ optimized step by step:
 - pool/swap sizing in `tlb_core.c`/`uos_smp.h`
 - docs
 
-*Explanation: The board’s external PSRAM is accessed through the QSPI memory interface. At boot the firmware tunes its clock/delays; that PSRAM stores the L2 page-table pool and the 6.5 MB swap area.*
+*Explanation: The board’s external PSRAM is accessed through the QSPI memory interface. At boot the firmware tunes its clock/delays; that PSRAM stores the L2 page-table pool, the app code area, the library windows, the apps' heap area (ARM) and the swap area.*
 
 - **PTE (Page Table Entry):** An 8-byte record inside an L2 page table storing a 4 KB page's permissions, state (unmapped, resident in SRAM frame, or paged out to a swap slot), and backing location.
 

@@ -60,6 +60,7 @@
 #include <cmath>
 #include <strings.h>
 #include <new>
+#include <optional>
 #include "reloc/reloc-loader.hpp"
 #include "scl/log.h"
 #include "scl/os-hooks.h"
@@ -353,8 +354,10 @@ need (int n, const char* what, std::initializer_list<const char*> apps)
  * TLB_PSRAM_SWAP_OFF (os_config.json: after the library windows). */
 #if TLB_PSRAM_SWAP_OFF == 1572864u
 #define PSRAM_SWAP_MB_STR "6.5 MB"
+#elif TLB_PSRAM_SWAP_OFF == 2621440u
+#define PSRAM_SWAP_MB_STR "5.5 MB"
 #else
-#error "PSRAM_SWAP_MB_STR: add the swap size of this lib_area_kb"
+#error "PSRAM_SWAP_MB_STR: add the swap size of this lib_area_kb + psram_heap_kb"
 #endif
 constexpr unsigned kMaxProcs          = MAX_PROCS; /* os_config.json */
 /* A guest runs in the mailbox task of its process slot's index. */
@@ -371,6 +374,10 @@ constexpr unsigned kMaxThreadsPerProc = 2u + UOS_THREADS_PER_PROC;
 #endif
 static_assert (MAX_PROCS * kMaxThreadsPerProc <= TLB_MAX_THREAD_BINDS,
                "os_config.json: libtlb_smmu needs a thread bind for every thread of every process");
+/* A native app's heap grows by up to kHeapGrowRegions more blocks, the
+ * first at least kHeapGrowMin, each next one twice the previous. */
+constexpr unsigned kHeapGrowRegions   = 7u;
+constexpr uint32_t kHeapGrowMin       = 8u * 1024u;
 constexpr unsigned kRxRingSize        = 64u;
 
 struct proc_slot_t
@@ -431,8 +438,17 @@ struct proc_slot_t
    * library window (lib_hdr_of()). */
   uint32_t       lib_code_base; /* run address of their code, or 0 */
   uint8_t        nlibs;
-  uint8_t*       heap_lo;     /* [heap_lo, heap_hi): the process heap */
-  uint8_t*       heap_hi;
+  uint8_t*       heap_lo;     /* [heap_lo, heap_hi): the process heap's first region, */
+  uint8_t*       heap_hi;     /* in its pool block (between globals and main stack) */
+  /* The regions the heap grew by (native ARM apps): blocks taken when a
+   * malloc found no room, given back when they are entirely free again. */
+  struct heap_rgn_t
+  {
+    uint8_t*                  lo;
+    uint8_t*                  hi;
+    struct blk_area_t*        area; /* where the block came from */
+  }              xheap[kHeapGrowRegions];
+  uint8_t        nxheap;
   struct { void (*fn) (void*); void* arg; } atx[16]; /* __aeabi_atexit & co */
   uint8_t        natx;
   /* C++ exceptions (step 2): libsupc++'s per-thread state (caught list,
@@ -537,32 +553,34 @@ struct app_blk_t
   uint32_t used;
 };
 
+/* A free region [lo, hi) holding one free block. */
+static void
+app_rgn_init (uint8_t* lo, uint8_t* hi)
+{
+  app_blk_t* b = reinterpret_cast<app_blk_t*> (lo);
+  b->size      = (static_cast<uint32_t> (hi - lo) - sizeof (app_blk_t)) & ~7u;
+  b->used      = 0u;
+}
+
 static void
 app_heap_init (proc_slot_t* p, uint8_t* lo, uint8_t* hi)
 {
   lo = reinterpret_cast<uint8_t*> ((reinterpret_cast<uintptr_t> (lo) + 7u) & ~7u);
   p->heap_lo = lo;
   p->heap_hi = hi;
+  p->nxheap  = 0u;
   if (hi > lo && static_cast<uint32_t> (hi - lo) >= 2u * sizeof (app_blk_t))
-    {
-      app_blk_t* b = reinterpret_cast<app_blk_t*> (lo);
-      b->size      = (static_cast<uint32_t> (hi - lo) - sizeof (app_blk_t)) & ~7u;
-      b->used      = 0u;
-    }
+    app_rgn_init (lo, hi);
   else
     p->heap_hi = lo; /* no heap */
 }
 
+/* First fit in one region [lo, hi), merging the free blocks it walks. */
 static void*
-app_heap_alloc (proc_slot_t* p, size_t n)
+app_rgn_alloc (uint8_t* lo, uint8_t* hi, uint32_t want)
 {
-  uint32_t want = (static_cast<uint32_t> (n) + 7u) & ~7u;
-  if (want == 0u)
-    want = 8u;
-  if (n > static_cast<size_t> (p->heap_hi - p->heap_lo))
-    return nullptr;
-  uint8_t* at = p->heap_lo;
-  while (at + sizeof (app_blk_t) <= p->heap_hi)
+  uint8_t* at = lo;
+  while (at + sizeof (app_blk_t) <= hi)
     {
       app_blk_t* b = reinterpret_cast<app_blk_t*> (at);
       if (!b->used)
@@ -571,7 +589,7 @@ app_heap_alloc (proc_slot_t* p, size_t n)
           for (;;)
             {
               uint8_t* nx = at + sizeof (app_blk_t) + b->size;
-              if (nx + sizeof (app_blk_t) > p->heap_hi)
+              if (nx + sizeof (app_blk_t) > hi)
                 break;
               app_blk_t* nb = reinterpret_cast<app_blk_t*> (nx);
               if (nb->used)
@@ -597,13 +615,109 @@ app_heap_alloc (proc_slot_t* p, size_t n)
   return nullptr;
 }
 
+/* Where the heap grows from (defined with the pool, below): `len` bytes,
+ * else at least `need`; the SRAM pool first, then the PSRAM heap area.
+ * *got: the size taken; *area: where to give it back. Null: no room. */
+static uint8_t* heap_grow_take (uint32_t len, uint32_t need, uint32_t* got, blk_area_t** area);
+static void     heap_grow_give (blk_area_t* area, void* blk);
+
+/* Called with the kernel lock held (app_malloc, the µOS++ resource). */
+static void*
+app_heap_alloc (proc_slot_t* p, size_t n)
+{
+  if (n > (16u << 20)) /* more than any area */
+    return nullptr;
+  uint32_t want = (static_cast<uint32_t> (n) + 7u) & ~7u;
+  if (want == 0u)
+    want = 8u;
+  if (void* q = app_rgn_alloc (p->heap_lo, p->heap_hi, want))
+    return q;
+  for (unsigned i = 0u; i < p->nxheap; ++i)
+    if (void* q = app_rgn_alloc (p->xheap[i].lo, p->xheap[i].hi, want))
+      return q;
+  /* No room: grow by one more region, twice the previous one (at least
+   * what this call needs), or just what it needs when that does not fit;
+   * from the SRAM pool, else from PSRAM. */
+  if (p->nxheap >= kHeapGrowRegions)
+    return nullptr;
+  const uint32_t need = want + 2u * sizeof (app_blk_t);
+  uint32_t       len  = kHeapGrowMin << p->nxheap;
+  if (len < need)
+    len = need;
+  blk_area_t* area = nullptr;
+  uint8_t*    blk  = heap_grow_take (len, need, &len, &area);
+  if (blk == nullptr)
+    return nullptr;
+  len = len & ~7u;
+  app_rgn_init (blk, blk + len);
+  p->xheap[p->nxheap++] = proc_slot_t::heap_rgn_t{ blk, blk + len, area };
+  return app_rgn_alloc (blk, blk + len, want);
+}
+
+/* The region of the heap that holds ptr: 0 = the first, i + 1 = xheap[i];
+ * -1 if none. */
+static int
+app_heap_rgn (const proc_slot_t* p, const void* ptr)
+{
+  const uint8_t* q = static_cast<const uint8_t*> (ptr);
+  if (p->heap_lo != nullptr && q >= p->heap_lo && q < p->heap_hi)
+    return 0;
+  for (unsigned i = 0u; i < p->nxheap; ++i)
+    if (q >= p->xheap[i].lo && q < p->xheap[i].hi)
+      return static_cast<int> (i) + 1;
+  return -1;
+}
+
 static app_blk_t*
 app_heap_block (proc_slot_t* p, void* ptr)
 {
-  uint8_t* q = static_cast<uint8_t*> (ptr);
-  if (!ptr || q < p->heap_lo + sizeof (app_blk_t) || q >= p->heap_hi)
+  const int r = ptr ? app_heap_rgn (p, ptr) : -1;
+  if (r < 0)
+    return nullptr;
+  uint8_t*       q  = static_cast<uint8_t*> (ptr);
+  const uint8_t* lo = (r == 0) ? p->heap_lo : p->xheap[r - 1].lo;
+  if (q < lo + sizeof (app_blk_t))
     return nullptr;
   return reinterpret_cast<app_blk_t*> (q - sizeof (app_blk_t));
+}
+
+/* Free ptr (an allocation of p's heap; nothing otherwise). A grown region
+ * that is entirely free again goes back to where it came from, so the
+ * memory serves other apps. Called with the kernel lock held. */
+static void
+app_heap_release (proc_slot_t* p, void* ptr)
+{
+  app_blk_t* b = app_heap_block (p, ptr);
+  if (b == nullptr)
+    return;
+  b->used     = 0u;
+  const int r = app_heap_rgn (p, ptr);
+  if (r <= 0)
+    return;
+  proc_slot_t::heap_rgn_t& g = p->xheap[r - 1];
+  /* Entirely free: the free blocks from its start reach its end. */
+  uint8_t* at = g.lo;
+  while (at + sizeof (app_blk_t) <= g.hi)
+    {
+      const app_blk_t* x = reinterpret_cast<const app_blk_t*> (at);
+      if (x->used)
+        return;
+      at += sizeof (app_blk_t) + x->size;
+    }
+  heap_grow_give (g.area, g.lo);
+  for (unsigned i = static_cast<unsigned> (r); i < p->nxheap; ++i)
+    p->xheap[i - 1u] = p->xheap[i];
+  p->nxheap--;
+}
+
+/* At the end of the process: every grown region back (the first region
+ * is part of the process's block). */
+static void
+app_heap_drop (proc_slot_t* p)
+{
+  for (unsigned i = 0u; i < p->nxheap; ++i)
+    heap_grow_give (p->xheap[i].area, p->xheap[i].lo);
+  p->nxheap = 0u;
 }
 
 /* The process of the calling thread, if it is an .ELF app. */
@@ -686,8 +800,7 @@ app_free (void* ptr)
   if (!p || !ptr)
     return;
   scheduler::kernel_critical_section scs;
-  if (app_blk_t* b = app_heap_block (p, ptr))
-    b->used = 0u;
+  app_heap_release (p, ptr);
 }
 
 static void*
@@ -735,7 +848,7 @@ app_new (size_t n)
 {
   void* q = app_malloc (n);
   if (!q)
-    app_fatal ("out of memory in operator new (the slot heap is full)");
+    app_fatal ("out of memory in operator new (the heap cannot grow: the SRAM pool and the PSRAM heap area are full)");
   return q;
 }
 static void*
@@ -1086,15 +1199,15 @@ protected:
   void
   do_deallocate (void* addr, std::size_t bytes, std::size_t alignment) noexcept override
   {
-    uint8_t* a = static_cast<uint8_t*> (addr);
     for (proc_slot_t& q : s_procs)
-      if (q.heap_lo != nullptr && a >= q.heap_lo && a < q.heap_hi)
-        {
-          scheduler::kernel_critical_section scs;
-          if (app_blk_t* b = app_heap_block (&q, addr))
-            b->used = 0u;
-          return;
-        }
+      {
+        scheduler::kernel_critical_section scs;
+        if (app_heap_rgn (&q, addr) >= 0)
+          {
+            app_heap_release (&q, addr);
+            return;
+          }
+      }
     os_res->deallocate (addr, bytes, alignment);
   }
 };
@@ -1173,8 +1286,7 @@ uos_thread_leave (thread* t)
           t->kill ();
           tlb_uos_unbind_thread (t);
           scheduler::kernel_critical_section scs;
-          if (app_blk_t* b = app_heap_block (&q, q.ustack[i]))
-            b->used = 0u;
+          app_heap_release (&q, q.ustack[i]);
           q.ustack[i] = nullptr;
           q.th[i]     = nullptr;
           return;
@@ -1198,7 +1310,7 @@ uos_stack_for (thread::attributes& a)
   n       = (n + 7u) & ~static_cast<std::size_t> (7u);
   void* s = app_malloc (n);
   if (!s)
-    app_fatal ("out of memory for a thread stack (the slot heap is full)");
+    app_fatal ("out of memory for a thread stack (the heap cannot grow: the SRAM pool and the PSRAM heap area are full)");
   a.th_stack_address    = s;
   a.th_stack_size_bytes = n;
   return s;
@@ -1379,11 +1491,15 @@ uos_proc_end (proc_slot_t* p)
       shprintf ("[%s] thread '%s' still running at exit: killed\n", p->name, n ? n : "?");
       uos_thread_leave (p->th[last]);
     }
-  const uint8_t* lo = p->blk;
-  const uint8_t* hi = p->stack_lo;
-  uos_clock_sweep (sysclock.steady_list (), lo, hi);
-  uos_clock_sweep (hrclock.steady_list (), lo, hi);
-  uos_clock_sweep (rtclock.steady_list (), lo, hi);
+  /* Its globals and the first heap region, then the regions it grew by. */
+  for (unsigned r = 0u; r <= p->nxheap; ++r)
+    {
+      const uint8_t* lo = (r == 0u) ? p->blk : p->xheap[r - 1u].lo;
+      const uint8_t* hi = (r == 0u) ? p->stack_lo : p->xheap[r - 1u].hi;
+      uos_clock_sweep (sysclock.steady_list (), lo, hi);
+      uos_clock_sweep (hrclock.steady_list (), lo, hi);
+      uos_clock_sweep (rtclock.steady_list (), lo, hi);
+    }
 }
 
 /* A native app's imports: the OS's own table first (the C++ runtime and
@@ -1933,7 +2049,29 @@ struct blk_area_t
   unsigned max;
   blk_t*   v; /* used blocks, sorted by off */
   unsigned n;
-  mutex*   mtx;
+  mutex*   mtx; /* null: the µOS++ kernel lock (the pool on the ARM root) */
+};
+
+/* Holds the area's lock for a scope: its mutex, or the kernel lock (which
+ * nests, and may be taken inside the app heaps' kernel lock). */
+struct blk_guard
+{
+  explicit blk_guard (blk_area_t& a) : m{ a.mtx }
+  {
+    if (m)
+      m->lock ();
+    else
+      k.emplace ();
+  }
+  ~blk_guard ()
+  {
+    if (m)
+      m->unlock ();
+  }
+  blk_guard (const blk_guard&)            = delete;
+  blk_guard& operator= (const blk_guard&) = delete;
+  mutex*                                               m;
+  std::optional<scheduler::kernel_critical_section>   k;
 };
 
 /* The largest free gap: its offset and size. Caller holds the mutex. */
@@ -1959,10 +2097,8 @@ blk_largest_l (const blk_area_t& a, uint32_t* at)
 static uint32_t
 blk_largest (blk_area_t& a, uint32_t* at)
 {
-  a.mtx->lock ();
-  uint32_t n = blk_largest_l (a, at);
-  a.mtx->unlock ();
-  return n;
+  blk_guard g{ a };
+  return blk_largest_l (a, at);
 }
 
 /* Reserve [off, off + len) (inside a free gap, checked by the caller). */
@@ -1986,11 +2122,14 @@ blk_take_l (blk_area_t& a, uint32_t off, uint32_t len)
 static uint8_t*
 blk_take_largest (blk_area_t& a, uint32_t min, uint32_t* len)
 {
-  a.mtx->lock ();
-  uint32_t at = 0u;
-  uint32_t n  = blk_largest_l (a, &at) & ~(a.align - 1u);
-  uint8_t* r  = (n >= min && n > 0u) ? blk_take_l (a, at, n) : nullptr;
-  a.mtx->unlock ();
+  uint8_t* r = nullptr;
+  uint32_t n = 0u;
+  {
+    blk_guard g{ a };
+    uint32_t  at = 0u;
+    n            = blk_largest_l (a, &at) & ~(a.align - 1u);
+    r            = (n >= min && n > 0u) ? blk_take_l (a, at, n) : nullptr;
+  }
   *len = r ? n : 0u;
   return r;
 }
@@ -2000,8 +2139,8 @@ static uint8_t*
 blk_alloc (blk_area_t& a, uint32_t len)
 {
   len = (len + a.align - 1u) & ~(a.align - 1u);
-  a.mtx->lock ();
-  uint8_t* r   = nullptr;
+  blk_guard g{ a };
+  uint8_t*  r   = nullptr;
   uint32_t cur = 0u;
   for (unsigned i = 0u; i <= a.n && r == nullptr; ++i)
     {
@@ -2011,7 +2150,6 @@ blk_alloc (blk_area_t& a, uint32_t len)
       if (i < a.n)
         cur = a.v[i].off + a.v[i].len;
     }
-  a.mtx->unlock ();
   return r;
 }
 
@@ -2021,7 +2159,7 @@ blk_free (blk_area_t& a, const void* blk)
   if (blk == nullptr)
     return;
   const uint32_t off = static_cast<uint32_t> (reinterpret_cast<uintptr_t> (blk)) - a.base;
-  a.mtx->lock ();
+  blk_guard      g{ a };
   for (unsigned i = 0u; i < a.n; ++i)
     if (a.v[i].off == off)
       {
@@ -2030,7 +2168,6 @@ blk_free (blk_area_t& a, const void* blk)
         a.n--;
         break;
       }
-  a.mtx->unlock ();
 }
 
 /* Keep only the first `len` bytes of a block (rounded up to `align`). */
@@ -2039,21 +2176,19 @@ blk_shrink (blk_area_t& a, const void* blk, uint32_t len)
 {
   len = (len + a.align - 1u) & ~(a.align - 1u);
   const uint32_t off = static_cast<uint32_t> (reinterpret_cast<uintptr_t> (blk)) - a.base;
-  a.mtx->lock ();
+  blk_guard      g{ a };
   for (unsigned i = 0u; i < a.n; ++i)
     if (a.v[i].off == off && len <= a.v[i].len)
       a.v[i].len = len;
-  a.mtx->unlock ();
 }
 
 static uint32_t
 blk_used (blk_area_t& a)
 {
-  a.mtx->lock ();
-  uint32_t u = 0u;
+  blk_guard g{ a };
+  uint32_t  u = 0u;
   for (unsigned i = 0u; i < a.n; ++i)
     u += a.v[i].len;
-  a.mtx->unlock ();
   return u;
 }
 
@@ -2079,12 +2214,19 @@ app_area_ok (void)
  * ------------------------------------------------------------------------- */
 constexpr uint32_t kPoolBytes  = SRAM_POOL_KB * 1024u;
 constexpr uint32_t kPoolAlign  = 32u;
-constexpr unsigned kPoolBlocks = 2u * kMaxProcs + 4u; /* + a file loading, rx/tx */
+/* Per process: its block, its second thread's stack, the regions its heap
+ * grew by; then rx / tx. */
+constexpr unsigned kPoolBlocks = kMaxProcs * (2u + kHeapGrowRegions) + 4u;
 constexpr uint32_t kStackMax   = 64u * 1024u;          /* the loader's cap on a stack */
 static uint8_t     s_pool[kPoolBytes] __attribute__ ((aligned (32)));
 static blk_t       s_pool_v[kPoolBlocks];
-static mutex       s_pool_mtx{ "sram-pool" };
-static blk_area_t  s_pool_area{ 0u, kPoolBytes, kPoolAlign, kPoolBlocks, s_pool_v, 0u, &s_pool_mtx };
+#if ELF_NATIVE_RT
+/* The kernel lock: the app heaps grow from the pool inside it. */
+static blk_area_t s_pool_area{ 0u, kPoolBytes, kPoolAlign, kPoolBlocks, s_pool_v, 0u, nullptr };
+#else
+static mutex      s_pool_mtx{ "sram-pool" };
+static blk_area_t s_pool_area{ 0u, kPoolBytes, kPoolAlign, kPoolBlocks, s_pool_v, 0u, &s_pool_mtx };
+#endif
 
 static blk_area_t&
 pool (void)
@@ -2092,6 +2234,60 @@ pool (void)
   s_pool_area.base = static_cast<uint32_t> (reinterpret_cast<uintptr_t> (s_pool));
   return s_pool_area;
 }
+
+#if ELF_NATIVE_RT
+/* The PSRAM heap area (os_config.json psram_heap_kb, ARM root): native
+ * apps' heaps grow there when the SRAM pool is full. Cached alias; slower
+ * than SRAM (it shares the 16 KB XIP cache with code), much faster than
+ * VRAM. */
+constexpr uint32_t kPsramHeapBase   = PSRAM_HEAP_BASE;
+constexpr uint32_t kPsramHeapBytes  = PSRAM_HEAP_ROOT_KB * 1024u;
+constexpr unsigned kPsramHeapBlocks = kMaxProcs * kHeapGrowRegions;
+static_assert (kPsramHeapBase - 0x11000000u + kPsramHeapBytes == TLB_PSRAM_SWAP_OFF,
+               "the PSRAM heap area ends where the swap tier starts");
+static blk_t      s_pheap_v[kPsramHeapBlocks];
+static blk_area_t s_pheap{ kPsramHeapBase, kPsramHeapBytes, 32u, kPsramHeapBlocks,
+                           s_pheap_v,      0u,              nullptr };
+
+static bool
+psram_heap_ok (void)
+{
+  return kPsramHeapBytes != 0u && tlb_uos_psram_ok ();
+}
+
+/* A native app's heap grows from the SRAM pool, then from PSRAM: `len`
+ * from either before `need` from either, so a region stays in SRAM when
+ * only a smaller one fits there. */
+static uint8_t*
+heap_grow_take (uint32_t len, uint32_t need, uint32_t* got, blk_area_t** area)
+{
+  blk_area_t* const order[2] = { &pool (), psram_heap_ok () ? &s_pheap : nullptr };
+  for (blk_area_t* a : order)
+    {
+      if (a == nullptr)
+        continue;
+      for (uint32_t n : { len, need })
+        {
+          if (n < need)
+            continue;
+          if (uint8_t* b = blk_alloc (*a, n))
+            {
+              *got  = (n + a->align - 1u) & ~(a->align - 1u);
+              *area = a;
+              return b;
+            }
+        }
+    }
+  return nullptr;
+}
+
+static void
+heap_grow_give (blk_area_t* area, void* blk)
+{
+  if (area != nullptr)
+    blk_free (*area, blk);
+}
+#endif
 
 /* A pool block held for the rest of a scope (rx / tx). */
 struct pool_hold
@@ -2339,7 +2535,14 @@ elf_release (proc_slot_t* p)
   blk_free (s_area, p->code_blk);
   p->code_blk = nullptr;
   p->is_elf   = false;
-  /* Its SRAM: the block, and the second thread's stack if it has one. */
+  /* Its SRAM: the regions its heap grew by, the block, and the second
+   * thread's stack if it has one. */
+#if ELF_NATIVE_RT
+  {
+    scheduler::kernel_critical_section scs;
+    app_heap_drop (p);
+  }
+#endif
   blk_free (pool (), p->tstack);
   blk_free (pool (), p->blk);
   p->tstack   = nullptr;
@@ -3551,6 +3754,7 @@ proc_spawn (unsigned slot, const char* filename, int nargs, char* const* args)
   p->tstack_sz     = 0u;
   p->heap_lo       = nullptr;
   p->heap_hi       = nullptr;
+  p->nxheap        = 0u;
   uint8_t* area    = nullptr;
   uint32_t area_sz = 0u;
   uint8_t* gap     = nullptr; /* the reserved app-area gap, while loading */
@@ -4315,6 +4519,20 @@ cmd_free (void)
               static_cast<unsigned long> (kAppStoreBase),
               static_cast<unsigned long> (kAppStoreBase + kAppStoreBytes - 1u));
   }
+#if ELF_NATIVE_RT
+  if (psram_heap_ok ())
+    {
+      uint32_t at = 0u;
+      uint32_t lg = blk_largest (s_pheap, &at);
+      uint32_t u  = blk_used (s_pheap);
+      shprintf ("  PSRAM Heap : %4lu KB   %4lu KB    %4lu KB  (PSRAM 0x%08lx: apps' heaps when the pool is full; largest free %lu KB)\n",
+                static_cast<unsigned long> (kPsramHeapBytes >> 10),
+                static_cast<unsigned long> ((u + 1023u) >> 10),
+                static_cast<unsigned long> ((kPsramHeapBytes - u) >> 10),
+                static_cast<unsigned long> (kPsramHeapBase),
+                static_cast<unsigned long> (lg >> 10));
+    }
+#endif
   if (app_area_ok ())
     {
       uint32_t at = 0u;
@@ -5779,6 +5997,56 @@ os_main (int argc, char* argv[])
       check (run_shell_cmd ("kill all") == 0, "step 2: kill all (every app reaped)");
       check (blk_used (pool ()) == 0u, "step 2: the SRAM pool is empty again (every block freed)");
     }
+#if ELF_NATIVE_RT
+  /* The growing heap, on a free process slot (no app needed): a 4 KB
+   * first region, then 20,000 B (grows from the SRAM pool), then more than
+   * the whole pool (grows into the PSRAM heap area); freed, every grown
+   * region goes back. */
+  {
+    proc_slot_t* q = nullptr;
+    for (proc_slot_t& x : s_procs)
+      if (!x.active && q == nullptr)
+        q = &x;
+    uint8_t* first = q ? blk_alloc (pool (), 4096u) : nullptr;
+    void*    a = nullptr;
+    void*    b = nullptr;
+    bool     in_pool = false, in_psram = false;
+    if (first)
+      {
+        scheduler::kernel_critical_section scs;
+        app_heap_init (q, first, first + 4096u);
+        a       = app_heap_alloc (q, 20000u);
+        in_pool = a != nullptr && q->nxheap == 1u && q->xheap[0].area == &pool ();
+        if (psram_heap_ok ())
+          {
+            b        = app_heap_alloc (q, kPoolBytes);
+            in_psram = b != nullptr && q->nxheap == 2u && q->xheap[1].area == &s_pheap;
+          }
+      }
+    check (in_pool, "heap grows: 20,000 B beyond a 4 KB heap, from the SRAM pool");
+    if (psram_heap_ok ())
+      check (in_psram, "heap grows: more than the whole pool, from the PSRAM heap area");
+    else
+      {
+        s_skip += 1;
+        aprintf ("  [SKIP] heap grows into PSRAM: no PSRAM (1 check)\n");
+      }
+    bool back = false;
+    if (first)
+      {
+        {
+          scheduler::kernel_critical_section scs;
+          app_heap_release (q, a);
+          app_heap_release (q, b);
+          back = q->nxheap == 0u && blk_used (s_pheap) == 0u;
+          q->heap_lo = nullptr;
+          q->heap_hi = nullptr;
+        }
+        blk_free (pool (), first);
+      }
+    check (back, "heap: the grown regions go back when free (pool and PSRAM)");
+  }
+#endif
   if (need (1, "8+ hot-switches", { G_HELLO, N_PROD, G_CONS, G_PROD, N_CONS, G_CASE, N_CASE, G_VMEM }))
     {
       check (g_guest_switches >= 8u && !g_core1_is_guest,

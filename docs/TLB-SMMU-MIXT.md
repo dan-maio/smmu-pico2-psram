@@ -49,7 +49,7 @@ What every app gets, whichever ISA it is written for and whichever root is
 running:
 
 - its own private **255 MB virtual address space** at `0x60000000`, backed
-  by 128 KB of SRAM frames, a **6.5 MB QSPI PSRAM fast swap tier** (auto-tuned to
+  by 128 KB of SRAM frames, a **QSPI PSRAM fast swap tier** (5.5 MB on the ARM root, 6.5 MB on the RISC-V root; auto-tuned to
   **125.0 MHz** with 32-bit RP2350 DMA: **56 MB/s wr / 45 MB/s rd**), and
   **1 GB of cold swap on the microSD card** (SPI1 @ 41.66 MHz default, or
   opt-in PIO0 4-bit SDIO @ 41.66 MHz), provided by the software MMU library
@@ -112,7 +112,7 @@ reset the probe's internal UART ring buffer automatically on open (Section 6.5.8
 | CMake preset → build folder | `arm` → `build/arm/` | `riscv` → `build/riscv/` |
 | ELF | `rp2350-unix-lite.elf` | `rp2350-unix-mixt-rv.elf` |
 | Boot self-test with the 16 built-in apps (board, 250 MHz) | **71/71 PASS** (`0` SD err, `32/32` frames free) | **71/71 PASS** (`0` SD err, `32/32` frames free) |
-| Boot self-test with all 35 apps and 18 libraries, `--all` (board, 250 MHz) | **145 checks** (with uosapi-arm, the µOS++ API, and the 7 library test apps, 2 as guests) | **141 checks** (cppdemo-arm and cppeh-arm as ARM guests; the 7 library test apps, 5 as guests) |
+| Boot self-test with all 35 apps and 18 libraries, `--all` (board, 250 MHz) | **148 checks** (with uosapi-arm, the growing heap, the µOS++ API, and the 7 library test apps, 2 as guests) | **141 checks** (cppdemo-arm and cppeh-arm as ARM guests; the 7 library test apps, 5 as guests) |
 | `mux.py --test` / `test-shell.py` (board) | PASS / 26 of 26 | PASS / 26 of 26 |
 
 Both roots share the guest mailbox at `0x2007F000` (1 KB) and the guest
@@ -127,8 +127,8 @@ The CMake images of this folder were flashed and used on the board with
 **SRAM use** (the CMake builds, `--all`). ARM root: RAM is 504 KB
 (`0x20000000`–`0x2007E000`; the top 8 KB are for the RISC-V guest
 supervisor, the mailbox and its stack). `.data` + `.bss` end at
-`0x2006B3A0`, then the 16 KB µOS++ heap and the 8 KB stack, top
-`0x200713A0`: 52,320 B stay free. RISC-V root: RAM is 488 KB
+`0x2006B820`, then the 16 KB µOS++ heap and the 8 KB stack, top
+`0x20071820`: 51,168 B stay free. RISC-V root: RAM is 488 KB
 (`0x20000000`–`0x2007A000`; the top 24 KB are `arm_sup`, 20 KB with the C++
 runtime of ARM guests, the mailbox and its stack). `.data` + `.bss` end at
 `0x20069050`, then the irq and boot stacks (16 KB), and the rest is the
@@ -349,8 +349,8 @@ are in `tests/rp2350-unix-mixt/`.
 ```sh
 cd micro-os-tlb-smmu-elf-opt
 
-./shell.sh --root arm            # build + flash ARM root (default: 6.5 MB PSRAM + SPI1 41.66 MHz)
-./shell.sh --root riscv          # build + flash RISC-V root (default: 6.5 MB PSRAM + SPI1 41.66 MHz)
+./shell.sh --root arm            # build + flash ARM root (default: 5.5 MB PSRAM swap + SPI1 41.66 MHz)
+./shell.sh --root riscv          # build + flash RISC-V root (default: 6.5 MB PSRAM swap + SPI1 41.66 MHz)
 ./shell.sh --root riscv --mux    # ... then the split-screen terminal (6.5)
 ./shell.sh --root arm --pty      # ... then real Linux pseudo-terminals (6.5)
 ./shell.sh --root arm --sdio --sd-mhz 42   # opt-in PIO0 4-bit SDIO @ 41.66 MHz (needs 1 USB power-cycle)
@@ -517,7 +517,7 @@ Prompt `rp2350-arm:/# ` (ARM root) or `rp2350-riscv:/# ` (RISC-V root), full lin
 | `kill <pid>`, `kill <name>`, `kill all` (several allowed) | ask apps to stop (they see `should_stop()`), then reap them |
 | `wait` | wait until all apps have finished (`Ctrl-C` aborts) |
 | `shm`, `shm rm <name>`, `shm clear` | list / remove shared-memory segments |
-| `free` | TLB frames, the SRAM process pool (`Proc Pool`), VRAM, flash (kernel image, app store), the PSRAM app area, tiered swap (PSRAM 6.5 MB vs SD cold spill), and TLB statistics |
+| `free` | TLB frames, the SRAM process pool (`Proc Pool`), VRAM, flash (kernel image, app store), the PSRAM app area, the PSRAM heap area (ARM), tiered swap (PSRAM 5.5 MB on ARM / 6.5 MB on RISC-V vs SD cold spill), and TLB statistics |
 | `sdbench` | live 256 KB (`64 × 4 KB`) microSD write/read + word-verify + 4 KB PSRAM benchmark (Section 6.6) |
 | `vtest` | 16 MiB `new[]`/`delete[]` + 16 MiB `.vram_bss` test of the kernel's own virtual memory |
 | `mux on`, `mux off` | framed multi-terminal mode (used by `mux.py`) |
@@ -841,16 +841,16 @@ At `clk_sys = 250 MHz`, the Waveshare RP2350-PiZero memory buses run at:
 | Bus / Memory | Controller & Divider | Clock | Role in `RP2350-UnixMixt` |
 |---|---|---|---|
 | **QSPI Flash (16 MB)** | `QMI_M0_TIMING`, `CLKDIV = 5` | **50.0 MHz** | Firmware code (XIP on RISC-V root), embedded seed apps |
-| **QSPI PSRAM (8 MB, APS6404, GP47)** | `QMI_M1_TIMING`, auto-tuned `CLKDIV = 2` (fallback `3`/`4`), centered `RXDELAY`, `DMA CH0` | **125.0 MHz** (64 KB DMA-verified at boot) | `512 KB` L2 page-table pool (`0x11000000`) + **6.5 MB fast swap tier** (`0x15180000`–`0x157FFFFF`) |
+| **QSPI PSRAM (8 MB, APS6404, GP47)** | `QMI_M1_TIMING`, auto-tuned `CLKDIV = 2` (fallback `3`/`4`), centered `RXDELAY`, `DMA CH0` | **125.0 MHz** (64 KB DMA-verified at boot) | `512 KB` L2 page-table pool (`0x11000000`) + app area, library windows, ARM's 1 MB app heap area + **fast swap tier**: 5.5 MB on ARM (`0x15280000`–`0x157FFFFF`), 6.5 MB on RISC-V (`0x15180000`–`0x157FFFFF`) |
 | **microSD Card (GP30/31/40–43)** | `SPI1` (`SD_PIO_SDIO=0`) or **`PIO0` 4-bit SDIO** (`SD_PIO_SDIO=1`) | **25.0 / 31.25 / 41.66 MHz** | FAT32 apps/files (Partition 1) + **1 GB cold swap tier** (Partition 2) |
 
 ### Three Complementary Swap Speedups
 
 1. **2-Tier Swap + 125 MHz QMI PSRAM + 32-Bit RP2350 DMA (`TLB_SWAP_TIERED`, default):**
-   - `tlb_smmu/src/backends/backend_tiered.c` layers a fast **6.5 MB PSRAM** tier
-     (`1,664 × 4 KB` slots at uncached `0x15180000`–`0x157FFFFF`, leaving the
+   - `tlb_smmu/src/backends/backend_tiered.c` layers a fast **PSRAM** tier
+     (ARM root: `1,408 × 4 KB` slots at uncached `0x15280000`–`0x157FFFFF`; RISC-V root: `1,664` slots from `0x15180000`; leaving the
      first 1 MB for the `512 KB` L2 page-table pool and scratch) in front of the
-     **1 GB microSD** Partition 2 backing store (`slots 1,664..262,143`).
+     **1 GB microSD** Partition 2 backing store (the slots after the PSRAM ones, up to `262,143`).
    - `backend_memory.c` copies aligned 4 KB swap pages via **RP2350 DMA
      Channel 0** (32-bit unthrottled burst, `1,024` words/page) — eliminating
      CPU loop overhead and Hazard3 XIP-flash QMI contention.
@@ -861,9 +861,9 @@ At `clk_sys = 250 MHz`, the Waveshare RP2350-PiZero memory buses run at:
      locking the divider (`125.0 MHz` passes cleanly on both ARM and RISC-V!).
    - `swap_alloc_l()` in `tlb_core.c` always scans the fast PSRAM bitmap first
      (`__builtin_ctz(~word)`) and spills transparently to the microSD card only
-     when swapped-out working sets exceed **6.5 MB**. If a board has no PSRAM,
+     when swapped-out working sets exceed the PSRAM tier (**5.5 MB** ARM, **6.5 MB** RISC-V). If a board has no PSRAM,
      `TLB_SWAP_TIERED` automatically falls back to SD-only swap.
-   - `free` reports both tiers live (`PSRAM 6.5 MB: rd/wr | SD: rd/wr, err`).
+   - `free` reports both tiers live (`PSRAM 5.5 MB: rd/wr | SD: rd/wr, err` on ARM, `6.5 MB` on RISC-V).
 2. **SPI1 Clock Boost (`--sd-mhz 42`, now the default, `41.66 MHz`):**
    - At `clk_sys = 250 MHz`, RP2350 PL022 `SPI1` integer dividers produce exact
      clocks of **25.00 MHz** (`div=10`), **31.25 MHz** (`div=8`,
@@ -920,8 +920,10 @@ Measured with the Makefile build of the original tree; the solvers' code
 | `exec mat-arm.elf` (Cortex-M33 native, hw FPU Block LU) | 6.4 MB | **23.63 s** (39 steps; was 33.73 s @ 62.5 MHz) | `max|x-x_true| = 4.768e-06` **PASS** | **100% PSRAM**: `42,604 rd / 22,840 wr` \| **SD: `0 rd / 0 wr`** |
 | `spawn mat-arm.elf mat-riscv.elf` (concurrent ARM + RV32) | **10.4 MB** (`> 6.5 MB` fast tier!) | **`mat-riscv`: 35.87 s** (measured @ 62.5 MHz while `mat-arm` ran to step 12/39) | `mat-riscv` **PASS**; clean `kill all` | Automatic cold spill to microSD: **SD `8,090 rd / 809 wr` (`0 err`)**, `32/32` frames free |
 
-Every solo solver (`4.0 MB` and `6.4 MB`) fits completely inside the 6.5 MB
-PSRAM fast swap tier with **zero microSD wear**, slashing solve time from
+Every solo solver (`4.0 MB` and `6.4 MB`) fitted completely inside the 6.5 MB
+PSRAM fast swap tier with **zero microSD wear** (measured before the ARM
+root's tier became 5.5 MB: `mat-arm`'s 6.4 MB now spills about 0.9 MB to
+the SD card on the ARM root), slashing solve time from
 several minutes down to **13.4 s** (`mat-riscv`) and **23.6 s** (`mat-arm`, 30%
 faster again with 125 MHz PSRAM DMA). Note: we also tested RP2350 DMA for
 `SPI1` 41.66 MHz, which gave zero gain over the pipelined PL022 loop (`1,163`
@@ -1322,7 +1324,7 @@ prebuilt with `--app FILE.ELF`, or simply copied to a running board with
 | `shell.sh`; `tests/rp2350-unix-mixt/mux.py`, `xfer.py`, `term.py` | host tools |
 | `run.sh` (original tree only, see 6.3) | automated ARM-root self-test |
 | `tlb_smmu/src/ports/rp2350_uos_smp.cpp`, `rp2350_uos_smp_rv.cpp` | `libtlb_smmu` ports for the two roots (`TLB_SWAP_TIERED`, `TLB_SWAP_SDCARD`, `TLB_SWAP_PSRAM`) |
-| `tlb_smmu/src/backends/backend_tiered.c` | 2-tier swap backend (6.5 MB PSRAM fast tier + 1 GB microSD cold spill) |
+| `tlb_smmu/src/backends/backend_tiered.c` | 2-tier swap backend (PSRAM fast tier, 5.5 MB ARM / 6.5 MB RISC-V, + 1 GB microSD cold spill) |
 | `tlb_smmu/src/backends/backend_sdcard.cpp`, `backend_sdio_pio.cpp` | microSD backends: `SPI1` (25–41.66 MHz) and native RP2350 `PIO0` 4-bit SDIO (25–41.66 MHz) |
 | µOS++ `src/rtos/os-core.cpp`, `os-thread.cpp`, `include/cmsis-plus/rtos/os-sched.h` (in `build/xpacks/@micro-os-plus/micro-os-plus-iii/`) | `cpu_online()` hot-plug and wake placement, from `patches/micro-os-plus-iii/` |
 | `mmu/docs/TLB-SMMU.md` (wider tree) | the MMU library in depth (§8.6 hetero, §8.7 two roots) |

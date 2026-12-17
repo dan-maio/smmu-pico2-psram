@@ -1,0 +1,28 @@
+From 9d3bd338258df52ff675d39d253da4da6ff1d8c4 Mon Sep 17 00:00:00 2001
+From: dan <dan.maio56@gmail.com>
+Date: Thu, 17 Dec 2026 09:02:16 +0200
+Subject: [PATCH] cortexm-pico2/multicore: no ++ on a volatile guard counter
+ (C++20 -Wvolatile)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ tests/platforms/cortexm-pico2/glue/multicore.cpp | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/tests/platforms/cortexm-pico2/glue/multicore.cpp b/tests/platforms/cortexm-pico2/glue/multicore.cpp
+index 651f4f4f..11bc05cf 100644
+--- a/tests/platforms/cortexm-pico2/glue/multicore.cpp
++++ b/tests/platforms/cortexm-pico2/glue/multicore.cpp
+@@ -109,7 +109,8 @@ namespace multicore
+       volatile std::uint32_t guard = 0;
+       while (!fifo_read_valid ())
+         {
+-          if (++guard > 2000000U)
++          guard = guard + 1U; // not ++: C++20 deprecates it on volatile
++          if (guard > 2000000U)
+             {
+               break;
+             }
+-- 
+2.56.1
+

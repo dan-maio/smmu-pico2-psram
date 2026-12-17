@@ -826,7 +826,7 @@ an ARM app is a guest on Core 1, it is in `arm_sup` (Section 12.3).
 | templates, classes, virtual functions | yes | yes |
 | global variables (`.data`, `.bss`) | yes | yes |
 | global objects with constructors / destructors | no | yes, run by the process's own thread |
-| `new` / `delete`, `malloc` / `free` | no | yes, on the process heap (8 KB by default, in its pool block) |
+| `new` / `delete`, `malloc` / `free` | no | yes, on the process heap (it starts at 8 KB in its pool block and grows; on the RISC-V root, as a guest, it stays at its starting size) |
 | function-local statics (guarded) | no | yes |
 | exceptions, RTTI | no | yes |
 
@@ -934,8 +934,8 @@ What to know:
   `os_thread_new`, ...) belong to your process: `getpid`, `mmap` /
   VRAM and exceptions work in them. You may have at most 2 at once
   (`uos_threads_per_proc` in `os_config.json`). If you give no stack,
-  its 4 KB (or the size you ask for) comes from your heap (8 KB by
-  default: declare more with `UNIX_APP_NEEDS (.heap = ...)`, Section 13).
+  its 4 KB (or the size you ask for) comes from your heap, which grows as
+  needed (it starts at 8 KB; Section 13).
 - **Memory.** `new` of µOS++ objects, `os_*_new` and queue storage come
   from your heap too.
 - **At the end** the OS kills the threads you left (`[APP] thread 'x'
@@ -965,8 +965,9 @@ The design: `docs/psram_flash_apps_design.md`, "The µOS++ API for apps".
    uses the ARM C++ runtime).
 5. `./shell.sh --push myapp-arm.elf`, then `exec myapp-arm.elf a b c` in the shell.
 
-**If it needs more (or less) memory** than the defaults (16 KB main
-stack, 8 KB heap, 4 KB second-thread stack), say so once, at file scope:
+**If it needs other stack sizes, or a bigger starting heap**, than the
+defaults (16 KB main stack, 8 KB heap, 4 KB second-thread stack), say so
+once, at file scope:
 
 ```c
 #include "unix.h"
@@ -985,8 +986,15 @@ One per app; any of the fields, e.g. `UNIX_APP_NEEDS (.stack = 8192,
 - Everything comes out of the SRAM pool while the app runs, so ask only
   for what the app uses; `free` shows the pool (`Proc Pool`). Big buffers
   belong in virtual memory (`mmap`, `sys_vmalloc`).
-- Example: `uosapi-arm.elf` declares a 16 KB heap, because its µOS++
-  threads take their stacks from it.
+- **The heap grows by itself** (native ARM apps): when `malloc` or `new`
+  finds no room, the OS adds a block from the SRAM pool, else from the
+  1 MB PSRAM heap area (`PSRAM Heap` in `free`), up to 7 more blocks, and
+  takes each back once it is entirely free. So `.heap` is only the
+  starting size: worth raising only to keep a known amount in the app's
+  own block. An ARM guest's heap (on the RISC-V root) does not grow: there
+  `.heap` is all it gets.
+- Example: `uosapi-arm.elf` declares nothing, and its µOS++ threads'
+  stacks (4 KB each, from its heap) make the heap grow past 8 KB.
 
 # 14. Troubleshooting and errors
 
@@ -1004,8 +1012,8 @@ One per app; any of the fields, e.g. `UNIX_APP_NEEDS (.stack = 8192,
 | `[scl] riscv: unsupported relocation type NN` | a RISC-V object built without the flags of `elf-app.mk` (e.g. without `-mno-relax`, or with `-mcmodel=medlow` and TLS) |
 | `is an ELF file for neither ARM nor RISC-V` | built for another target |
 | `fatal: too many µOS++ threads (os_config.json: uos_threads_per_proc)` | the app has 2 µOS++ threads already: join and destroy one first |
-| `fatal: out of memory for a thread stack (the slot heap is full)` | a thread with no stack of its own, and no room left on the app's heap: give it a smaller (or static) stack |
-| `fatal: out of memory in operator new` | the process heap is full: the thread ends with -1. Use `sys_vmalloc` / `mmap` for big data |
+| `fatal: out of memory for a thread stack (the heap cannot grow: …)` | a thread with no stack of its own, and its heap could not grow (the SRAM pool and the PSRAM heap area are full, or its 7 extra blocks are used): give it a smaller (or static) stack, or end other apps |
+| `fatal: out of memory in operator new (the heap cannot grow: …)` | the heap could not grow (as above): the thread ends with -1. Use `sys_vmalloc` / `mmap` for big data |
 | `fatal: uncaught C++ exception (std::terminate)` | a `throw` that no `catch` takes: the thread ends with -1; the OS and the other apps go on |
 | `[tpc-arm] received 0/10 FAIL`, exit negative | a side gave up after 2 s |
 | `tpc-arm.elf` replaced after a reboot | it was built into the firmware (`--app`); the flash copy is written at every boot |

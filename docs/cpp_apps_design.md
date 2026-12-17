@@ -285,7 +285,7 @@ app's registers and stack and Core 0 is a RISC-V core.
 
 ![Where an app lives: with PSRAM, its code is in the app area; without, everything is in its pool block](figures/slot-layout.svg){width=100%}
 
-- `s_procs` is bookkeeping only: 6 entries of 2,980 B on ARM, 2,932 B on
+- `s_procs` is bookkeeping only: 6 entries of 3,068 B on ARM, 3,020 B on
   RISC-V *(measured)*. The memory is one block of the SRAM pool per
   process (globals, heap, main stack; the code too without PSRAM), and a
   second block for the second thread's stack while that thread exists.
@@ -378,7 +378,7 @@ app's registers and stack and Core 0 is a RISC-V core.
 | RAM in the linker script | 504 KB (top 8 KB: `rv_sup`, mailbox, its stack) | 488 KB (top 24 KB: `arm_sup` 20 KB, mailbox, its stack) |
 | guest supervisor | `rv_sup.bin`, 3,136 B | `arm_sup.bin`, 18,392 B: the supervisor and the C++ runtime of ARM guests (libsupc++, the unwinder; built with `-ffunction-sections -Wl,--gc-sections`) |
 | C++ runtime in the kernel | the full libsupc++ and the unwinder, about 14 KB of flash | none |
-| what is left | 52,320 B free above the stack (the µOS++ heap is a fixed 16 KB) | the µOS++ heap: 53,168 B |
+| what is left | 51,168 B free above the stack (the µOS++ heap is a fixed 16 KB) | the µOS++ heap: 53,168 B |
 
 The RISC-V root's µOS++ heap is what is left between its `.bss` and
 `arm_sup`. µOS++ allocates the 8 KB main and idle stacks from it before
