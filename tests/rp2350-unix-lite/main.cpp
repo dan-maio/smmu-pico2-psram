@@ -457,6 +457,9 @@ struct proc_slot_t
    * their globals and their header (lib_hdr_t) are in the slot's PSRAM
    * library window (lib_hdr_of()). */
   uint32_t       lib_code_base; /* run address of their code, or 0 */
+  /* Shared libraries in flash whose unwind tables it registered (their code). */
+  uint32_t       ux[LIB_HDR_MAX];
+  uint8_t        nux;
   uint8_t        nlibs;
   uint8_t*       heap_lo;     /* [heap_lo, heap_hi): the process heap's first region, */
   uint8_t*       heap_hi;     /* in its pool block (between globals and main stack) */
@@ -804,6 +807,46 @@ app_abort (void)
   app_fatal ("abort ()");
 }
 
+static void elf_run_fini (proc_slot_t* p);
+static void lib_run_fini (proc_slot_t* p);
+
+/* exit (code) of libc-arm.lib (newlib's _exit): the process ends as when
+ * main returns, its atexit functions and destructors run, then its
+ * libraries'. From another of its threads: that thread ends, as on a
+ * fatal error. */
+[[noreturn]] static void
+app_unix_exit (int code)
+{
+  proc_slot_t* p = current_proc ();
+  if (p)
+    {
+      thread* cur = os::rtos::scheduler::current_thread_[port_cpu_id ()];
+      if (cur == p->th[0])
+        {
+          elf_run_fini (p);
+          lib_run_fini (p);
+          uos_proc_end (p);
+          p->exit_code = code;
+          p->t_run1    = static_cast<uint32_t> (sysclock.now ());
+          cpu_mb ();
+          p->done = true;
+        }
+      else if (cur == p->th[1])
+        {
+          p->worker_rc = code;
+          cpu_mb ();
+          p->worker_done = true;
+        }
+      else
+        {
+          p->stop_req = true;
+          cpu_mb ();
+        }
+    }
+  for (;;)
+    this_thread::exit (nullptr);
+}
+
 static void*
 app_malloc (size_t n)
 {
@@ -1105,6 +1148,7 @@ static const app_export_t g_app_exports[] = {
   APP_EXPORT ("free", app_free),
   APP_EXPORT ("__assert_func", app_assert_func),
   APP_EXPORT ("abort", app_abort),
+  APP_EXPORT ("__unix_exit", app_unix_exit), /* libc-arm.lib's _exit */
   APP_EXPORT ("calloc", app_calloc),
   APP_EXPORT ("realloc", app_realloc),
   /* C++ ABI. */
@@ -1623,12 +1667,29 @@ os_resolve (bool guest, std::string_view name)
 #endif
 }
 
-/* How an app and its libraries are linked (the symbol_source context). */
+/* A shared library already linked for a slot (a unit of the app store):
+ * its directory entry and its export table in flash (exp: nexp entries of
+ * { hash, address, name offset }, then the names). */
+struct unit_ref_t
+{
+  uint32_t extent, generation;
+  uint32_t exp, nexp;
+};
+
+/* How an app and its libraries are linked (the symbol_source context). An
+ * import is looked up in what runs the app (the OS, or arm_sup for an ARM
+ * guest), then in the libraries linked with it (`set`), then in the shared
+ * libraries already in flash (`units`). A library's __unix_sys (libunix's
+ * API table pointer: libraries have no crt0) is `sys`, the word in the
+ * slot's library header. Inside a group (scl::reloc, ext_first) the
+ * group's modules come after all these, the app last. */
 struct lib_link_t
 {
   bool                     guest; /* an app of the other ISA, on Core 1 */
-  uint32_t                 sys;   /* the libraries' __unix_sys: &lib_hdr_t::sys */
-  const reloc::module_set* set;   /* the loaded group, or null */
+  uint32_t                 sys;   /* the libraries' __unix_sys: &lib_hdr_t::sys; 0: none */
+  const reloc::module_set* set;   /* libraries linked before, or null */
+  const unit_ref_t*        units; /* shared libraries in flash */
+  unsigned                 nunits;
 };
 
 /* Given to libraries and apps without looking in a library file. */
@@ -1638,29 +1699,43 @@ lib_os_has (bool guest, const char* name)
   return std::strcmp (name, "__unix_sys") == 0 || os_resolve (guest, name).has_value ();
 }
 
-/* A library's imports: its __unix_sys (libunix's API table pointer: the
- * libraries have no crt0) is the word in the slot's library header; the
- * rest, what runs the app gives (the group's own exports come first,
- * scl::reloc). */
-static loader::result<uint32_t>
-lib_resolve (void* ctx, std::string_view name)
+/* The hash of an exported name (FNV-1a). */
+static uint32_t
+sym_hash (std::string_view n)
 {
-  const lib_link_t* l = static_cast<const lib_link_t*> (ctx);
-  if (name == "__unix_sys")
-    return l->sys;
-  return os_resolve (l->guest, name);
+  uint32_t h = 2166136261u;
+  for (char c : n)
+    h = (h ^ static_cast<uint8_t> (c)) * 16777619u;
+  return h;
 }
 
-/* An app's imports: what runs it gives, then its libraries. */
+static uint32_t
+unit_export_find (const unit_ref_t& u, std::string_view name)
+{
+  /* {hash, address, name offset from the table} each; the names after. */
+  const uint32_t  h   = sym_hash (name);
+  const uint32_t* t   = reinterpret_cast<const uint32_t*> (static_cast<uintptr_t> (u.exp));
+  const char*     str = reinterpret_cast<const char*> (static_cast<uintptr_t> (u.exp));
+  for (uint32_t i = 0u; i < u.nexp; ++i)
+    if (t[3u * i] == h && name == std::string_view (str + t[3u * i + 2u]))
+      return t[3u * i + 1u];
+  return 0u;
+}
+
 static loader::result<uint32_t>
-app_resolve (void* ctx, std::string_view name)
+link_resolve (void* ctx, std::string_view name)
 {
   const lib_link_t* l = static_cast<const lib_link_t*> (ctx);
-  auto              r = os_resolve (l->guest, name);
+  if (l->sys != 0u && name == "__unix_sys")
+    return l->sys;
+  auto r = os_resolve (l->guest, name);
   if (r)
     return r;
   if (l->set != nullptr)
     if (uint32_t a = reloc::sym (*l->set, name))
+      return a;
+  for (unsigned i = 0u; i < l->nunits; ++i)
+    if (uint32_t a = unit_export_find (l->units[i], name))
       return a;
   return loader::unexpected (loader::error::SYMBOL_NOT_FOUND);
 }
@@ -1760,35 +1835,6 @@ lib_list_cb (const fat32_dirent_info_t* e, void* ctx)
 
 static const char* scl_error_name (loader::error e);
 
-/* For the app file `app` (alen bytes; `guest`: of the other ISA, run on
- * Core 1): load the libraries it needs, of its ISA (none: returns 0 at
- * once). Below `top` (the app file) in the area go the
- * group's module set (*set: elf_load() links the app against it; 4 KB,
- * kept out of SRAM), then the library files: both are dead once the app
- * is loaded. Their code goes to area[code_at...]; *code_end: where it
- * ends. Fills p->lib_code_base, nlibs and the slot's constructor table
- * (a library after those it imports from). -1: an error, printed. */
-struct lib_load_out_t
-{
-  reloc::module_set* set;
-  uint32_t code_run, code_used;
-  uint32_t exidx_off, exidx_count; /* from code_run */
-  uint32_t data_run, data_used;
-  uint32_t files_lo; /* lowest file offset in `area` */
-  uint32_t nlibs;
-  struct
-  {
-    uint32_t init_off, init_count, fini_off, fini_count; /* from data_run */
-  } rt[kMaxLibs];
-  uint32_t nlibfiles;
-  struct
-  {
-    char     name[FAT32_NAME_MAX];
-    uint32_t size;
-    uint32_t crc;
-  } files[kMaxLibs];
-};
-
 /* The bytes of the SHT_ARM_EXIDX sections of one relocatable file. */
 static uint32_t
 elf_exidx_bytes (const uint8_t* f, uint32_t flen)
@@ -1805,22 +1851,55 @@ elf_exidx_bytes (const uint8_t* f, uint32_t flen)
   return n;
 }
 
-/* For the app file `app` (alen bytes; `guest`: of the other ISA, run on
- * Core 1): load the libraries it needs, of its ISA. `area` holds the app
- * file at `top`; the libraries' code goes to area[code_at...] (run address
- * `code_run`, 0 = area + code_at), their globals to `data_buf` (run
- * address `data_run`, 0 = data_buf, `data_cap` bytes). `out` describes the
- * group: its module set, code/data, constructor order and the files used.
- * -1: an error, printed. */
-static int
-lib_load (const char* filename, const uint8_t* app, uint32_t alen, uint8_t* area,
-          uint32_t code_at, uint32_t top, uint32_t code_run, lib_hdr_t* hdr,
-          uint8_t* data_buf, uint32_t data_run, uint32_t data_cap, bool guest,
-          const unix_api_t* sys, lib_load_out_t* out)
+/* The libraries an app needs (lib_scan), read from the card into the app
+ * area, and how they are linked:
+ *   - a unit is a library, or the libraries of a cycle (they import from
+ *     each other): it is linked as one group;
+ *   - a library that imports from the app (what neither the OS nor a
+ *     library gives, the app defines), and every library that imports
+ *     from it, through others too, is linked with the app ("per app");
+ *   - the others are shared: with the app store, linked once per slot
+ *     and used by every app of that slot.
+ * Names are looked up in the OS first, then in the libraries (the first
+ * file that defines one), the app last. */
+struct lib_scan_t
 {
-  std::memset (out, 0, sizeof (*out));
-  out->files_lo = top;
-  /* The app's ISA, and so its libraries'. */
+  unsigned           n; /* libraries, in the order found */
+  const uint8_t*     f[kMaxLibs];
+  uint32_t           size[kMaxLibs];
+  uint32_t           crc[kMaxLibs];
+  char               name[kMaxLibs][FAT32_NAME_MAX];
+  bool               dep[kMaxLibs][kMaxLibs];   /* q imports from d */
+  bool               reach[kMaxLibs][kMaxLibs]; /* q depends on d, through others too */
+  bool               app_dep[kMaxLibs];         /* q imports from the app */
+  bool               shared[kMaxLibs];
+  uint8_t            unit[kMaxLibs]; /* q's unit */
+  unsigned           nunits;
+  uint8_t            uorder[kMaxLibs]; /* units, one after those it imports from */
+  unsigned           napp;             /* libraries linked with the app */
+  uint32_t           files_lo;         /* lowest file offset in the area */
+  reloc::module_set* set[2];           /* [0]: shared libraries, [1]: the app's group */
+};
+static lib_scan_t s_scan;
+
+/* The app store's copies of the library files (FK_LIBFILE, below). */
+static bool           libfile_store_ok (void);
+static const uint8_t* libfile_get (const char* name, uint32_t size);
+static void           pins_clear (void);
+
+/* For the app file `app` (alen bytes; `guest`: of the other ISA, run on
+ * Core 1): find the libraries it needs, of its ISA. `area` holds the app
+ * file at `top`; below it go two module sets, then the library files
+ * (code_at: the lowest offset they may use). -1: an error, printed. */
+static int
+lib_scan (const char* filename, const uint8_t* app, uint32_t alen, uint8_t* area,
+          uint32_t code_at, uint32_t top, bool guest, lib_scan_t* s)
+{
+  s->n        = 0u;
+  s->nunits   = 0u;
+  s->napp     = 0u;
+  s->files_lo = top;
+  s->set[0] = s->set[1] = nullptr;
   const bool     rv_app  = guest != (ROOT_RV != 0);
   const uint16_t machine = rv_app ? 243u : 40u;
   unsigned       need    = 0u;
@@ -1831,25 +1910,25 @@ lib_load (const char* filename, const uint8_t* app, uint32_t alen, uint8_t* area
   if (need == 0u)
     return 0;
 
-  /* The module set, then the candidates, from the top of the free part
-   * down. */
-  if (top < sizeof (reloc::module_set))
+  const uint32_t set_bytes = (sizeof (reloc::module_set) + 7u) & ~7u;
+  if (top < 2u * set_bytes + code_at + 4096u)
     {
       shprintf ("exec: '%s': no room in the app area to look for its libraries\n", filename);
       return -1;
     }
-  const uint32_t set_at = (top - sizeof (reloc::module_set)) & ~7u;
-  if (set_at < code_at + 4096u)
-    {
-      shprintf ("exec: '%s': no room in the app area to look for its libraries\n", filename);
-      return -1;
-    }
-  reloc::module_set& ls = *new (area + set_at) reloc::module_set{};
+  const uint32_t set_at = (top - 2u * set_bytes) & ~7u;
+  s->set[0]             = new (area + set_at) reloc::module_set{};
+  s->set[1]             = new (area + set_at + set_bytes) reloc::module_set{};
   static lib_file_t files[kMaxLibFiles];
   lib_list_t        ll{ files, 0u, 0u, rv_app ? "-riscv.lib" : "-arm.lib" };
-  uint32_t   lo = set_at;
+  uint32_t          lo = set_at;
+  /* With the app store: each file from its copy in flash (made the first
+   * time); else read into the app area, below the module sets. */
+  pins_clear ();
+  const bool in_flash = libfile_store_ok ();
   s_fs_mtx.lock ();
   (void)fat32_list_root (&g_fs, lib_list_cb, &ll);
+  s_fs_mtx.unlock ();
   for (unsigned i = 0u; i < ll.n; ++i)
     {
       const uint32_t sz = files[i].size;
@@ -1859,21 +1938,39 @@ lib_load (const char* filename, const uint8_t* app, uint32_t alen, uint8_t* area
                     static_cast<unsigned> (sz));
           continue;
         }
-      if (sz > lo || ((lo - sz) & ~3u) < code_at + 4096u)
+      const uint8_t* f = nullptr;
+      if (in_flash)
         {
-          shprintf ("exec: '%s' (%u bytes): no room left in the app area to read it: not used\n",
-                    files[i].name, static_cast<unsigned> (sz));
-          continue;
+          f = libfile_get (files[i].name, sz);
+          if (f == nullptr)
+            {
+              shprintf ("exec: '%s': no copy in the app store: not used\n", files[i].name);
+              continue;
+            }
         }
-      const uint32_t at  = (lo - sz) & ~3u;
-      uint32_t       got = 0u;
-      if (fat32_read_file (&g_fs, files[i].name, area + at, sz, &got) != 0 || got != sz)
+      else
         {
-          shprintf ("exec: cannot read '%s' (%u of %u bytes): not used\n", files[i].name,
-                    static_cast<unsigned> (got), static_cast<unsigned> (sz));
-          continue;
+          if (sz > lo || ((lo - sz) & ~3u) < code_at + 4096u)
+            {
+              shprintf ("exec: '%s' (%u bytes): no room left in the app area to read it "
+                        "(without the app store): not used\n",
+                        files[i].name, static_cast<unsigned> (sz));
+              continue;
+            }
+          const uint32_t at  = (lo - sz) & ~3u;
+          uint32_t       got = 0u;
+          s_fs_mtx.lock ();
+          const int fr = fat32_read_file (&g_fs, files[i].name, area + at, sz, &got);
+          s_fs_mtx.unlock ();
+          if (fr != 0 || got != sz)
+            {
+              shprintf ("exec: cannot read '%s' (%u of %u bytes): not used\n", files[i].name,
+                        static_cast<unsigned> (got), static_cast<unsigned> (sz));
+              continue;
+            }
+          f  = area + at;
+          lo = at;
         }
-      const uint8_t* f = area + at;
       if (f[0] != 0x7Fu || f[1] != 'E' || f[2] != 'L' || f[3] != 'F'
           || elf_rd16 (f, sz, 16u) != 1u /* ET_REL */
           || elf_rd16 (f, sz, 18u) != machine)
@@ -1882,37 +1979,34 @@ lib_load (const char* filename, const uint8_t* app, uint32_t alen, uint8_t* area
           continue;
         }
       files[i].f = f;
-      lo         = at;
     }
-  s_fs_mtx.unlock ();
   if (ll.more)
     shprintf ("exec: more than %u library files: %u not looked at\n", kMaxLibFiles, ll.more);
-  out->files_lo = lo;
+  s->files_lo = lo;
 
   /* The closure: the app's imports, then those of each library taken. */
   static uint8_t order[kMaxLibs];
-  static bool    dep[kMaxLibs][kMaxLibs];
   static bool    taken[kMaxLibFiles];
-  std::memset (dep, 0, sizeof (dep));
+  std::memset (s->dep, 0, sizeof (s->dep));
   std::memset (taken, 0, sizeof (taken));
-  unsigned n                       = 0u;
-  bool     full                    = false;
+  unsigned n    = 0u;
+  bool     full = false;
   for (int k = -1; k < static_cast<int> (n) && !full; ++k)
     {
       const lib_file_t* m  = k < 0 ? nullptr : &files[order[k]];
       const uint8_t*    mf = m ? m->f : app;
       const uint32_t    ml = m ? m->size : alen;
-      elf_each_global (mf, ml, [&] (const char* s, bool def) {
-        if (def || lib_os_has (guest, s))
+      elf_each_global (mf, ml, [&] (const char* sy, bool def) {
+        if (def || lib_os_has (guest, sy))
           return true;
         int j = -1;
         for (unsigned q = 0u; q < n && j < 0; ++q)
-          if (elf_defines (files[order[q]].f, files[order[q]].size, s))
+          if (elf_defines (files[order[q]].f, files[order[q]].size, sy))
             j = static_cast<int> (q);
         for (unsigned i = 0u; i < ll.n && j < 0; ++i)
-          if (files[i].f && !taken[i] && elf_defines (files[i].f, files[i].size, s))
+          if (files[i].f && !taken[i] && elf_defines (files[i].f, files[i].size, sy))
             {
-              if (n == kMaxLibs)
+              if (n == kMaxLibs - 1u) /* the app takes one place of a group */
                 {
                   full = true;
                   return false;
@@ -1922,109 +2016,225 @@ lib_load (const char* filename, const uint8_t* app, uint32_t alen, uint8_t* area
               j        = static_cast<int> (n++);
             }
         if (j >= 0 && k >= 0)
-          dep[k][j] = true;
-        return true; /* not found: the loader names it */
+          s->dep[k][j] = true;
+        return true; /* not found: the app, or the loader names it */
       });
     }
   if (full)
     {
-      shprintf ("exec: '%s' needs more than %u libraries\n", filename, kMaxLibs);
+      shprintf ("exec: '%s' needs more than %u libraries\n", filename, kMaxLibs - 1u);
       return -1;
+    }
+  s->n = n;
+  for (unsigned q = 0u; q < n; ++q)
+    {
+      s->f[q]    = files[order[q]].f;
+      s->size[q] = files[order[q]].size;
+      std::snprintf (s->name[q], sizeof s->name[q], "%s", files[order[q]].name);
+      s->crc[q] = crc32_ieee (s->f[q], s->size[q]);
     }
   if (n == 0u)
     return 0;
 
-  static std::span<const std::byte> imgs[kMaxLibs];
-  uint32_t                          exidx = 0u;
+  /* What a library imports from the app: neither the OS nor a library of
+   * the closure has it, the app defines it. */
   for (unsigned q = 0u; q < n; ++q)
     {
-      imgs[q] = std::span<const std::byte> (
-          reinterpret_cast<const std::byte*> (files[order[q]].f), files[order[q]].size);
-      exidx += elf_exidx_bytes (files[order[q]].f, files[order[q]].size);
+      s->app_dep[q] = false;
+      elf_each_global (s->f[q], s->size[q], [&] (const char* sy, bool def) {
+        if (def || lib_os_has (guest, sy))
+          return true;
+        for (unsigned d = 0u; d < n; ++d)
+          if (elf_defines (s->f[d], s->size[d], sy))
+            return true;
+        if (elf_defines (app, alen, sy))
+          {
+            s->app_dep[q] = true;
+            return false;
+          }
+        return true;
+      });
     }
-  /* data_cap: the globals only (the header is `hdr`); SCL reports a
-   * group that does not fit. The cache's relink passes exactly what the
-   * measuring pass used, which may be a few bytes. */
-  /* The OS's table for a native app's libraries; a guest's supervisor
-   * writes its own before their constructors. */
+  std::memcpy (s->reach, s->dep, sizeof (s->reach));
+  for (unsigned m = 0u; m < n; ++m)
+    for (unsigned q = 0u; q < n; ++q)
+      if (s->reach[q][m])
+        for (unsigned d = 0u; d < n; ++d)
+          if (s->reach[m][d])
+            s->reach[q][d] = true;
+  for (unsigned q = 0u; q < n; ++q)
+    {
+      bool per_app = s->app_dep[q];
+      for (unsigned d = 0u; d < n && !per_app; ++d)
+        per_app = s->reach[q][d] && s->app_dep[d];
+      s->shared[q] = !per_app;
+      s->napp += per_app ? 1u : 0u;
+    }
+  /* Units: the cycles. */
+  for (unsigned q = 0u; q < n; ++q)
+    {
+      unsigned u = s->nunits;
+      for (unsigned p = 0u; p < q; ++p)
+        if (s->reach[q][p] && s->reach[p][q])
+          {
+            u = s->unit[p];
+            break;
+          }
+      s->unit[q] = static_cast<uint8_t> (u);
+      if (u == s->nunits)
+        s->nunits++;
+    }
+  /* Units in dependency order. */
+  bool placed[kMaxLibs] = {};
+  for (unsigned k = 0u; k < s->nunits; ++k)
+    for (unsigned u = 0u; u < s->nunits; ++u)
+      {
+        if (placed[u])
+          continue;
+        bool ready = true;
+        for (unsigned q = 0u; q < n && ready; ++q)
+          if (s->unit[q] == u)
+            for (unsigned d = 0u; d < n && ready; ++d)
+              if (s->dep[q][d] && s->unit[d] != u && !placed[s->unit[d]])
+                ready = false;
+        if (ready)
+          {
+            placed[u]     = true;
+            s->uorder[k] = static_cast<uint8_t> (u);
+            break;
+          }
+      }
+  return 0;
+}
+
+/* The libraries for which in[q], in constructor order: depth first, a
+ * library after those it imports from (a cycle: in the order met). */
+static unsigned
+lib_ctor_order (const lib_scan_t& s, const bool* in, uint8_t* out)
+{
+  bool     seen[kMaxLibs] = {};
+  unsigned nc             = 0u;
+  auto     visit          = [&] (auto& self, unsigned q) -> void {
+    if (seen[q] || !in[q])
+      return;
+    seen[q] = true;
+    for (unsigned d = 0u; d < s.n; ++d)
+      if (s.dep[q][d])
+        self (self, d);
+    out[nc++] = static_cast<uint8_t> (q);
+  };
+  for (unsigned q = 0u; q < s.n; ++q)
+    visit (visit, q);
+  return nc;
+}
+
+/* A module's constructor and destructor arrays: false if it has more
+ * than one of either. */
+static bool
+module_rt (const reloc::module& m, uint32_t* ib, uint32_t* ic, uint32_t* fb, uint32_t* fc)
+{
+  reloc::section_range ia{}, fa{};
+  const uint32_t       ni = reloc::section_ranges (m, reloc::SHT_INIT_ARRAY_TYPE, &ia, 1u);
+  const uint32_t       nf = reloc::section_ranges (m, reloc::SHT_FINI_ARRAY_TYPE, &fa, 1u);
+  *ib = ni ? ia.base : 0u;
+  *ic = ni ? ia.size / 4u : 0u;
+  *fb = nf ? fa.base : 0u;
+  *fc = nf ? fa.size / 4u : 0u;
+  return ni <= 1u && nf <= 1u;
+}
+
+/* What a split load of these files needs at most: the code area (their
+ * sections that are not writable, the sorted .ARM.exidx table) and the
+ * data area, a module's start aligned too. */
+static void elf_split_bytes (const uint8_t* f, uint32_t flen, uint32_t* code, uint32_t* data);
+static void
+lib_split_bound (const lib_scan_t& s, bool shared, uint32_t* code, uint32_t* data,
+                 uint32_t* exidx)
+{
+  *code = *data = *exidx = 0u;
+  for (unsigned q = 0u; q < s.n; ++q)
+    if (s.shared[q] == shared)
+      {
+        uint32_t c = 0u, d = 0u;
+        elf_split_bytes (s.f[q], s.size[q], &c, &d);
+        *code += c + 64u;
+        *data += d + 64u;
+        *exidx += elf_exidx_bytes (s.f[q], s.size[q]);
+      }
+}
+
+/* Without the app store: link the app's shared libraries as one group,
+ * their code at area[code_at, s.files_lo) (run where it is), their
+ * globals at data_buf (data_cap bytes, the slot's window after `hdr`).
+ * Fills `hdr` (their __unix_sys, constructors, unwind range); *code_used.
+ * -1: an error, printed. */
+static int
+lib_link_shared (const char* filename, lib_scan_t& s, uint8_t* area, uint32_t code_at,
+                 lib_hdr_t* hdr, uint8_t* data_buf, uint32_t data_cap, bool guest,
+                 const unix_api_t* sys, uint32_t* code_used)
+{
   hdr->sys   = guest ? 0u : static_cast<uint32_t> (reinterpret_cast<uintptr_t> (sys));
   hdr->nlibs = 0u;
-  lib_link_t link{ guest, static_cast<uint32_t> (reinterpret_cast<uintptr_t> (&hdr->sys)),
-                   nullptr };
-  const uint32_t code_run_addr = code_run ? code_run
-                                          : static_cast<uint32_t> (
-                                                reinterpret_cast<uintptr_t> (area + code_at));
-  const uint32_t data_run_addr = data_run ? data_run
-                                          : static_cast<uint32_t> (
-                                                reinterpret_cast<uintptr_t> (data_buf));
-  const loader::error e = reloc::load_split_set_no_init (
-      std::span<const std::span<const std::byte>> (imgs, n),
+  hdr->nx    = 0u;
+  *code_used = 0u;
+  static std::span<const std::byte> imgs[kMaxLibs];
+  uint8_t                           mod_of[kMaxLibs];
+  unsigned                          k     = 0u;
+  uint32_t                          exidx = 0u;
+  for (unsigned q = 0u; q < s.n; ++q)
+    if (s.shared[q])
+      {
+        mod_of[q] = static_cast<uint8_t> (k);
+        imgs[k++] = std::span<const std::byte> (reinterpret_cast<const std::byte*> (s.f[q]),
+                                                s.size[q]);
+        exidx += elf_exidx_bytes (s.f[q], s.size[q]);
+      }
+  if (k == 0u)
+    return 0;
+  if (s.files_lo < code_at)
+    return -1;
+  lib_link_t          link{ guest, static_cast<uint32_t> (reinterpret_cast<uintptr_t> (&hdr->sys)),
+                   nullptr, nullptr, 0u };
+  reloc::module_set&  ls = *s.set[0];
+  const loader::error e  = reloc::load_split_set_no_init (
+      std::span<const std::span<const std::byte>> (imgs, k),
       reloc::area{ std::span<std::byte> (reinterpret_cast<std::byte*> (area + code_at),
-                                         lo - code_at),
-                   code_run_addr },
-      reloc::area{ std::span<std::byte> (reinterpret_cast<std::byte*> (data_buf),
-                                         data_cap),
-                   data_run_addr },
-      loader::symbol_source{ lib_resolve, &link }, ls);
+                                         s.files_lo - code_at),
+                   0u },
+      reloc::area{ std::span<std::byte> (reinterpret_cast<std::byte*> (data_buf), data_cap), 0u },
+      loader::symbol_source{ link_resolve, &link }, ls, true);
   if (e != loader::error::OK)
     {
       shprintf ("exec: '%s': loading its libraries:", filename);
-      for (unsigned q = 0u; q < n; ++q)
-        shprintf (" %s", files[order[q]].name);
+      for (unsigned q = 0u; q < s.n; ++q)
+        if (s.shared[q])
+          shprintf (" %s", s.name[q]);
       shprintf (": %s\n", scl_error_name (e));
       return -1;
     }
-  out->set        = &ls;
-  out->code_run   = code_run_addr;
-  out->code_used  = ls.mods[0].used;
-  out->exidx_off  = exidx ? out->code_used - exidx : 0u;
-  out->exidx_count = exidx / 8u;
-  out->data_run   = data_run_addr;
-  out->data_used  = ls.mods[0].data_used;
-  out->nlibs      = n;
-
-  /* Constructor order: depth first, a library after those it imports
-   * from (a cycle: in the order met). */
-  static uint8_t ctor[kMaxLibs];
-  unsigned       nc              = 0u;
-  static bool    seen[kMaxLibs];
-  std::memset (seen, 0, sizeof (seen));
-  auto     visit         = [&] (auto& self, unsigned q) -> void {
-    if (seen[q])
-      return;
-    seen[q] = true;
-    for (unsigned d = 0u; d < n; ++d)
-      if (dep[q][d])
-        self (self, d);
-    ctor[nc++] = static_cast<uint8_t> (q);
-  };
-  for (unsigned q = 0u; q < n; ++q)
-    visit (visit, q);
+  *code_used = ls.mods[0].used;
+  bool in[kMaxLibs];
+  for (unsigned q = 0u; q < s.n; ++q)
+    in[q] = s.shared[q];
+  uint8_t        ctor[kMaxLibs];
+  const unsigned nc = lib_ctor_order (s, in, ctor);
   for (unsigned c = 0u; c < nc; ++c)
     {
-      const reloc::module& m = ls.mods[ctor[c]];
-      reloc::section_range ia{}, fa{};
-      const uint32_t       ni = reloc::section_ranges (m, reloc::SHT_INIT_ARRAY_TYPE, &ia, 1u);
-      const uint32_t       nf = reloc::section_ranges (m, reloc::SHT_FINI_ARRAY_TYPE, &fa, 1u);
-      if (ni > 1u || nf > 1u)
+      uint32_t ib, ic, fb, fc;
+      if (!module_rt (ls.mods[mod_of[ctor[c]]], &ib, &ic, &fb, &fc))
         {
           shprintf ("exec: '%s': more than one .init_array/.fini_array section\n",
-                    files[order[ctor[c]]].name);
+                    s.name[ctor[c]]);
           return -1;
         }
-      hdr->rt[c] = { ni ? ia.base : 0u, ni ? ia.size / 4u : 0u, nf ? fa.base : 0u,
-                     nf ? fa.size / 4u : 0u };
-      out->rt[c] = { ni ? ia.base - data_run_addr : 0u, ni ? ia.size / 4u : 0u,
-                     nf ? fa.base - data_run_addr : 0u, nf ? nf ? fa.size / 4u : 0u : 0u };
+      hdr->rt[c] = { ib, ic, fb, fc };
     }
   hdr->nlibs = nc;
-  out->nlibfiles = n;
-  for (unsigned q = 0u; q < n; ++q)
+  if (exidx != 0u)
     {
-      std::snprintf (out->files[q].name, sizeof out->files[q].name, "%s",
-                     files[order[q]].name);
-      out->files[q].size = files[order[q]].size;
-      out->files[q].crc  = crc32_ieee (files[order[q]].f, files[order[q]].size);
+      const uint32_t run = ls.mods[0].code_run;
+      hdr->x[0]          = { run, *code_used, run + *code_used - exidx, exidx / 8u };
+      hdr->nx            = 1u;
     }
   return 0;
 }
@@ -2485,7 +2695,13 @@ constexpr uint32_t kFlashExtentLimit = kFlashScratchOff;
 constexpr uint32_t kDirMagic = 0x31524944u; /* "DIR1" */
 constexpr uint32_t kEntMagic = 0x31544E45u; /* "ENT1" */
 constexpr uint32_t kObjMagic = 0x314A424Fu; /* "OBJ1" */
-enum flash_kind_t : uint32_t { FK_APP = 1u, FK_DATA = 2u };
+/* FK_LIBUNIT: a shared library (or the libraries of a cycle) linked for
+ * one slot: its code in the extent, its globals at a fixed place of the
+ * slot's library window (data_blk/data_bytes: that range), reserved[0]:
+ * the slot + 1. An FK_APP linked against such units has the same
+ * reserved[0]; 0: any slot. FK_LIBFILE: a library file of the card, as
+ * it is (exec links from it). */
+enum flash_kind_t : uint32_t { FK_APP = 1u, FK_DATA = 2u, FK_LIBUNIT = 3u, FK_LIBFILE = 4u };
 
 struct flash_dir_ent
 {
@@ -2549,6 +2765,19 @@ struct flash_obj_hdr
   } libs[kMaxLibs];
   uint32_t nlibfiles;
   flash_libfile_disk libfiles[kMaxLibs];
+  /* Shared libraries: FK_APP, the units it is linked against (constructor
+   * order); FK_LIBUNIT, those it imports from. */
+  uint32_t slot; /* + 1: the slot it is linked for; 0: any */
+  uint32_t nunits;
+  struct
+  {
+    uint32_t extent, generation;
+  } units[kMaxLibs];
+  /* FK_LIBUNIT: its globals in the slot's window (the initial image is
+   * data_off/data_bytes), its export table ({ hash, address, name
+   * offset } x nexports, then the names); libs[]: from the window base. */
+  uint32_t win_off, win_bytes;
+  uint32_t exports_off, nexports, exports_bytes;
   uint32_t crc;
 };
 static_assert (sizeof (flash_obj_hdr) <= MU_FLASH_SECTOR,
@@ -3152,11 +3381,13 @@ cache_data_block_free (unsigned idx, const flash_dir_ent& e)
     s_blk_owned[idx] = false;
 }
 
-/* The cached entries of the app file `filename` that are not running: a
- * new entry of that name replaces them (an older file, older libraries, or
- * an older OS build). Up to `max`; their count. */
+/* The cached entries of the app file `filename` that are not running and
+ * that a new entry `ne` (for `slot`) replaces: an older file, older
+ * libraries, an older OS build, or the same slot. An entry of the same
+ * file for another slot stays. Up to `max`; their count. */
 static unsigned
-cache_same_name (const char* filename, unsigned* idx, flash_dir_ent* ents, unsigned max)
+cache_same_name (const char* filename, unsigned slot, const flash_dir_ent& ne, unsigned* idx,
+                 flash_dir_ent* ents, unsigned max)
 {
   unsigned n = 0u;
   if (s_dir_copy < 0)
@@ -3171,6 +3402,10 @@ cache_same_name (const char* filename, unsigned* idx, flash_dir_ent* ents, unsig
       std::memcpy (&e, dir_ent_at (s_dir_copy, i), sizeof (e));
       if (!ent_valid (e) || e.kind != FK_APP || e.name_hash != nh || extent_running (e))
         continue;
+      const bool same_key = e.isa == ne.isa && e.key_size == ne.key_size
+                            && e.key_crc == ne.key_crc && e.key_build == ne.key_build;
+      if (same_key && e.reserved[0] != 0u && e.reserved[0] != slot + 1u)
+        continue; /* the same file, for another slot */
       if (!obj_read (e, ht.p) || strcasecmp (ht.p->name, filename) != 0)
         continue;
       idx[n]  = i;
@@ -3218,6 +3453,9 @@ cache_evict_one (void)
   cache_data_block_free (static_cast<unsigned> (victim), e);
   return true;
 }
+
+static bool unit_evict_one (void);
+static bool libfile_evict_one (void);
 
 /* Where new extents must end: kFlashExtentLimit, lowered only by
  * `flash evtest` to fill the store quickly. */
@@ -3297,7 +3535,12 @@ extent_alloc (uint32_t bytes, uint32_t* out)
             }
         }
       if (victim < 0)
-        return -1;
+        {
+          /* No app to drop: a library file's copy, then a shared library. */
+          if (libfile_evict_one () || unit_evict_one ())
+            continue;
+          return -1;
+        }
       flash_dir_ent e;
       std::memcpy (&e, dir_ent_at (s_dir_copy, static_cast<unsigned> (victim)),
                    sizeof (e));
@@ -3384,52 +3627,28 @@ flash_store_init (void)
     }
 }
 
-/* The file's size and CRC, read through a temporary app-area block (the
- * cache lookup's check that a library has not changed). */
+/* The file's size and CRC, read from the card in pieces (no buffer of
+ * its size): the check that a library has not changed. */
+static uint32_t crc32_more (uint32_t c, const uint8_t* data, uint32_t len);
 static bool
 file_key (const char* name, uint32_t* size, uint32_t* crc)
 {
-  bool found = false;
-  struct ctx_t
-  {
-    const char* name;
-    uint32_t    size;
-    bool        found;
-  } ctx{ name, 0u, false };
-  auto cb = [] (const fat32_dirent_info_t* e, void* p) {
-    ctx_t* c = static_cast<ctx_t*> (p);
-    if (strcasecmp (e->name, c->name) == 0)
-      {
-        c->size  = e->size;
-        c->found = true;
-      }
-  };
-  s_fs_mtx.lock ();
-  (void)fat32_list_root (&g_fs, cb, &ctx);
-  s_fs_mtx.unlock ();
-  if (!ctx.found || ctx.size == 0u)
-    return false;
-  blk_area_t* from = &pool ();
-  uint8_t*    b    = blk_alloc (*from, ctx.size);
-  if (b == nullptr)
-    {
-      from = &s_area;
-      b    = blk_alloc (*from, ctx.size);
-    }
-  if (b == nullptr)
-    return false;
+  uint32_t c   = 0xFFFFFFFFu;
   uint32_t got = 0u;
   s_fs_mtx.lock ();
-  int r = fat32_read_file (&g_fs, name, b, ctx.size, &got);
+  const int r = fat32_read_chunks (
+      &g_fs, name,
+      [] (const uint8_t* d, uint32_t n, void* x) {
+        *static_cast<uint32_t*> (x) = crc32_more (*static_cast<uint32_t*> (x), d, n);
+        return 0;
+      },
+      &c, &got);
   s_fs_mtx.unlock ();
-  if (r == 0 && got == ctx.size)
-    {
-      *size = ctx.size;
-      *crc  = crc32_ieee (b, got);
-      found = true;
-    }
-  blk_free (*from, b);
-  return found;
+  if (r != 0 || got == 0u)
+    return false;
+  *size = got;
+  *crc  = ~c;
+  return true;
 }
 
 /* Find a cached app for this file and build id, with all its libraries
@@ -3441,10 +3660,29 @@ struct cache_hit_t
   unsigned      idx;
 };
 
+static unsigned unit_find_ref (uint32_t extent, uint32_t generation);
+
+/* Whether the library files recorded in `h` (an app's own, or a unit's
+ * members) are still the same on the card. */
+static bool
+libfiles_same (const flash_obj_hdr& h)
+{
+  for (uint32_t k = 0u; k < h.nlibfiles && k < kMaxLibs; ++k)
+    {
+      uint32_t sz = 0u, c = 0u;
+      if (!file_key (h.libfiles[k].name, &sz, &c) || sz != h.libfiles[k].size
+          || c != h.libfiles[k].crc)
+        return false;
+    }
+  return true;
+}
+
 /* 1: a hit (*hit filled); 0: a miss (cache it); -1: neither (the cache is
- * off, or this app runs from flash already: load it the usual way). */
+ * off, or this app runs from flash already: load it the usual way). An
+ * entry linked against shared libraries is for one slot: it is used there
+ * only, and only while those units and their files are the same. */
 static int
-cache_lookup (const char* filename, const uint8_t* file, uint32_t flen,
+cache_lookup (unsigned slot, const char* filename, const uint8_t* file, uint32_t flen,
               uint16_t machine, cache_hit_t* hit)
 {
   if (!s_flash_ready || !app_area_ok () || s_dir_copy < 0 || s_cache_disabled)
@@ -3457,7 +3695,7 @@ cache_lookup (const char* filename, const uint8_t* file, uint32_t flen,
       std::memcpy (&e, dir_ent_at (s_dir_copy, i), sizeof (e));
       if (!ent_valid (e) || e.kind != FK_APP || e.isa != machine
           || e.key_size != flen || e.key_crc != crc || e.key_build != g_build_id
-          || e.name_hash != nh)
+          || e.name_hash != nh || (e.reserved[0] != 0u && e.reserved[0] != slot + 1u))
         continue;
       pool_tmp<flash_obj_hdr> ht;
       if (ht.p == nullptr)
@@ -3465,16 +3703,25 @@ cache_lookup (const char* filename, const uint8_t* file, uint32_t flen,
       flash_obj_hdr& h = *ht.p;
       if (!obj_read (e, &h) || h.kind != FK_APP || h.isa != machine
           || h.file_size != flen || h.file_crc != crc
-          || h.build_id != g_build_id
+          || h.build_id != g_build_id || h.slot != e.reserved[0]
           || strcasecmp (h.name, filename) != 0)
         continue;
+      if (!libfiles_same (h))
+        continue;
       bool ok = true;
-      for (uint32_t k = 0u; k < h.nlibfiles && ok; ++k)
-        {
-          uint32_t sz = 0u, c = 0u;
-          ok = file_key (h.libfiles[k].name, &sz, &c)
-               && sz == h.libfiles[k].size && c == h.libfiles[k].crc;
-        }
+      {
+        pool_tmp<flash_obj_hdr> ut;
+        if (ut.p == nullptr)
+          return -1;
+        for (uint32_t k = 0u; k < h.nunits && k < kMaxLibs && ok; ++k)
+          {
+            const unsigned ui = unit_find_ref (h.units[k].extent, h.units[k].generation);
+            flash_dir_ent  ue;
+            if (ui != 0u)
+              std::memcpy (&ue, dir_ent_at (s_dir_copy, ui), sizeof (ue));
+            ok = ui != 0u && obj_read (ue, ut.p) && libfiles_same (*ut.p);
+          }
+      }
       if (!ok)
         continue;
       if (!s_blk_owned[i])
@@ -3708,68 +3955,202 @@ elf_needs (const uint8_t* f, uint32_t flen, bool rv_app)
   return n;
 }
 
-/* Load the .ELF app `file` (flen bytes) into [place, place + place_sz) of
- * its pool block, or, when `code_blk` is given (code_sz bytes in the PSRAM
- * app area), its code there and its globals at `place`. The heap is from
- * what was placed to `heap_hi`. Fills the slot's ELF fields; *entry_off =
- * offset of app_entry from the code. `guest`: an app of the other ISA, run
- * on Core 1 (its supervisor runs the constructors); `sys`: the table
- * libunix's __unix_sys gets. */
-static int
-elf_load (proc_slot_t* p, const char* filename, const uint8_t* file, uint32_t flen,
-          uint32_t* entry_off, const unix_api_t* sys, bool guest, uint8_t* code_blk,
-          uint32_t code_sz, const reloc::module_set* libs, uint8_t* place, uint32_t place_sz,
-          uint8_t* heap_hi)
+/* What app_link gives: run addresses. */
+struct app_link_out_t
 {
-  /* Imports (app_resolve): what runs the app first (a native app on the
-   * ARM root: the OS's C++ runtime and math exports; an ARM guest on the
-   * RISC-V root: arm_sup's runtime, Core 1; a native RISC-V app: the OS's
-   * math exports; a RISC-V guest: nothing), then its libraries. */
-  lib_link_t link{ guest, 0u, libs };
+  uint32_t code_run, code_used;
+  uint32_t data_run, data_used;
+  uint32_t entry_off; /* app_entry, from code_run */
+  uint32_t init_base, init_count, fini_base, fini_count;
+  uint32_t exidx_base, exidx_count; /* the sorted .ARM.exidx table (0: none) */
+  uint32_t unix_sys;                /* the app's __unix_sys (0: none) */
+  unsigned nrt;                     /* its libraries' arrays, constructor order */
+  struct
+  {
+    uint32_t init_base, init_count, fini_base, fini_count;
+  } rt[kMaxLibs];
+};
+
+/* Link the app with the libraries that import from it (s->napp of them;
+ * s null or none: the app alone), as one group: their code to code_buf
+ * (code_cap bytes, run at code_run, 0: in place), their globals to
+ * data_buf (run at data_run, 0: in place). An import goes to `link` first
+ * (the OS, the shared libraries), then to the group, the app last. In
+ * place, the unwind table is registered for the code (keyed by code_run).
+ * -1: an error, printed. */
+static int
+app_link (const char* filename, const uint8_t* file, uint32_t flen, lib_scan_t* s,
+          uint8_t* code_buf, uint32_t code_cap, uint32_t code_run, uint8_t* data_buf,
+          uint32_t data_cap, uint32_t data_run, const lib_link_t& link, app_link_out_t* out)
+{
+  std::memset (out, 0, sizeof (*out));
   const std::span<const std::byte> img (reinterpret_cast<const std::byte*> (file), flen);
-  const std::span<std::byte> slot (reinterpret_cast<std::byte*> (place), place_sz);
-  auto r = code_blk
-               ? reloc::load_split_no_init (
-                     img,
-                     reloc::area{ std::span<std::byte> (reinterpret_cast<std::byte*> (code_blk), code_sz), 0u },
-                     reloc::area{ slot, 0u },
-                     loader::symbol_source{ app_resolve, &link })
-               : reloc::load_no_init (img, slot, loader::symbol_source{ app_resolve, &link });
-  if (!r)
+  const reloc::area code{ std::span<std::byte> (reinterpret_cast<std::byte*> (code_buf), code_cap),
+                          code_run };
+  const reloc::area data{ std::span<std::byte> (reinterpret_cast<std::byte*> (data_buf), data_cap),
+                          data_run };
+  const loader::symbol_source src{ link_resolve, const_cast<lib_link_t*> (&link) };
+  const reloc::module*        m = nullptr;
+  loader::result<reloc::module> one{ loader::unexpected (loader::error::OK) };
+  const unsigned               napp = s ? s->napp : 0u;
+  if (napp == 0u)
     {
-      shprintf ("exec: '%s': %s\n", filename, scl_error_name (r.err ()));
-      return -1;
+      one = reloc::load_split_no_init (img, code, data, src);
+      if (!one)
+        {
+          shprintf ("exec: '%s': %s\n", filename, scl_error_name (one.err ()));
+          return -1;
+        }
+      m               = &*one;
+      out->exidx_base = m->exidx_base;
+      out->exidx_count = m->exidx_count;
     }
-  const reloc::module& m = *r;
-  /* All these read the file's tables, still where exec read the file. */
-  uint32_t entry = reloc::sym (m, "app_entry");
-  uint32_t base  = m.code_run;
-  /* The block holds everything (single area), or the globals. */
-  uint8_t* const heap_lo = place + (code_blk ? m.data_used : m.used);
-  p->code_base = base;
+  else
+    {
+      static std::span<const std::byte> imgs[kMaxLibs];
+      uint8_t                           mod_of[kMaxLibs];
+      unsigned                          k     = 0u;
+      uint32_t                          exidx = elf_exidx_bytes (file, flen);
+      for (unsigned q = 0u; q < s->n; ++q)
+        if (!s->shared[q])
+          {
+            mod_of[q] = static_cast<uint8_t> (k);
+            imgs[k++] = std::span<const std::byte> (reinterpret_cast<const std::byte*> (s->f[q]),
+                                                    s->size[q]);
+            exidx += elf_exidx_bytes (s->f[q], s->size[q]);
+          }
+      imgs[k++]              = img; /* the app last */
+      reloc::module_set&  gs = *s->set[1];
+      const loader::error e  = reloc::load_split_set_no_init (
+          std::span<const std::span<const std::byte>> (imgs, k), code, data, src, gs, true);
+      if (e != loader::error::OK)
+        {
+          shprintf ("exec: '%s' with its libraries:", filename);
+          for (unsigned q = 0u; q < s->n; ++q)
+            if (!s->shared[q])
+              shprintf (" %s", s->name[q]);
+          shprintf (": %s\n", scl_error_name (e));
+          return -1;
+        }
+      m = &gs.mods[k - 1u];
+      if (exidx != 0u)
+        {
+          out->exidx_base  = m->code_run + m->used - exidx;
+          out->exidx_count = exidx / 8u;
+        }
+      bool in[kMaxLibs];
+      for (unsigned q = 0u; q < s->n; ++q)
+        in[q] = !s->shared[q];
+      uint8_t        ctor[kMaxLibs];
+      const unsigned nc = lib_ctor_order (*s, in, ctor);
+      for (unsigned c = 0u; c < nc; ++c)
+        {
+          uint32_t ib, ic, fb, fc;
+          if (!module_rt (gs.mods[mod_of[ctor[c]]], &ib, &ic, &fb, &fc))
+            {
+              shprintf ("exec: '%s': more than one .init_array/.fini_array section\n",
+                        s->name[ctor[c]]);
+              return -1;
+            }
+          out->rt[c] = { ib, ic, fb, fc };
+        }
+      out->nrt = nc;
+    }
+  out->code_run  = m->code_run;
+  out->code_used = m->used;
+  out->data_run  = m->data_run;
+  out->data_used = m->data_used;
+  const uint32_t entry = reloc::sym (*m, "app_entry");
   if (entry == 0u)
     {
       shprintf ("exec: '%s': no app_entry symbol (extern \"C\" int app_entry (const unix_api_t*, uint32_t))\n",
                 filename);
-      dl_exidx_unregister (base);
+      if (code_run == 0u)
+        dl_exidx_unregister (m->code_run);
       return -1;
     }
-  reloc::section_range ia{}, fa{};
-  uint32_t ni = reloc::section_ranges (m, reloc::SHT_INIT_ARRAY_TYPE, &ia, 1u);
-  uint32_t nf = reloc::section_ranges (m, reloc::SHT_FINI_ARRAY_TYPE, &fa, 1u);
-  if (ni > 1u || nf > 1u)
+  out->entry_off = (entry & ~1u) - m->code_run;
+  if (!module_rt (*m, &out->init_base, &out->init_count, &out->fini_base, &out->fini_count))
     {
       shprintf ("exec: '%s': more than one .init_array/.fini_array section\n", filename);
-      dl_exidx_unregister (base);
+      if (code_run == 0u)
+        dl_exidx_unregister (m->code_run);
       return -1;
     }
-  p->init_base  = ni ? ia.base : 0u;
-  p->init_count = ni ? ia.size / 4u : 0u;
-  p->fini_base  = nf ? fa.base : 0u;
-  p->fini_count = nf ? fa.size / 4u : 0u;
+  out->unix_sys = reloc::sym (*m, "__unix_sys");
+  return 0;
+}
+
+/* Load the .ELF app `file` (flen bytes) into [place, place + place_sz) of
+ * its pool block, or, when `code_blk` is given (code_sz bytes in the PSRAM
+ * app area), its code there (with the libraries that import from it, of
+ * `libs`) and its globals at `place`. The heap is from what was placed to
+ * `heap_hi`. Fills the slot's ELF fields, and appends its libraries'
+ * arrays to `hdr`; *entry_off = offset of app_entry from the code.
+ * `guest`: an app of the other ISA, run on Core 1 (its supervisor runs
+ * the constructors); `sys`: the table libunix's __unix_sys gets. */
+static int
+elf_load (proc_slot_t* p, const char* filename, const uint8_t* file, uint32_t flen,
+          uint32_t* entry_off, const unix_api_t* sys, bool guest, uint8_t* code_blk,
+          uint32_t code_sz, const lib_link_t& link, lib_scan_t* libs, lib_hdr_t* hdr,
+          uint8_t* place, uint32_t place_sz, uint8_t* heap_hi)
+{
+  uint32_t entry = 0u, base = 0u, placed = 0u, us = 0u;
+  if (code_blk != nullptr)
+    {
+      app_link_out_t a;
+      if (app_link (filename, file, flen, libs, code_blk, code_sz, 0u, place, place_sz, 0u, link,
+                    &a)
+          != 0)
+        return -1;
+      base          = a.code_run;
+      entry         = base + a.entry_off;
+      placed        = a.data_used;
+      us            = a.unix_sys;
+      p->init_base  = a.init_base;
+      p->init_count = a.init_count;
+      p->fini_base  = a.fini_base;
+      p->fini_count = a.fini_count;
+      for (unsigned c = 0u; c < a.nrt && hdr != nullptr && hdr->nlibs < kMaxLibs; ++c)
+        hdr->rt[hdr->nlibs++] = { a.rt[c].init_base, a.rt[c].init_count, a.rt[c].fini_base,
+                                  a.rt[c].fini_count };
+    }
+  else
+    {
+      /* Everything in the pool block (no PSRAM, or UNIX_CODE_IN_SRAM): no
+       * libraries. */
+      const std::span<const std::byte> img (reinterpret_cast<const std::byte*> (file), flen);
+      const std::span<std::byte> slot (reinterpret_cast<std::byte*> (place), place_sz);
+      auto r = reloc::load_no_init (img, slot, loader::symbol_source{ link_resolve,
+                                                                      const_cast<lib_link_t*> (&link) });
+      if (!r)
+        {
+          shprintf ("exec: '%s': %s\n", filename, scl_error_name (r.err ()));
+          return -1;
+        }
+      const reloc::module& m = *r;
+      entry                  = reloc::sym (m, "app_entry");
+      base                   = m.code_run;
+      placed                 = m.used;
+      if (entry == 0u)
+        {
+          shprintf ("exec: '%s': no app_entry symbol (extern \"C\" int app_entry (const unix_api_t*, uint32_t))\n",
+                    filename);
+          dl_exidx_unregister (base);
+          return -1;
+        }
+      if (!module_rt (m, &p->init_base, &p->init_count, &p->fini_base, &p->fini_count))
+        {
+          shprintf ("exec: '%s': more than one .init_array/.fini_array section\n", filename);
+          dl_exidx_unregister (base);
+          return -1;
+        }
+      us = reloc::sym (m, "__unix_sys");
+    }
+  uint8_t* const heap_lo = place + placed;
+  p->code_base           = base;
   /* libunix's __unix_sys: set before the constructors run (crt0 sets it
    * again at app_entry), so a constructor may already call printf. */
-  uint32_t us = reloc::sym (m, "__unix_sys");
   if (us && sys)
     *reinterpret_cast<const unix_api_t**> (us) = sys;
 #if ELF_NATIVE_RT
@@ -3792,97 +4173,30 @@ elf_load (proc_slot_t* p, const char* filename, const uint8_t* file, uint32_t fl
 }
 
 /* -------------------------------------------------------------------------
- * The code cache (steps 4 and 5). A cache miss links the app and its
- * libraries for their flash addresses (code) and a fixed PSRAM globals
- * block (data), writes them to an app-store extent, and runs from flash.
- * A hit copies the initial globals from the extent and starts it.
+ * The code cache (steps 4 and 5). A cache miss links the app for its
+ * flash address (code) and a fixed PSRAM globals block (data), writes it
+ * to an app-store extent, and runs from flash; its shared libraries are
+ * units of the store, linked once per slot (their code in flash, their
+ * globals at a fixed place of the slot's library window). A hit copies
+ * the initial globals from the extents and starts it.
  * ------------------------------------------------------------------------- */
 
 extern const unix_api_t g_unix_api;
 
-struct elf_link_out_t
-{
-  uint32_t code_run, code_used;
-  uint32_t data_run, data_used;
-  uint32_t entry_off;
-  uint32_t init_off, init_count, fini_off, fini_count; /* from data_run */
-  uint32_t exidx_off, exidx_count; /* from code_run */
-  bool     has_unix_sys;
-  uint32_t unix_sys_off; /* from data_run */
-};
-
-/* Link one app for a flash code address and a PSRAM data address. The code
- * is written to code_buf (run code_run), the globals to data_buf (run
- * data_run); the caller writes them to flash and registers the unwind
- * table once the code is at its run address. */
-static int
-elf_link_split (const char* filename, const uint8_t* file, uint32_t flen,
-                uint8_t* code_buf, uint32_t code_run, uint32_t code_sz,
-                uint8_t* data_buf, uint32_t data_run, uint32_t data_sz,
-                bool guest, const reloc::module_set* libs, elf_link_out_t* out)
-{
-  lib_link_t link{ guest, 0u, libs };
-  const std::span<const std::byte> img (reinterpret_cast<const std::byte*> (file), flen);
-  auto r = reloc::load_split_no_init (
-      img,
-      reloc::area{ std::span<std::byte> (reinterpret_cast<std::byte*> (code_buf),
-                                         code_sz),
-                   code_run },
-      reloc::area{ std::span<std::byte> (reinterpret_cast<std::byte*> (data_buf),
-                                         data_sz),
-                   data_run },
-      loader::symbol_source{ app_resolve, &link });
-  if (!r)
-    {
-      shprintf ("exec: '%s': %s\n", filename, scl_error_name (r.err ()));
-      return -1;
-    }
-  const reloc::module& m = *r;
-  const uint32_t       entry = reloc::sym (m, "app_entry");
-  if (entry == 0u)
-    {
-      shprintf ("exec: '%s': no app_entry symbol\n", filename);
-      return -1;
-    }
-  reloc::section_range ia{}, fa{};
-  const uint32_t ni = reloc::section_ranges (m, reloc::SHT_INIT_ARRAY_TYPE, &ia, 1u);
-  const uint32_t nf = reloc::section_ranges (m, reloc::SHT_FINI_ARRAY_TYPE, &fa, 1u);
-  if (ni > 1u || nf > 1u)
-    {
-      shprintf ("exec: '%s': more than one .init_array/.fini_array section\n", filename);
-      return -1;
-    }
-  out->code_run   = m.code_run;
-  out->code_used  = m.used;
-  out->data_run   = m.data_run;
-  out->data_used  = m.data_used;
-  out->entry_off  = (entry & ~1u) - m.code_run;
-  out->init_off   = ni ? ia.base - m.data_run : 0u;
-  out->init_count = ni ? ia.size / 4u : 0u;
-  out->fini_off   = nf ? fa.base - m.data_run : 0u;
-  out->fini_count = nf ? nf ? fa.size / 4u : 0u : 0u;
-  out->exidx_off  = m.exidx_base ? m.exidx_base - m.code_run : 0u;
-  out->exidx_count = m.exidx_count;
-  const uint32_t us = reloc::sym (m, "__unix_sys");
-  out->has_unix_sys = us != 0u;
-  out->unix_sys_off = us ? us - m.data_run : 0u;
-  return 0;
-}
-
 static void
-cache_set_unix_sys (uint8_t* data_blk, const elf_link_out_t& a, bool guest)
+cache_set_unix_sys (uint8_t* data_blk, uint32_t off, bool has, bool guest)
 {
-  if (!a.has_unix_sys)
+  if (!has)
     return;
   if (guest)
     {
 #if ROOT_RV
-      *reinterpret_cast<uint32_t*> (data_blk + a.unix_sys_off)
+      *reinterpret_cast<uint32_t*> (data_blk + off)
           = arm_sup_word (GUEST_SUP_BASE + 4u * ARM_SUP_VEC_API);
 #endif
       return;
     }
-  *reinterpret_cast<const unix_api_t**> (data_blk + a.unix_sys_off) = &g_unix_api;
+  *reinterpret_cast<const unix_api_t**> (data_blk + off) = &g_unix_api;
 }
 
 static void
@@ -3901,343 +4215,769 @@ cache_note (const char* what)
   std::snprintf (g_cache_debug, sizeof g_cache_debug, "%s", what);
 }
 
-/* Fill a cache entry for the app file at area[file_at...] (its code buffer
- * is `area`), then set the slot up to run from flash. 0: cached and ready;
- * 1: not cached (the caller loads it the usual way); -1: an error. */
-static int
-cache_build (unsigned slot, const char* filename, const uint8_t* file, uint32_t flen,
-             uint16_t machine, const app_needs_t& nd, bool guest, uint8_t* area,
-             uint32_t area_sz, uint32_t file_at)
+/* ---- shared library units ---- */
+
+/* The store entries an exec is using (library files, units): never
+ * evicted while it links. lib_scan starts the list. */
+constexpr unsigned kMaxPins = kMaxLibFiles + kMaxLibs;
+static uint32_t    s_pin[kMaxPins];
+static unsigned    s_npin;
+
+static bool
+unit_pinned (uint32_t extent)
 {
-  proc_slot_t* p = &s_procs[slot];
-  (void)area_sz;
-  if (!s_flash_ready || !app_area_ok () || s_cache_disabled || flen < 52u)
-    return 1;
+  for (unsigned i = 0u; i < s_npin; ++i)
+    if (s_pin[i] == extent)
+      return true;
+  return false;
+}
 
-  /* The app's own code/data sizes (the library group is measured first). */
-  uint32_t app_code_sz = 0u, app_data_sz = 0u;
-  elf_split_bytes (file, flen, &app_code_sz, &app_data_sz);
-  app_data_sz = (app_data_sz + 7u) & ~7u;
+/* An entry bound to a slot (a unit, or an app linked against units) whose
+ * slot runs a process: in use. */
+static bool
+slot_busy (const flash_dir_ent& e)
+{
+  const uint32_t s = e.reserved[0];
+  return s != 0u && s <= kMaxProcs && s_procs[s - 1u].active;
+}
 
-  /* Measure the library group in a temporary data block; link it again
-   * into `l`; the object header `h`. All three in pool blocks. */
-  pool_tmp<lib_load_out_t> mt, lt;
-  pool_tmp<flash_obj_hdr>  ht;
-  if (mt.p == nullptr || lt.p == nullptr || ht.p == nullptr)
+/* The live unit entry with this extent and generation: its index, else 0. */
+static unsigned
+unit_find_ref (uint32_t extent, uint32_t generation)
+{
+  if (s_dir_copy < 0)
+    return 0u;
+  for (unsigned i = 1u; i < kFlashDirEntries; ++i)
     {
-      cache_note ("no pool block for the link results");
-      shprintf ("cache: no pool block for the link results\n");
-      return 1;
+      flash_dir_ent e;
+      std::memcpy (&e, dir_ent_at (s_dir_copy, i), sizeof (e));
+      if (ent_valid (e) && e.kind == FK_LIBUNIT && e.extent == extent
+          && e.generation == generation)
+        return i;
     }
-  lib_load_out_t& m = *mt.p;
-  lib_load_out_t& l = *lt.p;
-  flash_obj_hdr&  h = *ht.p;
-  constexpr uint32_t    kLibMeasure = 16u * 1024u;
-  /* The app-area gap is reserved whole for the file and the code, so the
-   * measurement buffer comes from the SRAM pool first (it is temporary). */
-  blk_area_t* tmp_area = &pool ();
-  uint8_t*    tmp      = blk_alloc (*tmp_area, kLibMeasure);
-  if (tmp == nullptr)
-    {
-      tmp_area = &s_area;
-      tmp      = blk_alloc (*tmp_area, kLibMeasure);
-    }
-  if (tmp == nullptr)
-    {
-      cache_note ("no temporary data block"); shprintf ("cache: no temporary data block\n");
-      return 1;
-    }
-  int lr = lib_load (filename, file, flen, area, 0u, file_at, 0u,
-                     reinterpret_cast<lib_hdr_t*> (tmp), tmp + kLibHdrBytes, 0u,
-                     kLibMeasure - kLibHdrBytes, guest, &g_unix_api, &m);
-  blk_free (*tmp_area, tmp);
-  if (lr != 0)
-    {
-      cache_note ("measuring libraries failed"); shprintf ("cache: measuring libraries failed\n");
-      return 1;
-    }
-  const uint32_t lib_data_off = m.nlibs ? app_data_sz : 0u;
-  uint32_t       data_mem     = m.nlibs ? lib_data_off + kLibHdrBytes + m.data_used
-                                         : app_data_sz;
-  if (data_mem == 0u)
-    data_mem = 1u; /* a block of its own, even for a globals-less app */
+  return 0u;
+}
 
-  /* The process's SRAM: heap + main stack (its globals are in PSRAM). */
-  p->blk = blk_alloc (pool (), nd.heap + nd.stack);
-  if (p->blk == nullptr)
+static void
+unit_ref_fill (const flash_dir_ent& e, const flash_obj_hdr& h, unit_ref_t* r)
+{
+  r->extent     = e.extent;
+  r->generation = e.generation;
+  r->exp        = kAppStoreBase + e.extent + h.exports_off;
+  r->nexp       = h.nexports;
+}
+
+/* Drop entry `idx` and every entry linked against it (units that import
+ * from it, apps that use it), through others too, in one directory write.
+ * false: one of them is in use, or the write failed (nothing dropped). */
+static bool
+store_drop_cascade (unsigned idx)
+{
+  struct dl_t
+  {
+    unsigned      v[kFlashDirEntries];
+    uint32_t      ext[kFlashDirEntries], gen[kFlashDirEntries];
+    flash_obj_hdr h;
+  };
+  pool_tmp<dl_t> dt;
+  if (dt.p == nullptr || s_dir_copy < 0)
+    return false;
+  dl_t&    d = *dt.p;
+  unsigned n = 0u;
+  {
+    flash_dir_ent e;
+    std::memcpy (&e, dir_ent_at (s_dir_copy, idx), sizeof (e));
+    if (!ent_valid (e))
+      return false;
+    d.v[n]   = idx;
+    d.ext[n] = e.extent;
+    d.gen[n] = e.generation;
+    n++;
+  }
+  for (bool more = true; more;)
     {
-      cache_note ("no SRAM pool block"); shprintf ("cache: no SRAM pool block\n");
-      return 1;
+      more = false;
+      for (unsigned i = 1u; i < kFlashDirEntries; ++i)
+        {
+          flash_dir_ent e;
+          std::memcpy (&e, dir_ent_at (s_dir_copy, i), sizeof (e));
+          if (!ent_valid (e) || e.reserved[0] == 0u
+              || (e.kind != FK_APP && e.kind != FK_LIBUNIT))
+            continue;
+          bool have = false;
+          for (unsigned k = 0u; k < n && !have; ++k)
+            have = d.v[k] == i;
+          if (have || !obj_read (e, &d.h))
+            continue;
+          bool hit = false;
+          for (unsigned u = 0u; u < d.h.nunits && u < kMaxLibs && !hit; ++u)
+            for (unsigned k = 0u; k < n && !hit; ++k)
+              hit = d.h.units[u].extent == d.ext[k] && d.h.units[u].generation == d.gen[k];
+          if (hit)
+            {
+              d.v[n]   = i;
+              d.ext[n] = e.extent;
+              d.gen[n] = e.generation;
+              n++;
+              more = true;
+            }
+        }
+    }
+  for (unsigned k = 0u; k < n; ++k)
+    {
+      flash_dir_ent e;
+      std::memcpy (&e, dir_ent_at (s_dir_copy, d.v[k]), sizeof (e));
+      if (slot_busy (e) || extent_running (e) || (e.kind == FK_LIBUNIT && unit_pinned (e.extent)))
+        return false;
+    }
+  /* The app entries' globals blocks are freed after the write. */
+  flash_dir_ent* gone = reinterpret_cast<flash_dir_ent*> (&d.h); /* scratch: fits? */
+  static_assert (sizeof (flash_obj_hdr) >= 16u * sizeof (flash_dir_ent),
+                 "store_drop_cascade keeps up to 16 app entries in the header buffer");
+  unsigned ngone = 0u;
+  for (unsigned k = 0u; k < n && ngone < 16u; ++k)
+    {
+      std::memcpy (&gone[ngone], dir_ent_at (s_dir_copy, d.v[k]), sizeof (flash_dir_ent));
+      if (gone[ngone].kind == FK_APP)
+        {
+          d.ext[ngone] = d.v[k]; /* its index */
+          ngone++;
+        }
+    }
+  if (!flash_txn_begin ())
+    return false;
+  const int r = dir_commit (nullptr, 0u, d.v, n);
+  if (!flash_txn_end () || r != 0)
+    return false;
+  for (unsigned k = 0u; k < ngone; ++k)
+    cache_data_block_free (d.ext[k], gone[k]);
+  /* App entries past the 16 kept: their blocks are freed by index. */
+  for (unsigned k = 0u; k < n; ++k)
+    if (s_blk_owned[d.v[k]])
+      {
+        bool done = false;
+        for (unsigned j = 0u; j < ngone && !done; ++j)
+          done = d.ext[j] == d.v[k];
+        if (!done)
+          s_blk_owned[d.v[k]] = false; /* its block leaks until reboot: rare */
+      }
+  return true;
+}
+
+/* Drop the oldest unit that is not in use (with what is linked against
+ * it): for a full store. */
+static bool
+unit_evict_one (void)
+{
+  if (s_dir_copy < 0)
+    return false;
+  for (;;)
+    {
+      int      victim = -1;
+      uint32_t old    = 0xFFFFFFFFu;
+      for (unsigned i = 1u; i < kFlashDirEntries; ++i)
+        {
+          flash_dir_ent x;
+          std::memcpy (&x, dir_ent_at (s_dir_copy, i), sizeof (x));
+          if (ent_valid (x) && x.kind == FK_LIBUNIT && !slot_busy (x) && !unit_pinned (x.extent)
+              && x.generation < old)
+            {
+              old    = x.generation;
+              victim = static_cast<int> (i);
+            }
+        }
+      if (victim < 0)
+        return false;
+      if (store_drop_cascade (static_cast<unsigned> (victim)))
+        return true;
+      return false;
+    }
+}
+
+/* ---- library files in the store (FK_LIBFILE) ----
+ * A .lib file of the card, copied as it is into an extent the first time
+ * an exec looks at it (read from the card in pieces): exec links from
+ * that copy (XIP), so a library needs no RAM but its linked code. Key:
+ * name, size and CRC, any OS build (the file does not depend on it). A
+ * changed file gets a new copy; the old one goes in the same write. */
+
+static bool
+libfile_store_ok (void)
+{
+  return s_flash_ready && app_area_ok () && s_dir_copy >= 0 && !s_cache_disabled;
+}
+
+static bool
+libfile_evict_one (void)
+{
+  if (s_dir_copy < 0)
+    return false;
+  int      victim = -1;
+  uint32_t old    = 0xFFFFFFFFu;
+  for (unsigned i = 1u; i < kFlashDirEntries; ++i)
+    {
+      flash_dir_ent x;
+      std::memcpy (&x, dir_ent_at (s_dir_copy, i), sizeof (x));
+      if (ent_valid (x) && x.kind == FK_LIBFILE && !unit_pinned (x.extent) && x.generation < old)
+        {
+          old    = x.generation;
+          victim = static_cast<int> (i);
+        }
+    }
+  return victim >= 0 && dir_drop (static_cast<unsigned> (victim)) == 0;
+}
+
+static void
+pins_clear (void)
+{
+  s_npin = 0u;
+}
+
+static void
+pin_extent (uint32_t extent)
+{
+  if (!unit_pinned (extent) && s_npin < kMaxPins)
+    s_pin[s_npin++] = extent;
+}
+
+/* The flash copy of the library file `name` (size bytes on the card):
+ * found, or copied now; it stays pinned for this exec. null: no copy
+ * (store full, or a read or write failed: printed). */
+static const uint8_t*
+libfile_get (const char* name, uint32_t size)
+{
+  uint32_t sz = 0u, crc = 0u;
+  if (!file_key (name, &sz, &crc) || sz != size)
+    return nullptr;
+  const uint32_t          nh = name_hash_ci (name);
+  pool_tmp<flash_obj_hdr> ht;
+  if (ht.p == nullptr)
+    return nullptr;
+  flash_obj_hdr& h = *ht.p;
+  unsigned       old_idx[4];
+  unsigned       nold = 0u;
+  for (unsigned i = 1u; i < kFlashDirEntries; ++i)
+    {
+      flash_dir_ent e;
+      std::memcpy (&e, dir_ent_at (s_dir_copy, i), sizeof (e));
+      if (!ent_valid (e) || e.kind != FK_LIBFILE || e.name_hash != nh || !obj_read (e, &h)
+          || strcasecmp (h.name, name) != 0)
+        continue;
+      if (e.key_size == sz && e.key_crc == crc && h.data_bytes == sz)
+        {
+          pin_extent (e.extent);
+          return reinterpret_cast<const uint8_t*> (kAppStoreBase + e.extent + h.data_off);
+        }
+      if (nold < 4u && !unit_pinned (e.extent))
+        old_idx[nold++] = i; /* an older copy: replaced */
     }
 
-  uint8_t* data_blk = blk_alloc (s_cdata, data_mem);
-  while (data_blk == nullptr && cache_evict_one ())
-    data_blk = blk_alloc (s_cdata, data_mem);
-  if (data_blk == nullptr)
-    {
-      cache_note ("no globals block"); shprintf ("cache: no globals block (%lu bytes)\n",
-                static_cast<unsigned long> (data_mem));
-      blk_free (pool (), p->blk);
-      p->blk = nullptr;
-      return 1;
-    }
-  std::memset (data_blk, 0, data_mem);
-  const uint32_t data_blk_addr
-      = static_cast<uint32_t> (reinterpret_cast<uintptr_t> (data_blk));
-
-  const uint32_t lib_code_off = MU_FLASH_SECTOR;
-  const uint32_t app_code_off = lib_code_off + m.code_used;
-  const uint32_t code_end     = app_code_off + app_code_sz;
-  const uint32_t data_off     = (code_end + MU_FLASH_SECTOR - 1u)
-                            & ~(MU_FLASH_SECTOR - 1u);
-  const uint32_t extent_bytes = data_off
-                                + ((data_mem + MU_FLASH_SECTOR - 1u)
-                                   & ~(MU_FLASH_SECTOR - 1u));
-  uint32_t extent = 0u;
+  /* Copy it: the file in pieces through a sector buffer, then the header. */
+  const uint32_t data_off     = MU_FLASH_SECTOR;
+  const uint32_t extent_bytes = data_off + ((sz + MU_FLASH_SECTOR - 1u) & ~(MU_FLASH_SECTOR - 1u));
+  uint32_t       extent       = 0u;
   if (extent_alloc (extent_bytes, &extent) != 0)
     {
-      cache_note ("no extent"); shprintf ("cache: no extent (%lu bytes)\n",
-                static_cast<unsigned long> (extent_bytes));
-      blk_free (s_cdata, data_blk);
-      blk_free (pool (), p->blk);
-      p->blk = nullptr;
-      return 1;
+      shprintf ("exec: no room in the app store for a copy of '%s' (%lu KB)\n", name,
+                static_cast<unsigned long> (sz >> 10));
+      return nullptr;
     }
-
-  /* Link again, for the addresses the entry will have. */
-  lr = lib_load (filename, file, flen, area, 0u, file_at,
-                 kAppStoreBase + extent + lib_code_off,
-                 reinterpret_cast<lib_hdr_t*> (data_blk + lib_data_off),
-                 data_blk + lib_data_off + kLibHdrBytes,
-                 data_blk_addr + lib_data_off + kLibHdrBytes,
-                 data_mem - lib_data_off - kLibHdrBytes, guest, &g_unix_api, &l);
-  if (lr != 0 || l.code_used != m.code_used || l.data_used != m.data_used
-      || l.nlibs != m.nlibs || l.code_used + app_code_sz > file_at)
-    {
-      std::snprintf (g_cache_debug, sizeof g_cache_debug,
-                     "relink %s lr=%d code %lu/%lu data %lu/%lu libs %lu/%lu fit %lu/%lu",
-                     filename, lr, static_cast<unsigned long> (l.code_used),
-                     static_cast<unsigned long> (m.code_used),
-                     static_cast<unsigned long> (l.data_used),
-                     static_cast<unsigned long> (m.data_used),
-                     static_cast<unsigned long> (l.nlibs),
-                     static_cast<unsigned long> (m.nlibs),
-                     static_cast<unsigned long> (l.code_used + app_code_sz),
-                     static_cast<unsigned long> (file_at));
-      shprintf ("cache: %s\n", g_cache_debug);
-      blk_free (s_cdata, data_blk);
-      blk_free (pool (), p->blk);
-      p->blk = nullptr;
-      return 1;
-    }
-
-  elf_link_out_t a{};
-  if (elf_link_split (filename, file, flen, area + l.code_used,
-                      kAppStoreBase + extent + app_code_off, app_code_sz, data_blk,
-                      data_blk_addr, app_data_sz, guest, l.set, &a)
-          != 0
-      || a.code_used > app_code_sz || a.data_used > app_data_sz)
-    {
-      cache_note ("app link failed"); shprintf ("cache: app link failed\n");
-      blk_free (s_cdata, data_blk);
-      blk_free (pool (), p->blk);
-      p->blk = nullptr;
-      return 1;
-    }
-
-  h.magic          = kObjMagic;
-  h.header_bytes   = sizeof (h);
-  std::snprintf (h.name, sizeof h.name, "%s", filename);
-  h.kind           = FK_APP;
-  h.isa            = machine;
-  h.file_size      = flen;
-  h.file_crc       = crc32_ieee (file, flen);
-  h.build_id       = g_build_id;
-  h.code_off       = app_code_off;
-  h.code_bytes     = a.code_used;
-  h.lib_code_off   = lib_code_off;
-  h.lib_code_bytes = l.code_used;
-  h.data_off       = data_off;
-  h.data_bytes     = data_mem;
-  h.data_blk       = data_blk_addr - kAppAreaBase;
-  h.data_bytes_mem = data_mem;
-  h.entry_off      = a.entry_off;
-  h.app_data_bytes = a.data_used;
-  h.lib_data_off   = lib_data_off;
-  h.lib_hdr_off    = lib_data_off;
-  h.app_init_off   = a.init_off;
-  h.app_init_count = a.init_count;
-  h.app_fini_off   = a.fini_off;
-  h.app_fini_count = a.fini_count;
-  h.app_exidx_off  = a.exidx_count ? app_code_off + a.exidx_off : 0u;
-  h.app_exidx_count = a.exidx_count;
-  h.lib_exidx_off  = l.exidx_count ? lib_code_off + l.exidx_off : 0u;
-  h.lib_exidx_count = l.exidx_count;
-  h.unix_sys_off   = a.unix_sys_off;
-  h.has_unix_sys   = a.has_unix_sys ? 1u : 0u;
-  h.needs_stack    = nd.stack;
-  h.needs_heap     = nd.heap;
-  h.needs_thread_stack = nd.thread_stack;
-  h.nlibs          = l.nlibs;
-  for (unsigned i = 0u; i < l.nlibs; ++i)
-    {
-      h.libs[i].init_off   = lib_data_off + kLibHdrBytes + l.rt[i].init_off;
-      h.libs[i].init_count = l.rt[i].init_count;
-      h.libs[i].fini_off   = lib_data_off + kLibHdrBytes + l.rt[i].fini_off;
-      h.libs[i].fini_count = l.rt[i].fini_count;
-    }
-  h.nlibfiles = l.nlibfiles;
-  for (unsigned i = 0u; i < l.nlibfiles; ++i)
-    h.libfiles[i] = flash_libfile_disk{ {}, l.files[i].size, l.files[i].crc };
-  for (unsigned i = 0u; i < l.nlibfiles; ++i)
-    std::snprintf (h.libfiles[i].name, sizeof h.libfiles[i].name, "%s",
-                   l.files[i].name);
-  h.crc = obj_crc (h);
-
+  struct copy_t
+  {
+    uint8_t  buf[MU_FLASH_SECTOR];
+    uint32_t fill, off, extent;
+    uint16_t machine;
+  };
+  pool_tmp<copy_t> ct;
+  if (ct.p == nullptr)
+    return nullptr;
+  copy_t& c = *ct.p;
+  c.fill = c.off = 0u;
+  c.extent       = extent + data_off;
+  c.machine      = 0u;
   if (!flash_txn_begin ())
+    return nullptr;
+  uint32_t got = 0u;
+  s_fs_mtx.lock ();
+  const int r = fat32_read_chunks (
+      &g_fs, name,
+      [] (const uint8_t* d, uint32_t n, void* x) {
+        copy_t* k = static_cast<copy_t*> (x);
+        if (k->off == 0u && k->fill == 0u && n >= 20u)
+          k->machine = static_cast<uint16_t> (d[18] | (d[19] << 8));
+        std::memcpy (k->buf + k->fill, d, n);
+        k->fill += n;
+        if (k->fill == MU_FLASH_SECTOR)
+          {
+            flash_write_bytes (store_rel (k->extent + k->off), k->buf, MU_FLASH_SECTOR);
+            k->off += MU_FLASH_SECTOR;
+            k->fill = 0u;
+          }
+        return 0;
+      },
+      &c, &got);
+  s_fs_mtx.unlock ();
+  if (r == 0 && c.fill != 0u)
+    flash_write_bytes (store_rel (c.extent + c.off), c.buf, c.fill);
+  h              = flash_obj_hdr{};
+  h.magic        = kObjMagic;
+  h.header_bytes = sizeof (h);
+  std::snprintf (h.name, sizeof h.name, "%.63s", name);
+  h.kind       = FK_LIBFILE;
+  h.isa        = c.machine;
+  h.file_size  = sz;
+  h.file_crc   = crc;
+  h.data_off   = data_off;
+  h.data_bytes = sz;
+  h.crc        = obj_crc (h);
+  if (r == 0 && got == sz)
+    flash_write_bytes (store_rel (extent), &h, sizeof (h));
+  if (!flash_txn_end () || r != 0 || got != sz)
     {
-      cache_note ("flash transaction failed"); shprintf ("cache: flash transaction failed\n");
-      blk_free (s_cdata, data_blk);
-      blk_free (pool (), p->blk);
-      p->blk = nullptr;
-      return 1;
+      shprintf ("exec: copying '%s' to the app store failed\n", name);
+      return nullptr;
     }
+  const uint8_t* f = reinterpret_cast<const uint8_t*> (kAppStoreBase + extent + data_off);
+  if (crc32_ieee (f, sz) != crc)
+    {
+      shprintf ("exec: the app store's copy of '%s' does not match the file\n", name);
+      return nullptr;
+    }
+  flash_dir_ent e{};
+  e.magic        = kEntMagic;
+  e.state        = 0xFFFFFFFFu;
+  e.kind         = FK_LIBFILE;
+  e.isa          = c.machine;
+  e.name_hash    = nh;
+  e.key_size     = sz;
+  e.key_crc      = crc;
+  e.key_build    = 0u;
+  e.extent       = extent;
+  e.extent_bytes = extent_bytes;
+  pin_extent (extent); /* the dir-full loop below must not take it */
+  while (!dir_has_free () && (cache_evict_one () || libfile_evict_one () || unit_evict_one ()))
+    {
+    }
+  e.generation = s_dir_gen + 1u;
+  e.crc        = ent_crc (e);
+  if (dir_add (e, old_idx, nold) != 0)
+    {
+      shprintf ("exec: directory add failed for the copy of '%s'\n", name);
+      return nullptr;
+    }
+  shprintf ("  copying %s to the app store (%lu KB)\n", name,
+            static_cast<unsigned long> ((sz + 1023u) >> 10));
+  return f;
+}
+
+/* A free range of `bytes` in the slot's library window, for a unit's
+ * globals: after the header, away from the slot's other units. When full,
+ * the slot's oldest units not in use go. */
+static bool
+win_alloc (unsigned slot, uint32_t bytes, uint32_t* off)
+{
+  bytes = (bytes + 7u) & ~7u;
+  for (;;)
+    {
+      uint32_t cur = (kLibHdrBytes + 7u) & ~7u;
+      for (bool moved = true; moved;)
+        {
+          moved = false;
+          for (unsigned i = 1u; i < kFlashDirEntries; ++i)
+            {
+              flash_dir_ent e;
+              std::memcpy (&e, dir_ent_at (s_dir_copy, i), sizeof (e));
+              if (!ent_valid (e) || e.kind != FK_LIBUNIT || e.reserved[0] != slot + 1u)
+                continue;
+              if (cur < e.data_blk + e.data_bytes && e.data_blk < cur + bytes)
+                {
+                  cur   = (e.data_blk + e.data_bytes + 7u) & ~7u;
+                  moved = true;
+                }
+            }
+        }
+      if (cur + bytes <= kLibWindow)
+        {
+          *off = cur;
+          return true;
+        }
+      /* Full: the oldest unit of this slot that this exec does not use. */
+      int      victim = -1;
+      uint32_t old    = 0xFFFFFFFFu;
+      for (unsigned i = 1u; i < kFlashDirEntries; ++i)
+        {
+          flash_dir_ent e;
+          std::memcpy (&e, dir_ent_at (s_dir_copy, i), sizeof (e));
+          if (ent_valid (e) && e.kind == FK_LIBUNIT && e.reserved[0] == slot + 1u
+              && !unit_pinned (e.extent) && e.generation < old)
+            {
+              old    = e.generation;
+              victim = static_cast<int> (i);
+            }
+        }
+      if (victim < 0 || !store_drop_cascade (static_cast<unsigned> (victim)))
+        return false;
+    }
+}
+
+/* The shared unit `u` of the scan for this slot: found in the store, or
+ * linked for it and written. `deps`: the refs of the units, by unit id
+ * (those it imports from are filled). 0: *out filled. */
+static int
+unit_get (unsigned slot, const char* filename, lib_scan_t& s, unsigned u, bool guest,
+          uint16_t machine, uint8_t* area, const unit_ref_t* deps, unit_ref_t* out)
+{
+  uint8_t  mq[kMaxLibs];
+  unsigned nm = 0u;
+  for (unsigned q = 0u; q < s.n; ++q)
+    if (s.unit[q] == u)
+      mq[nm++] = static_cast<uint8_t> (q);
+  /* The units it imports from, in the order met. */
+  unit_ref_t du[kMaxLibs];
+  uint8_t    dids[kMaxLibs];
+  unsigned   nd = 0u;
+  for (unsigned k = 0u; k < nm; ++k)
+    for (unsigned d = 0u; d < s.n; ++d)
+      if (s.dep[mq[k]][d] && s.unit[d] != u)
+        {
+          bool have = false;
+          for (unsigned j = 0u; j < nd && !have; ++j)
+            have = dids[j] == s.unit[d];
+          if (!have)
+            {
+              dids[nd] = s.unit[d];
+              du[nd++] = deps[s.unit[d]];
+            }
+        }
+  /* The key: the members (name, size, CRC), the units it imports from,
+   * the slot. */
+  struct key_t
+  {
+    uint32_t w[3u * kMaxLibs + 2u * kMaxLibs + 1u];
+  } key{};
+  unsigned kw = 0u;
+  uint32_t ksize = 0u;
+  for (unsigned k = 0u; k < nm; ++k)
+    {
+      key.w[kw++] = name_hash_ci (s.name[mq[k]]);
+      key.w[kw++] = s.size[mq[k]];
+      key.w[kw++] = s.crc[mq[k]];
+      ksize += s.size[mq[k]];
+    }
+  for (unsigned j = 0u; j < nd; ++j)
+    {
+      key.w[kw++] = du[j].extent;
+      key.w[kw++] = du[j].generation;
+    }
+  key.w[kw++]        = slot;
+  const uint32_t kcrc = crc32_ieee (reinterpret_cast<const uint8_t*> (key.w), kw * 4u);
+  char           uname[FAT32_NAME_MAX];
+  std::snprintf (uname, sizeof uname, "%.56s@%u", s.name[mq[0]], slot);
+  const uint32_t nh = name_hash_ci (uname);
+
+  pool_tmp<flash_obj_hdr> ht;
+  if (ht.p == nullptr)
+    return -1;
+  flash_obj_hdr& h = *ht.p;
+  /* Older copies of it for this slot (another build, changed files or
+   * libraries it imports from): dropped once the new one is in. */
+  unsigned stale[8];
+  unsigned nstale = 0u;
+  for (unsigned i = 1u; i < kFlashDirEntries; ++i)
+    {
+      flash_dir_ent e;
+      std::memcpy (&e, dir_ent_at (s_dir_copy, i), sizeof (e));
+      if (ent_valid (e) && e.kind == FK_LIBUNIT && e.name_hash == nh
+          && e.reserved[0] == slot + 1u && nstale < 8u)
+        stale[nstale++] = i;
+      if (!ent_valid (e) || e.kind != FK_LIBUNIT || e.isa != machine || e.key_crc != kcrc
+          || e.key_size != ksize || e.key_build != g_build_id || e.reserved[0] != slot + 1u
+          || e.name_hash != nh || !obj_read (e, &h) || h.kind != FK_LIBUNIT
+          || h.nlibfiles != nm)
+        continue;
+      bool same = true;
+      for (unsigned k = 0u; k < nm && same; ++k)
+        same = strcasecmp (h.libfiles[k].name, s.name[mq[k]]) == 0;
+      if (!same)
+        continue;
+      unit_ref_fill (e, h, out);
+      return 0;
+    }
+
+  /* Not there: link it for this slot. */
+  uint32_t code_b = 0u, data_b = 0u, exidx = 0u, nexp = 0u, strb = 0u;
+  for (unsigned k = 0u; k < nm; ++k)
+    {
+      uint32_t c = 0u, d = 0u;
+      elf_split_bytes (s.f[mq[k]], s.size[mq[k]], &c, &d);
+      code_b += c + 64u;
+      data_b += d + 64u;
+      exidx += elf_exidx_bytes (s.f[mq[k]], s.size[mq[k]]);
+      elf_each_global (s.f[mq[k]], s.size[mq[k]], [&] (const char* sy, bool def) {
+        if (def)
+          {
+            nexp++;
+            strb += static_cast<uint32_t> (std::strlen (sy)) + 1u;
+          }
+        return true;
+      });
+    }
+  const uint32_t exp_bytes = ((nexp * 12u + strb) + 7u) & ~7u;
+  if (code_b + 8u + exp_bytes > s.files_lo)
+    {
+      shprintf ("cache: '%s': no room in the app area to link %s\n", filename, s.name[mq[0]]);
+      return -1;
+    }
+  uint32_t woff = 0u;
+  if (!win_alloc (slot, data_b, &woff))
+    {
+      shprintf ("cache: '%s': %s: its globals (%lu B) do not fit in slot %u's library window\n",
+                filename, s.name[mq[0]], static_cast<unsigned long> (data_b), slot);
+      return -1;
+    }
+  const uint32_t code_off = MU_FLASH_SECTOR;
+  /* The globals image starts a sector: a flash write erases the sectors
+   * it touches (flash_write_bytes), it must not take the export table. */
+  const uint32_t ext_need = ((code_off + code_b + 8u + exp_bytes + MU_FLASH_SECTOR - 1u)
+                             & ~(MU_FLASH_SECTOR - 1u))
+                            + data_b + 8u;
+  uint32_t       extent   = 0u;
+  if (extent_alloc (ext_need, &extent) != 0)
+    {
+      shprintf ("cache: no extent for %s (%lu bytes)\n", s.name[mq[0]],
+                static_cast<unsigned long> (ext_need));
+      return -1;
+    }
+  uint8_t* const   win      = lib_window_of (slot);
+  const uint32_t   win_base = static_cast<uint32_t> (reinterpret_cast<uintptr_t> (win));
+  lib_hdr_t* const whdr     = reinterpret_cast<lib_hdr_t*> (win);
+  static std::span<const std::byte> imgs[kMaxLibs];
+  for (unsigned k = 0u; k < nm; ++k)
+    imgs[k] = std::span<const std::byte> (reinterpret_cast<const std::byte*> (s.f[mq[k]]),
+                                          s.size[mq[k]]);
+  lib_link_t          link{ guest, static_cast<uint32_t> (reinterpret_cast<uintptr_t> (&whdr->sys)),
+                   nullptr, du, nd };
+  reloc::module_set&  ls      = *s.set[0];
+  const uint32_t      run     = kAppStoreBase + extent + code_off;
+  std::memset (win + woff, 0, data_b);
+  const loader::error le = reloc::load_split_set_no_init (
+      std::span<const std::span<const std::byte>> (imgs, nm),
+      reloc::area{ std::span<std::byte> (reinterpret_cast<std::byte*> (area), code_b), run },
+      reloc::area{ std::span<std::byte> (reinterpret_cast<std::byte*> (win + woff), data_b),
+                   win_base + woff },
+      loader::symbol_source{ link_resolve, &link }, ls, true);
+  if (le != loader::error::OK)
+    {
+      shprintf ("exec: '%s': linking %s for slot %u: %s\n", filename, s.name[mq[0]], slot,
+                scl_error_name (le));
+      return -1;
+    }
+  const uint32_t code_used = ls.mods[0].used, data_used = ls.mods[0].data_used;
+  /* The export table, after the code. */
+  const uint32_t exp_at = (code_used + 7u) & ~7u;
+  uint32_t*      et     = reinterpret_cast<uint32_t*> (area + exp_at);
+  char*          es     = reinterpret_cast<char*> (area + exp_at + nexp * 12u);
+  uint32_t       ne = 0u, so = nexp * 12u;
+  for (unsigned k = 0u; k < nm; ++k)
+    elf_each_global (s.f[mq[k]], s.size[mq[k]], [&] (const char* sy, bool def) {
+      if (!def || ne == nexp)
+        return true;
+      const uint32_t a = reloc::sym (ls.mods[k], sy);
+      if (a == 0u)
+        return true;
+      const size_t l = std::strlen (sy) + 1u;
+      et[3u * ne]      = sym_hash (sy);
+      et[3u * ne + 1u] = a;
+      et[3u * ne + 2u] = so;
+      std::memcpy (es + (so - nexp * 12u), sy, l);
+      so += static_cast<uint32_t> (l);
+      ne++;
+      return true;
+    });
+  /* ne <= nexp: the names start after nexp entries (unused ones stay). */
+  const uint32_t exp_len = so;
+  const uint32_t data_off
+      = (code_off + exp_at + exp_len + MU_FLASH_SECTOR - 1u) & ~(MU_FLASH_SECTOR - 1u);
+
+  h = flash_obj_hdr{};
+  h.magic        = kObjMagic;
+  h.header_bytes = sizeof (h);
+  std::snprintf (h.name, sizeof h.name, "%s", uname);
+  h.kind       = FK_LIBUNIT;
+  h.isa        = machine;
+  h.file_size  = ksize;
+  h.file_crc   = kcrc;
+  h.build_id   = g_build_id;
+  h.code_off   = code_off;
+  h.code_bytes = code_used;
+  h.data_off   = data_off;
+  h.data_bytes = data_used;
+  h.lib_exidx_off   = exidx ? code_off + code_used - exidx : 0u;
+  h.lib_exidx_count = exidx / 8u;
+  bool in[kMaxLibs] = {};
+  for (unsigned k = 0u; k < nm; ++k)
+    in[mq[k]] = true;
+  uint8_t        ctor[kMaxLibs];
+  const unsigned nc = lib_ctor_order (s, in, ctor);
+  for (unsigned c = 0u; c < nc; ++c)
+    {
+      unsigned k = 0u;
+      while (k < nm && mq[k] != ctor[c])
+        k++;
+      uint32_t ib, ic, fb, fc;
+      if (k == nm || !module_rt (ls.mods[k], &ib, &ic, &fb, &fc))
+        {
+          shprintf ("exec: '%s': more than one .init_array/.fini_array section\n", s.name[ctor[c]]);
+          return -1;
+        }
+      h.libs[c] = { ic ? ib - win_base : 0u, ic, fc ? fb - win_base : 0u, fc };
+    }
+  h.nlibs     = nc;
+  h.nlibfiles = nm;
+  for (unsigned k = 0u; k < nm; ++k)
+    {
+      std::snprintf (h.libfiles[k].name, sizeof h.libfiles[k].name, "%s", s.name[mq[k]]);
+      h.libfiles[k].size = s.size[mq[k]];
+      h.libfiles[k].crc  = s.crc[mq[k]];
+    }
+  h.slot   = slot + 1u;
+  h.nunits = nd;
+  for (unsigned j = 0u; j < nd; ++j)
+    h.units[j] = { du[j].extent, du[j].generation };
+  h.win_off       = woff;
+  h.win_bytes     = data_b;
+  h.exports_off   = code_off + exp_at;
+  h.nexports      = ne;
+  h.exports_bytes = exp_len;
+  h.crc           = obj_crc (h);
+  const uint32_t extent_bytes = (data_off + data_used + MU_FLASH_SECTOR - 1u)
+                                & ~(MU_FLASH_SECTOR - 1u);
+  if (!flash_txn_begin ())
+    return -1;
   flash_write_bytes (store_rel (extent), &h, sizeof (h));
-  flash_write_bytes (store_rel (extent + lib_code_off), area,
-                     l.code_used + a.code_used);
-  flash_write_bytes (store_rel (extent + data_off), data_blk, data_mem);
+  flash_write_bytes (store_rel (extent + code_off), area, exp_at + exp_len);
+  if (data_used != 0u)
+    flash_write_bytes (store_rel (extent + data_off), win + woff, data_used);
   if (!flash_txn_end ())
-    {
-      cache_note ("flash write abandoned");
-      blk_free (s_cdata, data_blk);
-      blk_free (pool (), p->blk);
-      p->blk = nullptr;
-      return 1;
-    }
+    return -1;
 
   flash_dir_ent e{};
   e.magic        = kEntMagic;
   e.state        = 0xFFFFFFFFu;
-  e.kind         = FK_APP;
+  e.kind         = FK_LIBUNIT;
   e.isa          = machine;
-  e.name_hash    = name_hash_ci (filename);
-  e.key_size     = flen;
-  e.key_crc      = h.file_crc;
+  e.name_hash    = nh;
+  e.key_size     = ksize;
+  e.key_crc      = kcrc;
   e.key_build    = g_build_id;
   e.extent       = extent;
   e.extent_bytes = extent_bytes;
-  e.data_blk     = h.data_blk;
-  e.data_bytes   = data_mem;
+  e.data_blk     = woff;
+  e.data_bytes   = data_b;
   e.generation   = s_dir_gen + 1u;
+  e.reserved[0]  = slot + 1u;
   e.crc          = ent_crc (e);
-  /* The older entries of this file go in the same directory write; their
-   * extents are free after it, their globals blocks freed here. */
-  unsigned      old_idx[4];
-  flash_dir_ent old_ent[4];
-  /* A full directory (data files take entries too): drop old apps. */
-  while (!dir_has_free () && cache_evict_one ())
+  while (!dir_has_free () && (cache_evict_one () || libfile_evict_one () || unit_evict_one ()))
     {
     }
-  const unsigned nold = cache_same_name (filename, old_idx, old_ent, 4u);
-  unsigned       new_idx = 0u;
-  if (dir_add (e, old_idx, nold, &new_idx) != 0)
+  e.generation = s_dir_gen + 1u;
+  e.crc        = ent_crc (e);
+  if (dir_add (e) != 0)
     {
-      /* The entry did not make it: the extent is orphaned and reusable. */
-      cache_note ("directory add failed"); shprintf ("cache: directory add failed\n");
-      blk_free (s_cdata, data_blk);
-      blk_free (pool (), p->blk);
-      p->blk = nullptr;
-      return 1;
+      shprintf ("cache: directory add failed (%s)\n", uname);
+      return -1;
     }
-  for (unsigned k = 0u; k < nold; ++k)
-    cache_data_block_free (old_idx[k], old_ent[k]);
-  s_blk_owned[new_idx] = true;
-  shprintf ("  caching %s in flash (%lu KB code, %lu KB globals)\n", filename,
-            static_cast<unsigned long> ((l.code_used + a.code_used + 1023u) >> 10),
-            static_cast<unsigned long> ((data_mem + 1023u) >> 10));
-
-  /* The slot runs from the new entry. */
-  p->from_flash   = true;
-  p->flash_extent = extent;
-  p->globals_blk  = data_blk;
-  p->globals_len  = data_mem;
-  p->code_base    = kAppStoreBase + extent + app_code_off;
-  p->code_blk     = nullptr;
-  p->lib_code_base = l.nlibs ? kAppStoreBase + extent + lib_code_off : 0u;
-  p->nlibs        = static_cast<uint8_t> (l.nlibs);
-  p->lib_hdr      = l.nlibs ? reinterpret_cast<lib_hdr_t*> (data_blk + lib_data_off)
-                            : nullptr;
-  p->entry_off    = a.entry_off;
-  p->code_len     = flen;
-  p->init_base    = data_blk_addr + a.init_off;
-  p->init_count   = a.init_count;
-  p->fini_base    = data_blk_addr + a.fini_off;
-  p->fini_count   = a.fini_count;
-  p->blk_len      = nd.heap + nd.stack;
-  p->stack_sz     = nd.stack;
-  p->stack_lo     = p->blk + nd.heap;
-  p->tstack_sz    = nd.thread_stack;
-  p->is_elf       = true;
-  if (!guest)
+  shprintf ("  linking %s for slot %u in flash (%lu KB code, %lu B globals at +%lu)\n",
+            s.name[mq[0]], slot, static_cast<unsigned long> ((code_used + 1023u) >> 10),
+            static_cast<unsigned long> (data_used), static_cast<unsigned long> (woff));
+  unit_ref_fill (e, h, out);
+  /* The older copies, with what was linked against them (the next exec
+   * of those apps links them again); one in use stays until next time. */
+  for (unsigned k = 0u; k < nstale; ++k)
     {
-#if ELF_NATIVE_RT
-      app_heap_init (p, p->blk, p->blk + nd.heap);
-#else
-      p->heap_lo = p->blk;
-      p->heap_hi = p->blk + nd.heap;
-#endif
+      flash_dir_ent x;
+      std::memcpy (&x, dir_ent_at (s_dir_copy, stale[k]), sizeof (x));
+      if (ent_valid (x) && x.kind == FK_LIBUNIT && x.name_hash == nh && x.extent != e.extent)
+        (void)store_drop_cascade (stale[k]);
     }
-  else
-    {
-      p->heap_lo = p->blk;
-      p->heap_hi = p->blk + nd.heap;
-    }
-  cache_set_unix_sys (data_blk, a, guest);
-  cache_register_exidx (p->code_base, a.code_used, extent, h.app_exidx_off,
-                        h.app_exidx_count);
-  if (l.nlibs)
-    cache_register_exidx (p->lib_code_base, l.code_used, extent, h.lib_exidx_off,
-                          h.lib_exidx_count);
   return 0;
 }
 
-/* Start an app from its cache entry (cache_lookup reserved its globals
- * block). 0: ready; 1: fall back to the normal loader. */
+/* Set the slot up to run from the cache entry `e` (header h): its globals
+ * are in data_blk; its libraries' header is filled (the shared units'
+ * globals copied to the slot's window). 0: ready; 1: a unit is gone. */
 static int
-cache_start (unsigned slot, const char* filename, const cache_hit_t& hit,
+cache_setup (unsigned slot, const flash_dir_ent& e, const flash_obj_hdr& h, uint8_t* data_blk,
              const app_needs_t& nd, bool guest)
 {
-  proc_slot_t*      p = &s_procs[slot];
-  const flash_obj_hdr& h = hit.hdr;
-  uint8_t*          data_blk = reinterpret_cast<uint8_t*> (
-      static_cast<uintptr_t> (kAppAreaBase + hit.ent.data_blk));
-  const uint32_t data_blk_addr
-      = static_cast<uint32_t> (reinterpret_cast<uintptr_t> (data_blk));
-
-  p->blk = blk_alloc (pool (), nd.heap + nd.stack);
-  if (p->blk == nullptr)
-    return 1; /* the globals block stays its entry's */
-  /* The initial globals (the rest of the block is .bss). */
-  if (h.data_bytes != 0u)
-    std::memcpy (data_blk,
-                 reinterpret_cast<const void*> (kAppStoreBase + hit.ent.extent
-                                                + h.data_off),
-                 h.data_bytes);
-  if (h.data_bytes_mem > h.data_bytes)
-    std::memset (data_blk + h.data_bytes, 0,
-                 h.data_bytes_mem - h.data_bytes);
+  proc_slot_t*   p             = &s_procs[slot];
+  const uint32_t data_blk_addr = static_cast<uint32_t> (reinterpret_cast<uintptr_t> (data_blk));
+  lib_hdr_t*     hdr           = nullptr;
+  if (h.slot != 0u)
+    hdr = reinterpret_cast<lib_hdr_t*> (lib_window_of (slot));
+  else if (h.nlibs != 0u)
+    hdr = reinterpret_cast<lib_hdr_t*> (data_blk + h.lib_hdr_off);
+  p->nux    = 0u;
+  p->nlibs  = 0u;
+  p->lib_hdr = hdr;
+  if (hdr != nullptr)
+    {
+      hdr->sys   = guest ? 0u : static_cast<uint32_t> (reinterpret_cast<uintptr_t> (&g_unix_api));
+      hdr->nlibs = 0u;
+      hdr->nx    = 0u;
+      pool_tmp<flash_obj_hdr> ut;
+      if (ut.p == nullptr)
+        return 1;
+      flash_obj_hdr& uh  = *ut.p;
+      uint8_t* const win = lib_window_of (slot);
+      const uint32_t wb  = static_cast<uint32_t> (reinterpret_cast<uintptr_t> (win));
+      for (unsigned k = 0u; k < h.nunits && k < kMaxLibs; ++k)
+        {
+          const unsigned ui = unit_find_ref (h.units[k].extent, h.units[k].generation);
+          flash_dir_ent  ue;
+          if (ui == 0u)
+            return 1;
+          std::memcpy (&ue, dir_ent_at (s_dir_copy, ui), sizeof (ue));
+          if (!obj_read (ue, &uh) || uh.win_off + uh.win_bytes > kLibWindow
+              || uh.data_bytes > uh.win_bytes)
+            return 1;
+          std::memcpy (win + uh.win_off,
+                       reinterpret_cast<const void*> (kAppStoreBase + ue.extent + uh.data_off),
+                       uh.data_bytes);
+          std::memset (win + uh.win_off + uh.data_bytes, 0, uh.win_bytes - uh.data_bytes);
+          for (unsigned c = 0u; c < uh.nlibs && hdr->nlibs < kMaxLibs; ++c)
+            hdr->rt[hdr->nlibs++] = { uh.libs[c].init_count ? wb + uh.libs[c].init_off : 0u,
+                                      uh.libs[c].init_count,
+                                      uh.libs[c].fini_count ? wb + uh.libs[c].fini_off : 0u,
+                                      uh.libs[c].fini_count };
+          if (uh.lib_exidx_count != 0u)
+            {
+              const uint32_t code = kAppStoreBase + ue.extent + uh.code_off;
+              const uint32_t tab  = kAppStoreBase + ue.extent + uh.lib_exidx_off;
+              hdr->x[hdr->nx++]   = { code, uh.code_bytes, tab, uh.lib_exidx_count };
+              if (!guest)
+                {
+                  dl_exidx_register (code, uh.code_bytes, tab,
+                                     static_cast<int> (uh.lib_exidx_count));
+                  p->ux[p->nux++] = code;
+                }
+            }
+        }
+      for (unsigned c = 0u; c < h.nlibs && hdr->nlibs < kMaxLibs; ++c)
+        hdr->rt[hdr->nlibs++] = { h.libs[c].init_count ? data_blk_addr + h.libs[c].init_off : 0u,
+                                  h.libs[c].init_count,
+                                  h.libs[c].fini_count ? data_blk_addr + h.libs[c].fini_off : 0u,
+                                  h.libs[c].fini_count };
+      p->nlibs = static_cast<uint8_t> (hdr->nlibs);
+    }
 
   p->from_flash    = true;
-  p->flash_extent  = hit.ent.extent;
+  p->flash_extent  = e.extent;
   p->globals_blk   = data_blk;
   p->globals_len   = h.data_bytes_mem;
-  p->code_base     = kAppStoreBase + hit.ent.extent + h.code_off;
+  p->code_base     = kAppStoreBase + e.extent + h.code_off;
   p->code_blk      = nullptr;
-  p->lib_code_base = h.lib_code_bytes ? kAppStoreBase + hit.ent.extent + h.lib_code_off
-                                      : 0u;
-  p->nlibs         = static_cast<uint8_t> (h.nlibs);
-  p->lib_hdr       = h.nlibs ? reinterpret_cast<lib_hdr_t*> (data_blk + h.lib_hdr_off)
-                             : nullptr;
+  p->lib_code_base = 0u;
   p->entry_off     = h.entry_off;
   p->code_len      = h.file_size;
   p->init_base     = data_blk_addr + h.app_init_off;
@@ -4263,15 +5003,276 @@ cache_start (unsigned slot, const char* filename, const cache_hit_t& hit,
       p->heap_lo = p->blk;
       p->heap_hi = p->blk + nd.heap;
     }
-  elf_link_out_t a{};
-  a.has_unix_sys = h.has_unix_sys != 0u;
-  a.unix_sys_off = h.unix_sys_off;
-  cache_set_unix_sys (data_blk, a, guest);
-  cache_register_exidx (p->code_base, h.code_bytes, hit.ent.extent,
-                        h.app_exidx_off, h.app_exidx_count);
-  if (h.nlibs)
-    cache_register_exidx (p->lib_code_base, h.lib_code_bytes, hit.ent.extent,
-                          h.lib_exidx_off, h.lib_exidx_count);
+  cache_set_unix_sys (data_blk, h.unix_sys_off, h.has_unix_sys != 0u, guest);
+  cache_register_exidx (p->code_base, h.code_bytes, e.extent, h.app_exidx_off,
+                        h.app_exidx_count);
+  return 0;
+}
+
+/* Undo cache_setup's unwind registrations (a start that does not go on). */
+static void
+cache_unsetup (proc_slot_t* p)
+{
+  dl_exidx_unregister (p->code_base);
+  for (unsigned k = 0u; k < p->nux; ++k)
+    dl_exidx_unregister (p->ux[k]);
+  p->nux     = 0u;
+  p->nlibs   = 0u;
+  p->lib_hdr = nullptr;
+}
+
+static unsigned cache_same_name (const char* filename, unsigned slot, const flash_dir_ent& ne,
+                                 unsigned* idx, flash_dir_ent* ents, unsigned max);
+
+/* Fill a cache entry for the app file at area[file_at...] (its code buffer
+ * is `area`), then set the slot up to run from flash. 0: cached and ready;
+ * 1: not cached (the caller loads it the usual way); -1: an error. */
+static int
+cache_build (unsigned slot, const char* filename, const uint8_t* file, uint32_t flen,
+             uint16_t machine, const app_needs_t& nd, bool guest, uint8_t* area,
+             uint32_t area_sz, uint32_t file_at)
+{
+  proc_slot_t* p = &s_procs[slot];
+  (void)area_sz;
+  if (!s_flash_ready || !app_area_ok () || s_cache_disabled || flen < 52u)
+    return 1;
+  lib_scan_t& s = s_scan;
+  if (lib_scan (filename, file, flen, area, 0u, file_at, guest, &s) != 0)
+    {
+      cache_note ("library scan failed");
+      return 1;
+    }
+  const uint32_t code_top = s.n ? s.files_lo : file_at;
+
+  /* Its shared libraries: the units of this slot, dependencies first. */
+  static unit_ref_t by_unit[kMaxLibs];
+  unit_ref_t        refs[kMaxLibs];
+  unsigned          nu = 0u;
+  struct unpin_t
+  {
+    ~unpin_t () { s_npin = 0u; }
+  } unpin;
+  for (unsigned k = 0u; k < s.nunits; ++k)
+    {
+      const unsigned u = s.uorder[k];
+      unsigned       q = 0u;
+      while (q < s.n && s.unit[q] != u)
+        q++;
+      if (q == s.n || !s.shared[q])
+        continue;
+      if (unit_get (slot, filename, s, u, guest, machine, area, by_unit, &by_unit[u]) != 0)
+        {
+          cache_note ("shared library failed");
+          return 1;
+        }
+      refs[nu++] = by_unit[u];
+      pin_extent (by_unit[u].extent);
+    }
+  const bool bound = nu != 0u;
+
+  /* The app and the libraries linked with it: what they need at most. */
+  uint32_t code_b = 0u, data_b = 0u;
+  elf_split_bytes (file, flen, &code_b, &data_b);
+  code_b += 64u;
+  data_b += 64u;
+  if (s.napp != 0u)
+    {
+      uint32_t c = 0u, d = 0u, x = 0u;
+      lib_split_bound (s, false, &c, &d, &x);
+      code_b += c;
+      data_b += d;
+    }
+  const bool     hdr_in_blk = !bound && s.napp != 0u;
+  const uint32_t grp_off    = hdr_in_blk ? kLibHdrBytes : 0u;
+  const uint32_t data_mem   = (grp_off + data_b + 7u) & ~7u;
+  if (code_b > code_top)
+    {
+      cache_note ("no room for the code");
+      return 1;
+    }
+
+  /* The process's SRAM: heap + main stack (its globals are in PSRAM). */
+  p->blk = blk_alloc (pool (), nd.heap + nd.stack);
+  if (p->blk == nullptr)
+    {
+      cache_note ("no SRAM pool block"); shprintf ("cache: no SRAM pool block\n");
+      return 1;
+    }
+  uint8_t* data_blk = blk_alloc (s_cdata, data_mem);
+  while (data_blk == nullptr && cache_evict_one ())
+    data_blk = blk_alloc (s_cdata, data_mem);
+  auto fail = [&] (const char* what) {
+    cache_note (what);
+    shprintf ("cache: %s\n", what);
+    if (data_blk != nullptr)
+      blk_free (s_cdata, data_blk);
+    blk_free (pool (), p->blk);
+    p->blk = nullptr;
+    return 1;
+  };
+  if (data_blk == nullptr)
+    return fail ("no globals block");
+  std::memset (data_blk, 0, data_mem);
+  const uint32_t data_blk_addr = static_cast<uint32_t> (reinterpret_cast<uintptr_t> (data_blk));
+
+  const uint32_t code_off = MU_FLASH_SECTOR;
+  const uint32_t data_off = (code_off + code_b + MU_FLASH_SECTOR - 1u) & ~(MU_FLASH_SECTOR - 1u);
+  const uint32_t extent_bytes
+      = data_off + ((data_mem + MU_FLASH_SECTOR - 1u) & ~(MU_FLASH_SECTOR - 1u));
+  uint32_t extent = 0u;
+  if (extent_alloc (extent_bytes, &extent) != 0)
+    return fail ("no extent");
+
+  lib_hdr_t* hdr = bound ? reinterpret_cast<lib_hdr_t*> (lib_window_of (slot))
+                         : (hdr_in_blk ? reinterpret_cast<lib_hdr_t*> (data_blk) : nullptr);
+  lib_link_t link{ guest,
+                   hdr ? static_cast<uint32_t> (reinterpret_cast<uintptr_t> (&hdr->sys)) : 0u,
+                   nullptr, refs, nu };
+  static app_link_out_t s_link_out;
+  app_link_out_t&        a = s_link_out;
+  if (app_link (filename, file, flen, &s, area, code_b, kAppStoreBase + extent + code_off,
+                data_blk + grp_off, data_mem - grp_off, data_blk_addr + grp_off, link, &a)
+      != 0)
+    return fail ("app link failed");
+
+  pool_tmp<flash_obj_hdr> ht;
+  if (ht.p == nullptr)
+    return fail ("no pool block for the object header");
+  flash_obj_hdr& h = *ht.p;
+  h                = flash_obj_hdr{};
+  h.magic          = kObjMagic;
+  h.header_bytes   = sizeof (h);
+  std::snprintf (h.name, sizeof h.name, "%s", filename);
+  h.kind           = FK_APP;
+  h.isa            = machine;
+  h.file_size      = flen;
+  h.file_crc       = crc32_ieee (file, flen);
+  h.build_id       = g_build_id;
+  h.code_off       = code_off;
+  h.code_bytes     = a.code_used;
+  h.data_off       = data_off;
+  h.data_bytes     = data_mem;
+  h.data_blk       = data_blk_addr - kAppAreaBase;
+  h.data_bytes_mem = data_mem;
+  h.entry_off      = a.entry_off;
+  h.app_data_bytes = a.data_used;
+  h.lib_data_off   = grp_off;
+  h.lib_hdr_off    = 0u;
+  h.app_init_off   = a.init_count ? a.init_base - data_blk_addr : 0u;
+  h.app_init_count = a.init_count;
+  h.app_fini_off   = a.fini_count ? a.fini_base - data_blk_addr : 0u;
+  h.app_fini_count = a.fini_count;
+  h.app_exidx_off  = a.exidx_count ? a.exidx_base - kAppStoreBase - extent : 0u;
+  h.app_exidx_count = a.exidx_count;
+  h.unix_sys_off   = a.unix_sys ? a.unix_sys - data_blk_addr : 0u;
+  h.has_unix_sys   = a.unix_sys ? 1u : 0u;
+  h.needs_stack    = nd.stack;
+  h.needs_heap     = nd.heap;
+  h.needs_thread_stack = nd.thread_stack;
+  h.nlibs          = a.nrt;
+  for (unsigned i = 0u; i < a.nrt; ++i)
+    h.libs[i] = { a.rt[i].init_count ? a.rt[i].init_base - data_blk_addr : 0u, a.rt[i].init_count,
+                  a.rt[i].fini_count ? a.rt[i].fini_base - data_blk_addr : 0u, a.rt[i].fini_count };
+  h.nlibfiles = 0u;
+  for (unsigned q = 0u; q < s.n; ++q)
+    if (!s.shared[q])
+      {
+        flash_libfile_disk& lf = h.libfiles[h.nlibfiles++];
+        std::snprintf (lf.name, sizeof lf.name, "%s", s.name[q]);
+        lf.size = s.size[q];
+        lf.crc  = s.crc[q];
+      }
+  h.slot   = bound ? slot + 1u : 0u;
+  h.nunits = nu;
+  for (unsigned k = 0u; k < nu; ++k)
+    h.units[k] = { refs[k].extent, refs[k].generation };
+  h.crc = obj_crc (h);
+
+  if (!flash_txn_begin ())
+    return fail ("flash transaction failed");
+  flash_write_bytes (store_rel (extent), &h, sizeof (h));
+  flash_write_bytes (store_rel (extent + code_off), area, a.code_used);
+  flash_write_bytes (store_rel (extent + data_off), data_blk, data_mem);
+  if (!flash_txn_end ())
+    return fail ("flash write abandoned");
+
+  flash_dir_ent e{};
+  e.magic        = kEntMagic;
+  e.state        = 0xFFFFFFFFu;
+  e.kind         = FK_APP;
+  e.isa          = machine;
+  e.name_hash    = name_hash_ci (filename);
+  e.key_size     = flen;
+  e.key_crc      = h.file_crc;
+  e.key_build    = g_build_id;
+  e.extent       = extent;
+  e.extent_bytes = extent_bytes;
+  e.data_blk     = h.data_blk;
+  e.data_bytes   = data_mem;
+  e.reserved[0]  = h.slot;
+  /* The older entries of this file go in the same directory write; their
+   * extents are free after it, their globals blocks freed here. A full
+   * directory (data files take entries too): drop old apps, then units. */
+  unsigned      old_idx[4];
+  flash_dir_ent old_ent[4];
+  while (!dir_has_free () && (cache_evict_one () || libfile_evict_one () || unit_evict_one ()))
+    {
+    }
+  const unsigned nold    = cache_same_name (filename, slot, e, old_idx, old_ent, 4u);
+  unsigned       new_idx = 0u;
+  e.generation           = s_dir_gen + 1u;
+  e.crc                  = ent_crc (e);
+  if (dir_add (e, old_idx, nold, &new_idx) != 0)
+    return fail ("directory add failed"); /* the extent is orphaned and reusable */
+  for (unsigned k = 0u; k < nold; ++k)
+    cache_data_block_free (old_idx[k], old_ent[k]);
+  s_blk_owned[new_idx] = true;
+  shprintf ("  caching %s in flash (%lu KB code, %lu KB globals%s)\n", filename,
+            static_cast<unsigned long> ((a.code_used + 1023u) >> 10),
+            static_cast<unsigned long> ((data_mem + 1023u) >> 10),
+            bound ? ", shared libraries of this slot" : "");
+
+  /* The slot runs from the new entry. */
+  if (cache_setup (slot, e, h, data_blk, nd, guest) != 0)
+    {
+      /* A unit went (cannot happen: they are pinned): load it the usual way. */
+      cache_unsetup (p);
+      blk_free (pool (), p->blk);
+      p->blk = nullptr;
+      return 1;
+    }
+  return 0;
+}
+
+/* Start an app from its cache entry (cache_lookup reserved its globals
+ * block). 0: ready; 1: fall back to the normal loader. */
+static int
+cache_start (unsigned slot, const char* filename, const cache_hit_t& hit,
+             const app_needs_t& nd, bool guest)
+{
+  (void)filename;
+  proc_slot_t*         p        = &s_procs[slot];
+  const flash_obj_hdr& h        = hit.hdr;
+  uint8_t*             data_blk = reinterpret_cast<uint8_t*> (
+      static_cast<uintptr_t> (kAppAreaBase + hit.ent.data_blk));
+
+  p->blk = blk_alloc (pool (), nd.heap + nd.stack);
+  if (p->blk == nullptr)
+    return 1; /* the globals block stays its entry's */
+  /* The initial globals (the rest of the block is .bss). */
+  if (h.data_bytes != 0u)
+    std::memcpy (data_blk,
+                 reinterpret_cast<const void*> (kAppStoreBase + hit.ent.extent + h.data_off),
+                 h.data_bytes);
+  if (h.data_bytes_mem > h.data_bytes)
+    std::memset (data_blk + h.data_bytes, 0, h.data_bytes_mem - h.data_bytes);
+  if (cache_setup (slot, hit.ent, h, data_blk, nd, guest) != 0)
+    {
+      cache_unsetup (p);
+      blk_free (pool (), p->blk);
+      p->blk = nullptr;
+      return 1;
+    }
   return 0;
 }
 
@@ -4284,6 +5285,9 @@ elf_release (proc_slot_t* p)
     dl_exidx_unregister (p->code_base);
   if (p->lib_code_base != 0u)
     dl_exidx_unregister (p->lib_code_base);
+  for (unsigned k = 0u; k < p->nux; ++k)
+    dl_exidx_unregister (p->ux[k]);
+  p->nux           = 0u;
   p->lib_code_base = 0u;
   p->nlibs         = 0u;
   p->lib_hdr       = nullptr;
@@ -5550,6 +6554,7 @@ proc_spawn (unsigned slot, const char* filename, int nargs, char* const* args)
    * means the file may be longer: the limit is the area - 1. */
   p->code_blk      = nullptr;
   p->lib_code_base = 0u;
+  p->nux           = 0u;
   p->nlibs         = 0u;
   p->blk           = nullptr;
   p->blk_len       = 0u;
@@ -5683,7 +6688,7 @@ proc_spawn (unsigned slot, const char* filename, int nargs, char* const* args)
     {
       pool_tmp<cache_hit_t> ht;
       const int lk = ht.p != nullptr
-                         ? cache_lookup (filename, area + file_at, flen, machine, ht.p)
+                         ? cache_lookup (slot, filename, area + file_at, flen, machine, ht.p)
                          : -1;
       if (lk > 0)
         {
@@ -5709,15 +6714,33 @@ proc_spawn (unsigned slot, const char* filename, int nargs, char* const* args)
   uint8_t* place    = nullptr; /* where the loader places (globals, or everything) */
   uint32_t place_sz = 0u;
   uint32_t total    = 0u; /* the pool block: placed + heap + main stack */
+  /* The app's libraries, of its ISA (with PSRAM): those that import from
+   * the app are linked with it (its code block, its globals block); the
+   * shared ones after its code, their globals in the slot's window. */
+  lib_scan_t* ls = nullptr;
+  if (gap != nullptr)
+    {
+      if (lib_scan (filename, area + file_at, flen, area, 0u, file_at, is_guest_app, &s_scan) != 0)
+        return fail (-3);
+      ls = s_scan.n ? &s_scan : nullptr;
+    }
   if (gap != nullptr)
     {
       uint32_t data = 0u;
       elf_split_bytes (area + file_at, flen, &code_sz, &data);
+      if (ls != nullptr && ls->napp != 0u)
+        {
+          uint32_t c = 0u, d = 0u, x = 0u;
+          lib_split_bound (*ls, false, &c, &d, &x);
+          code_sz += c + 64u;
+          data += d + 64u;
+        }
       code_sz = (code_sz + kAppAreaAlign - 1u) & ~(kAppAreaAlign - 1u);
-      if (code_sz == 0u || code_sz > file_at)
+      const uint32_t top = ls ? ls->files_lo : file_at;
+      if (code_sz == 0u || code_sz > top)
         {
           shprintf ("exec: '%s' needs %u bytes of code (%u fit below its %u-byte file)\n",
-                    filename, static_cast<unsigned> (code_sz), static_cast<unsigned> (file_at),
+                    filename, static_cast<unsigned> (code_sz), static_cast<unsigned> (top),
                     static_cast<unsigned> (flen));
           return fail (-3);
         }
@@ -5750,40 +6773,34 @@ proc_spawn (unsigned slot, const char* filename, int nargs, char* const* args)
       place    = area;
       place_sz = file_at < round (need) + nd.heap ? file_at : round (need) + nd.heap;
     }
-  /* The app's libraries, of its ISA (with PSRAM): their code after the
-   * app's, in the same block. */
-  const bool         use_libs = gap != nullptr;
-  uint32_t           code_end = code_sz;
-  reloc::module_set* libs     = nullptr;
-  pool_tmp<lib_load_out_t> lot;
-  int                      lr = 0;
-  if (use_libs && lot.p == nullptr)
+  uint32_t   code_end = code_sz;
+  lib_hdr_t* hdr      = ls ? reinterpret_cast<lib_hdr_t*> (lib_window_of (slot)) : nullptr;
+  lib_link_t link{ is_guest_app, 0u, nullptr, nullptr, 0u };
+  if (ls != nullptr)
     {
-      shprintf ("exec: '%s': no pool block for the library link\n", filename);
-      return fail (-3);
-    }
-  if (use_libs)
-    {
-      lib_load_out_t& lo = *lot.p;
-      lr = lib_load (filename, area + file_at, flen, area, code_sz, file_at, 0u,
-                     reinterpret_cast<lib_hdr_t*> (lib_window_of (slot)),
-                     lib_window_of (slot) + kLibHdrBytes, 0u,
-                     kLibWindow - kLibHdrBytes, is_guest_app, &g_unix_api, &lo);
-      if (lr == 0)
+      uint32_t used = 0u;
+      if (lib_link_shared (filename, *ls, area, code_sz, hdr, lib_window_of (slot) + kLibHdrBytes,
+                           kLibWindow - kLibHdrBytes, is_guest_app, &g_unix_api, &used)
+          != 0)
+        return fail (-3);
+      if (used != 0u)
         {
-          code_end         = code_sz + lo.code_used;
-          p->lib_code_base = lo.code_run;
-          p->nlibs         = static_cast<uint8_t> (lo.nlibs);
-          p->lib_hdr       = lo.nlibs
-                                 ? reinterpret_cast<lib_hdr_t*> (lib_window_of (slot))
-                                 : nullptr;
-          libs             = lo.set;
+          code_end         = code_sz + used;
+          p->lib_code_base = static_cast<uint32_t> (reinterpret_cast<uintptr_t> (area + code_sz));
+          link.set         = ls->set[0];
         }
+      link.sys = static_cast<uint32_t> (reinterpret_cast<uintptr_t> (&hdr->sys));
     }
-  int er = (lr == 0) ? elf_load (p, filename, area + file_at, flen, &entry_off,
-                                 is_guest_app ? nullptr : &g_unix_api, is_guest_app, gap, code_sz,
-                                 libs, place, place_sz, p->blk + total - nd.stack)
-                     : -1;
+  int er = elf_load (p, filename, area + file_at, flen, &entry_off,
+                     is_guest_app ? nullptr : &g_unix_api, is_guest_app, gap, code_sz, link, ls,
+                     hdr, place, place_sz, p->blk + total - nd.stack);
+  if (er == 0)
+    p->entry_off = entry_off; /* not 0 when libraries come before the app */
+  if (er == 0 && hdr != nullptr)
+    {
+      p->nlibs   = static_cast<uint8_t> (hdr->nlibs);
+      p->lib_hdr = hdr->nlibs ? hdr : nullptr;
+    }
   if (er != 0)
     return fail (-3);
   if (gap != nullptr)
@@ -6675,17 +7692,24 @@ uart0_getc_shell (void)
 }
 #endif
 
+/* CRC-32 (IEEE) in pieces: c = 0xFFFFFFFF, then crc32_more for each
+ * piece; the CRC is ~c. */
 static uint32_t
-crc32_ieee (const uint8_t* data, uint32_t len)
+crc32_more (uint32_t c, const uint8_t* data, uint32_t len)
 {
-  uint32_t c = 0xFFFFFFFFu;
   for (uint32_t i = 0u; i < len; ++i)
     {
       c ^= data[i];
       for (int b = 0; b < 8; ++b)
         c = (c >> 1) ^ ((c & 1u) ? 0xEDB88320u : 0u);
     }
-  return ~c;
+  return c;
+}
+
+static uint32_t
+crc32_ieee (const uint8_t* data, uint32_t len)
+{
+  return ~crc32_more (0xFFFFFFFFu, data, len);
 }
 
 static int
@@ -7366,13 +8390,15 @@ flash_check (bool quiet = false)
         continue;
       const bool in_area = e.extent >= kFlashExtentBase && (e.extent & (MU_FLASH_SECTOR - 1u)) == 0u
                            && e.extent_bytes != 0u && e.extent + e.extent_bytes <= kFlashExtentLimit;
-      if (!in_area || !obj_read (e, ht.p) || (e.kind != FK_APP && e.kind != FK_DATA))
+      if (!in_area || !obj_read (e, ht.p)
+          || (e.kind != FK_APP && e.kind != FK_DATA && e.kind != FK_LIBUNIT
+              && e.kind != FK_LIBFILE))
         {
           shprintf ("  flash check: entry %u: bad extent or object header\n", i);
           bad++;
           continue;
         }
-      if (e.kind == FK_DATA)
+      if (e.kind == FK_DATA || e.kind == FK_LIBFILE)
         {
           data++;
           const flash_obj_hdr& h = *ht.p;
@@ -7657,14 +8683,22 @@ cmd_flash (int argc, char* argv[])
         if (!obj_read (e, &h))
           continue;
         if (e.kind == FK_APP)
-          shprintf ("  %-4s %-28s %8lu B  extent 0x%08lx (%lu KB)  globals %lu B\n",
+          shprintf ("  %-4s %-28s %8lu B  extent 0x%08lx (%lu KB)  globals %lu B%s\n",
                     "app", h.name, static_cast<unsigned long> (h.file_size),
                     static_cast<unsigned long> (kAppStoreBase + e.extent),
                     static_cast<unsigned long> ((e.extent_bytes + 1023u) >> 10),
-                    static_cast<unsigned long> (h.data_bytes_mem));
+                    static_cast<unsigned long> (h.data_bytes_mem),
+                    h.slot ? "  (slot-bound)" : "");
+        else if (e.kind == FK_LIBUNIT)
+          shprintf ("  %-4s %-28s %8lu B  extent 0x%08lx (%lu KB)  window +%lu, %lu B\n",
+                    "lib", h.name, static_cast<unsigned long> (h.file_size),
+                    static_cast<unsigned long> (kAppStoreBase + e.extent),
+                    static_cast<unsigned long> ((e.extent_bytes + 1023u) >> 10),
+                    static_cast<unsigned long> (h.win_off),
+                    static_cast<unsigned long> (h.win_bytes));
         else
           shprintf ("  %-4s %-28s %8lu B  extent 0x%08lx (%lu KB)\n",
-                    "data", h.name, static_cast<unsigned long> (h.file_size),
+                    e.kind == FK_LIBFILE ? "file" : "data", h.name, static_cast<unsigned long> (h.file_size),
                     static_cast<unsigned long> (kAppStoreBase + e.extent),
                     static_cast<unsigned long> ((e.extent_bytes + 1023u) >> 10));
         n++;
@@ -7679,8 +8713,9 @@ cmd_flash (int argc, char* argv[])
   return 0;
 }
 
-/* The cached app entries (not running, unless `running`) that were linked
- * with the library file `lib`: their indices in idx[] (at most max). */
+/* The store entries that hold the library file `lib`: apps linked with it
+ * (per app) and the shared copies (units) of it, not in use unless
+ * `running`: their indices in idx[] (at most max). */
 static unsigned
 lib_users (const char* lib, unsigned* idx, unsigned max, bool running = false)
 {
@@ -7695,9 +8730,9 @@ lib_users (const char* lib, unsigned* idx, unsigned max, bool running = false)
     {
       flash_dir_ent e;
       std::memcpy (&e, dir_ent_at (s_dir_copy, i), sizeof (e));
-      if (!ent_valid (e) || e.kind != FK_APP || !obj_read (e, &h))
+      if (!ent_valid (e) || (e.kind != FK_APP && e.kind != FK_LIBUNIT) || !obj_read (e, &h))
         continue;
-      if (!running && extent_running (e))
+      if (!running && (extent_running (e) || (e.kind == FK_LIBUNIT && slot_busy (e))))
         continue;
       for (unsigned k = 0u; k < h.nlibfiles && k < kMaxLibs; ++k)
         if (strcasecmp (h.libfiles[k].name, lib) == 0)
@@ -7722,16 +8757,17 @@ lib_ls_cb (const fat32_dirent_info_t* e, void* ctx)
   if (!ends_with_lib (e->name))
     return;
   ++*static_cast<unsigned*> (ctx);
-  unsigned idx[kFlashDirEntries > 64u ? 64u : kFlashDirEntries];
+  unsigned       idx[64];
   const unsigned users = lib_users (e->name, idx, 64u, true);
-  shprintf ("  %-28s %8lu B  in %u cached app%s\n", e->name,
-            static_cast<unsigned long> (e->size), users, users == 1u ? "" : "s");
+  shprintf ("  %-28s %8lu B  in %u store entr%s\n", e->name,
+            static_cast<unsigned long> (e->size), users, users == 1u ? "y" : "ies");
 }
 
-/* lib ls: the library files on the card, and the cached apps with the
- * libraries each was linked with (their code is in the app's extent).
- * lib rm NAME...: drop every cached app linked with NAME (the file on the
- * card stays: `rm` deletes it); the next exec of each links it again. */
+/* lib ls: the library files on the card; the shared copies (one per slot:
+ * code in flash, globals in the slot's window); the cached apps with the
+ * libraries linked with them. lib rm NAME...: drop every store entry that
+ * holds NAME, with what is linked against it (the file on the card stays:
+ * `rm` deletes it); the next exec links it again. */
 static int
 cmd_lib (int argc, char* argv[])
 {
@@ -7752,24 +8788,43 @@ cmd_lib (int argc, char* argv[])
           unsigned        busy = 0u;
           {
             unsigned all[64];
-            busy = lib_users (argv[a], all, 64u, true) - (n < 64u ? n : 64u);
+            const unsigned na = lib_users (argv[a], all, 64u, true);
+            busy              = na > n ? na - n : 0u;
           }
-          unsigned gone = 0u;
+          unsigned gone = 0u, failed = 0u;
           for (unsigned k = 0u; k < n; ++k)
             {
               flash_dir_ent e;
               std::memcpy (&e, dir_ent_at (s_dir_copy, idx[k]), sizeof (e));
-              if (ent_valid (e) && dir_drop (idx[k]) == 0)
+              if (!ent_valid (e))
+                continue; /* gone with a shared copy */
+              bool ok = false;
+              if (e.kind == FK_LIBUNIT)
+                ok = store_drop_cascade (idx[k]);
+              else if (dir_drop (idx[k]) == 0)
                 {
                   cache_data_block_free (idx[k], e);
-                  gone++;
+                  ok = true;
                 }
+              gone += ok ? 1u : 0u;
+              failed += ok ? 0u : 1u;
             }
+          /* The file's copy in the store: linked from at the next exec,
+           * copied again. */
+          {
+            flash_dir_ent           fe;
+            pool_tmp<flash_obj_hdr> fh;
+            unsigned                fi = 0u;
+            if (fh.p != nullptr && flash_find_entry (argv[a], &fe, fh.p, &fi)
+                && fe.kind == FK_LIBFILE && dir_drop (fi) == 0)
+              gone++;
+          }
           if (gone != 0u)
             s_cache_disabled = false;
-          shprintf ("  lib: '%s': %u cached app%s dropped%s\n", argv[a], gone,
-                    gone == 1u ? "" : "s", busy ? " (some still running: kept)" : "");
-          if (gone != n)
+          shprintf ("  lib: '%s': %u store entr%s dropped (with what was linked against them)%s\n",
+                    argv[a], gone, gone == 1u ? "y" : "ies",
+                    busy ? " (some in use: kept)" : "");
+          if (failed != 0u)
             r = -1;
         }
       return r;
@@ -7786,28 +8841,51 @@ cmd_lib (int argc, char* argv[])
   s_fs_mtx.unlock ();
   if (nf == 0u)
     shprintf ("  (none)\n");
-  shprintf ("  Cached apps linked with libraries:\n");
-  unsigned na = 0u;
-  if (s_dir_copy >= 0)
+  pool_tmp<flash_obj_hdr> ht;
+  if (ht.p == nullptr)
+    return -1;
+  flash_obj_hdr& h = *ht.p;
+  shprintf ("  Shared libraries in flash (per slot):\n");
+  unsigned nu = 0u;
+  for (unsigned i = 1u; s_dir_copy >= 0 && i < kFlashDirEntries; ++i)
     {
-      pool_tmp<flash_obj_hdr> ht;
-      if (ht.p == nullptr)
-        return -1;
-      flash_obj_hdr& h = *ht.p;
-      for (unsigned i = 1u; i < kFlashDirEntries; ++i)
+      flash_dir_ent e;
+      std::memcpy (&e, dir_ent_at (s_dir_copy, i), sizeof (e));
+      if (!ent_valid (e) || e.kind != FK_LIBUNIT || !obj_read (e, &h))
+        continue;
+      shprintf ("  slot %lu: %lu KB code, globals at window +%lu (%lu B), %lu exports:",
+                static_cast<unsigned long> (h.slot - 1u),
+                static_cast<unsigned long> ((h.code_bytes + 1023u) >> 10),
+                static_cast<unsigned long> (h.win_off), static_cast<unsigned long> (h.win_bytes),
+                static_cast<unsigned long> (h.nexports));
+      for (unsigned k = 0u; k < h.nlibfiles && k < kMaxLibs; ++k)
+        shprintf (" %s", h.libfiles[k].name);
+      shprintf ("%s\n", h.nunits ? " (imports from other shared libraries)" : "");
+      nu++;
+    }
+  if (nu == 0u)
+    shprintf ("  (none)\n");
+  shprintf ("  Cached apps with libraries:\n");
+  unsigned na = 0u;
+  for (unsigned i = 1u; s_dir_copy >= 0 && i < kFlashDirEntries; ++i)
+    {
+      flash_dir_ent e;
+      std::memcpy (&e, dir_ent_at (s_dir_copy, i), sizeof (e));
+      if (!ent_valid (e) || e.kind != FK_APP || !obj_read (e, &h)
+          || (h.nlibfiles == 0u && h.nunits == 0u))
+        continue;
+      shprintf ("  %-28s", h.name);
+      if (h.slot)
+        shprintf (" slot %lu, %lu shared", static_cast<unsigned long> (h.slot - 1u),
+                  static_cast<unsigned long> (h.nunits));
+      if (h.nlibfiles)
         {
-          flash_dir_ent e;
-          std::memcpy (&e, dir_ent_at (s_dir_copy, i), sizeof (e));
-          if (!ent_valid (e) || e.kind != FK_APP || !obj_read (e, &h)
-              || h.nlibfiles == 0u)
-            continue;
-          shprintf ("  %-28s %lu B of library code:", h.name,
-                    static_cast<unsigned long> (h.lib_code_bytes));
+          shprintf (", linked with it:");
           for (unsigned k = 0u; k < h.nlibfiles && k < kMaxLibs; ++k)
             shprintf (" %s", h.libfiles[k].name);
-          shprintf ("\n");
-          na++;
         }
+      shprintf ("\n");
+      na++;
     }
   if (na == 0u)
     shprintf ("  (none)\n");
@@ -8722,7 +9800,7 @@ os_main (int argc, char* argv[])
              "flash cache: chg-arm.elf changed (4 bytes more): a miss, cached again");
       unsigned      idx[4];
       flash_dir_ent ents[4];
-      check (cache_same_name ("chg-arm.elf", idx, ents, 4u) == 1u,
+      check (cache_same_name ("chg-arm.elf", 0u, flash_dir_ent{}, idx, ents, 4u) == 1u,
              "flash cache: the changed file's old entry was dropped (one entry left)");
       const uint32_t h1 = g_cache_hits;
       check (run_shell_cmd ("exec chg-arm.elf") == 0 && run_shell_cmd ("wait") == 0
@@ -8943,16 +10021,15 @@ os_main (int argc, char* argv[])
       check (!left, "uosapi-arm.elf: the thread it left running was killed and left the process");
     }
 #endif
-  /* Libraries (tests/rp2350-unix-mixt/libs, docs/libraries.md): each test
-   * app is named after the libraries it uses (name-lib1-lib2-ISA.elf). It
-   * calls functions it does not define; exec finds the .lib files that
-   * define them (and what those import), loads them as one group and
-   * links the app against it. The app returns its failed checks. The
-   * libraries' code is in the app's app-area block: freed with it. */
-  auto lib_test = [&] (const char* app, std::initializer_list<const char*> files) {
+  /* Libraries (tests/rp2350-unix-mixt/libs, docs/libraries.md): a test
+   * app calls functions it does not define; exec finds the .lib files on
+   * the card that define them (and what those import), and links them.
+   * Only the app file is needed here: a missing library is the exec's
+   * failure ("symbol not found"). The app returns its failed checks. */
+  auto lib_test = [&] (const char* app) {
     char what[64];
     std::snprintf (what, sizeof what, "libraries %s", app);
-    if (!need (3, what, files))
+    if (!need (3, what, { app }))
       return;
     uint32_t at = 0u;
     s_area_mtx.lock ();
@@ -8980,25 +10057,48 @@ os_main (int argc, char* argv[])
   /* Both ISAs on both roots: the root's natively, the other's as guests
    * on Core 1 (their libraries are of their ISA too). A guest gets its
    * math (log, sinf, ...) from m-ISA.lib, a native app from the OS. */
-#if ROOT_RV
-#define M_ARM "m-arm.lib",
-#define M_RV
-#else
-#define M_ARM
-#define M_RV "m-riscv.lib",
-#endif
-  lib_test ("myl-fmif-myl1-myl2-riscv.elf",
-            { "myl-fmif-myl1-myl2-riscv.elf", "fmif-riscv.lib", "myl1-riscv.lib", M_RV "myl2-riscv.lib" });
-  lib_test ("pc-prov-cons-riscv.elf", { "pc-prov-cons-riscv.elf", "prov-riscv.lib", "cons-riscv.lib" });
-  lib_test ("myl-fmif-myl1-myl2-arm.elf",
-            { "myl-fmif-myl1-myl2-arm.elf", "fmif-arm.lib", "myl1-arm.lib", M_ARM "myl2-arm.lib" });
-  lib_test ("pc-prov-cons-arm.elf", { "pc-prov-cons-arm.elf", "prov-arm.lib", "cons-arm.lib" });
-  lib_test ("cyc-fmif-c1-c2-cpp3-arm.elf",
-            { "cyc-fmif-c1-c2-cpp3-arm.elf", "fmif-arm.lib", "c1-arm.lib", "c2-arm.lib", M_ARM "cpp3-arm.lib" });
-  lib_test ("eh-cppeh-ehx-arm.elf", { "eh-cppeh-ehx-arm.elf", "cppeh-arm.lib", "ehx-arm.lib" });
-  lib_test ("sh-cppsh-arm.elf", { "sh-cppsh-arm.elf", "cppsh-arm.lib" });
-#undef M_ARM
-#undef M_RV
+  lib_test ("myl-fmif-myl1-myl2-riscv.elf");
+  lib_test ("pc-prov-cons-riscv.elf");
+  lib_test ("myl-fmif-myl1-myl2-arm.elf");
+  lib_test ("pc-prov-cons-arm.elf");
+  lib_test ("cyc-fmif-c1-c2-cpp3-arm.elf");
+  lib_test ("eh-cppeh-ehx-arm.elf");
+  lib_test ("sh-cppsh-arm.elf");
+  /* Shared libraries (docs/libraries.md, "Shared libraries"): two C++
+   * apps share shp; shq imports from shp; cbk imports from the app (it is
+   * linked with it, shc stays shared); newlib as libc-arm.lib. Each runs
+   * twice: the second exec uses the copies in flash. */
+  for (int run = 0; run < 2; ++run)
+    {
+      lib_test ("sa-arm.elf");
+      lib_test ("sb-arm.elf");
+      lib_test ("cb-arm.elf");
+      lib_test ("cb-riscv.elf");
+      lib_test ("nl-arm.elf");
+    }
+  if (s_flash_ready && !s_cache_disabled && s_dir_copy >= 0)
+    {
+      /* One copy of shp per slot, whatever the apps that use it. */
+      unsigned per_slot[kMaxProcs] = {}, copies = 0u;
+      pool_tmp<flash_obj_hdr> ht;
+      for (unsigned i = 1u; ht.p != nullptr && i < kFlashDirEntries; ++i)
+        {
+          flash_dir_ent e;
+          std::memcpy (&e, dir_ent_at (s_dir_copy, i), sizeof (e));
+          if (ent_valid (e) && e.kind == FK_LIBUNIT && e.reserved[0] >= 1u
+              && e.reserved[0] <= kMaxProcs && obj_read (e, ht.p)
+              && strcasecmp (ht.p->libfiles[0].name, "shp-arm.lib") == 0)
+            {
+              per_slot[e.reserved[0] - 1u]++;
+              copies++;
+            }
+        }
+      bool one = true;
+      for (unsigned k = 0u; k < kMaxProcs; ++k)
+        one = one && per_slot[k] <= 1u;
+      if (copies != 0u)
+        check (one, "shared libraries: shp-arm.lib has one copy per slot (sa and sb share it)");
+    }
   /* .ELF apps of both ISAs from one source (OPER, tests/rp2350-unix-mixt):
    * on either root, one runs natively and the other as a guest on Core 1,
    * each placed and linked by scl::reloc (ARM and RISC-V relocations).

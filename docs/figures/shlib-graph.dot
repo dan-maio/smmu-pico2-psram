@@ -1,0 +1,20 @@
+// The test apps' libraries: who imports from whom, shared or per app.
+digraph shlibgraph {
+  graph [rankdir=LR, fontname="DejaVu Sans", nodesep=0.25, ranksep=0.55, bgcolor=white,
+         label="Test apps (arrow: imports from). Green: shared, one copy per slot. Yellow: linked with its app.", labelloc=t, fontsize=13];
+  node  [style="rounded,filled", fontname="DejaVu Sans", fontsize=10.5, margin="0.12,0.05"];
+  edge  [color="#666666", arrowsize=0.7];
+
+  node [shape=box, fillcolor="#dbe9f6", color="#4a78a8"];
+  sa [label="sa-arm.elf (C++)"]; sb [label="sb-arm.elf (C++)"]; cb [label="cb-arm.elf / cb-riscv.elf"]; nl [label="nl-arm.elf"];
+  node [shape=box, fillcolor="#dff0d8", color="#4f8a3c"];
+  shp [label="shp (C++)"]; shq [label="shq (C++)"]; shc [label="shc (C)"]; libc [label="libc-arm.lib (newlib)"];
+  node [shape=box, fillcolor="#fff6c8", color="#b39400"];
+  cbk [label="cbk (C)"];
+
+  sa -> shp; sa -> shq; shq -> shp;
+  sb -> shp; sb -> shc;
+  cb -> cbk; cb -> shc; cbk -> shc;
+  cbk -> cb [label=" app_cb, app_tag", fontname="DejaVu Sans", fontsize=9, style=dashed, color="#b39400", constraint=false];
+  nl -> libc;
+}

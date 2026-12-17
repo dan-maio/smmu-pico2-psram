@@ -625,6 +625,50 @@ extern "C"
   }
 
   int
+  fat32_read_chunks (const fat32_vol_t* vol, const char* name, fat32_chunk_cb_t cb,
+                     void* ctx, uint32_t* out_len)
+  {
+    if (out_len)
+      *out_len = 0u;
+    if (!vol || !vol->mounted || !name || !cb)
+      return -1;
+    dir_hit h;
+    if (find_name (vol, name, &h) <= 0)
+      return -2;
+    const uint8_t* entry = h.e;
+    uint32_t       rem   = le32 (entry + 28);
+    uint32_t       clus  = (static_cast<uint32_t> (le16 (entry + 20)) << 16)
+                    | le16 (entry + 26);
+    uint32_t       done  = 0u;
+    uint8_t        sec[512];
+    while (rem > 0u && clus >= 2u && clus < kEocMark)
+      {
+        const uint32_t base = clus_to_lba (vol, clus);
+        for (uint32_t s = 0u; s < vol->secs_per_clus && rem > 0u; ++s)
+          {
+            if (sd_read_locked (base + s, 1u, sec) != 0)
+              return -3;
+            const uint32_t chunk = (rem < 512u) ? rem : 512u;
+            const int      r     = cb (sec, chunk, ctx);
+            rem -= chunk;
+            done += chunk;
+            if (out_len)
+              *out_len = done;
+            if (r != 0)
+              return r;
+          }
+        if (rem > 0u)
+          {
+            uint32_t next = 0u;
+            if (fat_get (vol, clus, &next) != 0)
+              return -4;
+            clus = next;
+          }
+      }
+    return 0;
+  }
+
+  int
   fat32_write_file (const fat32_vol_t* vol, const char* name, const void* src,
                     uint32_t len)
   {

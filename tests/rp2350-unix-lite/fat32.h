@@ -46,6 +46,12 @@ void fat32_to_83 (const char* human, char out11[11]);
 int  fat32_list_root (const fat32_vol_t* vol, fat32_list_cb_t cb, void* ctx);
 int  fat32_read_file (const fat32_vol_t* vol, const char* name, void* dst,
                       uint32_t max_len, uint32_t* out_len);
+/* The file `name` in pieces of at most 512 bytes, in order: cb (data,
+ * len, ctx) for each (non-zero: stop, returned). *out_len: the bytes
+ * given. 0, or <0 as fat32_read_file. */
+typedef int (*fat32_chunk_cb_t) (const uint8_t* data, uint32_t len, void* ctx);
+int  fat32_read_chunks (const fat32_vol_t* vol, const char* name, fat32_chunk_cb_t cb,
+                        void* ctx, uint32_t* out_len);
 int  fat32_write_file (const fat32_vol_t* vol, const char* name,
                        const void* src, uint32_t len);
 int  fat32_remove_file (const fat32_vol_t* vol, const char* name);

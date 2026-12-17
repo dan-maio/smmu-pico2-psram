@@ -2,12 +2,12 @@
 
 A library is code that several apps share without each one linking it in.
 It is a file on the SD card, `name-arm.lib` or `name-riscv.lib`, next to
-the apps. An app uses a library by calling its functions or using
-its data: nothing else is declared. This is stage A of "libraries in flash"
-(`psram_flash_apps_design.md`): library files come from the SD card. An
-app's first `exec` (with PSRAM) also caches it in flash together with its
-libraries' code, linked for that app ("With the flash code cache" below);
-there is no store of libraries on their own.
+the apps. An app uses a library by calling its functions or using its
+data: nothing else is declared. `exec` finds the libraries from the
+symbols, links them, and keeps them in the flash app store: one copy of
+a shared library per process slot, used by every app of the slot, and a
+library that calls back into the app linked with that app ("Shared
+libraries" below).
 
 ## What a library is
 
@@ -15,7 +15,8 @@ A library is built like an app (`tests/rp2350-unix-mixt/elf-app.mk`): one
 ELF relocatable object (`-r`), with libunix and libgcc linked in, but
 without crt0, because it has no `main`.
 
-- Its global symbols are what it **exports**.
+- Its global symbols are what it **exports**: those its own sources
+  define (the libunix and libgcc code linked in is made local).
 - Its undefined symbols are what it **imports**: from the OS, and from other
   libraries.
 
@@ -85,11 +86,18 @@ app (the table in "Names").
 `make -C tests/rp2350-unix-lite/libunix` builds libunix for both ISAs.
 Don't add `-lm` (see "Names" for why); the exception is the math library
 itself, `m-ISA.lib`, built with `-u sinf -u cosf -u logf -u sqrtf -u log
--lm` so those functions are pulled in and exported.
+-lm` so those functions are pulled in, and stripped with
+`--keep-global-symbol` for each of them: only they are exported (its
+`errno` and libm's helpers stay its own).
 
-**Strip** (`ARM_STRIP` / `RV_STRIP`): `--strip-unneeded -R .comment -R
-.ARM.attributes` (RISC-V: `-R .riscv.attributes`). The global symbols
-stay: they are the exports.
+**Strip** (`ARM_LIB_STRIP` / `RV_LIB_STRIP` in `libs/Makefile`):
+`--strip-unneeded -R .comment -R .ARM.attributes` (RISC-V: `-R
+.riscv.attributes`), and `--localize-symbols=loc-arm.txt`
+(`loc-riscv.txt`): every name libunix and libgcc define, listed from the
+archives by `nm` at build time, becomes local. The library keeps its own
+copy of `printf` and the rest, but only its sources' globals stay global:
+they are the exports. Without it, a library would also answer another
+library's or an app's import of `printf`, `memset`, `__errno`, ...
 
 **A template** (in a folder of `tests/rp2350-unix-mixt/`, next to `libs/`):
 
@@ -102,14 +110,23 @@ RV_LIB_LIBS  = $(LIBUNIX)/build-rv/libunix-rv.a -lgcc
 
 all: x-arm.lib x-riscv.lib
 
-x-arm.lib: x.c libunix
+loc-arm.txt: libunix
+	$(XPACKS_BIN)/arm-none-eabi-nm -g --defined-only $(ARM_LIB_LIBS) 2>/dev/null \
+	  | awk 'NF == 3 { print $$3 }' | sort -u > $@
+
+loc-riscv.txt: libunix
+	$(XPACKS_BIN)/riscv-none-elf-nm -g --defined-only $(LIBUNIX)/build-rv/libunix-rv.a \
+	  $(shell $(RV_CC) $(RV_FLAGS) -print-libgcc-file-name) 2>/dev/null \
+	  | awk 'NF == 3 { print $$3 }' | sort -u > $@
+
+x-arm.lib: x.c libunix loc-arm.txt
 	$(ARM_CC) $(ARM_FLAGS) $(C_FLAGS) $< $(ARM_LIB_LIBS) -o $@.full
-	$(ARM_OBJCOPY) $(ARM_STRIP) $@.full $@
+	$(ARM_OBJCOPY) $(ARM_STRIP) --localize-symbols=loc-arm.txt $@.full $@
 	rm -f $@.full
 
-x-riscv.lib: x.c libunix
+x-riscv.lib: x.c libunix loc-riscv.txt
 	$(RV_CC) $(RV_FLAGS) $(C_FLAGS) $< $(RV_LIB_LIBS) -o $@.full
-	$(RV_OBJCOPY) $(RV_STRIP) $@.full $@
+	$(RV_OBJCOPY) $(RV_STRIP) --localize-symbols=loc-riscv.txt $@.full $@
 	rm -f $@.full
 ```
 
@@ -123,9 +140,9 @@ xpacks/.bin/arm-none-eabi-nm x-arm.lib
 xpacks/.bin/riscv-none-elf-nm x-riscv.lib
 ```
 
-- Every global symbol is exported, including the libunix and libgcc
-  functions linked in (`atoi`, `__aeabi_dadd`, ...). An app that imports
-  such a name may get it from this library. Make helpers `static`.
+- Only the sources' globals are exported (`T` / `D` / `B`); the libunix
+  and libgcc functions linked in show as `t`, `d`, `b` (local). Make
+  helpers `static` too: every global is an export.
 - `U __unix_sys` is normal: the loader gives each library group its own
   pointer to the API table.
 - Each `U` must be given by what runs the app (OS, `arm_sup`) or by
@@ -137,11 +154,14 @@ xpacks/.bin/riscv-none-elf-nm x-riscv.lib
 - No thread-locals (`thread_local`, `__thread`): the loader has no TLS.
 - Constructors and destructors are allowed (`.init_array` /
   `.fini_array`): they run before the app's and after it.
-- Globals (`.data`, `.bss`) of all the libraries of one app must fit in a
-  library window (`lib_window_kb`, 64 KB, minus a 264-byte header); with
-  the code cache, in the app's `Cache Data` block.
-- A file of at most 128 KB (built in with `--all` / `--app`), and it must
-  fit in the app area's free gap below the app file at `exec`.
+- The globals (`.data`, `.bss`) of the shared libraries of a slot's apps
+  must fit in the slot's library window (`lib_window_kb`, 64 KB, minus a
+  528-byte header); those of the libraries linked with an app, in the
+  app's `Cache Data` block (uncached: its SRAM pool block).
+- The linked code of an app with its per-app libraries, and of each unit,
+  must fit in the app area's code part (256 KB). A file of at most 1 MB
+  (built in with `--all` / `--app`); it is read from its flash copy, so its
+  size takes no RAM (without the app store it must fit in the app area).
 
 **Install:** `./shell.sh --app path/x-arm.lib` builds it into the image
 (written to the card at every boot), or `./shell.sh --push path/x-arm.lib`
@@ -156,12 +176,11 @@ most 63 characters, any case):
 |---|---|
 | `name-arm.elf`, `name-riscv.elf` | an app |
 | `name-arm.lib`, `name-riscv.lib` | a library |
-| `name-lib1-lib2-arm.elf` | an app that uses `lib1-arm.lib` and `lib2-arm.lib` |
 
-The libraries in an app's name are for people: exec finds an app's
-libraries by its undefined symbols, not by its name. A test app lists
-every library it loads, including the ones another library pulls in
-(`pc-prov-cons-arm.elf`: the app calls cons, cons calls prov).
+An app's name doesn't matter to `exec`: it finds the libraries by the
+app's undefined symbols. The older test apps list the libraries they use
+in their name, for people (`pc-prov-cons-arm.elf`: the app calls cons,
+cons calls prov); the newer ones don't (`sa-arm.elf`).
 
 What runs the app gives it and its libraries, besides `__unix_sys`
 (libunix's API table pointer, in every case):
@@ -169,8 +188,8 @@ What runs the app gives it and its libraries, besides `__unix_sys`
 | App | Symbols |
 |---|---|
 | native, both roots | `sinf`, `cosf`, `logf`, `sqrtf`, `log` (the OS's libm) |
-| native, ARM root | also the C++ runtime of `.elf` apps: `malloc`/`free`, `new`/`delete`, `std::nothrow`, exceptions, RTTI, and the µOS++ API (`new_app.md`) |
-| ARM guest (RISC-V root) | `arm_sup`'s table (`arm_sup_exports.h`): the C++ runtime, `malloc`/`free`, `std::nothrow` |
+| native, ARM root | also the C++ runtime of `.elf` apps: `malloc`/`free`, `new`/`delete`, `std::nothrow`, exceptions, RTTI, `__unix_exit`, and the µOS++ API with `__errno` (`new_app.md`) |
+| ARM guest (RISC-V root) | `arm_sup`'s table (`arm_sup_exports.h`): the C++ runtime, `malloc`/`free`, `std::nothrow`, `__unix_exit`, `__errno` |
 | RISC-V guest (ARM root) | nothing more (`rv_sup` has no exports) |
 
 Don't link libm into a library: it needs `errno`, and on RISC-V it makes
@@ -180,73 +199,260 @@ them from `m-arm.lib` / `m-riscv.lib` (`libs/m`): libm's `sinf`, `cosf`,
 `logf`, `sqrtf` and `log` with an `errno` of its own (ARM about 9 KB of
 code, RISC-V about 24 KB, soft float). It is found by symbol like any
 library; app names don't list it. `m-riscv.lib` (73,684 B) reaches the
-card with `--all` or `--app` (libraries up to 128 KB, half the app area's
-code part), or with
-`shell.sh --push` (up to 164 KB) when the pool has a block that big free. C++ libraries are ARM only,
-because a RISC-V app has no C++ runtime.
+card with `--all` or `--app` (libraries up to 1 MB), or with
+`shell.sh --push` (up to 164 KB) when the pool has a block that big free.
+C++ libraries are ARM only, because a RISC-V app has no C++ runtime.
 
-## What exec does
+## Shared libraries
 
-For native and guest apps (the other ISA, on Core 1), only with PSRAM (the
-app area). The libraries are of the app's ISA.
+This chapter covers how `exec` finds an app's libraries, links them and
+shares them, and how to configure it. Nothing is declared ahead of time:
+no list of symbols, no list of libraries. The loader finds the links from
+the files' own symbols, in every direction: app → library, library →
+library and library → app.
 
-1. **What is missing.** The app's undefined symbols that what runs it
-   (table above) doesn't give. If there are none, nothing more is done.
-2. **Candidates.** The library files of the app's ISA on the SD root
-   (`*-arm.lib` or `*-riscv.lib`), at
-   most 24. They are read into the app's app-area gap, below the app file.
-   A file that isn't an ELF relocatable object of the ISA, can't be read,
-   or doesn't fit in what is left of the gap is skipped, with a message.
-3. **Closure.** Each missing symbol is taken from the first candidate that
-   exports it. That library's own imports are then looked up the same way,
-   until nothing more is found. At most 16 libraries per app. A symbol that
-   no library exports is left for the loader, which names it.
-4. **Load.** The libraries are loaded as one group, with SCL's
-   `reloc::load_split_set_no_init()` (patch 0005). Libraries may import
-   each other, cycles included (c1 → c2 → cpp3 → c2 …).
-   - Their code goes right after the app's code, in the app's own app-area
-     block.
-   - Their globals go in the slot's **library window**: `lib_window_base +
-     slot × lib_window_kb` (PSRAM, `os_config.json`).
-   - Their imports resolve to the group's exports first, then what runs
-     the app gives. Their `__unix_sys` is a word in the window's header
-     (`lib_hdr_t`, `guest_bridge.h`).
-     Their `.ARM.exidx` sections become one sorted table, registered for
-     the group's code.
-5. **The app** is linked against what runs it first, then the group's
-   exports.
-6. **The block shrinks** to the app's and the libraries' code. The files
-   are dead once loaded.
-7. **Constructors and destructors**, in the app's thread (a guest's: run
-   by its supervisor on Core 1, `rv_sup` or `arm_sup`, which first writes
-   its own API table into the header's `__unix_sys`):
-   - first the libraries' constructors (a library after those it imports
-     from, depth first; within a cycle, in the order found);
-   - then the app's;
-   - at exit, the app's destructors, then the libraries' in reverse.
-8. **Exceptions** (ARM): an ARM guest's supervisor gets the libraries'
-   unwind table too (the bridge task slot's `lib_exidx_*`), so an
-   exception thrown in one library is caught in another.
-9. **At exit** the block goes back to the app area, with the libraries'
-   code. Their unwind table is unregistered, and the window is reused by
-   the slot's next app.
+![exec, from the app's undefined symbols to a running process](figures/shlib-flow.svg)
 
-Each process gets its own copy of a library: its code in the block and its
-globals in the window. Libraries are not shared between running apps yet.
+### Who exports what
 
-**With the flash code cache** (steps 4–5, `new_app.md` §7.1): an app's
-first `exec` measures the group as above, then links the libraries and
-the app for the app's flash extent and writes them there. Their globals
-then go in the app's own block of the PSRAM `Cache Data` area (after a
-`lib_hdr_t`), not in the slot's window. The cached copy records the size
-and CRC32 of each library file: a changed library makes the next `exec`
-a miss, which caches the app again.
+Every ELF relocatable file (app or library) has global symbols. A
+**defined** global is an export; an **undefined** one is an import.
 
-**`lib ls`** lists the `.lib` files on the card (with the number of
-cached apps linked with each) and the cached apps with their libraries.
-**`lib rm NAME`** drops every cached app linked with `NAME` that is not
-running (the file stays on the card; `rm` deletes it); their next `exec`
-links them again.
+- A library exports only what its own sources define. The libunix and
+  libgcc code linked into it is made local at build time ("How to build a
+  library"), so two libraries never both export `printf`.
+- An app exports its own globals too: a library can import them (`cb.c`'s
+  `app_cb` and `app_tag`, used by `cbk`).
+- What runs the app exports a fixed set: the OS for a native app, or
+  `arm_sup` for an ARM guest (the table in "Names").
+
+**Lookup order** of an import, for apps and libraries alike:
+
+1. `__unix_sys`: the window header's word, set to the API table when the
+   process starts;
+2. what runs the app (the OS, `arm_sup`);
+3. the shared libraries the app uses (their export tables in flash);
+4. the library group being linked, the app last.
+
+The same name defined in two libraries: the first one found is used (the
+order of the card's directory). A module's own definitions are never
+looked up: a call inside a library stays inside it.
+
+### Finding the libraries
+
+1. **Missing:** the app's imports that what runs it doesn't give. None:
+   no library is looked at.
+2. **Files:** the card's library files of the app's ISA (`*-arm.lib` or
+   `*-riscv.lib`, at most 24). With the app store each is used from its
+   flash copy ("The store", below), else read into the app area.
+3. **Closure:** each missing name is taken from the first file that
+   defines it; that file's own imports are then looked up the same way,
+   until nothing more is found. At most 15 libraries per app. A name no
+   file defines is left to the linker, which names it (`unresolved
+   import: ...`).
+
+### Shared or per app
+
+The closure is a graph: library A → B when A imports a name B defines.
+
+- A library that imports from the **app** (a name no library defines but
+  the app does) can't be shared: its code needs that app's addresses. It
+  is linked **with the app**. So is every library that reaches one of
+  those through the graph.
+- Every other library is **shared**: one copy per slot, used by every app
+  that runs in the slot.
+- A **cycle** (c1 → c2 → cpp3 → c2) is one **unit**: its libraries are
+  linked together and stored together. A library alone is a unit of one.
+  Units are linked in dependency order: a unit after those it imports
+  from.
+
+![The test apps' libraries](figures/shlib-graph.svg)
+
+In the tests: `shp` is used by `sa-arm.elf` and `sb-arm.elf` and has one
+copy per slot; `shq` imports from `shp`; `cbk` imports `app_cb` and
+`app_tag` from `cb-arm.elf`, so it is linked with that app; `shc`, which
+`cbk` and `cb` both import from, stays shared.
+
+### The store
+
+With the flash app store (`new_app.md` §7.1), three kinds of entries take
+part. Each is an extent with a header (`flash_obj_hdr`) and a directory
+entry (`flash_dir_ent`).
+
+| Kind | What | Key | Bound to |
+|---|---|---|---|
+| `FK_LIBFILE` (4) | a library file of the card, as it is | name, size, CRC32 | nothing (any OS build) |
+| `FK_LIBUNIT` (3) | a unit linked for one slot: code, sorted unwind table, export table, initial globals | CRC of its files (name, size, CRC), of the units it imports from (extent, generation), of the slot; the OS build | the slot (`reserved[0]` = slot + 1) |
+| `FK_APP` (1) | an app linked with its per-app libraries, against the slot's units | file, OS build | the slot if it uses units (`reserved[0]` = slot + 1); else any slot (0) |
+
+**Library files.** The first `exec` that looks at a library file copies it
+from the card into the store, in 512-byte reads; it prints `copying X to
+the app store (N KB)`. The copy is checked against the file's CRC. The
+linker reads the library from there (XIP), so a library needs no RAM but
+its linked code: `libc-arm.lib` (215 KB) links in 122 KB of the app area.
+At each `exec` every file's CRC is computed again from the card (512 bytes
+at a time); a changed file gets a new copy and the old one is dropped.
+
+**Units.** A shared unit missing for the slot is linked by `exec`; it
+prints `linking X for slot N in flash (...)`.
+
+- Its code goes to its extent (it runs from flash).
+- Its globals get a fixed range of the slot's window (first fit after the
+  header). The initial image (`.data`, zeroed `.bss`) is kept in the
+  extent, from a sector of its own.
+- After the code: the export table, `{hash, address, name offset}` per
+  export, then the names. Apps and other units are linked against it.
+- Linking a newer copy of a unit for a slot (another OS build, a changed
+  file, a relinked dependency) drops the older copies, with what was
+  linked against them.
+
+![A slot's window and the store entries behind it](figures/shlib-layout.svg)
+
+**The app.** The app and its per-app libraries are linked as one group
+(SCL `load_split_set_no_init`, the app last), against the slot's units.
+Their code goes to the app's extent, their globals to the app's block of
+the PSRAM `Cache Data` area. The header records the units (extent,
+generation), each library file (name, size, CRC) and the constructor
+arrays in order.
+
+**A hit** (`cache_lookup`, for this slot): same file and OS build, every
+unit still in the store, every library file unchanged. `exec` then:
+
+1. copies each unit's initial globals into its range of the window, and
+   zeroes the rest of the range;
+2. copies the app's initial globals into its block;
+3. fills the window header (`lib_hdr_t`): `__unix_sys`, every library's
+   constructor and destructor arrays (units first, dependencies first,
+   then the per-app libraries), and each unit's unwind range;
+4. registers the units' unwind tables (native ARM; a guest's supervisor
+   reads them from the header).
+
+Each process starts with fresh globals in every library: the code is
+shared, the state is not.
+
+**In use.** A unit is used by the apps of its slot only, and the slot
+runs one app at a time. An exec pins the entries it uses until it has
+started.
+
+**When the store is full** (extents or directory), the oldest entries
+not in use go, in this order: cached apps, library file copies, units.
+Dropping a unit also drops what was linked against it. **When a slot's
+window is full**, the slot's oldest unit not in use goes, with what was
+linked against it.
+
+### Without the app store
+
+When the cache is off or the flash isn't ready, or a step of the cache
+build fails, `exec` links the same classes for this run only, in the
+PSRAM app area:
+
+- the shared libraries as one group, their code after the app's, their
+  globals in the slot's window after the header;
+- the app with its per-app libraries, its globals in its SRAM pool block.
+
+Library files are then read into the app area below the app file, so
+they must fit there (`libc-arm.lib` doesn't).
+
+### Running
+
+The libraries' constructors run before the app's, a library after those
+it imports from (in a cycle, in the order found). At exit the app's
+destructors run, then the libraries' in reverse. A native app's are run
+by its thread; a guest's by its supervisor on Core 1 (`rv_sup`,
+`arm_sup`), which first writes its own API table into `__unix_sys`.
+`exit()` of `libc-arm.lib` (`__unix_exit`) ends the process the same way.
+
+C++ exceptions (ARM) cross libraries: every unit's unwind table is
+registered (native: SCL's registry, `DL_EXIDX_MAX`) and listed in the
+window header, where an ARM guest's `arm_sup` looks first.
+
+### lib ls, lib rm
+
+- **`lib ls`** lists the card's library files (with the number of store
+  entries made from each), the shared units per slot (code size, window
+  range, number of exports, files, `imports from other shared
+  libraries`), and the cached apps that use libraries (slot, number of
+  units, per-app libraries).
+- **`lib rm NAME`** drops every unit made from `NAME` and everything
+  linked against them (units and apps, in one directory write), and the
+  file's copy. It refuses if one of them is in use. The file stays on the
+  card (`rm` deletes it); the next `exec` copies and links it again.
+
+### Configuration
+
+| Setting | Where | Value | Effect |
+|---|---|---|---|
+| `lib_window_base` | `os_config.json` | `0x11100000` | the windows' start (fixed: the swap follows them) |
+| `lib_window_kb` | `os_config.json` | 64 | one slot's window: the 528-byte header, then the globals of the slot's units (all apps of the slot), or of one uncached app's shared libraries |
+| `lib_area_kb` | `os_config.json` | 512 | PSRAM for the windows: `max_procs × lib_window_kb` must fit |
+| `app_area_kb` | `os_config.json` | 512 | half for linked code (an app with its per-app libraries, or a unit being linked), half (`Cache Data`) for cached apps' globals |
+| `DL_EXIDX_MAX` | `cmake/os-config.cmake` | `4 × max_procs` (at least 16) | registered unwind tables: an app and its units per slot |
+| `kMaxLibs` | `main.cpp` | 16 | libraries in one group (SCL `MAX_SET`; 15 found per app) |
+| `kMaxLibFiles` | `main.cpp` | 24 | library files of one ISA looked at |
+| `LIB_HDR_MAX` | `guest_bridge.h` | 16 | constructor entries and unwind ranges in the header |
+| `LIB_MAX` | `cmake/seed-apps.py` | 1 MB | the largest `.lib` built into the image (`--all`, `--app`) |
+
+**SCL patch 0006** (`patches/SCL-shared-new/`) adds `ext_first` to
+`reloc::load_split_set_no_init()`: the caller's resolver (OS, units) is
+asked before the group's modules. With it the lookup order above holds
+for libraries linked together, and an app linked last answers only what
+nothing else defines.
+
+### Limits
+
+- Units are per slot: a library used in 6 slots has up to 6 copies in
+  flash, one per slot, each with its own window range.
+- A library that imports from the app is linked again with each app that
+  uses it (it is in the app's extent).
+- The first `exec` after a library changed links its units again, and the
+  apps that use them.
+- The same name in two library files: the first found is used. Keep
+  library exports distinct.
+
+## newlib: libc-arm.lib
+
+`libs/libc` builds all of newlib-nano's libc (`libc_nano.a` of the ARM
+compiler, hard float) as one ARM library, `libc-arm.lib` (215 KB file,
+122 KB of code, 5 KB of globals). An app that links neither libunix nor
+newlib (`nl-arm.elf`: crt0 and libgcc only) gets `printf`, `fopen`,
+`strtod`, `qsort` and the rest from it. Native ARM apps, and ARM guests
+on the RISC-V root.
+
+**Build** (`libs/Makefile`, rule `libc-arm.lib`):
+
+1. every object of `libc_nano.a` but its allocator (`NL_DROP`) and its
+   `__errno`, partially linked into one object;
+2. its calls to `malloc`, `free`, `calloc`, `realloc` and `__errno`
+   renamed to `__nl_*` (`objcopy --redefine-sym`): newlib isn't built
+   with `-mlong-calls`, so they go to `sys.c`, which is;
+3. linked with `libc/sys.c` and libgcc, stripped;
+4. `libc/calls.sh` fails the build if a short call (`BL`, `B.W`) still
+   goes to an undefined symbol, since the OS may be more than 16 MB away.
+
+Its imports: `malloc`, `free`, `calloc`, `realloc` (the process heap of the
+OS), `__errno`, `__unix_exit`, `__unix_sys`, `__aeabi_unwind_cpp_pr0`.
+
+**`sys.c`**, newlib's system calls on libunix's API:
+
+| Call | Does |
+|---|---|
+| `_open`, `_close`, `_read`, `_write`, `_lseek`, `_fstat`, `_stat` | files of the card, at most 8 open (fd 3 and up): a file is read whole at open, kept in the heap, written whole at close (`O_CREAT`, `O_TRUNC`, `O_EXCL`, `O_APPEND`) |
+| fd 0, 1, 2 | the process's terminal: output in 64-byte pieces; input cooked (echo, backspace, Enter, Ctrl-D on an empty line is end of file) |
+| `_exit`, `_kill` (to itself) | `__unix_exit`: the app's destructors, then the libraries', then the end of the process |
+| `_sbrk` | `ENOMEM`: the heap is the OS's |
+| `_getpid`, `_isatty` | the process's |
+| `_unlink`, `_link`, `_mkdir`, `_fork`, `_execve`, `_wait`, `_fcntl`, `_gettimeofday`, `_times` | `ENOSYS` |
+
+A destructor flushes `stdio` and closes open files at exit.
+
+**errno** is the one the app gets: the OS's per-thread errno (native),
+`arm_sup`'s (ARM guest: one for Core 1). newlib's own `__errno` is left
+out, so newlib and the app agree. What newlib writes straight into its
+`struct _reent` instead of through `__errno()` isn't seen by the app
+(`ERANGE` of `strtol`, `strtod`).
+
+**Not there:** `regcomp`/`regexec`, wide `printf`, locales beyond "C",
+time, directories.
 
 ## PSRAM
 
@@ -278,6 +484,16 @@ fixtures-src`), unchanged. `fmiface/` defines what SCL's test programs
 | `cppeh`, `ehx` | ARM | an exception thrown in cppeh and caught in ehx |
 | `cppsh` | ARM | a C++ constructor, a vtable, `new`/`delete` |
 
+The shared-library tests (`libs/shared`, `libs/cbk`, this project's):
+
+| Library | ISAs | Shows |
+|---|---|---|
+| `shp` | ARM | C++, a global object (constructor counts per process), virtual classes, `new`/`delete`: shared by `sa` and `sb` |
+| `shq` | ARM | C++, imports from `shp` (shared → shared) |
+| `shc` | both | C, a global initialised to 7 (fresh in each process) |
+| `cbk` | both | imports `app_cb`, `app_tag` from the app and `shc_sum` from `shc`: linked with its app |
+| `libc-arm.lib` | ARM | newlib-nano ("newlib: libc-arm.lib") |
+
 The test apps (`check.h`: each returns its number of failed checks):
 
 | App | Source | Checks |
@@ -287,12 +503,17 @@ The test apps (`check.h`: each returns its number of failed checks):
 | `cyc-fmif-c1-c2-cpp3-arm.elf` | `cyc.c` | 10 |
 | `eh-cppeh-ehx-arm.elf` | `eh.c` | 3 |
 | `sh-cppsh-arm.elf` | `sh.c` | 3 |
+| `sa-arm.elf` | `sa.cpp` (shp, shq) | 6 |
+| `sb-arm.elf` | `sb.cpp` (shp, shc) | 5 |
+| `cb-arm.elf`, `-riscv.elf` | `cb.c` (cbk, shc) | 4 |
+| `nl-arm.elf` | `nl.c` (libc-arm.lib) | 8 |
 
 The expected values come from the sources, in each app's call order: they
 were checked by building the same sources for the PC and running them. The
 boot self-test runs every test app on both roots, the root's natively and
 the other's as guests (3 checks each: exec, its checks pass, the app area
-is as before). `shell.sh --all` builds
+is as before). The shared-library apps run twice each (linked, then a
+hit), and a check counts `shp`'s copies: at most one per slot. `shell.sh --all` builds
 `libs/` and puts its `.lib` and `.elf` files on the card.
 
 **Testing `m-riscv.lib` by hand** (ARM root, flashed with `--all`). On the

@@ -82,10 +82,11 @@ endforeach ()
 math (EXPR CFG_TLB_MAX_THREAD_BINDS "${CFG_MAX_PROCS} * (2 + ${CFG_UOS_THREADS_PER_PROC})")
 _cfg_check ("max_procs x (2 + uos_threads_per_proc) must be at most 64 (libtlb_smmu's thread binds; now ${CFG_TLB_MAX_THREAD_BINDS})" ${CFG_TLB_MAX_THREAD_BINDS} LESS_EQUAL 64)
 string (APPEND _defs "#define TLB_MAX_THREAD_BINDS ${CFG_TLB_MAX_THREAD_BINDS}u /* computed: max_procs x (2 + uos_threads_per_proc) */\n")
-# SCL's unwind-table registry (ARM root, native apps): an app's code block
-# and its libraries' block each register one; at least SCL's 16. A full
-# registry drops the table without an error, so size it from max_procs.
-math (EXPR CFG_DL_EXIDX_MAX "2 * ${CFG_MAX_PROCS}")
+# SCL's unwind-table registry (ARM root, native apps): an app's code block,
+# its libraries' block and each shared library (a unit in flash) with a
+# table register one; at least SCL's 16. A full registry drops the table
+# without an error, so size it from max_procs.
+math (EXPR CFG_DL_EXIDX_MAX "4 * ${CFG_MAX_PROCS}")
 if (CFG_DL_EXIDX_MAX LESS 16)
   set (CFG_DL_EXIDX_MAX 16)
 endif ()

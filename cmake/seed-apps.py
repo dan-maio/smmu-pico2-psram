@@ -7,14 +7,15 @@ header the OS installs its apps from:
 --max: the largest app file exec takes without PSRAM (it reads the file into
 the largest free block of the SRAM pool, main.cpp; with PSRAM it takes
 bigger ones, but a seeded app must load either way); default 40959.
-A library (.lib) loads only with PSRAM, read into the app area: at most
-LIB_MAX bytes."""
+A library (.lib) is linked from its copy in the flash app store (made at
+the first exec that looks at it): at most LIB_MAX bytes, as a seeded file
+is also in the OS image."""
 import pathlib
 import re
 import sys
 
 APP_MAX = 40959  # CMake passes --max: the root's SRAM pool - 1 (os_config.json)
-LIB_MAX = 131072  # half the app area's 256 KB code part: the app and its other libraries need room too
+LIB_MAX = 1048576  # 1 MB: linked from flash (its code, linked, must fit the app area's 256 KB code part)
 
 def c_array(var, data):
     return (f"static const uint8_t {var}[{len(data)}] = {{ "

@@ -116,7 +116,8 @@ _Static_assert (sizeof (rv_task_slot_t) == 80u, "rv_task_slot_t layout");
  * __unix_sys of the libraries (the API table: the OS's for a native app;
  * a guest's supervisor writes its own before the constructors); then
  * nlibs entries in constructor order (a library after those it imports
- * from). The libraries' globals follow the header. */
+ * from), and their unwind tables. The libraries' globals follow the
+ * header. */
 #define LIB_HDR_MAX 16u /* libraries in one app's group (scl::reloc MAX_SET) */
 typedef struct lib_hdr
 {
@@ -127,6 +128,14 @@ typedef struct lib_hdr
     uint32_t init_base, init_count; /* .init_array: address, entries */
     uint32_t fini_base, fini_count; /* .fini_array */
   } rt[LIB_HDR_MAX];
+  /* The libraries' code ranges that have a sorted .ARM.exidx table (an
+   * ARM guest's unwinder, arm_sup: a shared library has its own range). */
+  uint32_t nx;
+  struct
+  {
+    uint32_t code, size;   /* [code, code + size) */
+    uint32_t exidx, count; /* the table, its 8-byte entries */
+  } x[LIB_HDR_MAX];
 } lib_hdr_t;
 
 typedef struct rv_bridge

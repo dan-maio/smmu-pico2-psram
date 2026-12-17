@@ -1,0 +1,83 @@
+From 110fcadcaea09e4570750b702113676a822eff21 Mon Sep 17 00:00:00 2001
+From: dan <dan.maio56@gmail.com>
+Date: Thu, 17 Dec 2026 20:30:59 +0200
+Subject: [PATCH] reloc: load_split_set_no_init(): ext_first, the caller's
+ symbols first
+
+With ext_first, an import of a group's module goes to the caller's
+resolver first, then to the group's modules in images order: what the
+caller gives (the OS, libraries already linked elsewhere) wins over a
+module that defines the same name. A module's own definitions are not
+imports and stay its own. The default (false) keeps the group first.
+---
+ common-elf-reader              | 2 +-
+ include/reloc/reloc-loader.hpp | 5 ++++-
+ src/reloc/reloc-loader.cpp     | 9 ++++++---
+ 3 files changed, 11 insertions(+), 5 deletions(-)
+
+diff --git a/common-elf-reader b/common-elf-reader
+index e891244..f7f8819 160000
+--- a/common-elf-reader
++++ b/common-elf-reader
+@@ -1 +1 @@
+-Subproject commit e89124450c3fff0a62f8b8851a327857d2b0e10b
++Subproject commit f7f8819f26649e23b3dd05848534895dcefba9af
+diff --git a/include/reloc/reloc-loader.hpp b/include/reloc/reloc-loader.hpp
+index fbc46c9..676f0df 100644
+--- a/include/reloc/reloc-loader.hpp
++++ b/include/reloc/reloc-loader.hpp
+@@ -174,9 +174,12 @@ std::uint32_t sym(const module_set& s, std::string_view name) noexcept;
+ /// The caller runs the constructors (section_ranges()). In each module,
+ /// `used` is the code area's end and `data_used` the data area's. The set
+ /// is written to @p out (it is large: a caller may keep it off its stack).
++/// @p ext_first: an import goes to @p resolve first, then to the group's
++/// modules (in @p images order): what the caller gives wins over a module
++/// that happens to define the same name.
+ loader::error load_split_set_no_init(
+     std::span<const std::span<const std::byte>> images, area code, area data,
+-    loader::symbol_source resolve, module_set& out) noexcept;
++    loader::symbol_source resolve, module_set& out, bool ext_first = false) noexcept;
+ 
+ }  // namespace reloc
+ 
+diff --git a/src/reloc/reloc-loader.cpp b/src/reloc/reloc-loader.cpp
+index dc870a8..64857cf 100644
+--- a/src/reloc/reloc-loader.cpp
++++ b/src/reloc/reloc-loader.cpp
+@@ -358,11 +358,14 @@ std::uint32_t sym(const module& m, std::string_view name) noexcept;   // fwd (be
+ namespace {
+ // Cross-module resolver for load_set: each placed module's exports first, then
+ // the external resolver (main).
+-struct set_ctx { module* mods; int n; loader::symbol_source ext; };
++struct set_ctx { module* mods; int n; loader::symbol_source ext; bool ext_first = false; };
+ loader::result<std::uint32_t> set_resolve(void* c, std::string_view nm) noexcept {
+     auto* s = static_cast<set_ctx*>(c);
++    if (s->ext_first)
++        if (auto r = s->ext(nm)) return r;
+     for (int i = 0; i < s->n; ++i)
+         if (std::uint32_t a = sym(s->mods[i], nm)) return a;
++    if (s->ext_first) return loader::unexpected(error::SYMBOL_NOT_FOUND);
+     return s->ext(nm);
+ }
+ }  // namespace
+@@ -450,7 +453,7 @@ loader::result<module_set> load_set(std::span<const std::span<const std::byte>>
+ 
+ loader::error load_split_set_no_init(
+     std::span<const std::span<const std::byte>> images, area code, area data,
+-    loader::symbol_source resolve, module_set& set) noexcept {
++    loader::symbol_source resolve, module_set& set, bool ext_first) noexcept {
+     loader_guard guard;
+     set = module_set{};
+     if (images.empty() || images.size() > MAX_SET) return error::OUT_OF_MEMORY;
+@@ -460,7 +463,7 @@ loader::error load_split_set_no_init(
+             return e;
+         ++set.n;
+     }
+-    set_ctx sc{ set.mods, set.n, resolve };                // phase 2: resolve all
++    set_ctx sc{ set.mods, set.n, resolve, ext_first };     // phase 2: resolve all
+     loader::symbol_source ss{ set_resolve, &sc };
+     for (int i = 0; i < set.n; ++i)
+         if (auto e = apply_relocs(set.mods[i], ss); e != error::OK) return e;
+-- 
+2.56.1
+

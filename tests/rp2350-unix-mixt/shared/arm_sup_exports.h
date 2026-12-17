@@ -27,6 +27,8 @@
   X (_ZdlPvRKSt9nothrow_t) X (_ZdaPvRKSt9nothrow_t) X (_ZSt7nothrow)        \
   /* C allocation, on the same heap */                                      \
   X (malloc) X (free) X (calloc) X (realloc)                                \
+  /* the end of the task: exit () of libc-arm.lib; its errno */              \
+  X (__unix_exit) X (__errno)                                               \
   /* C++ ABI: pure virtual, global destructors, function-local statics */   \
   X (__cxa_pure_virtual) X (__cxa_deleted_virtual)                          \
   X (__aeabi_atexit) X (__cxa_atexit) X (atexit) X (__dso_handle)           \

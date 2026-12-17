@@ -9,8 +9,9 @@
 #   name-arm.elf     ARM Cortex-M33, hardware FPU
 #   name-riscv.elf   Hazard3 RISC-V, floats in libgcc (no FPU)
 #
-# An app that uses libraries lists them in its name, before the ISA:
-# name-lib1-lib2-arm.elf uses lib1-arm.lib and lib2-arm.lib (libs/).
+# An app that uses libraries just calls them: at exec the OS finds the
+# .lib files on the card that define what the app imports (libs/,
+# docs/libraries.md). Its name does not matter.
 #
 # An app Makefile sets its paths if needed, includes this file, and writes
 # its rules with $(ARM_CC) / $(RV_CC) (or the C++ ones) and the flags below.

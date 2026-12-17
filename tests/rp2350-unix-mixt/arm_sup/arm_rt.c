@@ -318,6 +318,28 @@ run_array (uint32_t base, uint32_t count, int reverse)
     }
 }
 
+/* The task's end: its atexit functions, its destructors, then its
+ * libraries' (in reverse constructor order); never returns. */
+static void __attribute__ ((noreturn))
+arm_task_end (uint32_t slot, int32_t rc)
+{
+  rv_task_slot_t* t = &GUEST_BRIDGE->tasks[slot];
+  arm_rt_task_t*  r = &g_rt[slot];
+  while (r->natx > 0u)
+    {
+      r->natx--;
+      r->atx[r->natx].fn (r->atx[r->natx].arg);
+    }
+  run_array (t->fini_base, t->fini_count, 1);
+  lib_hdr_t* h = (lib_hdr_t*)(uintptr_t)t->lib_hdr;
+  uint32_t   n = (h && h->nlibs <= LIB_HDR_MAX) ? h->nlibs : 0u;
+  for (uint32_t i = n; i > 0u; --i)
+    run_array (h->rt[i - 1u].fini_base, h->rt[i - 1u].fini_count, 1);
+  arm_task_finish (slot, rc);
+  for (;;)
+    ;
+}
+
 /* Called by arm_task_trampoline on the task's own stack; never returns. */
 void
 arm_task_run (uint32_t slot)
@@ -342,15 +364,14 @@ arm_task_run (uint32_t slot)
                                                                 + t->entry_off)
                                                                | 1u);
   int32_t rc = entry (&g_arm_api, t->arg);
-  while (r->natx > 0u)
-    {
-      r->natx--;
-      r->atx[r->natx].fn (r->atx[r->natx].arg);
-    }
-  run_array (t->fini_base, t->fini_count, 1);
-  for (uint32_t i = n; i > 0u; --i)
-    run_array (h->rt[i - 1u].fini_base, h->rt[i - 1u].fini_count, 1);
-  arm_task_finish (slot, rc);
+  arm_task_end (slot, rc);
+}
+
+/* exit (code) of libc-arm.lib (newlib's _exit): as a return from main. */
+void
+__unix_exit (int code)
+{
+  arm_task_end (g_cur_slot, code);
 }
 
 /* ---- C++ exceptions and RTTI (step 2). arm_sup links the full libsupc++
@@ -448,6 +469,15 @@ uint32_t
 __gnu_Unwind_Find_exidx (uint32_t pc, int* pcount)
 {
   rv_task_slot_t* t = &GUEST_BRIDGE->tasks[g_cur_slot];
+  /* Its libraries' code ranges (lib_hdr_t: shared libraries, in flash). */
+  const lib_hdr_t* h = (const lib_hdr_t*)(uintptr_t)t->lib_hdr;
+  if (h != 0 && h->nx <= LIB_HDR_MAX)
+    for (uint32_t i = 0u; i < h->nx; ++i)
+      if (pc - h->x[i].code < h->x[i].size)
+        {
+          *pcount = (int)h->x[i].count;
+          return h->x[i].exidx;
+        }
   /* Its libraries' code follows the app's (both in the PSRAM app area,
    * below the slot heap in SRAM): theirs first. */
   if (t->lib_exidx_count && pc - t->lib_code < t->heap_lo - t->lib_code)

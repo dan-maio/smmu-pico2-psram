@@ -1,7 +1,8 @@
 /*
- * check.h - the library test apps' check helper. Each test app is named
- * after the libraries it uses (name-lib1-lib2-ISA.elf, ../elf-app.mk) and
- * returns its number of failed checks (0 = all pass).
+ * check.h - the library test apps' check helper. Each test app returns
+ * its number of failed checks (0 = all pass). The older ones list the
+ * libraries they use in their name, for the reader: exec finds the
+ * libraries from the symbols.
  *
  * The expected values follow from the fixture sources (SCL's, unchanged),
  * in each app's call order: the calls change the libraries' state. They
