@@ -511,10 +511,10 @@ image is byte-identical whatever folder the project is in.
 ./shell.sh --root riscv --mux      # the same for the RISC-V root
 ./shell.sh --root arm              # plain terminal (full boot log)
 ./shell.sh --root riscv --pty      # Linux pseudo-terminals instead of split screen
-./shell.sh --root arm --test       # build + flash, then the two board tests (Section 7.5)
+./shell.sh --root arm --test       # build + flash (or reset), then the two board tests (Section 7.5)
 ./shell.sh --root arm --sdio       # SD over PIO0 4-bit SDIO (one USB power-cycle after SPI)
 ./shell.sh --root arm --spi        # SD over SPI1 (the default)
-./shell.sh --root arm --flash      # flash even if the image did not change
+./shell.sh --root arm --flash      # flash even if the image did not change (else only an SWD reset)
 ./shell.sh --root arm --sd-mhz 25  # SD clock
 ./shell.sh --root arm --all        # with all apps on the SD card (default: none, Section 7.7)
 ./shell.sh --root arm --apps "hello-arm mat-arm" --app myapp-arm.elf   # some apps (Section 7.7)
@@ -542,7 +542,8 @@ image is byte-identical whatever folder the project is in.
    hash, it prints `Image unchanged since the last flash ...: not flashing`,
    resets the board over SWD (the same rescue reset and `reset run`, without
    `program`), so it boots again and the boot self-test runs, and goes on
-   to step 6. Every change that matters changes the ELF:
+   to step 6. `--attach` builds nothing and does not reset: it joins the
+   board as it runs. Every change that matters changes the ELF:
    sources, `--sdio` / `--sd-mhz`, `--all` / `--apps` / `--app`.
    `--flash` flashes anyway; use it when something else flashed the board
    since (`run.sh`, another tool, another copy of the project), because
@@ -663,7 +664,7 @@ The result is printed as `[PASS]` / `[FAIL]` lines per check, then a summary.
 
 | Order | Test | What it checks |
 |---|---|---|
-| 1 | `mux.py --test` | It waits for the idle prompt (after a flash, the boot self-test runs first), then switches to framed mode (`mux on`). It checks that `exec` of the two-thread app returns at once, that `ps` and `kill` work (`cpus=0+1`), and that three apps at once (`spawn hello-arm.elf vmem-arm.elf <smp>`) each open and close a window. It also checks the cross-ISA shared-memory ring of `prod-arm.elf` / `cons-arm.elf` on `ipc0`, and `shm rm`. It checks that the headless `quiet-arm.elf` opens no window and writes `/XXX.TXT`, then the keyboard input of a window (`case-arm.elf`), and that `free` shows 32/32 frames and 0 SD errors. At the end it switches back with `mux off`. |
+| 1 | `mux.py --test` | It waits for the idle prompt (after a flash or a reset, the boot self-test runs first), then switches to framed mode (`mux on`). It checks that `exec` of the two-thread app returns at once, that `ps` and `kill` work (`cpus=0+1`), and that three apps at once (`spawn hello-arm.elf vmem-arm.elf <smp>`) each open and close a window. It also checks the cross-ISA shared-memory ring of `prod-arm.elf` / `cons-arm.elf` on `ipc0`, and `shm rm`. It checks that the headless `quiet-arm.elf` opens no window and writes `/XXX.TXT`, then the keyboard input of a window (`case-arm.elf`), and that `free` shows 32/32 frames and 0 SD errors. At the end it switches back with `mux off`. |
 | 2 | `test-shell.py` | Plain mode. It checks the shell commands: `help`, `uname`, `echo`, `ls`, then `write` / `cat` / `rm` on FAT32. Then the apps: `exec hello-arm.elf` and `wait` (exit `0x100` + ASID, `/HELLO.LOG`), `kill <smp>` (both cores), `spawn prod-arm.elf cons-arm.elf` with `shm` and `kill`, three apps with `kill all`. Then `vtest` (16 MiB `new[]` / `delete[]` + 16 MiB `.vram_bss`), `ps`, `free`, an unknown command, and line editing (backspace, Left arrow, Up-arrow history). |
 
 Both tests use the ARM apps `hello-arm vmem-arm prod-arm cons-arm quiet-arm case-arm`, and the
