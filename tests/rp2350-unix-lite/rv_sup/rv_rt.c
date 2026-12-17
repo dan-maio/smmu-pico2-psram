@@ -1,0 +1,531 @@
+/*
+ * rv_rt.c - The C and C++ runtime of RISC-V .ELF guest apps, in rv_sup
+ * (Core 1 of the ARM root).
+ *
+ * The same runtime the RISC-V root gives its native .ELF apps (main.cpp,
+ * ELF_NATIVE_RT) and arm_sup gives ARM guests (arm_rt.c):
+ *   - malloc/free and new/delete on the slot heap ([heap_lo, heap_hi) from
+ *     Core 0);
+ *   - exit (__unix_exit), errno and atexit / __cxa_atexit, per task;
+ *   - __cxa_guard_* for function-local statics;
+ *   - the constructors (.init_array) before app_entry, the destructors
+ *     (.fini_array) after, its libraries' around them;
+ *   - C++ exceptions and RTTI: libsupc++ and libgcc's DWARF unwinder. Each
+ *     module (app, library) registers its frame tables from crtbegin.o's
+ *     constructor; rv_sup keeps the list per task and drops what is left
+ *     when the task ends.
+ * Core 1 runs one guest at a time and switches only when the guest calls
+ * yield/sleep (cooperative): no locks are needed. The task is g_cur_slot.
+ * The names are exported to the apps by rv_exports.c.
+ */
+
+#include "../unix_abi.h"
+#include "rv_bridge.h"
+
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+
+extern uint32_t         g_cur_slot;
+extern const unix_api_t g_rv_api;
+void                    rv_task_finish (uint32_t slot, int32_t rc);
+
+#define RT_MAX_FRAMES (LIB_HDR_MAX + 2u) /* the app, its libraries, spare */
+
+/* Per task: the heap bounds, the atexit list, errno, the C++ exception
+ * state, the frame tables its modules registered. */
+typedef struct
+{
+  uint8_t* heap_lo;
+  uint8_t* heap_hi;
+  uint32_t natx;
+  struct
+  {
+    void (*fn) (void*);
+    void* arg;
+  } atx[16];
+  int         err;
+  uint32_t    eh[3];
+  uint32_t    nframes;
+  const void* frames[RT_MAX_FRAMES];
+} rv_rt_task_t;
+
+static rv_rt_task_t g_rt[RV_MAX_TASKS];
+
+void rv_rt_task_drop (uint32_t slot);
+
+/* A fatal error in the app (out of memory in new, pure virtual call,
+ * uncaught exception): say so and end the task, as if it returned -1. */
+__attribute__ ((noreturn)) static void
+rt_fatal (const char* what)
+{
+  g_rv_api.puts ("\n[RISC-V guest] fatal: ");
+  g_rv_api.puts (what);
+  g_rv_api.puts ("\n");
+  rv_task_finish (g_cur_slot, -1);
+  for (;;)
+    ;
+}
+
+/* ---- slot heap: blocks of [8-byte header | payload], first fit; free
+ * neighbours merge while searching (as arm_rt.c and main.cpp). ---- */
+
+typedef struct
+{
+  uint32_t size; /* payload bytes, a multiple of 8 */
+  uint32_t used;
+} blk_t;
+
+static void
+heap_init (rv_rt_task_t* r, uint32_t lo_addr, uint32_t hi_addr)
+{
+  uint8_t* lo = (uint8_t*)(uintptr_t)((lo_addr + 7u) & ~7u);
+  uint8_t* hi = (uint8_t*)(uintptr_t)hi_addr;
+  r->heap_lo  = lo;
+  r->heap_hi  = hi;
+  if (hi > lo && (uint32_t)(hi - lo) >= 2u * sizeof (blk_t))
+    {
+      blk_t* b = (blk_t*)lo;
+      b->size  = ((uint32_t)(hi - lo) - sizeof (blk_t)) & ~7u;
+      b->used  = 0u;
+    }
+  else
+    r->heap_hi = lo; /* no heap */
+}
+
+static blk_t*
+heap_block (rv_rt_task_t* r, void* ptr)
+{
+  uint8_t* q = (uint8_t*)ptr;
+  if (!ptr || q < r->heap_lo + sizeof (blk_t) || q >= r->heap_hi)
+    return NULL;
+  return (blk_t*)(q - sizeof (blk_t));
+}
+
+void*
+malloc (size_t n)
+{
+  rv_rt_task_t* r    = &g_rt[g_cur_slot];
+  uint32_t      want = ((uint32_t)n + 7u) & ~7u;
+  if (want == 0u)
+    want = 8u;
+  if (n > (size_t)(r->heap_hi - r->heap_lo))
+    return NULL;
+  uint8_t* at = r->heap_lo;
+  while (at + sizeof (blk_t) <= r->heap_hi)
+    {
+      blk_t* b = (blk_t*)at;
+      if (!b->used)
+        {
+          for (;;) /* merge the free blocks that follow */
+            {
+              uint8_t* nx = at + sizeof (blk_t) + b->size;
+              if (nx + sizeof (blk_t) > r->heap_hi)
+                break;
+              blk_t* nb = (blk_t*)nx;
+              if (nb->used)
+                break;
+              b->size += sizeof (blk_t) + nb->size;
+            }
+          if (b->size >= want)
+            {
+              if (b->size >= want + 2u * sizeof (blk_t))
+                {
+                  blk_t* rest = (blk_t*)(at + sizeof (blk_t) + want);
+                  rest->size  = b->size - want - sizeof (blk_t);
+                  rest->used  = 0u;
+                  b->size     = want;
+                }
+              b->used = 1u;
+              return at + sizeof (blk_t);
+            }
+        }
+      at += sizeof (blk_t) + b->size;
+    }
+  return NULL;
+}
+
+void
+free (void* ptr)
+{
+  blk_t* b = heap_block (&g_rt[g_cur_slot], ptr);
+  if (b)
+    b->used = 0u;
+}
+
+void*
+calloc (size_t n, size_t sz)
+{
+  if (sz && n > (size_t)-1 / sz)
+    return NULL;
+  void* q = malloc (n * sz);
+  if (q)
+    memset (q, 0, n * sz);
+  return q;
+}
+
+void*
+realloc (void* old, size_t n)
+{
+  if (!old)
+    return malloc (n);
+  if (n == 0u)
+    {
+      free (old);
+      return NULL;
+    }
+  blk_t* b = heap_block (&g_rt[g_cur_slot], old);
+  if (!b)
+    return NULL;
+  if (b->size >= n)
+    return old;
+  void* q = malloc (n);
+  if (q)
+    {
+      memcpy (q, old, b->size);
+      free (old);
+    }
+  return q;
+}
+
+/* libgcc's frame lookup sorts each table into a malloc'd array the first
+ * time; here that array would come from whichever task throws first and
+ * vanish with it. Its copy in rv_sup (unwind-dw2-fde.o, renamed at build
+ * time) gets no memory and searches the tables linearly instead. */
+void*
+rt_fde_malloc (size_t n)
+{
+  (void)n;
+  return NULL;
+}
+void
+rt_fde_free (void* p)
+{
+  (void)p;
+}
+
+/* ---- C++ allocation. operator new must not return null: out of memory
+ * ends the app. The nothrow forms return null. ---- */
+
+void*
+_Znwj (size_t n) /* operator new */
+{
+  void* q = malloc (n);
+  if (!q)
+    rt_fatal ("out of memory in operator new (the slot heap is full)");
+  return q;
+}
+void*
+_Znaj (size_t n) /* operator new[] */
+{
+  return _Znwj (n);
+}
+/* std::nothrow, the object `new (std::nothrow)` names (an empty struct). */
+const unsigned char _ZSt7nothrow = 0u;
+
+void*
+_ZnwjRKSt9nothrow_t (size_t n, const void* nt)
+{
+  (void)nt;
+  return malloc (n);
+}
+void*
+_ZnajRKSt9nothrow_t (size_t n, const void* nt)
+{
+  (void)nt;
+  return malloc (n);
+}
+void
+_ZdlPv (void* p) /* operator delete */
+{
+  free (p);
+}
+void
+_ZdaPv (void* p)
+{
+  free (p);
+}
+void
+_ZdlPvj (void* p, size_t n)
+{
+  (void)n;
+  free (p);
+}
+void
+_ZdaPvj (void* p, size_t n)
+{
+  (void)n;
+  free (p);
+}
+void
+_ZdlPvRKSt9nothrow_t (void* p, const void* nt)
+{
+  (void)nt;
+  free (p);
+}
+void
+_ZdaPvRKSt9nothrow_t (void* p, const void* nt)
+{
+  (void)nt;
+  free (p);
+}
+
+void
+__cxa_pure_virtual (void)
+{
+  rt_fatal ("pure virtual function called");
+}
+void
+__cxa_deleted_virtual (void)
+{
+  rt_fatal ("deleted virtual function called");
+}
+
+/* ---- global destructors (__cxa_atexit or atexit), in reverse order ---- */
+
+static int
+atexit_add (void (*fn) (void*), void* arg)
+{
+  rv_rt_task_t* r = &g_rt[g_cur_slot];
+  if (r->natx >= sizeof (r->atx) / sizeof (r->atx[0]))
+    return -1;
+  r->atx[r->natx].fn  = fn;
+  r->atx[r->natx].arg = arg;
+  r->natx++;
+  return 0;
+}
+int
+__cxa_atexit (void (*fn) (void*), void* arg, void* dso)
+{
+  (void)dso;
+  return atexit_add (fn, arg);
+}
+int
+atexit (void (*fn) (void))
+{
+  return atexit_add ((void (*) (void*))fn, NULL);
+}
+uint32_t __dso_handle; /* only its address is used */
+
+/* ---- function-local statics: one task runs at a time on Core 1. ---- */
+
+int
+__cxa_guard_acquire (uint32_t* g)
+{
+  return (*g & 1u) ? 0 : 1; /* 1: the caller constructs, then release */
+}
+void
+__cxa_guard_release (uint32_t* g)
+{
+  *g = 1u;
+}
+void
+__cxa_guard_abort (uint32_t* g)
+{
+  (void)g;
+}
+
+/* errno, one per task (newlib's __errno: libc-riscv.lib uses it). */
+int*
+__errno (void)
+{
+  return &g_rt[g_cur_slot].err;
+}
+
+void
+abort (void)
+{
+  rt_fatal ("abort");
+}
+
+/* libsupc++ and libgcc may assert; newlib's would pull in stdio. */
+void
+__assert_func (const char* file, int line, const char* func, const char* expr)
+{
+  (void)file;
+  (void)line;
+  (void)func;
+  (void)expr;
+  rt_fatal ("assertion failed");
+}
+
+/* ---- the frame tables of the task's modules. The exported names are
+ * these (the link wraps __register_frame_info / __deregister_frame_info);
+ * they keep the task's list and call libgcc's. ---- */
+
+extern void  __real___register_frame_info (const void* begin, void* ob);
+extern void* __real___deregister_frame_info (const void* begin);
+
+void
+__wrap___register_frame_info (const void* begin, void* ob)
+{
+  rv_rt_task_t* r = &g_rt[g_cur_slot];
+  if (r->nframes >= RT_MAX_FRAMES)
+    {
+      g_rv_api.puts ("[RISC-V guest] too many modules with exceptions: frames not registered\n");
+      return;
+    }
+  r->frames[r->nframes++] = begin;
+  __real___register_frame_info (begin, ob);
+}
+
+void*
+__wrap___deregister_frame_info (const void* begin)
+{
+  rv_rt_task_t* r = &g_rt[g_cur_slot];
+  for (uint32_t i = 0u; i < r->nframes; ++i)
+    if (r->frames[i] == begin)
+      {
+        r->frames[i] = r->frames[--r->nframes];
+        return __real___deregister_frame_info (begin);
+      }
+  return NULL;
+}
+
+/* The tables a task left (killed, a fault, an uncaught exception): before
+ * its memory is reused. */
+void
+rv_rt_task_drop (uint32_t slot)
+{
+  rv_rt_task_t* r = &g_rt[slot];
+  while (r->nframes > 0u)
+    (void)__real___deregister_frame_info (r->frames[--r->nframes]);
+}
+
+/* rv_sup's own tables (rv_sup.ld): libsupc++'s and the unwinder's. */
+extern const char __eh_frame_start[];
+extern void (*const __rv_init_start[]) (void);
+extern void (*const __rv_init_end[]) (void);
+
+void
+rv_rt_init (void)
+{
+  static uint32_t ob[8]; /* libgcc's struct object (24 B) */
+  __real___register_frame_info (__eh_frame_start, ob);
+  for (void (*const* f) (void) = __rv_init_start; f < __rv_init_end; ++f)
+    (*f) ();
+}
+
+/* ---- the task: constructors, app_entry, destructors ---- */
+
+static void
+run_array (uint32_t base, uint32_t count, int reverse)
+{
+  const uint32_t* a = (const uint32_t*)(uintptr_t)base;
+  for (uint32_t k = 0u; k < count; ++k)
+    {
+      uint32_t f = a[reverse ? count - 1u - k : k];
+      if (f != 0u && f != 0xFFFFFFFFu)
+        ((void (*) (void))(uintptr_t)f) ();
+    }
+}
+
+/* The task's end: its atexit functions, its destructors, then its
+ * libraries' (in reverse constructor order); never returns. */
+static void __attribute__ ((noreturn))
+rv_task_end (uint32_t slot, int32_t rc)
+{
+  rv_task_slot_t* t = &RV_BRIDGE->tasks[slot];
+  rv_rt_task_t*   r = &g_rt[slot];
+  while (r->natx > 0u)
+    {
+      r->natx--;
+      r->atx[r->natx].fn (r->atx[r->natx].arg);
+    }
+  run_array (t->fini_base, t->fini_count, 1);
+  lib_hdr_t* h = (lib_hdr_t*)(uintptr_t)t->lib_hdr;
+  uint32_t   n = (h && h->nlibs <= LIB_HDR_MAX) ? h->nlibs : 0u;
+  for (uint32_t i = n; i > 0u; --i)
+    run_array (h->rt[i - 1u].fini_base, h->rt[i - 1u].fini_count, 1);
+  rv_task_finish (slot, rc);
+  for (;;)
+    ;
+}
+
+/* Called by rv_task_trampoline on the task's own stack; never returns. */
+void
+rv_task_run (uint32_t slot)
+{
+  rv_task_slot_t* t = &RV_BRIDGE->tasks[slot];
+  rv_rt_task_t*   r = &g_rt[slot];
+  rv_rt_task_drop (slot); /* what an earlier task of the slot left */
+  r->natx  = 0u;
+  r->err   = 0;
+  r->eh[0] = r->eh[1] = r->eh[2] = 0u;
+  heap_init (r, t->heap_lo, t->heap_hi);
+
+  /* Its libraries (docs/libraries.md): their __unix_sys, then their
+   * constructors, a library after those it imports from. */
+  lib_hdr_t* h = (lib_hdr_t*)(uintptr_t)t->lib_hdr;
+  uint32_t   n = (h && h->nlibs <= LIB_HDR_MAX) ? h->nlibs : 0u;
+  if (h)
+    h->sys = (uint32_t)(uintptr_t)&g_rv_api;
+  for (uint32_t i = 0u; i < n; ++i)
+    run_array (h->rt[i].init_base, h->rt[i].init_count, 0);
+  run_array (t->init_base, t->init_count, 0);
+  int32_t (*entry) (const unix_api_t*, uint32_t)
+      = (int32_t (*) (const unix_api_t*, uint32_t))(uintptr_t)(t->code_addr + t->entry_off);
+  int32_t rc = entry (&g_rv_api, t->arg);
+  rv_task_end (slot, rc);
+}
+
+/* exit (code) of libc-riscv.lib (newlib's _exit): as a return from main. */
+void
+__unix_exit (int code)
+{
+  rv_task_end (g_cur_slot, code);
+}
+
+/* ---- C++ exceptions (libsupc++), as main.cpp does for native apps:
+ *   - __cxa_get_globals(_fast): one state per task;
+ *   - __cxa_allocate_exception / __cxa_free_exception: on the slot heap;
+ *   - the terminate handler: an uncaught exception ends the task. ---- */
+
+/* libsupc++'s header before each exception object: 96 B on RISC-V, as in
+ * main.cpp (this toolchain's eh_alloc.o: addi a0, a0, 96). */
+#define CXA_HEADER 96u
+
+void*
+__cxa_get_globals_fast (void)
+{
+  return g_rt[g_cur_slot].eh;
+}
+void*
+__cxa_get_globals (void)
+{
+  return g_rt[g_cur_slot].eh;
+}
+
+void*
+__cxa_allocate_exception (size_t thrown_size)
+{
+  void* h = malloc (CXA_HEADER + thrown_size);
+  if (!h)
+    rt_fatal ("out of memory for a C++ exception");
+  memset (h, 0, CXA_HEADER);
+  return (uint8_t*)h + CXA_HEADER;
+}
+void
+__cxa_free_exception (void* obj)
+{
+  free ((uint8_t*)obj - CXA_HEADER);
+}
+
+__attribute__ ((noreturn)) static void
+rt_terminate (void)
+{
+  rt_fatal ("uncaught C++ exception (std::terminate)");
+}
+/* libsupc++'s handler variable, __cxxabiv1::__terminate_handler (its
+ * default, the verbose handler, would pull in the demangler). */
+void (*rt_terminate_handler) (void) __asm__ ("_ZN10__cxxabiv119__terminate_handlerE")
+    = rt_terminate;
+
+/* __gnu_cxx::__verbose_terminate_handler: eh_terminate.o refers to it. */
+__attribute__ ((noreturn)) void rt_verbose_terminate (void) __asm__ (
+    "_ZN9__gnu_cxx27__verbose_terminate_handlerEv");
+void
+rt_verbose_terminate (void)
+{
+  rt_terminate ();
+}

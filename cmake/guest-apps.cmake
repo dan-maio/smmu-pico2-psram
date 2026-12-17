@@ -41,8 +41,11 @@ set (RV_SUP_CFLAGS ${RV_ARCH} -Os -ffreestanding -nostdlib -Wall -Wextra
 #          LIBS <...>) builds the guest supervisor ${APPS_DIR}/<name>.bin, a
 # raw binary the root copies to Core 1's fixed address (SEED_SUP). It is
 # not an app and not a file on the SD card.
+# XIP: the supervisor has a part linked for flash (its .xip section): it
+# goes to ${APPS_DIR}/<name>_xip.bin, built into the root's image at that
+# address (seed-apps.py --sup-xip, unix.ld), and the rest to <name>.bin.
 function (sup_bin name isa)
-  cmake_parse_arguments (G "" "" "SOURCES;DEPENDS;FLAGS;LIBS" ${ARGN})
+  cmake_parse_arguments (G "XIP" "" "SOURCES;DEPENDS;FLAGS;LIBS" ${ARGN})
   if (isa STREQUAL "ARM")
     set (cc "${ARM_GCC}")
     set (objcopy "${ARM_OBJCOPY}")
@@ -52,15 +55,29 @@ function (sup_bin name isa)
   endif ()
   set (elf "${APPS_DIR}/${name}.elf")
   set (bin "${APPS_DIR}/${name}.bin")
-  add_custom_command (
-    OUTPUT "${bin}"
-    COMMAND "${cc}" ${G_FLAGS} ${G_SOURCES} -o "${elf}" ${G_LIBS}
-    COMMAND "${objcopy}" -O binary "${elf}" "${bin}"
-    DEPENDS ${G_SOURCES} ${G_DEPENDS}
-    COMMENT "Building guest supervisor ${name}.bin (${isa})"
-    VERBATIM)
-  set (SEED_SUP "--sup" "${name}=${bin}" PARENT_SCOPE)
-  set (SEED_BINS ${SEED_BINS} "${bin}" PARENT_SCOPE)
+  set (xbin "${APPS_DIR}/${name}_xip.bin")
+  if (G_XIP)
+    add_custom_command (
+      OUTPUT "${bin}" "${xbin}"
+      COMMAND "${cc}" ${G_FLAGS} ${G_SOURCES} -o "${elf}" ${G_LIBS}
+      COMMAND "${objcopy}" -O binary -R .xip "${elf}" "${bin}"
+      COMMAND "${objcopy}" -O binary -j .xip "${elf}" "${xbin}"
+      DEPENDS ${G_SOURCES} ${G_DEPENDS}
+      COMMENT "Building guest supervisor ${name}.bin and ${name}_xip.bin (${isa})"
+      VERBATIM)
+    set (SEED_SUP "--sup" "${name}=${bin}" "--sup-xip" "${name}=${xbin}" PARENT_SCOPE)
+    set (SEED_BINS ${SEED_BINS} "${bin}" "${xbin}" PARENT_SCOPE)
+  else ()
+    add_custom_command (
+      OUTPUT "${bin}"
+      COMMAND "${cc}" ${G_FLAGS} ${G_SOURCES} -o "${elf}" ${G_LIBS}
+      COMMAND "${objcopy}" -O binary "${elf}" "${bin}"
+      DEPENDS ${G_SOURCES} ${G_DEPENDS}
+      COMMENT "Building guest supervisor ${name}.bin (${isa})"
+      VERBATIM)
+    set (SEED_SUP "--sup" "${name}=${bin}" PARENT_SCOPE)
+    set (SEED_BINS ${SEED_BINS} "${bin}" PARENT_SCOPE)
+  endif ()
 endfunction ()
 
 # libunix, the C library of the .ELF apps (tests/rp2350-unix-lite/libunix),
@@ -104,7 +121,8 @@ foreach (_isa ARM RV)
 endforeach ()
 # ARM: libgcc without its unwinder: the OS has the one unwinder (exported to
 # C++ apps); the full libgcc would put a second copy into such an app.
-# RISC-V: -lgcc as it is (its unwinder is in libgcc_eh.a).
+# RISC-V: the same (libgcc-app-rv.a, tests/rp2350-unix-mixt/libs: its
+# unwinder is in libgcc.a too); the built-in C apps here use -lgcc.
 set (LIBUNIX_ARM_GCC "${APPS_DIR}/libunix-arm/libgcc-app-arm.a")
 execute_process (
   COMMAND "${ARM_GCC}" ${ARM_CPU} -print-libgcc-file-name
@@ -198,12 +216,33 @@ if (CMAKE_SYSTEM_PROCESSOR STREQUAL "riscv")
              LIBS -lsupc++ -lc_nano -lgcc)
   set (SEED_HEADER "${CMAKE_CURRENT_BINARY_DIR}/gen/seed_apps_rv.h")
 else ()
-  sup_bin (rv_sup RV
+  # The C++ runtime of RISC-V guests: libsupc++, newlib nano and libgcc's
+  # DWARF unwinder. Its frame lookup (unwind-dw2-fde.o) is taken apart with
+  # malloc/free renamed (rv_rt.c: it gets no memory, so it never sorts a
+  # table into a task's heap); register/deregister are wrapped (the list
+  # of each task).
+  execute_process (
+    COMMAND "${RV_GCC}" ${RV_ARCH} -print-libgcc-file-name
+    OUTPUT_VARIABLE _rv_libgcc OUTPUT_STRIP_TRAILING_WHITESPACE)
+  set (_rv_fde "${APPS_DIR}/rv_sup_fde/unwind-dw2-fde.o")
+  add_custom_command (
+    OUTPUT "${_rv_fde}"
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "${APPS_DIR}/rv_sup_fde"
+    COMMAND "${CMAKE_COMMAND}" -E chdir "${APPS_DIR}/rv_sup_fde" "${RV_AR}" x "${_rv_libgcc}" unwind-dw2-fde.o
+    COMMAND "${RV_OBJCOPY}" --redefine-sym malloc=rt_fde_malloc --redefine-sym free=rt_fde_free "${_rv_fde}"
+    DEPENDS "${_rv_libgcc}"
+    COMMENT "Extracting libgcc's unwind-dw2-fde.o for rv_sup"
+    VERBATIM)
+  sup_bin (rv_sup RV XIP
              SOURCES "${LITE}/rv_sup/rv_entry.S" "${LITE}/rv_sup/rv_sup.c"
+                     "${LITE}/rv_sup/rv_rt.c" "${LITE}/rv_sup/rv_exports.c"
              DEPENDS "${LITE}/rv_sup/rv_bridge.h" "${LITE}/unix_abi.h" "${OS_CONFIG_H}"
-                     "${LITE}/rv_sup/rv_sup.ld"
-             FLAGS ${RV_SUP_CFLAGS} -T${LITE}/rv_sup/rv_sup.ld -Wl,--no-warn-rwx-segments
-             LIBS -lgcc)
+                     "${LITE}/rv_sup/rv_sup.ld" "${MIXT}/shared/rv_sup_exports.h" "${_rv_fde}"
+             FLAGS ${RV_SUP_CFLAGS} -ffunction-sections -fdata-sections -Wl,--gc-sections
+                   -T${LITE}/rv_sup/rv_sup.ld -Wl,--no-warn-rwx-segments
+                   -Wl,--wrap=__register_frame_info -Wl,--wrap=__deregister_frame_info
+                   -Wl,--undefined=rv_sup_export_tab
+             LIBS "${_rv_fde}" -lsupc++ -lc_nano -lgcc)
   set (SEED_HEADER "${CMAKE_CURRENT_BINARY_DIR}/gen/seed_apps.h")
 endif ()
 

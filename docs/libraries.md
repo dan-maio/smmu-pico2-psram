@@ -62,26 +62,55 @@ objcopy <strip flags> x-ISA.lib.full x-ISA.lib
 - `-mno-relax`: the loader does not relax; the code stays as assembled.
 - `-msmall-data-limit=0`: no `gp`-relative small data (libgcc's small-data
   sections are merged into the normal ones by `app_elf.ld`).
-- No unwind tables: RISC-V apps have no exceptions.
+- No unwind tables, except in C++ code built with exceptions ("RISC-V C++
+  and exceptions" below).
 
 **Language flags:**
 
 | Kind | Flags | ISAs |
 |---|---|---|
 | C | `-std=gnu11` (`C_FLAGS`) | both |
-| C++ without exceptions | `-std=gnu++20 -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit` (`CXX_FLAGS`) | ARM only |
-| C++ with exceptions, RTTI | `-std=gnu++20 -fexceptions -frtti` (`EH_FLAGS` in `libs/Makefile`) | ARM only |
+| C++ without exceptions | `-std=gnu++20 -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit` (`CXX_FLAGS`) | both |
+| C++ with exceptions, RTTI | `-std=gnu++20 -fexceptions -frtti` (`EH_FLAGS` in `libs/Makefile`; RISC-V: `RV_EH_FLAGS`, with crtbegin/crtend, below) | both |
 
-C++ libraries are ARM only: a RISC-V app has no C++ runtime. Their
-`new` / `delete`, exceptions and RTTI are imports, given by what runs the
-app (the table in "Names").
+Their `new` / `delete`, exceptions and RTTI are imports, given by what
+runs the app (the table in "Names").
+
+**RISC-V C++ and exceptions.** RISC-V unwinds with DWARF frame tables
+(`.eh_frame`), not ARM's sorted `.ARM.exidx`, and each module's tables
+must be registered with the one unwinder (the RISC-V root's, or
+`rv_sup`'s on the ARM root). A RISC-V library or app built with
+exceptions therefore links:
+
+- `$(LIBUNIX)/build-rv/crtbegin-rv.o` first and `crtend-rv.o` last (the
+  toolchain's `crtbegin.o` / `crtend.o`): crtbegin's constructor calls
+  `__register_frame_info` (an import) with the module's tables, its
+  destructor `__deregister_frame_info`; crtend ends the tables with a zero
+  word;
+- `-T apps/app_elf_eh.ld` instead of `app_elf.ld`: it keeps `.eh_frame`
+  (which `app_elf.ld` drops) and puts `.gcc_except_table` with the
+  constants;
+- `-fexceptions -frtti` (`RV_EH_FLAGS` = `RV_FLAGS` with `app_elf_eh.ld`,
+  plus `EH_FLAGS`).
+
+```make
+x-riscv.lib: x.cpp libunix loc-riscv.txt
+	$(RV_CXX) $(RV_EH_FLAGS) $(LIBUNIX)/build-rv/crtbegin-rv.o $< $(RV_LIB_LIBS) \
+	  $(LIBUNIX)/build-rv/crtend-rv.o -o $@.full
+	$(RV_OBJCOPY) $(RV_STRIP) --localize-symbols=loc-riscv.txt \
+	  --localize-symbol=__dso_handle $@.full $@
+	rm -f $@.full
+```
+
+C++ without exceptions needs none of this: `$(RV_CXX) $(RV_FLAGS)
+$(CXX_FLAGS)` and `app_elf.ld`, as for C.
 
 **What to link in** (no crt0: a library has no `main`):
 
 | ISA | Libraries |
 |---|---|
 | ARM | `$(LIBUNIX)/build-arm/libunix-arm.a $(LIBUNIX)/build-arm/libgcc-app-arm.a` (`ARM_LIB_LIBS`): libgcc without its unwinder, since the OS has the only one |
-| RISC-V | `$(LIBUNIX)/build-rv/libunix-rv.a -lgcc` (`RV_LIB_LIBS`) |
+| RISC-V | `$(LIBUNIX)/build-rv/libunix-rv.a $(LIBUNIX)/build-rv/libgcc-app-rv.a` (`RV_LIB_LIBS`): libgcc without its DWARF unwinder (`unwind-dw2*.o`, `unwind-sjlj.o`, `unwind-c.o`), for the same reason |
 
 `make -C tests/rp2350-unix-lite/libunix` builds libunix for both ISAs.
 Don't add `-lm` (see "Names" for why); the exception is the math library
@@ -106,7 +135,7 @@ ROOT ?= ../../..
 include ../elf-app.mk
 
 ARM_LIB_LIBS = $(LIBUNIX)/build-arm/libunix-arm.a $(LIBUNIX)/build-arm/libgcc-app-arm.a
-RV_LIB_LIBS  = $(LIBUNIX)/build-rv/libunix-rv.a -lgcc
+RV_LIB_LIBS  = $(LIBUNIX)/build-rv/libunix-rv.a $(LIBUNIX)/build-rv/libgcc-app-rv.a
 
 all: x-arm.lib x-riscv.lib
 
@@ -115,8 +144,7 @@ loc-arm.txt: libunix
 	  | awk 'NF == 3 { print $$3 }' | sort -u > $@
 
 loc-riscv.txt: libunix
-	$(XPACKS_BIN)/riscv-none-elf-nm -g --defined-only $(LIBUNIX)/build-rv/libunix-rv.a \
-	  $(shell $(RV_CC) $(RV_FLAGS) -print-libgcc-file-name) 2>/dev/null \
+	$(XPACKS_BIN)/riscv-none-elf-nm -g --defined-only $(RV_LIB_LIBS) 2>/dev/null \
 	  | awk 'NF == 3 { print $$3 }' | sort -u > $@
 
 x-arm.lib: x.c libunix loc-arm.txt
@@ -187,10 +215,9 @@ What runs the app gives it and its libraries, besides `__unix_sys`
 
 | App | Symbols |
 |---|---|
-| native, both roots | `sinf`, `cosf`, `logf`, `sqrtf`, `log` (the OS's libm) |
-| native, ARM root | also the C++ runtime of `.elf` apps: `malloc`/`free`, `new`/`delete`, `std::nothrow`, exceptions, RTTI, `__unix_exit`, and the µOS++ API with `__errno` (`new_app.md`) |
+| native, both roots | `sinf`, `cosf`, `logf`, `sqrtf`, `log` (the OS's libm); the C/C++ runtime of `.elf` apps: `malloc`/`free`/`calloc`/`realloc`, `new`/`delete`, `std::nothrow`, `atexit`, guards, exceptions, RTTI, `__unix_exit`; the µOS++ API with `__errno` (`new_app.md`). RISC-V: also `__register_frame_info` / `__deregister_frame_info` (each module's frame tables) |
 | ARM guest (RISC-V root) | `arm_sup`'s table (`arm_sup_exports.h`): the C++ runtime, `malloc`/`free`, `std::nothrow`, `__unix_exit`, `__errno` |
-| RISC-V guest (ARM root) | nothing more (`rv_sup` has no exports) |
+| RISC-V guest (ARM root) | `rv_sup`'s table (`rv_sup_exports.h`): the same runtime (with the frame-table functions), `__unix_exit`, `__errno` (one per task) |
 
 Don't link libm into a library: it needs `errno`, and on RISC-V it makes
 the file about 50 KB. A native app's libraries use the OS's math
@@ -201,7 +228,6 @@ code, RISC-V about 24 KB, soft float). It is found by symbol like any
 library; app names don't list it. `m-riscv.lib` (73,684 B) reaches the
 card with `--all` or `--app` (libraries up to 1 MB), or with
 `shell.sh --push` (up to 164 KB) when the pool has a block that big free.
-C++ libraries are ARM only, because a RISC-V app has no C++ runtime.
 
 ## Shared libraries
 
@@ -360,11 +386,20 @@ it imports from (in a cycle, in the order found). At exit the app's
 destructors run, then the libraries' in reverse. A native app's are run
 by its thread; a guest's by its supervisor on Core 1 (`rv_sup`,
 `arm_sup`), which first writes its own API table into `__unix_sys`.
-`exit()` of `libc-arm.lib` (`__unix_exit`) ends the process the same way.
+`exit()` of `libc-arm.lib` / `libc-riscv.lib` (`__unix_exit`) ends the
+process the same way.
 
-C++ exceptions (ARM) cross libraries: every unit's unwind table is
-registered (native: SCL's registry, `DL_EXIDX_MAX`) and listed in the
-window header, where an ARM guest's `arm_sup` looks first.
+C++ exceptions cross libraries on both ISAs:
+- ARM: every unit's unwind table is registered (native: SCL's registry,
+  `DL_EXIDX_MAX`) and listed in the window header, where an ARM guest's
+  `arm_sup` looks first.
+- RISC-V: each module (app, unit, per-app library) registers its own
+  frame tables from its crtbegin constructor, in the process's thread (a
+  guest's: on Core 1). The OS and `rv_sup` keep the list of each process
+  and drop what is left when it ends (killed, a fault, an uncaught
+  exception), before its memory is reused. The RISC-V root registers its
+  own tables at boot (`unix_rv.ld`); its two cores' lookups are serialised
+  (`_Unwind_Find_FDE`, wrapped at link time).
 
 ### lib ls, lib rm
 
@@ -409,14 +444,17 @@ nothing else defines.
 - The same name in two library files: the first found is used. Keep
   library exports distinct.
 
-## newlib: libc-arm.lib
+## newlib: libc-arm.lib, libc-riscv.lib
 
-`libs/libc` builds all of newlib-nano's libc (`libc_nano.a` of the ARM
-compiler, hard float) as one ARM library, `libc-arm.lib` (215 KB file,
-122 KB of code, 5 KB of globals). An app that links neither libunix nor
-newlib (`nl-arm.elf`: crt0 and libgcc only) gets `printf`, `fopen`,
-`strtod`, `qsort` and the rest from it. Native ARM apps, and ARM guests
-on the RISC-V root.
+`libs/libc` builds all of newlib-nano's libc as one library per ISA:
+- `libc-arm.lib` (`libc_nano.a` of the ARM compiler, hard float): 215 KB
+  file, 122 KB of code, 5 KB of globals;
+- `libc-riscv.lib` (rv32imac, soft float): 560 KB file, 176 KB of code
+  and constants, 5 KB of globals.
+
+An app that links neither libunix nor newlib (`nl-arm.elf`,
+`nl-riscv.elf`: crt0 and libgcc only) gets `printf`, `fopen`, `strtod`,
+`qsort` and the rest from it. Native apps on both roots, and guests.
 
 **Build** (`libs/Makefile`, rule `libc-arm.lib`):
 
@@ -429,8 +467,13 @@ on the RISC-V root.
 4. `libc/calls.sh` fails the build if a short call (`BL`, `B.W`) still
    goes to an undefined symbol, since the OS may be more than 16 MB away.
 
+`libc-riscv.lib` (rule `libc-riscv.lib`): steps 1 and 3 only. Its calls
+(`auipc` pairs) reach any address, so nothing is renamed and `sys.c`'s
+`__nl_*` forwarders are ARM only.
+
 Its imports: `malloc`, `free`, `calloc`, `realloc` (the process heap of the
-OS), `__errno`, `__unix_exit`, `__unix_sys`, `__aeabi_unwind_cpp_pr0`.
+OS), `__errno`, `__unix_exit`, `__unix_sys` (ARM: also
+`__aeabi_unwind_cpp_pr0`).
 
 **`sys.c`**, newlib's system calls on libunix's API:
 
@@ -446,7 +489,8 @@ OS), `__errno`, `__unix_exit`, `__unix_sys`, `__aeabi_unwind_cpp_pr0`.
 A destructor flushes `stdio` and closes open files at exit.
 
 **errno** is the one the app gets: the OS's per-thread errno (native),
-`arm_sup`'s (ARM guest: one for Core 1). newlib's own `__errno` is left
+`arm_sup`'s (ARM guest: one for Core 1), `rv_sup`'s (RISC-V guest: one
+per task). newlib's own `__errno` is left
 out, so newlib and the app agree. What newlib writes straight into its
 `struct _reent` instead of through `__errno()` isn't seen by the app
 (`ERANGE` of `strtol`, `strtod`).
@@ -480,19 +524,19 @@ fixtures-src`), unchanged. `fmiface/` defines what SCL's test programs
 | `fmif` | both | main's symbols: `fm_var`, `fm_info`, `fm_callback`, `trace_*`, `AA`, `BB`, `s1`, `f`, `w` |
 | `myl1`, `myl2` | both | constructors, `printf` in a library, `log`, `strcat`; they import from fmif |
 | `prov`, `cons` | both | a library that imports from another |
-| `c1`, `c2`, `cpp3` | ARM | a cycle; C++, hard float, `malloc` and `new` from the OS |
-| `cppeh`, `ehx` | ARM | an exception thrown in cppeh and caught in ehx |
-| `cppsh` | ARM | a C++ constructor, a vtable, `new`/`delete` |
+| `c1`, `c2`, `cpp3` | both | a cycle; C++, floats, `malloc` and `new` from what runs the app |
+| `cppeh`, `ehx` | both | an exception thrown in cppeh and caught in ehx (RISC-V: their frame tables registered by crtbegin) |
+| `cppsh` | both | a C++ constructor, a vtable, `new`/`delete` |
 
 The shared-library tests (`libs/shared`, `libs/cbk`, this project's):
 
 | Library | ISAs | Shows |
 |---|---|---|
-| `shp` | ARM | C++, a global object (constructor counts per process), virtual classes, `new`/`delete`: shared by `sa` and `sb` |
-| `shq` | ARM | C++, imports from `shp` (shared → shared) |
+| `shp` | both | C++, a global object (constructor counts per process), virtual classes, `new`/`delete`: shared by `sa` and `sb` |
+| `shq` | both | C++, imports from `shp` (shared → shared) |
 | `shc` | both | C, a global initialised to 7 (fresh in each process) |
 | `cbk` | both | imports `app_cb`, `app_tag` from the app and `shc_sum` from `shc`: linked with its app |
-| `libc-arm.lib` | ARM | newlib-nano ("newlib: libc-arm.lib") |
+| `libc-arm.lib`, `libc-riscv.lib` | both | newlib-nano ("newlib: libc-arm.lib, libc-riscv.lib") |
 
 The test apps (`check.h`: each returns its number of failed checks):
 
@@ -500,13 +544,13 @@ The test apps (`check.h`: each returns its number of failed checks):
 |---|---|---|
 | `myl-fmif-myl1-myl2-arm.elf`, `-riscv.elf` | `myl.c` | 8 |
 | `pc-prov-cons-arm.elf`, `-riscv.elf` | `pc.c` | 1 |
-| `cyc-fmif-c1-c2-cpp3-arm.elf` | `cyc.c` | 10 |
-| `eh-cppeh-ehx-arm.elf` | `eh.c` | 3 |
-| `sh-cppsh-arm.elf` | `sh.c` | 3 |
-| `sa-arm.elf` | `sa.cpp` (shp, shq) | 6 |
-| `sb-arm.elf` | `sb.cpp` (shp, shc) | 5 |
+| `cyc-fmif-c1-c2-cpp3-arm.elf`, `-riscv.elf` | `cyc.c` | 10 |
+| `eh-cppeh-ehx-arm.elf`, `-riscv.elf` | `eh.c` | 3 |
+| `sh-cppsh-arm.elf`, `-riscv.elf` | `sh.c` | 3 |
+| `sa-arm.elf`, `-riscv.elf` | `sa.cpp` (shp, shq) | 6 |
+| `sb-arm.elf`, `-riscv.elf` | `sb.cpp` (shp, shc) | 5 |
 | `cb-arm.elf`, `-riscv.elf` | `cb.c` (cbk, shc) | 4 |
-| `nl-arm.elf` | `nl.c` (libc-arm.lib) | 8 |
+| `nl-arm.elf`, `-riscv.elf` | `nl.c` (libc-ISA.lib) | 8 |
 
 The expected values come from the sources, in each app's call order: they
 were checked by building the same sources for the PC and running them. The

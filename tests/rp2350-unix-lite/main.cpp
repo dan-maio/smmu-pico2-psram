@@ -76,6 +76,7 @@ static uint32_t crc32_ieee (const uint8_t* data, uint32_t len);
 #include "../rp2350-unix-mixt/shared/arm_sup_exports.h"
 #else
 #include "seed_apps.h"
+#include "../rp2350-unix-mixt/shared/rv_sup_exports.h"
 #endif
 
 /* Native ISA = the root's; guest ISA = what Core 1 switches to on demand. */
@@ -477,6 +478,10 @@ struct proc_slot_t
   /* C++ exceptions (step 2): libsupc++'s per-thread state (caught list,
    * uncaught count, propagating list: 12 B), one per thread of the app. */
   uint32_t       eh_globals[kMaxThreadsPerProc][3];
+  /* RISC-V: the frame tables its modules registered (crtbegin.o's
+   * constructor), dropped when it ends if their destructor did not. */
+  const void*    eh_frames[LIB_HDR_MAX + 2u];
+  uint8_t        neh;
   /* Threads made through the µOS++ API (th[2..]): the stack the OS took
    * for each from the slot heap (null: the app gave one), and the order
    * they were made in. */
@@ -554,10 +559,10 @@ struct os_alloc_scope
  * ------------------------------------------------------------------------- */
 
 /* The C++ runtime of native .ELF apps (heap, new/delete, atexit, guards,
- * exceptions) and their export table: the ARM root. The loader itself
- * (further down) is on both roots: the RISC-V root uses it for its own
- * apps and for ARM guests (whose runtime is arm_sup's). */
-#define ELF_NATIVE_RT (!ROOT_RV)
+ * exceptions) and their export table: on both roots, for the root's own
+ * apps (ARM guests on the RISC-V root use arm_sup's, RISC-V guests on the
+ * ARM root rv_sup's). */
+#define ELF_NATIVE_RT 1
 
 #if ELF_NATIVE_RT
 /* The slot heaps are guarded by the µOS++ kernel lock (SMP, nests): the
@@ -1003,6 +1008,7 @@ app_guard_abort (uint32_t*)
  *     (fatal), not the OS (libsupc++'s default prints and aborts). */
 #include <unwind.h>
 
+#if defined(__arm__)
 /* The header libsupc++ puts before each exception object: the C++ ABI's
  * __cxa_refcounted_exception for ARM EHABI. Derived from the ABI layout
  * and checked: 128 B, as in this toolchain's eh_alloc.o (add r0, #128). */
@@ -1021,6 +1027,16 @@ struct app_cxa_header_t
 };
 static_assert (sizeof (app_cxa_header_t) == 128u,
                "C++ exception header: the ABI layout changed");
+#else
+/* RISC-V (the generic Itanium ABI, _Unwind_Exception 16-byte aligned):
+ * 96 B, as in this toolchain's eh_alloc.o (addi a0, a0, 96). */
+struct app_cxa_header_t
+{
+  alignas (16) unsigned char b[96];
+};
+static_assert (sizeof (app_cxa_header_t) == 96u,
+               "C++ exception header: the ABI layout changed");
+#endif
 
 static uint32_t s_os_eh_globals[3]; /* a thread that is not an app's */
 
@@ -1070,6 +1086,88 @@ namespace __cxxabiv1
   void (*__terminate_handler) () = app_terminate;
 }
 
+#if !defined(__arm__)
+/* RISC-V: the frame tables (.eh_frame) of the kernel and of each app and
+ * library module, in libgcc's list. A module registers its own from
+ * crtbegin.o's constructor (frame_dummy) and drops it from its destructor;
+ * these wrappers keep the process's list too, so the tables of an app
+ * that ends without its destructors (killed, uncaught exception) are
+ * dropped before its memory is reused. One lock for the list: the two
+ * cores look up frames in it (_Unwind_Find_FDE, wrapped at link time). */
+extern "C" void  __register_frame_info (const void* begin, void* ob);
+extern "C" void* __deregister_frame_info (const void* begin);
+struct dwarf_eh_bases;
+extern "C" const void* __real__Unwind_Find_FDE (void* pc, dwarf_eh_bases* bases);
+static mutex_recursive s_eh_mtx{ "eh-frames" };
+
+extern "C" const void*
+__wrap__Unwind_Find_FDE (void* pc, dwarf_eh_bases* bases)
+{
+  s_eh_mtx.lock ();
+  const void* f = __real__Unwind_Find_FDE (pc, bases);
+  s_eh_mtx.unlock ();
+  return f;
+}
+
+static void
+app_register_frame_info (const void* begin, void* ob)
+{
+  proc_slot_t* p = app_self ();
+  s_eh_mtx.lock ();
+  if (p && p->neh < sizeof (p->eh_frames) / sizeof (p->eh_frames[0]))
+    {
+      p->eh_frames[p->neh++] = begin;
+      __register_frame_info (begin, ob);
+    }
+  else if (p)
+    shprintf ("[%s] too many modules with exceptions: frames of %p not registered\n",
+              p->name, begin);
+  s_eh_mtx.unlock ();
+}
+
+static void*
+app_deregister_frame_info (const void* begin)
+{
+  proc_slot_t* p  = app_self ();
+  void*        ob = nullptr;
+  s_eh_mtx.lock ();
+  for (unsigned i = 0u; p && i < p->neh; ++i)
+    if (p->eh_frames[i] == begin)
+      {
+        ob                = __deregister_frame_info (begin);
+        p->eh_frames[i]   = p->eh_frames[--p->neh];
+        break;
+      }
+  s_eh_mtx.unlock ();
+  return ob;
+}
+
+/* The end of a process: the tables still registered. */
+static void
+app_eh_frames_drop (proc_slot_t* p)
+{
+  s_eh_mtx.lock ();
+  while (p->neh != 0u)
+    (void)__deregister_frame_info (p->eh_frames[--p->neh]);
+  s_eh_mtx.unlock ();
+}
+
+/* The kernel's own tables (unix_rv.ld): libsupc++'s and the unwinder's. */
+extern "C" const char __eh_frame_start[];
+static void
+os_eh_frames_init (void)
+{
+  static uint32_t ob[8]; /* libgcc's struct object (24 B) */
+  __register_frame_info (__eh_frame_start, ob);
+}
+#else
+static void
+app_eh_frames_drop (proc_slot_t*)
+{
+}
+#endif
+
+#if defined(__arm__)
 extern "C"
 {
   /* newlib's ARM EABI memory helpers (GCC may call them by itself). */
@@ -1086,24 +1184,39 @@ extern "C"
   void __aeabi_memclr4 (void*, size_t);
   void __aeabi_memclr8 (void*, size_t);
 }
+#endif
 
 /* C++ exceptions and RTTI for .ELF apps (step 2): the OS links libsupc++'s
  * runtime and the ARM EHABI unwinder once; apps import them by name. Each
  * name is declared here as an external object with that linker name
  * (asm label), so the linker pulls it from libsupc++/libgcc; only its
  * address is used. */
+#if defined(__arm__)
+#define APP_RT_ISA_THROW(X) X (__cxa_end_cleanup)
+#define APP_RT_ISA_PR(X)                                                      \
+  X (__aeabi_unwind_cpp_pr0) X (__aeabi_unwind_cpp_pr1) X (__aeabi_unwind_cpp_pr2)
+#else
+#define APP_RT_ISA_THROW(X)
+#define APP_RT_ISA_PR(X)
+#endif
+/* type_info::operator== is out of line in ARM's libsupc++, inline in
+ * RISC-V's (merged type names). */
+#if defined(__arm__)
+#define APP_RT_ISA_RTTI(X) X (_ZNKSt9type_infoeqERKS_)
+#else
+#define APP_RT_ISA_RTTI(X)
+#endif
 #define APP_RT_SYMBOLS(X)                                                     \
   /* throwing and catching */                                               \
   X (__cxa_allocate_exception) X (__cxa_free_exception) X (__cxa_throw)     \
   X (__cxa_rethrow) X (__cxa_begin_catch) X (__cxa_end_catch)               \
-  X (__cxa_end_cleanup) X (__cxa_get_exception_ptr)                         \
+  APP_RT_ISA_THROW (X) X (__cxa_get_exception_ptr)                           \
   X (__cxa_current_exception_type) X (__cxa_call_unexpected)                \
   X (__cxa_bad_cast) X (__cxa_bad_typeid) X (_ZSt9terminatev)               \
-  /* personality routines and the unwinder (ARM EHABI) */                   \
-  X (__gxx_personality_v0) X (__aeabi_unwind_cpp_pr0)                       \
-  X (__aeabi_unwind_cpp_pr1) X (__aeabi_unwind_cpp_pr2) X (_Unwind_Resume)  \
+  /* personality routines and the unwinder */                               \
+  X (__gxx_personality_v0) APP_RT_ISA_PR (X) X (_Unwind_Resume)             \
   /* RTTI: dynamic_cast, type_info, the type-info class vtables */          \
-  X (__dynamic_cast) X (_ZNKSt9type_infoeqERKS_)                            \
+  X (__dynamic_cast) APP_RT_ISA_RTTI (X)                                    \
   X (_ZTVN10__cxxabiv117__class_type_infoE)                                 \
   X (_ZTVN10__cxxabiv120__si_class_type_infoE)                              \
   X (_ZTVN10__cxxabiv121__vmi_class_type_infoE)                             \
@@ -1168,6 +1281,7 @@ static const app_export_t g_app_exports[] = {
   APP_EXPORT ("memcmp", static_cast<int (*) (const void*, const void*, size_t)> (std::memcmp)),
   APP_EXPORT ("strlen", static_cast<size_t (*) (const char*)> (std::strlen)),
   APP_EXPORT ("strcmp", static_cast<int (*) (const char*, const char*)> (std::strcmp)),
+#if defined(__arm__)
   APP_EXPORT ("__aeabi_memcpy", __aeabi_memcpy),
   APP_EXPORT ("__aeabi_memcpy4", __aeabi_memcpy4),
   APP_EXPORT ("__aeabi_memcpy8", __aeabi_memcpy8),
@@ -1180,6 +1294,11 @@ static const app_export_t g_app_exports[] = {
   APP_EXPORT ("__aeabi_memclr", __aeabi_memclr),
   APP_EXPORT ("__aeabi_memclr4", __aeabi_memclr4),
   APP_EXPORT ("__aeabi_memclr8", __aeabi_memclr8),
+#else
+  /* The frame tables of each module (crtbegin.o's constructor). */
+  APP_EXPORT ("__register_frame_info", app_register_frame_info),
+  APP_EXPORT ("__deregister_frame_info", app_deregister_frame_info),
+#endif
   /* Exceptions and RTTI (APP_RT_SYMBOLS above). */
 #define APP_RT_ROW(s) APP_EXPORT (#s, &app_rt_##s),
   APP_RT_SYMBOLS (APP_RT_ROW)
@@ -1639,24 +1758,16 @@ static const lib_export_t g_lib_exports[] = {
 };
 #undef LIB_EXPORT
 
-#if ROOT_RV
-static loader::result<uint32_t> arm_sup_resolve (void*, std::string_view name);
-#endif
+static loader::result<uint32_t> guest_sup_resolve (void*, std::string_view name);
 
 /* What runs an app gives it and its libraries: for a native app the OS's
- * exports; for an ARM guest on the RISC-V root arm_sup's (Core 1); for a
- * RISC-V guest on the ARM root nothing (rv_sup has no exports). */
+ * exports; for a guest its supervisor's on Core 1 (arm_sup for an ARM
+ * guest on the RISC-V root, rv_sup for a RISC-V guest on the ARM root). */
 static loader::result<uint32_t>
 os_resolve (bool guest, std::string_view name)
 {
   if (guest)
-    {
-#if ROOT_RV
-      return arm_sup_resolve (nullptr, name);
-#else
-      return loader::unexpected (loader::error::SYMBOL_NOT_FOUND);
-#endif
-    }
+    return guest_sup_resolve (nullptr, name);
   for (const lib_export_t& e : g_lib_exports)
     if (name == e.name)
       return static_cast<uint32_t> (e.addr);
@@ -2239,18 +2350,26 @@ lib_link_shared (const char* filename, lib_scan_t& s, uint8_t* area, uint32_t co
   return 0;
 }
 
+/* A guest imports its C/C++ runtime from its supervisor (Core 1): an ARM
+ * guest on the RISC-V root from arm_sup (arm_sup_exports.h; the table word
+ * 7 of its vector table points at), a RISC-V guest on the ARM root from
+ * rv_sup (rv_sup_exports.h; the word at RV_SUP_EXPORTS_PTR). The table is
+ * the count, then the addresses in the names' order. Read from the image
+ * Core 0 copies to Core 1, so it can be done before Core 1 is switched. */
+#define GUEST_SUP_NAME(s) #s,
 #if ROOT_RV
-/* An ARM .ELF guest on the RISC-V root imports its C++ runtime from
- * arm_sup (Core 1): the names are in arm_sup_exports.h, the addresses in
- * the table word 7 of arm_sup's vector table points at (the count, then
- * the addresses in the same order). Read from the arm_sup image Core 0
- * copies to Core 1, so it can be done before Core 1 is switched. */
-#define ARM_SUP_NAME(s) #s,
-static const char* const g_arm_sup_names[] = { ARM_SUP_EXPORTS (ARM_SUP_NAME) };
-#undef ARM_SUP_NAME
+static const char* const g_guest_sup_names[] = { ARM_SUP_EXPORTS (GUEST_SUP_NAME) };
+#define GUEST_SUP_EXPORTS_PTR (GUEST_SUP_BASE + 4u * ARM_SUP_VEC_EXPORTS)
+#define GUEST_SUP_API_PTR     (GUEST_SUP_BASE + 4u * ARM_SUP_VEC_API)
+#else
+static const char* const g_guest_sup_names[] = { RV_SUP_EXPORTS (GUEST_SUP_NAME) };
+#define GUEST_SUP_EXPORTS_PTR RV_SUP_EXPORTS_PTR
+#define GUEST_SUP_API_PTR     RV_SUP_API_PTR
+#endif
+#undef GUEST_SUP_NAME
 
 static uint32_t
-arm_sup_word (uint32_t addr)
+guest_sup_word (uint32_t addr)
 {
   const uint32_t off = addr - GUEST_SUP_BASE;
   uint32_t       w   = 0u;
@@ -2259,23 +2378,24 @@ arm_sup_word (uint32_t addr)
   return w;
 }
 
+#if ROOT_RV
 /* SCL's unwind registry (unwind-find-exidx.c, plain C, also built for the
  * RISC-V root): the loader records there the sorted .ARM.exidx table it
  * builds for an ARM app. Core 0 asks for it and hands it to arm_sup, whose
  * unwinder runs on Core 1. */
 extern "C" uint32_t __gnu_Unwind_Find_exidx (uint32_t pc, int* pcount);
+#endif
 
 static loader::result<uint32_t>
-arm_sup_resolve (void*, std::string_view name)
+guest_sup_resolve (void*, std::string_view name)
 {
-  const uint32_t tab = arm_sup_word (GUEST_SUP_BASE + 4u * ARM_SUP_VEC_EXPORTS);
-  const uint32_t n   = arm_sup_word (tab);
-  for (uint32_t i = 0u; i < n && i < sizeof (g_arm_sup_names) / sizeof (g_arm_sup_names[0]); ++i)
-    if (name == g_arm_sup_names[i])
-      return arm_sup_word (tab + 4u + 4u * i);
+  const uint32_t tab = guest_sup_word (GUEST_SUP_EXPORTS_PTR);
+  const uint32_t n   = guest_sup_word (tab);
+  for (uint32_t i = 0u; i < n && i < sizeof (g_guest_sup_names) / sizeof (g_guest_sup_names[0]); ++i)
+    if (name == g_guest_sup_names[i])
+      return guest_sup_word (tab + 4u + 4u * i);
   return loader::unexpected (loader::error::SYMBOL_NOT_FOUND);
 }
-#endif /* ROOT_RV */
 
 static mutex_recursive s_scl_mtx{ "scl" };
 extern "C" void
@@ -3580,6 +3700,9 @@ build_id_compute (void)
     }
 #endif
   h = fnv1a (h, GUEST_SUP_BIN, sizeof (GUEST_SUP_BIN));
+#if !ROOT_RV
+  h = fnv1a (h, g_seed_rv_sup_xip_bin, sizeof (g_seed_rv_sup_xip_bin)); /* guests link to it */
+#endif
   g_build_id = h;
 }
 
@@ -3899,7 +4022,7 @@ elf_split_bytes (const uint8_t* f, uint32_t flen, uint32_t* code, uint32_t* data
 /* What an app needs from the SRAM pool: its UNIX_APP_NEEDS record (the
  * section .unix_needs of its file), a field left 0 taking the default of
  * os_config.json; each rounded up to the pool's 32 bytes, a stack capped at
- * 64 KB. RISC-V apps get no heap (they have no allocator). */
+ * 64 KB. Both ISAs get a heap (the OS's runtime, rv_sup's or arm_sup's). */
 struct app_needs_t
 {
   uint32_t stack, heap, thread_stack;
@@ -3908,7 +4031,7 @@ struct app_needs_t
 };
 
 static app_needs_t
-elf_needs (const uint8_t* f, uint32_t flen, bool rv_app)
+elf_needs (const uint8_t* f, uint32_t flen)
 {
   app_needs_t n{ DEFAULT_STACK_KB * 1024u, DEFAULT_HEAP_KB * 1024u, THREAD_STACK_KB * 1024u, false,
                  false };
@@ -3951,7 +4074,7 @@ elf_needs (const uint8_t* f, uint32_t flen, bool rv_app)
   auto round = [] (uint32_t v) { return (v + kPoolAlign - 1u) & ~(kPoolAlign - 1u); };
   n.stack        = round (n.stack < kStackMax ? n.stack : kStackMax);
   n.thread_stack = round (n.thread_stack < kStackMax ? n.thread_stack : kStackMax);
-  n.heap         = rv_app ? 0u : round (n.heap < kPoolBytes ? n.heap : kPoolBytes);
+  n.heap         = round (n.heap < kPoolBytes ? n.heap : kPoolBytes);
   return n;
 }
 
@@ -4153,21 +4276,17 @@ elf_load (proc_slot_t* p, const char* filename, const uint8_t* file, uint32_t fl
    * again at app_entry), so a constructor may already call printf. */
   if (us && sys)
     *reinterpret_cast<const unix_api_t**> (us) = sys;
-#if ELF_NATIVE_RT
   if (!guest)
     app_heap_init (p, heap_lo, heap_hi);
-#else
-  /* An ARM guest: libunix's __unix_sys is arm_sup's table (vector word 8);
-   * its heap follows its globals, run by arm_sup (Core 1). */
-  if (guest)
+  else
     {
+      /* A guest: libunix's __unix_sys is its supervisor's table; its heap
+       * follows its globals, run by the supervisor (Core 1). */
       if (us)
-        *reinterpret_cast<uint32_t*> (us)
-            = arm_sup_word (GUEST_SUP_BASE + 4u * ARM_SUP_VEC_API);
+        *reinterpret_cast<uint32_t*> (us) = guest_sup_word (GUEST_SUP_API_PTR);
       p->heap_lo = heap_lo;
       p->heap_hi = heap_hi > heap_lo ? heap_hi : heap_lo;
     }
-#endif
   *entry_off = (entry & ~1u) - base;
   return 0;
 }
@@ -4190,10 +4309,7 @@ cache_set_unix_sys (uint8_t* data_blk, uint32_t off, bool has, bool guest)
     return;
   if (guest)
     {
-#if ROOT_RV
-      *reinterpret_cast<uint32_t*> (data_blk + off)
-          = arm_sup_word (GUEST_SUP_BASE + 4u * ARM_SUP_VEC_API);
-#endif
+      *reinterpret_cast<uint32_t*> (data_blk + off) = guest_sup_word (GUEST_SUP_API_PTR);
       return;
     }
   *reinterpret_cast<const unix_api_t**> (data_blk + off) = &g_unix_api;
@@ -5302,6 +5418,7 @@ elf_release (proc_slot_t* p)
   /* Its SRAM: the regions its heap grew by, the block, and the second
    * thread's stack if it has one. */
 #if ELF_NATIVE_RT
+  app_eh_frames_drop (p); /* before its globals and libraries' are reused */
   {
     scheduler::kernel_critical_section scs;
     app_heap_drop (p);
@@ -6654,7 +6771,7 @@ proc_spawn (unsigned slot, const char* filename, int nargs, char* const* args)
    * that what the loader places from the start stays below it. */
   uint32_t file_at = (area_sz - flen) & ~3u;
   std::memmove (area + file_at, area, flen);
-  const app_needs_t nd = elf_needs (area + file_at, flen, machine == 243u);
+  const app_needs_t nd = elf_needs (area + file_at, flen);
   /* UNIX_CODE_IN_SRAM: the whole app in its pool block, as without PSRAM.
    * The file moves from the app-area gap into the pool's largest block,
    * and the gap is given back: no cache, no libraries. */
@@ -9169,8 +9286,20 @@ run_shell_cmd (const char* line, bool echo_prompt)
         }
       /* Benchmark on the top 256 KB scratch tail of Partition 2 (outside the
        * active swap range), serialized cleanly under tlb_port_lock(). */
-      static uint32_t s_bench_w[1024] __attribute__ ((aligned (16)));
-      static uint32_t s_bench_r[1024] __attribute__ ((aligned (16)));
+      /* Its two 4 KB buffers in a pool block (32-byte aligned) while it
+       * runs: in .bss they took 8 KB from the RISC-V root's µOS++ heap. */
+      struct bench_buf_t
+      {
+        uint32_t w[1024], r[1024];
+      };
+      pool_tmp<bench_buf_t> bb;
+      if (!bb.p)
+        {
+          shprintf ("  sdbench: no 8 KB free in the SRAM pool\n");
+          return -1;
+        }
+      uint32_t (&s_bench_w)[1024] = bb.p->w;
+      uint32_t (&s_bench_r)[1024] = bb.p->r;
       constexpr uint32_t kPages   = 64u; /* 64 x 4 KB = 256 KB */
       uint32_t           base_lba = g_sd_info.swap_lba
                           + ((g_sd_info.swap_bytes - (256u << 10)) >> 9);
@@ -9595,6 +9724,9 @@ os_main (int argc, char* argv[])
 #if ELF_NATIVE_RT
   uos_api_init (); /* the µOS++ API of apps: their memory resource */
 #endif
+#if ROOT_RV
+  os_eh_frames_init (); /* the kernel's unwind tables, for apps' exceptions */
+#endif
 
   tlb_uos_cfg_t cfg;
   std::memset (&cfg, 0, sizeof (cfg));
@@ -9716,8 +9848,16 @@ os_main (int argc, char* argv[])
       aprintf ("%s %s (%lu B)%s", (i % 4u) ? "," : "\n ", sa.name,
                static_cast<unsigned long> (sa.size), ok ? "" : " [WRITE FAILED]");
     }
+#if ROOT_RV
   aprintf ("\nGuest supervisor: %u B\n\n",
            static_cast<unsigned> (sizeof (GUEST_SUP_BIN)));
+#else
+  aprintf ("\nGuest supervisor: %u B in SRAM, %u B in flash (its C++ runtime)\n\n",
+           static_cast<unsigned> (sizeof (GUEST_SUP_BIN)),
+           static_cast<unsigned> (sizeof (g_seed_rv_sup_xip_bin)));
+  check (reinterpret_cast<uintptr_t> (g_seed_rv_sup_xip_bin) == RV_SUP_XIP_BASE,
+         "rv_sup: its flash part is where it was linked for (unix.ld)");
+#endif
 
   /* µOS++ SMP: unpinned threads use both CPUs. */
   check (sched_spin_test () == 3u,
@@ -10064,6 +10204,12 @@ os_main (int argc, char* argv[])
   lib_test ("cyc-fmif-c1-c2-cpp3-arm.elf");
   lib_test ("eh-cppeh-ehx-arm.elf");
   lib_test ("sh-cppsh-arm.elf");
+  /* The same C++ libraries for RISC-V: its runtime is the RISC-V root's
+   * own, or rv_sup's on the ARM root; exceptions unwind with the frame
+   * tables each module registers (crtbegin-rv.o). */
+  lib_test ("cyc-fmif-c1-c2-cpp3-riscv.elf");
+  lib_test ("eh-cppeh-ehx-riscv.elf");
+  lib_test ("sh-cppsh-riscv.elf");
   /* Shared libraries (docs/libraries.md, "Shared libraries"): two C++
    * apps share shp; shq imports from shp; cbk imports from the app (it is
    * linked with it, shc stays shared); newlib as libc-arm.lib. Each runs
@@ -10075,29 +10221,37 @@ os_main (int argc, char* argv[])
       lib_test ("cb-arm.elf");
       lib_test ("cb-riscv.elf");
       lib_test ("nl-arm.elf");
+      lib_test ("sa-riscv.elf");
+      lib_test ("sb-riscv.elf");
+      lib_test ("nl-riscv.elf");
     }
   if (s_flash_ready && !s_cache_disabled && s_dir_copy >= 0)
     {
-      /* One copy of shp per slot, whatever the apps that use it. */
-      unsigned per_slot[kMaxProcs] = {}, copies = 0u;
+      /* One copy of shp per slot (and ISA), whatever the apps that use it. */
+      unsigned per_slot[2][kMaxProcs] = {}, copies = 0u;
       pool_tmp<flash_obj_hdr> ht;
       for (unsigned i = 1u; ht.p != nullptr && i < kFlashDirEntries; ++i)
         {
           flash_dir_ent e;
           std::memcpy (&e, dir_ent_at (s_dir_copy, i), sizeof (e));
           if (ent_valid (e) && e.kind == FK_LIBUNIT && e.reserved[0] >= 1u
-              && e.reserved[0] <= kMaxProcs && obj_read (e, ht.p)
-              && strcasecmp (ht.p->libfiles[0].name, "shp-arm.lib") == 0)
+              && e.reserved[0] <= kMaxProcs && obj_read (e, ht.p))
             {
-              per_slot[e.reserved[0] - 1u]++;
-              copies++;
+              const int isa = strcasecmp (ht.p->libfiles[0].name, "shp-arm.lib") == 0     ? 0
+                              : strcasecmp (ht.p->libfiles[0].name, "shp-riscv.lib") == 0 ? 1
+                                                                                          : -1;
+              if (isa >= 0)
+                {
+                  per_slot[isa][e.reserved[0] - 1u]++;
+                  copies++;
+                }
             }
         }
       bool one = true;
       for (unsigned k = 0u; k < kMaxProcs; ++k)
-        one = one && per_slot[k] <= 1u;
+        one = one && per_slot[0][k] <= 1u && per_slot[1][k] <= 1u;
       if (copies != 0u)
-        check (one, "shared libraries: shp-arm.lib has one copy per slot (sa and sb share it)");
+        check (one, "shared libraries: shp-arm.lib and shp-riscv.lib have one copy per slot (sa and sb share it)");
     }
   /* .ELF apps of both ISAs from one source (OPER, tests/rp2350-unix-mixt):
    * on either root, one runs natively and the other as a guest on Core 1,

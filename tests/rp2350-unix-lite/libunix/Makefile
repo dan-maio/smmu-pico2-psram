@@ -1,15 +1,22 @@
 # Makefile - builds libunix for .ELF apps, for both ISAs:
 #
 #   build-arm/  crt0-arm.o, libunix-arm.a, libgcc-app-arm.a
-#   build-rv/   crt0-rv.o,  libunix-rv.a
+#   build-rv/   crt0-rv.o,  libunix-rv.a, libgcc-app-rv.a,
+#               crtbegin-rv.o, crtend-rv.o
 #
 #   - crt0: the start (app_entry), which calls main (argc, argv);
 #   - libunix: printf, string functions, the calls into the OS;
 #   - libgcc-app-arm.a: ARM libgcc without its unwinder (unwind-arm.o,
 #     libunwind.o, pr-support.o, unwind-c.o). The OS has the one unwinder
 #     and exports it; with the full libgcc, a C++ app with exceptions would
-#     carry a second copy (about 10 KB). RISC-V apps link -lgcc as it is
-#     (its unwinder is in libgcc_eh.a, not libgcc.a).
+#     carry a second copy (about 10 KB).
+#   - libgcc-app-rv.a: the same for RISC-V (unwind-dw2.o, unwind-dw2-fde.o,
+#     unwind-sjlj.o, unwind-c.o): the OS (RISC-V root) or rv_sup (ARM root)
+#     has the one DWARF unwinder.
+#   - crtbegin-rv.o / crtend-rv.o: the toolchain's, for a RISC-V C++ app or
+#     library with exceptions: first and last in its link, they register
+#     its frame tables (.eh_frame) with that unwinder from a constructor
+#     and end them (../apps/app_elf_eh.ld keeps .eh_frame).
 #
 # An app links them into its -r object:
 #
@@ -50,7 +57,8 @@ LIB_SRC = sys.c stdio.c string.c
 
 all: arm rv
 arm: $(ARM_OUT)/crt0-arm.o $(ARM_OUT)/libunix-arm.a $(ARM_OUT)/libgcc-app-arm.a
-rv:  $(RV_OUT)/crt0-rv.o $(RV_OUT)/libunix-rv.a
+rv:  $(RV_OUT)/crt0-rv.o $(RV_OUT)/libunix-rv.a $(RV_OUT)/libgcc-app-rv.a \
+     $(RV_OUT)/crtbegin-rv.o $(RV_OUT)/crtend-rv.o
 
 # ---- ARM ----
 LIBGCC = $(shell $(ARM_CC) -mcpu=cortex-m33 -mthumb -mfloat-abi=hard \
@@ -72,6 +80,17 @@ $(ARM_OUT)/libunix-arm.a: $(LIB_SRC:%.c=$(ARM_OUT)/%.o)
 	$(ARM_AR) rcs $@ $^
 
 # ---- RISC-V ----
+RV_ARCH      = -march=rv32imac_zicsr_zifencei_zba_zbb_zbs -mabi=ilp32
+RV_LIBGCC    = $(shell $(RV_CC) $(RV_ARCH) -print-libgcc-file-name)
+RV_LIBGCC_UNWIND = unwind-dw2.o unwind-dw2-fde.o unwind-sjlj.o unwind-c.o
+
+$(RV_OUT)/libgcc-app-rv.a: $(RV_LIBGCC) | $(RV_OUT)
+	install -m 644 $< $@
+	$(RV_AR) d $@ $(RV_LIBGCC_UNWIND)
+
+$(RV_OUT)/crtbegin-rv.o $(RV_OUT)/crtend-rv.o: $(RV_OUT)/crt%-rv.o: | $(RV_OUT)
+	install -m 644 $(shell $(RV_CC) $(RV_ARCH) -print-file-name=crt$*.o) $@
+
 $(RV_OUT)/%.o: %.c unix.h ../unix_abi.h | $(RV_OUT)
 	$(RV_CC) $(RV_FLAGS) -c $< -o $@
 

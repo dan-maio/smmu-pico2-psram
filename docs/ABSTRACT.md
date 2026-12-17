@@ -203,8 +203,9 @@ selects `ROOT_RV = 1`):
   SRAM. Arm apps (`.ELF`, `e_machine` = ARM) run natively as unpinned SMP
   threads across both cores (`AFF=0+1`). Launching a RISC-V app takes Core 1
   offline via
-  `scheduler::cpu_online(1, false)`, loads the 2.8 KB Hazard3 guest supervisor
-  (`rv_sup.bin` at `0x2007E000`), sets `ARCHSEL = 0x2`, resets Core 1, and
+  `scheduler::cpu_online(1, false)`, loads the Hazard3 guest supervisor
+  (`rv_sup.bin`, 5.3 KB at `0x2007C000`; its C++ runtime runs from flash at
+  `0x103F0000`), sets `ARCHSEL = 0x2`, resets Core 1, and
   serves its syscalls/VRAM traps through the shared `0x2007F000` mailbox. When
   the last RISC-V app exits or is killed, Core 1 automatically switches back to
   Cortex-M33 SMP.
@@ -418,7 +419,7 @@ guest supervisor + `0x2007F000` mailbox:
 /* ARM root (unix.ld) — RISC-V root (unix_rv.ld) differs only in sizes */
 MEMORY {
   FLASH (rx)  : ORIGIN = 0x10000000, LENGTH = 16M
-  RAM   (rwx) : ORIGIN = 0x20000000, LENGTH = 504K /* RV32 root: 488K */
+  RAM   (rwx) : ORIGIN = 0x20000000, LENGTH = 496K /* RV32 root: 488K */
   VRAM  (rw)  : ORIGIN = 0x60000000, LENGTH = 256M /* virtual window! */
 }
 
@@ -455,8 +456,8 @@ SECTIONS {
 
 - **`.embedded_block` in `FLASH`:** carries the RP2350 `IMAGE_DEF` block telling
   the boot ROM whether to start both cores as Arm Cortex-M33 or Hazard3 RISC-V.
-- **Top-of-SRAM reservation:** `RAM` stops at `504K` (`0x2007E000`) on the ARM
-  root (leaving 8 KB for `rv_sup.bin`, mailbox, and stack) and at `488K`
+- **Top-of-SRAM reservation:** `RAM` stops at `496K` (`0x2007C000`) on the ARM
+  root (leaving 16 KB for `rv_sup.bin`, 8 KB, the mailbox, and stack) and at `488K`
   (`0x2007A000`) on the RISC-V root (leaving 24 KB for `arm_sup.bin`, mailbox,
   and stack).
 - **Hot `libtlb_smmu` & `.psram_ram` in `RAM AT > FLASH`:** `EXCLUDE_FILE`
@@ -481,7 +482,7 @@ the compiler makes with `-r` (`ET_REL`), with no packer and no host tool. At
 
 - runs it from the flash code cache when it is there; else reads it into
   the PSRAM app area (its 256 KB code part at `0x11080000`; without PSRAM,
-  into the largest free block of the **SRAM pool**: 184 KB on the ARM root,
+  into the largest free block of the **SRAM pool**: 204 KB on the ARM root,
   164 KB on the RISC-V root);
 - runs it natively if its `e_machine` is the root's ISA, else as a guest on
   Core 1 — the app source does not need to know which root is booted;

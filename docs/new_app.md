@@ -79,7 +79,7 @@ unless a step says otherwise.
 | Global and static variables are fine | `.data` and `.bss` are placed in the process's block of the SRAM pool |
 | C or C++. C++ without a runtime on RISC-V: no `new`, no exceptions, no RTTI, no global objects with constructors | the C++ runtime (`new`, `__cxa_*`, the unwinder) is in the ARM root's OS, for native ARM apps only (Section 12) |
 | With PSRAM: the file fits in the largest free gap of the 512 KB PSRAM app area (`free`), and globals + heap + main stack in a free block of the **SRAM pool** (184 KB ARM, 164 KB RISC-V, shared by up to 6 apps). Without PSRAM: the file, and what the loader places + heap + stack, must fit in the pool's largest free block. Built-in apps: at most the root's pool − 1 B; pushed: 164 KB | `exec` reads the file into the app area (or the pool) and places the sections from the start (Section 7) |
-| Stack 16 KB, heap 8 KB (ARM apps; RISC-V apps have no heap), second-thread stack 4 KB, unless the app declares other sizes with `UNIX_APP_NEEDS` (Section 13) | `exec` sizes the app's pool block from the declaration |
+| Stack 16 KB, heap 8 KB, second-thread stack 4 KB, unless the app declares other sizes with `UNIX_APP_NEEDS` (Section 13) | `exec` sizes the app's pool block from the declaration |
 | A file name `name-arm.elf` / `name-riscv.elf` (at most 63 characters; with libraries `name-lib1-lib2-arm.elf`), e.g. `tpc-riscv.elf` | the convention for every app (`libraries.md`); the board's FAT32 code reads long names in the root folder |
 | Check `sys_should_stop()` in long loops | that is how `kill` and Ctrl-C stop an app |
 
@@ -556,7 +556,7 @@ size.
 
 Without PSRAM, `mat-riscv.elf` needs the biggest block while it loads:
 its 29,740-byte file above the 10,880 placed bytes, about 40 KB; once
-loaded, it keeps 10,880 + 16 KB of stack (a RISC-V app has no heap).
+loaded, it keeps 10,880 + 16 KB of stack + 8 KB of heap.
 
 ## 7.1 The flash code cache (with PSRAM)
 
@@ -944,11 +944,12 @@ constructors and destructors, `atexit`, exceptions and RTTI, with the same
 names; `docs/cpp_apps_design.md` Sections 7 and 9). So an ARM C++ app such as
 CPPDEMO or CPPEH runs on either root without being rebuilt.
 
-A RISC-V app has no C++ runtime behind it, natively on the RISC-V root or
-as a guest on the ARM root: no heap, no exceptions, no `atexit`, so a global
-object with a destructor is refused at load. Constructors and
-`.fini_array` destructors run. A C++ app that needs no runtime (as OPER)
-runs everywhere.
+A RISC-V app has the same C++ runtime behind it, natively on the RISC-V
+root (the kernel's) or as a guest on the ARM root (`rv_sup`'s): heap,
+`new`/`delete`, `atexit`, guards, exceptions and RTTI. RISC-V unwinds with
+DWARF frame tables: an app or library built with exceptions links the
+toolchain's crtbegin/crtend and keeps `.eh_frame` (`docs/libraries.md`,
+"RISC-V C++ and exceptions").
 
 ## 12.4 The µOS++ API: UOSAPI (ARM root, native only)
 
@@ -1025,8 +1026,7 @@ and it cannot use libraries. Example: `tests/rp2350-unix-mixt/insram/`.
   version, `stack`, `heap`, `thread_stack`, `flags`) in the section
   `.unix_needs`; `exec` reads it from the file. A field left out (0) takes
   the default of `os_config.json`.
-- `exec` rounds each size up to 32 bytes; a stack is capped at 64 KB. A
-  RISC-V app gets no heap whatever it asks (it has no allocator).
+- `exec` rounds each size up to 32 bytes; a stack is capped at 64 KB.
 - Everything comes out of the SRAM pool while the app runs, so ask only
   for what the app uses; `free` shows the pool (`Proc Pool`). Big buffers
   belong in virtual memory (`mmap`, `sys_vmalloc`).

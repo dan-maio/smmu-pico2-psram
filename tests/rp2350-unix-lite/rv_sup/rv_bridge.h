@@ -11,8 +11,17 @@
 
 #include <stdint.h>
 
-#define RV_SUP_BASE        0x2007E000u /* 4 KB supervisor text/data/bss */
-#define RV_SUP_ENTRY       0x2007E200u /* fixed rv_start entry point */
+#define RV_SUP_BASE        0x2007C000u /* 8 KB: the supervisor and the C core of guests */
+#define RV_SUP_ENTRY       0x2007C200u /* rv_start */
+/* Its C++ runtime (libsupc++, libgcc's unwinder, their frame tables): in
+ * flash, at a fixed place of the ARM root's image below the app store
+ * (unix.ld), run in place by Core 1. */
+#define RV_SUP_XIP_BASE    0x103F0000u
+#define RV_SUP_XIP_SIZE    0x10000u
+/* Two words before rv_start: the export table (rv_sup_exports.h: the count,
+ * then the addresses) and &g_rv_api (libunix's __unix_sys of a guest). */
+#define RV_SUP_EXPORTS_PTR (RV_SUP_BASE + 0x1F8u)
+#define RV_SUP_API_PTR     (RV_SUP_BASE + 0x1FCu)
 #define RV_BRIDGE_ADDR     0x2007F000u /* 1 KB shared ARM<->RV32 mailbox */
 #define RV_SUP_STACK_TOP   0x20080000u /* 3 KB supervisor stack (top of 512K) */
 #define RV_SUP_ALIVE_MAGIC 0x52563332u /* "RV32" */

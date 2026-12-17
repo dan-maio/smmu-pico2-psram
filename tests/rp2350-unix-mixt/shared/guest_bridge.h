@@ -13,13 +13,18 @@
 #include <stdint.h>
 
 /* Core 1 guest supervisor placement (top of 512 KB main SRAM, below Scratch X/Y):
- *   - Hazard3 RV32 supervisor (under ARM Root): 0x2007E000 (4 KB)
+ *   - Hazard3 RV32 supervisor (under ARM Root): 0x2007C000 (8 KB), its C++
+ *     runtime in flash at 0x103F0000 (64 KB, the ARM root's image)
  *   - ARM Cortex-M33 supervisor (under RV32 Root): 0x2007A000 (20 KB)
  *   - Shared RPC mailbox (both roots):          0x2007F000 (1 KB)
  *   - Guest supervisor stack top (both roots):  0x20080000 (3 KB)
  */
-#define RV_SUP_BASE         0x2007E000u
-#define RV_SUP_ENTRY        0x2007E200u
+#define RV_SUP_BASE         0x2007C000u
+#define RV_SUP_ENTRY        0x2007C200u
+#define RV_SUP_XIP_BASE     0x103F0000u
+#define RV_SUP_XIP_SIZE     0x10000u
+#define RV_SUP_EXPORTS_PTR  (RV_SUP_BASE + 0x1F8u) /* rv_sup_exports.h table */
+#define RV_SUP_API_PTR      (RV_SUP_BASE + 0x1FCu) /* &g_rv_api */
 #define RV_SUP_ALIVE_MAGIC  0x52563332u /* "RV32" */
 
 #define ARM_SUP_BASE        0x2007A000u

@@ -330,9 +330,10 @@ app's registers and stack and Core 0 is a RISC-V core.
   exception state and atexit list, sets up the heap, runs `.init_array`,
   calls `app_entry`, runs the atexit list and `.fini_array`, and ends the
   task with the exit code.
-- **RISC-V guests** (`rv_sup`, on the ARM root) have no runtime: no
-  imports but their libraries' (no heap, no `atexit`); `rv_sup` runs the
-  constructors and `.fini_array`.
+- **RISC-V guests** (`rv_sup`, on the ARM root): the same, with
+  `rv_sup`'s table (`rv_sup_exports.h`): heap (the slot's, fixed: a guest's
+  doesn't grow), `new`/`delete`, `atexit`, exceptions (DWARF frame tables,
+  registered by each module), RTTI, `errno`.
 - A guest gets no threads (`thread_create` returns `-1`) and shares Core 1
   cooperatively with the other guests.
 
@@ -376,9 +377,9 @@ app's registers and stack and Core 0 is a RISC-V core.
 
 | | ARM root | RISC-V root |
 |---|---|---|
-| RAM in the linker script | 504 KB (top 8 KB: `rv_sup`, mailbox, its stack) | 488 KB (top 24 KB: `arm_sup` 20 KB, mailbox, its stack) |
-| guest supervisor | `rv_sup.bin`, 3,244 B | `arm_sup.bin`, 18,512 B: the supervisor and the C++ runtime of ARM guests (libsupc++, the unwinder; built with `-ffunction-sections -Wl,--gc-sections`) |
-| C++ runtime in the kernel | the full libsupc++ and the unwinder, about 14 KB of flash | none |
+| RAM in the linker script | 496 KB (top 16 KB: `rv_sup` 8 KB, mailbox, its stack) | 488 KB (top 24 KB: `arm_sup` 20 KB, mailbox, its stack) |
+| guest supervisor | `rv_sup.bin`, 5,412 B in SRAM (the supervisor and the C core of RISC-V guests: heap, exit, errno, atexit), and `rv_sup_xip.bin`, 33,864 B, in flash at `0x103F0000` (libsupc++, libgcc's DWARF unwinder, their frame tables) | `arm_sup.bin`, 18,744 B: the supervisor and the C++ runtime of ARM guests (libsupc++, the unwinder; built with `-ffunction-sections -Wl,--gc-sections`) |
+| C++ runtime in the kernel | the full libsupc++ and the ARM EHABI unwinder, about 10 KB of flash | the full libsupc++ and libgcc's DWARF unwinder, about 32 KB of flash, with the kernel's frame tables (registered at boot) |
 | what is left | 26,208 B free above the stack (the µOS++ heap is a fixed 32 KB) | the µOS++ heap: 44,976 B |
 
 The RISC-V root's µOS++ heap is what is left between its `.bss` and

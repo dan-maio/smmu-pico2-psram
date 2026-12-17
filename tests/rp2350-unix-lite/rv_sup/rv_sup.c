@@ -9,6 +9,7 @@
  *      simultaneous RISC-V PIC userland apps on Core 1!
  *   3. Native RISC-V unix_api_t syscall table forwarding syscalls over the
  *      shared SRAM RPC mailbox (0x2007F000) to Core 0.
+ *   4. The C and C++ runtime of RISC-V .ELF guests (rv_rt.c).
  */
 
 #include "../unix_abi.h"
@@ -31,7 +32,10 @@ static uint32_t* g_task_sp[RV_MAX_TASKS];
 static uint32_t  g_task_wake_us[RV_MAX_TASKS];
 static uint8_t   g_task_sleeping[RV_MAX_TASKS];
 static uint8_t   g_task_live[RV_MAX_TASKS];
-static uint32_t  g_cur_slot = 0u;
+uint32_t         g_cur_slot = 0u; /* the running task (rv_rt.c) */
+
+void rv_rt_init (void);
+void rv_rt_task_drop (uint32_t slot);
 
 /* Synchronous RPC call from Core 1 (Hazard3) to Core 0 (ARM proxy thread). */
 static int32_t
@@ -86,6 +90,7 @@ rv_abort_task (uint32_t* regs, uint32_t mcause, uint32_t va, uint32_t insn)
   b->bad_va      = va;
   b->bad_insn    = insn;
   /* Redirect task return to rv_task_finish(slot, -99) safely! */
+  rv_rt_task_drop (g_cur_slot); /* its frame tables (C++ exceptions) */
   g_task_live[g_cur_slot]             = 0u;
   b->tasks[g_cur_slot].exit_code      = -99;
   __asm__ volatile ("fence w,w" ::: "memory");
@@ -550,7 +555,7 @@ rv_sys_flash_mmap_rw (const char* name, uint32_t* size)
   return rv_sys_flash_mmap_w (name, size, 1u);
 }
 
-static const unix_api_t g_rv_api = {
+const unix_api_t g_rv_api = {
   rv_sys_puts,          rv_sys_put_hex,       rv_sys_put_dec,
   rv_sys_mmap,          rv_sys_munmap,        rv_sys_mprotect,
   rv_sys_vmalloc,       rv_sys_vfree,         rv_sys_getpid,
@@ -567,47 +572,13 @@ static const unix_api_t g_rv_api = {
 void
 rv_task_finish (uint32_t slot, int32_t rc)
 {
+  rv_rt_task_drop (slot); /* the frame tables its destructors did not drop */
   g_task_live[slot]             = 0u;
   g_task_sleeping[slot]         = 0u;
   RV_BRIDGE->tasks[slot].exit_code = rc;
   __asm__ volatile ("fence w,w" ::: "memory");
   RV_BRIDGE->tasks[slot].state  = RV_TASK_DONE;
   rv_ctx_switch (&g_task_sp[slot], g_sched_sp);
-}
-
-static void
-rv_run_array (uint32_t base, uint32_t count, int reverse)
-{
-  const uint32_t* a = (const uint32_t*)(uintptr_t)base;
-  for (uint32_t k = 0u; k < count; ++k)
-    {
-      uint32_t f = a[reverse ? count - 1u - k : k];
-      if (f != 0u && f != 0xFFFFFFFFu)
-        ((void (*) (void))(uintptr_t)f) ();
-    }
-}
-
-/* The task, on its own stack (rv_task_trampoline): its libraries'
- * constructors (after writing their __unix_sys), its own, app_entry, then
- * the destructors in reverse. Never returns. */
-void
-rv_task_run (uint32_t slot)
-{
-  rv_task_slot_t* t = &RV_BRIDGE->tasks[slot];
-  lib_hdr_t*      h = (lib_hdr_t*)(uintptr_t)t->lib_hdr;
-  uint32_t        n = (h && h->nlibs <= LIB_HDR_MAX) ? h->nlibs : 0u;
-  if (h)
-    h->sys = (uint32_t)(uintptr_t)&g_rv_api;
-  for (uint32_t i = 0u; i < n; ++i)
-    rv_run_array (h->rt[i].init_base, h->rt[i].init_count, 0);
-  rv_run_array (t->init_base, t->init_count, 0);
-  int32_t (*entry) (const unix_api_t*, uint32_t)
-      = (int32_t (*) (const unix_api_t*, uint32_t))(uintptr_t)(t->code_addr + t->entry_off);
-  int32_t rc = entry (&g_rv_api, t->arg);
-  rv_run_array (t->fini_base, t->fini_count, 1);
-  for (uint32_t i = n; i > 0u; --i)
-    rv_run_array (h->rt[i - 1u].fini_base, h->rt[i - 1u].fini_count, 1);
-  rv_task_finish (slot, rc);
 }
 
 static void
@@ -633,6 +604,7 @@ void
 rv_sup_main (void)
 {
   rv_bridge_t* b = RV_BRIDGE;
+  rv_rt_init (); /* its own frame tables and constructors */
   for (unsigned i = 0u; i < RV_MAX_TASKS; ++i)
     {
       g_task_live[i]     = 0u;

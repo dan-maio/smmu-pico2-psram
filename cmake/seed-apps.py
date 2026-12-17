@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""seed-apps.py OUT [--max BYTES] [--sup NAME=FILE] [FAT.NAME=FILE...] -- write the C
-header the OS installs its apps from:
+"""seed-apps.py OUT [--max BYTES] [--sup NAME=FILE] [--sup-xip NAME=FILE] [FAT.NAME=FILE...]
+-- write the C header the OS installs its apps from:
 - `g_seed_<NAME>_bin[]`: the guest supervisor (not a file on the SD card);
+- `g_seed_<NAME>_xip_bin[]`: its part that runs from flash (rv_sup), in
+  section .rv_sup_xip;
 - `g_seed_apps[]` / `g_seed_napps`: the apps written to the SD card at
   boot, name + bytes, in the order given.
 --max: the largest app file exec takes without PSRAM (it reads the file into
@@ -29,6 +31,14 @@ out = ["#pragma once", "#include <stdint.h>"]
 if args[:1] == ["--sup"]:
     name, path = args[1].split("=", 1)
     out.append(c_array(f"g_seed_{name}_bin", pathlib.Path(path).read_bytes()))
+    args = args[2:]
+if args[:1] == ["--sup-xip"]:
+    # rv_sup's flash part: linked for a fixed flash address, which the ARM
+    # root's linker script gives this section (unix.ld, .rv_sup_xip).
+    name, path = args[1].split("=", 1)
+    data = pathlib.Path(path).read_bytes()
+    out.append(f'__attribute__ ((section (".rv_sup_xip"), used)) '
+               + c_array(f"g_seed_{name}_xip_bin", data))
     args = args[2:]
 
 rows, seen = [], set()

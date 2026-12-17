@@ -7,7 +7,7 @@ ENTRY(_entry_point)
 
 MEMORY {
     FLASH (rx)  : ORIGIN = 0x10000000, LENGTH = 16M
-    RAM   (rwx) : ORIGIN = 0x20000000, LENGTH = 504K /* top 16K reserved for RV32 Core 1 supervisor @ 0x2007E000 */
+    RAM   (rwx) : ORIGIN = 0x20000000, LENGTH = 496K /* top 16K: the RV32 Core 1 supervisor (0x2007C000, 8K), the mailbox, its stack */
     VRAM  (rw)  : ORIGIN = 0x60000000, LENGTH = 256M
 }
 
@@ -122,6 +122,16 @@ SECTIONS {
     } > FLASH
     ASSERT(__flash_image_end <= __os_app_store_base,
            "the kernel image runs into the app store: raise app_store_base in os_config.json")
+
+    /* rv_sup's C++ runtime (libsupc++, the DWARF unwinder): linked for this
+     * address (rv_sup.ld, RV_SUP_XIP_BASE), run in place by Core 1. */
+    .rv_sup_xip 0x103F0000 : {
+        KEEP(*(.rv_sup_xip))
+    } > FLASH
+    ASSERT(__flash_image_end <= 0x103F0000,
+           "the kernel image runs into rv_sup's flash part (0x103F0000)")
+    ASSERT(ADDR(.rv_sup_xip) + SIZEOF(.rv_sup_xip) <= __os_app_store_base,
+           "rv_sup's flash part runs into the app store")
 
     ASSERT(__data_end__ <= __bss_start__, "RAM regions overlap")
 }

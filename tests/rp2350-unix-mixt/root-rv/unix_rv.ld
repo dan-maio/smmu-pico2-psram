@@ -66,9 +66,13 @@ SECTIONS
     PROVIDE_HIDDEN(__fini_array_end = .);
   } > FLASH
 
+  /* The kernel's unwind tables (libsupc++, libgcc's unwinder): registered
+   * at boot, so a C++ exception of a native app can leave __cxa_throw. */
   .eh_frame : ALIGN(8)
   {
+    __eh_frame_start = .;
     KEEP(*(.eh_frame))
+    LONG(0) /* the end of the tables (what crtend.o gives) */
   } > FLASH
 
   /* Copied to SRAM before .data by riscv_board_initialize_memory() (psram.cpp). */
@@ -139,10 +143,12 @@ SECTIONS
   } > RAM
   _Heap_Limit = ORIGIN(RAM) + LENGTH(RAM);
   end = _Heap_Begin;
-  /* The heap is what is left of RAM: keep at least the 16 KB the ARM root
-   * runs with (os_config.json: max_procs, app_image_kb, the stacks, frames_kb). */
-  ASSERT(_Heap_Begin + 16K <= _Heap_Limit,
-         "RISC-V root: less than 16 KB of heap left: lower max_procs / app_image_kb / stacks / frames_kb in os_config.json")
+  /* The heap is what is left of RAM, and the boot takes most of it (its
+   * threads' stacks, 2 KB at least each on RISC-V): it ran with 44,976 B
+   * and stopped with bad_alloc at 40,720 B. Keep 43 KB (os_config.json:
+   * max_procs, app_image_kb, the stacks, frames_kb). */
+  ASSERT(_Heap_Begin + 43K <= _Heap_Limit,
+         "RISC-V root: less than 43 KB of heap left (the boot stops with bad_alloc): lower max_procs / app_image_kb / stacks / frames_kb in os_config.json")
 
   /* Virtual memory sections in 256 MB trap window (auto-mapped by tlb_uos_smp_init). */
   .vram_data : ALIGN(4096)

@@ -161,7 +161,21 @@ target_link_options (
 
 target_link_libraries (${OS_OBJS} PRIVATE tlb-smmu::tlb-smmu micro-os-plus::board m)
 if (NOT CMAKE_SYSTEM_PROCESSOR STREQUAL "arm")
-  target_link_libraries (${OS_OBJS} PRIVATE scl::reloc)
+  # The same for RISC-V apps (their exceptions use libgcc's DWARF unwinder,
+  # with the frame tables each app and library registers): the full
+  # libsupc++ of the multilib the kernel links with (rv32imc, ilp32).
+  # _Unwind_Find_FDE is wrapped: main.cpp serialises the two cores' lookups
+  # in libgcc's table of registered frames.
+  execute_process (
+    COMMAND "${CMAKE_CXX_COMPILER}" -march=rv32imc_zicsr_zifencei -mabi=ilp32
+            -print-file-name=libsupc++.a
+    OUTPUT_VARIABLE LIBSUPCXX_FULL
+    OUTPUT_STRIP_TRAILING_WHITESPACE)
+  if (NOT EXISTS "${LIBSUPCXX_FULL}")
+    message (FATAL_ERROR "libsupc++.a not found (${LIBSUPCXX_FULL})")
+  endif ()
+  target_link_libraries (${OS_OBJS} PRIVATE scl::reloc "${LIBSUPCXX_FULL}")
+  target_link_options (${OS_NAME} PRIVATE "LINKER:--wrap=_Unwind_Find_FDE")
 else ()
   # C++ exceptions for .ELF apps need the full libsupc++: the newlib nano
   # one (nano.specs) is built without unwind tables, so a throw could not

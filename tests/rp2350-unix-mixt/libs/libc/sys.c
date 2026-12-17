@@ -42,13 +42,16 @@ extern void* calloc (size_t n, size_t sz);
 extern void* realloc (void* p, size_t n);
 extern void  __unix_exit (int code) __attribute__ ((noreturn));
 
-/* ---- the allocator: newlib's code calls these (its malloc, free, calloc
- * and realloc are renamed __nl_*, Makefile) ---- */
+/* ---- the allocator: on ARM newlib's code calls these (its malloc, free,
+ * calloc and realloc are renamed __nl_*, Makefile: its calls are short,
+ * these are long); on RISC-V it calls the imports themselves ---- */
 
+#if defined(__arm__)
 void* __nl_malloc (size_t n) { return malloc (n); }
 void  __nl_free (void* p) { free (p); }
 void* __nl_calloc (size_t n, size_t sz) { return calloc (n, sz); }
 void* __nl_realloc (void* p, size_t n) { return realloc (p, n); }
+#endif
 
 void* _malloc_r (struct _reent* r, size_t n)
 {
@@ -139,13 +142,16 @@ file_grow (nl_file_t* f, uint32_t need)
   return 0;
 }
 
-/* errno: the OS's (per thread), as the app's (newlib's own __errno is
- * left out). newlib calls this one; its calls are short, this long. */
+/* errno: what runs the app gives (the OS's, per thread; a guest
+ * supervisor's), as the app's: newlib's own __errno is left out. On ARM
+ * newlib calls this one (its calls are short, this long). */
+#if defined(__arm__)
 int*
 __nl_errno (void)
 {
   return __errno ();
 }
+#endif
 
 /* Read the whole file: a buffer that doubles until the file fits. */
 static int

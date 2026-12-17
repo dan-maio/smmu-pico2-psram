@@ -105,7 +105,7 @@ reset the probe's internal UART ring buffer automatically on open (Section 6.5.8
 | `ARCHSEL` with a guest app running | `0x2` (Core 1 = RISC-V) | `0x1` (Core 1 = Arm) |
 | Native apps | ARM `.elf` (`*-arm.elf`, `e_machine` 40) | RISC-V `.elf` (`*-riscv.elf`, `e_machine` 243) |
 | Guest apps | RISC-V `.elf` (`*-riscv.elf`) | ARM `.elf` (`*-arm.elf`) |
-| Guest supervisor | `rv_sup.bin`, 3,112 B, at `0x2007E000` | `arm_sup.bin`, 18,380 B (with the C++ runtime of ARM guests), at `0x2007A000` |
+| Guest supervisor | `rv_sup.bin`, 5,412 B, at `0x2007C000`, and `rv_sup_xip.bin`, 33,864 B, in flash at `0x103F0000` (the C/C++ runtime of RISC-V guests) | `arm_sup.bin`, 18,744 B (with the C++ runtime of ARM guests), at `0x2007A000` |
 | Wake-up between cores (IPI) | SIO FIFO interrupt | CLINT `msip` software interrupt |
 | Shell prompt | `rp2350-arm:/# ` | `rp2350-riscv:/# ` |
 | Banner line | `RP2350-UnixLite -- ARM ROOT (2x ARM Cortex-M33, 250 MHz)` | `RP2350-UnixLite -- RISC-V ROOT (2x Hazard3 RV32, 250 MHz)` |
@@ -124,16 +124,16 @@ The CMake images of this folder were flashed and used on the board with
 `./shell.sh --root arm --mux` and `./shell.sh --root riscv --mux`
 (16 December 2026).
 
-**SRAM use** (the CMake builds, `--all`). ARM root: RAM is 504 KB
-(`0x20000000`–`0x2007E000`; the top 8 KB are for the RISC-V guest
-supervisor, the mailbox and its stack). `.data` + `.bss` end at
-`0x2006D9A0`, then the 32 KB µOS++ heap and the 8 KB stack, top
-`0x200779A0`: 26,208 B stay free. RISC-V root: RAM is 488 KB
+**SRAM use** (the CMake builds, `--all`). ARM root: RAM is 496 KB
+(`0x20000000`–`0x2007C000`; the top 16 KB are for the RISC-V guest
+supervisor, 8 KB, the mailbox and its stack). `.data` + `.bss` end at
+`0x200719D0`, then the 32 KB µOS++ heap and the 8 KB stack, top
+`0x2007B9D0`: 1,584 B stay free. RISC-V root: RAM is 488 KB
 (`0x20000000`–`0x2007A000`; the top 24 KB are `arm_sup`, 20 KB with the C++
 runtime of ARM guests, the mailbox and its stack). `.data` + `.bss` end at
-`0x2006B050`, then the irq and boot stacks (16 KB), and the rest is the
-µOS++ heap: 44,976 B (`0x2006F050`–`0x2007A000`). The kernel code stays in
-flash on both. The apps' memory is the SRAM pool inside `.bss`: 184 KB on
+`0x2006A170`, then the irq and boot stacks (16 KB), and the rest is the
+µOS++ heap: 48,784 B (`0x2006E170`–`0x2007A000`). The kernel code stays in
+flash on both. The apps' memory is the SRAM pool inside `.bss`: 204 KB on
 ARM, 164 KB on RISC-V, one block per process (globals, heap, main stack;
 its code too without PSRAM) and the second-thread stacks; the process
 table adds 6 entries of about 3 KB (`docs/cpp_apps_design.md` §8).
@@ -150,7 +150,7 @@ names:
 | `ROOT_NAME` | `"ARM"` | `"RISC-V"` |
 | `NATIVE_ARCH` / `GUEST_ARCH` | `"ARM"` / `"RV32"` | `"RV32"` / `"ARM"` |
 | `ARCHSEL_NATIVE` / `ARCHSEL_GUEST` | `0x0` / `0x2` | `0x3` / `0x1` |
-| `GUEST_SUP_BIN` / `GUEST_SUP_BASE` | `rv_sup` / `0x2007E000` | `arm_sup` / `0x2007A000` |
+| `GUEST_SUP_BIN` / `GUEST_SUP_BASE` | `rv_sup` / `0x2007C000` (its flash part: `0x103F0000`) | `arm_sup` / `0x2007A000` |
 | `ENTRY_ISA_BIT` | `1` (Thumb bit for Arm entry points) | `0` |
 | `cpu_mb()` | `dmb` | `fence rw, rw` |
 | `cpu_sync_i()` (before running new code) | `dsb sy; isb` | `fence rw, rw; fence.i` |

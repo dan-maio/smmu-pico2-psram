@@ -1,5 +1,5 @@
 /*
- * nl.c - nl-arm.elf: an app on newlib (libc-arm.lib): stdio with
+ * nl.c - nl-arm.elf, nl-riscv.elf: an app on newlib (libc-arm.lib, libc-riscv.lib): stdio with
  * floats, files on the card, strings, stdlib, errno, exit(). Built without
  * libunix (crt0 only). Ends with exit (failed checks).
  */
@@ -28,7 +28,11 @@ int
 main (int argc, char** argv)
 {
   (void)argc;
+#if defined(__riscv)
+  printf ("%s: newlib (libc-riscv.lib)\n", argv[0]);
+#else
   printf ("%s: newlib (libc-arm.lib)\n", argv[0]);
+#endif
   char b[64];
   snprintf (b, sizeof b, "%.3f|%5d|%-3s|%x", 3.14159, 42, "ab", 255u);
   ck ("snprintf float/int/string/hex", strcmp (b, "3.142|   42|ab |ff") == 0);
@@ -60,6 +64,6 @@ main (int argc, char** argv)
     }
   ck ("read back NLTEST.TXT (fgets)", strcmp (l1, "line 7\n") == 0 && strcmp (l2, "value 1.50\n") == 0);
   printf ("%s: %d check(s) failed\n", argv[0], s_fail);
-  exit (s_fail); /* libc-arm.lib's exit: the process ends here */
+  exit (s_fail); /* newlib's exit: the process ends here */
   return 99;
 }

@@ -15,7 +15,7 @@ the 512 KB **PSRAM app area** at `0x11080000` (256 KB for loaded code,
 limited by SRAM (Section 6.4); `free` shows the flash (kernel image, app
 store) and the app area. **Step 2 is implemented**: up to 6 apps at once,
 each taking what it needs (globals, heap, stacks) from an **SRAM pool**
-(184 KB on ARM, 164 KB on RISC-V) instead of a fixed slot; an app may
+(204 KB on ARM, 164 KB on RISC-V) instead of a fixed slot; an app may
 declare its needs with `UNIX_APP_NEEDS` (`docs/new_app.md`). Also new on this branch: **libraries** (`.lib`
 files found by symbol at `exec`, `docs/libraries.md`), the **µOS++ API**
 for native ARM apps (`docs/new_app.md`), and the build settings in
@@ -346,7 +346,7 @@ else it reads it into the PSRAM app area (its 256 KB code part at `0x11080000`),
 code there and its globals, heap and main stack in a block of the SRAM pool;
 without PSRAM it reads it into the pool's largest free block and places
 everything there, so the file must fit in that block (at most the pool:
-184 KB on ARM, 164 KB on RISC-V). The build refuses a seeded app bigger
+204 KB on ARM, 164 KB on RISC-V). The build refuses a seeded app bigger
 than the root's pool − 1 byte. Half of them are for the other ISA, so they are built with custom
 commands that call both compilers from `xpacks/.bin`: `app_elf()` builds
 libunix for both ISAs, links each app with it (`gcc -r`, `apps/app_elf.ld`)
@@ -357,7 +357,7 @@ left (not an app, not a file on the card):
 |---|---|---|
 | 7 Arm apps + `mat_arm` | `tests/rp2350-unix-lite/apps/*.c`, `tests/rp2350-unix-mixt/solver/mat_arm.c` | Cortex-M33, hard float, `-Os -fno-pic -mlong-calls`, `-r`, `apps/app_elf.ld` |
 | 7 RISC-V apps + `mat_rv` | `tests/rp2350-unix-lite/apps_rv/*.c`, `solver/mat_rv.c` (+ `-lgcc`, soft float) | `rv32imac_zba_zbb_zbs`, `-Os -mcmodel=medany -mno-relax`, `-r`, `apps/app_elf.ld` |
-| `rv_sup` (ARM root only) | `tests/rp2350-unix-lite/rv_sup/` | `rv_sup.ld`, at `0x2007E000` |
+| `rv_sup` (ARM root only; with the C/C++ runtime of RISC-V guests) | `tests/rp2350-unix-lite/rv_sup/` | `rv_sup.ld`: 8 KB at `0x2007C000` (SRAM), its C++ runtime (libsupc++, the DWARF unwinder) at `0x103F0000` (flash, in the ARM root's image) |
 | `arm_sup` (RISC-V root only; with the C++ runtime of ARM guests) | `tests/rp2350-unix-mixt/arm_sup/` | `arm_sup.ld`, at `0x2007A000` (20 KB) |
 
 Only the apps chosen with `APPS` (default `all`) are built. The prebuilt
@@ -416,9 +416,9 @@ string; each key has a `doc` line.
 | `max_procs` | `6` | apps running at once: each has a process-table entry (3,088 B on ARM, 3,040 B on RISC-V) and takes its memory from the SRAM pool |
 | `default_stack_kb` | `16` | main-thread stack of an app that declares none (`UNIX_APP_NEEDS`, `docs/new_app.md`) |
 | `thread_stack_kb` | `4` | second-thread stack of an app that declares none; taken from the pool at `thread_create` |
-| `default_heap_kb` | `8` | heap of an app that declares none (ARM apps; RISC-V apps have no heap) |
+| `default_heap_kb` | `8` | heap of an app that declares none (both ISAs) |
 | `uos_threads_per_proc` | `2` | threads an app may create through the µOS++ API (ARM root), besides its main and second threads; their stacks come from its heap (`docs/psram_flash_apps_design.md`, "The µOS++ API for apps"). libtlb_smmu gets `max_procs × (2 + this)` thread binds: 24 |
-| `sram_pool_kb_arm`, `sram_pool_kb_riscv` | `184`, `164` | the SRAM pool of each root: every app's block (globals, heap, main stack; its code too without PSRAM), second-thread stacks, and the `rx` / `tx` buffer. Smaller on RISC-V, which keeps the rest of RAM for its µOS++ heap |
+| `sram_pool_kb_arm`, `sram_pool_kb_riscv` | `204`, `164` | the SRAM pool of each root: every app's block (globals, heap, main stack; its code too without PSRAM), second-thread stacks, and the `rx` / `tx` buffer. Smaller on RISC-V, which keeps the rest of RAM for its µOS++ heap |
 | `guest_max_tasks` | `6` | mailbox task slots for guests on Core 1: a guest uses the one of its process's table index, so at least `max_procs`; at most 11 (the 1 KB mailbox) |
 | `app_area_base`, `app_area_kb` | `"0x11080000"`, `512` | the PSRAM app area (inside PSRAM's free gap `0x11080000`–`0x110FFFFF`): its last 256 KB hold the globals of the apps cached in flash (`Cache Data`), the rest the code of loaded apps |
 | `app_area_align`, `app_area_blocks` | `32`, `96` | app-area block alignment, blocks in use at once |
@@ -447,14 +447,14 @@ RISC-V). The pool is shared at run time: an app takes one block of
 what it places (its globals; its code too without PSRAM) + its heap + its
 main stack, and one more block for its second thread's stack while that
 thread exists. With the defaults an ARM app with PSRAM takes about 24 KB +
-its globals, so the 6 fit in 184 KB with room left; without PSRAM add its code.
+its globals, so the 6 fit in 204 KB with room left; without PSRAM add its code.
 `exec` refuses an app that does not fit, naming what it needs and the
 largest free block. What is left with today's values (the `--all` build):
 
 | Root | Spare SRAM | So |
 |---|---|---|
-| ARM | 26,208 B above the stack top (RAM ends at `0x2007E000`; the µOS++ heap is 32 KB, the boot stack 8 KB, `unix.ld`) | up to about 22 KB more pool or frames |
-| RISC-V | the µOS++ heap is the rest of RAM: 44,976 B; the link keeps 16 KB | about 28 KB to spend on pool or frames |
+| ARM | 1,584 B above the stack top (RAM ends at `0x2007C000`; the µOS++ heap is 32 KB, the boot stack 8 KB, `unix.ld`) | nothing more: the rest went to the pool (204 KB) |
+| RISC-V | the µOS++ heap is the rest of RAM: 48,784 B; the boot needs about 45 KB of it (its threads' stacks: at 40 KB it stops with `bad_alloc`) | about 4 KB to spend on pool or frames |
 
 The RISC-V heap is used at run time (µOS++, `new`). The ARM root runs
 with 32 KB (its shell thread has a 16 KB stack from it); the RISC-V root
@@ -485,7 +485,7 @@ is tested with about 45 KB. Spend that margin with care.
 **What the file does not set.** These are fixed in the code and the
 linker scripts, not in `os_config.json`: the PSRAM map (L2 tables
 0–512 KB; the swap starts after the library windows, 1.5 MB today), the SRAM reserved for the guest supervisors and
-the mailbox (`0x2007A000` / `0x2007E000` up), the clock and SD options
+the mailbox (`0x2007A000` / `0x2007C000` up; `rv_sup`'s flash part at `0x103F0000`), the clock and SD options
 (`-D`, Section 6.5), and the app ABI.
 
 **After a change:** build both roots (`cmake --build --preset arm`,

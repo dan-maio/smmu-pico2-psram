@@ -18,16 +18,16 @@
 #   myl2   mylib2/           constructor; imports fmif
 #   prov   libprov/          prov_value
 #   cons   libcons/          imports prov
-#   c1, c2, cpp3             import each other (a cycle), and fmif  (ARM)
-#   cppeh  libcppeh/         exceptions, RTTI                       (ARM)
-#   ehx    ehx/              catches what cppeh throws              (ARM)
-#   cppsh  libcppsh/         C++ constructor, vtable, new/delete    (ARM)
+#   c1, c2, cpp3             import each other (a cycle), and fmif
+#   cppeh  libcppeh/         exceptions, RTTI
+#   ehx    ehx/              catches what cppeh throws
+#   cppsh  libcppsh/         C++ constructor, vtable, new/delete
 #   m      m/                sinf, cosf, logf, sqrtf, log from libm, for
 #                            guest apps (the OS gives them to native ones)
 #   libc   libc/             all of newlib-nano's libc, its allocator and
-#                            system calls from the OS (libc/sys.c)  (ARM)
-#   shp    shared/shp.cpp    C++, shared by sa and sb               (ARM)
-#   shq    shared/shq.cpp    C++, imports from shp                  (ARM)
+#                            system calls from the OS (libc/sys.c)
+#   shp    shared/shp.cpp    C++, shared by sa and sb
+#   shq    shared/shq.cpp    C++, imports from shp
 #   shc    shared/shc.c      C, an initialised global
 #   cbk    cbk/cbk.c         imports from the app and from shc: linked
 #                            with the app (the others are shared)
@@ -35,15 +35,19 @@
 # The test apps (check.h: each returns its failed checks):
 #   myl-fmif-myl1-myl2-{arm,riscv}.elf   myl.c
 #   pc-prov-cons-{arm,riscv}.elf         pc.c
-#   cyc-fmif-c1-c2-cpp3-arm.elf          cyc.c
-#   eh-cppeh-ehx-arm.elf                 eh.c
-#   sh-cppsh-arm.elf                     sh.c
-#   sa-arm.elf                   sa.cpp  (C++ app, two C++ libraries)
-#   sb-arm.elf                   sb.cpp  (C++ app, shp and a C library)
+#   cyc-fmif-c1-c2-cpp3-{arm,riscv}.elf  cyc.c
+#   eh-cppeh-ehx-{arm,riscv}.elf         eh.c
+#   sh-cppsh-{arm,riscv}.elf             sh.c
+#   sa-{arm,riscv}.elf           sa.cpp  (C++ app, two C++ libraries)
+#   sb-{arm,riscv}.elf           sb.cpp  (C++ app, shp and a C library)
 #   cb-{arm,riscv}.elf           cb.c    (a library importing from the app)
-#   nl-arm.elf                      nl.c    (newlib, without libunix)
+#   nl-{arm,riscv}.elf           nl.c    (newlib, without libunix)
 #
-# The C++ libraries are ARM only: a RISC-V app has no C++ runtime.
+# Every library and test app is built for both ISAs. The C++ runtime is the
+# OS's (native apps) or the guest supervisor's (arm_sup, rv_sup). RISC-V
+# exceptions unwind with DWARF frame tables: a library or app built with
+# exceptions links crtbegin-rv.o first and crtend-rv.o last, with
+# app_elf_eh.ld, so it registers its tables from a constructor.
 #
 #   make            # all
 #   make clean
@@ -57,29 +61,44 @@ INC = -Iinclude -Ic1 -Ic2 -Icpp3 -Imylib1 -Imylib2 -Ilibprov -Ilibcons \
 FIX = -w
 # libunix and libgcc, without crt0.
 ARM_LIB_LIBS = $(LIBUNIX)/build-arm/libunix-arm.a $(LIBUNIX)/build-arm/libgcc-app-arm.a
-RV_LIB_LIBS  = $(LIBUNIX)/build-rv/libunix-rv.a -lgcc
+RV_LIB_LIBS  = $(LIBUNIX)/build-rv/libunix-rv.a $(LIBUNIX)/build-rv/libgcc-app-rv.a
 EH_FLAGS     = -std=gnu++20 -fexceptions -frtti
+# RISC-V with exceptions: keep the frame tables (app_elf_eh.ld), and
+# register them (crtbegin-rv.o first, crtend-rv.o last).
+RV_EH_FLAGS  = $(subst app_elf.ld,app_elf_eh.ld,$(RV_FLAGS)) $(EH_FLAGS)
+RV_CRTBEGIN  = $(LIBUNIX)/build-rv/crtbegin-rv.o
+RV_CRTEND    = $(LIBUNIX)/build-rv/crtend-rv.o
+# The C++ test apps, RISC-V: libgcc without the unwinder too.
+RV_CXX_LIBS  = $(LIBUNIX)/build-rv/crt0-rv.o $(RV_LIB_LIBS)
 # A library exports only what its own sources define: the names libunix
 # and libgcc define (linked in, private) are made local, or a library
 # would answer another one's (or an app's) import of printf, memset, ...
 ARM_NM       = $(XPACKS_BIN)/arm-none-eabi-nm
 RV_NM        = $(XPACKS_BIN)/riscv-none-elf-nm
-RV_LIBGCC    = $(shell $(RV_CC) $(RV_FLAGS) -print-libgcc-file-name)
 ARM_LIB_STRIP = $(ARM_STRIP) --localize-symbols=loc-arm.txt
-RV_LIB_STRIP  = $(RV_STRIP) --localize-symbols=loc-riscv.txt
+# crtbegin-rv.o's __dso_handle is the library's own (each module has one).
+RV_LIB_STRIP  = $(RV_STRIP) --localize-symbols=loc-riscv.txt --localize-symbol=__dso_handle
 
-C_LIBS       = fmif myl1 myl2 prov cons shc cbk
-ARM_C_LIBS   = $(addsuffix -arm.lib,$(C_LIBS) c1 c2)
+C_LIBS       = fmif myl1 myl2 prov cons shc cbk c1 c2
+ARM_C_LIBS   = $(addsuffix -arm.lib,$(C_LIBS))
 M_LIBS       = m-arm.lib m-riscv.lib
 M_SYMS       = -u sinf -u cosf -u logf -u sqrtf -u log
-ARM_CXX_LIBS = cpp3-arm.lib cppeh-arm.lib ehx-arm.lib cppsh-arm.lib shp-arm.lib shq-arm.lib
+CXX_LIBS     = cpp3 cppsh shp shq
+EH_LIBS      = cppeh ehx
+ARM_CXX_LIBS = $(addsuffix -arm.lib,$(CXX_LIBS) $(EH_LIBS))
 RV_C_LIBS    = $(addsuffix -riscv.lib,$(C_LIBS))
-ARM_TESTS    = myl-fmif-myl1-myl2-arm.elf pc-prov-cons-arm.elf cyc-fmif-c1-c2-cpp3-arm.elf \
-               eh-cppeh-ehx-arm.elf sh-cppsh-arm.elf cb-arm.elf
-ARM_CXX_TESTS = sa-arm.elf sb-arm.elf
-RV_TESTS     = myl-fmif-myl1-myl2-riscv.elf pc-prov-cons-riscv.elf cb-riscv.elf
+RV_CXX_LIBS_ = $(addsuffix -riscv.lib,$(CXX_LIBS))
+RV_EH_LIBS   = $(addsuffix -riscv.lib,$(EH_LIBS))
+C_TESTS      = myl-fmif-myl1-myl2 pc-prov-cons cyc-fmif-c1-c2-cpp3 eh-cppeh-ehx sh-cppsh cb
+CXX_TESTS    = sa sb
+ARM_TESTS    = $(addsuffix -arm.elf,$(C_TESTS))
+ARM_CXX_TESTS = $(addsuffix -arm.elf,$(CXX_TESTS))
+RV_TESTS     = $(addsuffix -riscv.elf,$(C_TESTS))
+RV_CXX_TESTS = $(addsuffix -riscv.elf,$(CXX_TESTS))
 
-all: $(ARM_C_LIBS) $(ARM_CXX_LIBS) $(RV_C_LIBS) $(M_LIBS) libc-arm.lib $(ARM_TESTS) $(ARM_CXX_TESTS) nl-arm.elf $(RV_TESTS)
+all: $(ARM_C_LIBS) $(ARM_CXX_LIBS) $(RV_C_LIBS) $(RV_CXX_LIBS_) $(RV_EH_LIBS) $(M_LIBS) \
+     libc-arm.lib libc-riscv.lib $(ARM_TESTS) $(ARM_CXX_TESTS) $(RV_TESTS) $(RV_CXX_TESTS) \
+     nl-arm.elf nl-riscv.elf
 
 SRC_fmif = fmiface/fmiface.c
 SRC_myl1 = mylib1/mylib1.c
@@ -96,8 +115,7 @@ loc-arm.txt: libunix
 	$(ARM_NM) -g --defined-only $(ARM_LIB_LIBS) 2>/dev/null | awk 'NF == 3 { print $$3 }' | sort -u > $@
 
 loc-riscv.txt: libunix
-	$(RV_NM) -g --defined-only $(LIBUNIX)/build-rv/libunix-rv.a $(RV_LIBGCC) 2>/dev/null \
-	  | awk 'NF == 3 { print $$3 }' | sort -u > $@
+	$(RV_NM) -g --defined-only $(RV_LIB_LIBS) 2>/dev/null | awk 'NF == 3 { print $$3 }' | sort -u > $@
 
 # C libraries, both ISAs.
 $(ARM_C_LIBS): %-arm.lib: libunix loc-arm.txt
@@ -120,7 +138,7 @@ m-arm.lib: m/m.c libunix
 	rm -f $@.full
 
 m-riscv.lib: m/m.c libunix
-	$(RV_CC) $(RV_FLAGS) $(C_FLAGS) $(M_SYMS) $< -lm -lgcc -o $@.full
+	$(RV_CC) $(RV_FLAGS) $(C_FLAGS) $(M_SYMS) $< -lm $(LIBUNIX)/build-rv/libgcc-app-rv.a -o $@.full
 	$(RV_OBJCOPY) $(RV_STRIP) $(M_KEEP) $@.full $@
 	rm -f $@.full
 
@@ -154,7 +172,23 @@ libc-arm.lib: libc/sys.c libc/calls.sh libunix
 	rm -rf $@.full libc.tmp
 	./libc/calls.sh $(ARM_READELF) $@
 
-# C++ libraries, ARM.
+# The same, RISC-V: its calls reach any address (auipc pairs), so nothing
+# is renamed: its malloc, free, calloc, realloc and __errno are imports,
+# from the OS (RISC-V root) or rv_sup (a guest on the ARM root).
+RV_AR       = $(XPACKS_BIN)/riscv-none-elf-ar
+NL_RV_A     = $(shell $(RV_CC) $(RV_FLAGS) -print-file-name=libc_nano.a)
+
+libc-riscv.lib: libc/sys.c libunix
+	rm -rf libc-rv.tmp && mkdir libc-rv.tmp
+	cd libc-rv.tmp && $(abspath $(RV_AR)) x $(NL_RV_A) && rm -f $(NL_DROP:%=libc_a-%.o)
+	$(RV_CC) -march=rv32imac_zicsr_zifencei_zba_zbb_zbs -mabi=ilp32 -nostdlib -r \
+	  libc-rv.tmp/*.o -o libc-rv.tmp/newlib.o
+	$(RV_CC) $(RV_FLAGS) $(C_FLAGS) -I$(SDK) libc/sys.c libc-rv.tmp/newlib.o \
+	  $(LIBUNIX)/build-rv/libgcc-app-rv.a -o $@.full
+	$(RV_OBJCOPY) $(RV_STRIP) $@.full $@
+	rm -rf $@.full libc-rv.tmp
+
+# C++ libraries, both ISAs.
 shp-arm.lib shq-arm.lib: %-arm.lib: shared/%.cpp libunix loc-arm.txt
 	$(ARM_CXX) $(ARM_FLAGS) $(CXX_FLAGS) $< $(ARM_LIB_LIBS) -o $@.full
 	$(ARM_OBJCOPY) $(ARM_LIB_STRIP) $@.full $@
@@ -178,6 +212,23 @@ cppeh-arm.lib: libcppeh/src/cppeh.cpp libunix loc-arm.txt
 ehx-arm.lib: ehx/ehx-catch.cpp libunix loc-arm.txt
 	$(ARM_CXX) $(ARM_FLAGS) $(EH_FLAGS) $(FIX) $(INC) $< $(ARM_LIB_LIBS) -o $@.full
 	$(ARM_OBJCOPY) $(ARM_LIB_STRIP) $@.full $@
+	rm -f $@.full
+
+SRC_shp   = shared/shp.cpp
+SRC_shq   = shared/shq.cpp
+SRC_cpp3  = cpp3/cpp3.cpp
+SRC_cppsh = libcppsh/src/cppsh-api.cpp libcppsh/src/widget.cpp
+SRC_cppeh = libcppeh/src/cppeh.cpp
+SRC_ehx   = ehx/ehx-catch.cpp
+
+$(RV_CXX_LIBS_): %-riscv.lib: libunix loc-riscv.txt
+	$(RV_CXX) $(RV_FLAGS) $(CXX_FLAGS) $(FIX) $(INC) $(SRC_$*) $(RV_LIB_LIBS) -o $@.full
+	$(RV_OBJCOPY) $(RV_LIB_STRIP) $@.full $@
+	rm -f $@.full
+
+$(RV_EH_LIBS): %-riscv.lib: libunix loc-riscv.txt
+	$(RV_CXX) $(RV_EH_FLAGS) $(FIX) $(INC) $(RV_CRTBEGIN) $(SRC_$*) $(RV_LIB_LIBS) $(RV_CRTEND) -o $@.full
+	$(RV_OBJCOPY) $(RV_LIB_STRIP) $@.full $@
 	rm -f $@.full
 
 # The test apps: ordinary apps (crt0, main). The source is the first word
@@ -204,7 +255,18 @@ $(RV_TESTS): %-riscv.elf: check.h libunix
 	$(RV_OBJCOPY) $(RV_STRIP) $@.full $@
 	rm -f $@.full
 
+$(RV_CXX_TESTS): %-riscv.elf: check.h libunix
+	$(RV_CXX) $(RV_FLAGS) $(CXX_FLAGS) $(firstword $(subst -, ,$*)).cpp $(RV_CXX_LIBS) -o $@.full
+	$(RV_OBJCOPY) $(RV_STRIP) $@.full $@
+	rm -f $@.full
+
+nl-riscv.elf: nl.c libunix
+	$(RV_CC) $(filter-out -ffreestanding,$(RV_FLAGS)) $(C_FLAGS) $< \
+	  $(LIBUNIX)/build-rv/crt0-rv.o $(LIBUNIX)/build-rv/libgcc-app-rv.a -o $@.full
+	$(RV_OBJCOPY) $(RV_STRIP) $@.full $@
+	rm -f $@.full
+
 clean:
-	rm -rf *.lib *.elf *.full libc.tmp loc-*.txt
+	rm -rf *.lib *.elf *.full libc.tmp libc-rv.tmp loc-*.txt
 
 .PHONY: all clean

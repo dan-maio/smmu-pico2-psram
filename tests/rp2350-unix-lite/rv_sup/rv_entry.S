@@ -90,7 +90,7 @@ rv_trap_entry:
 .section .rv_start, "ax"
 .globl rv_start
 rv_start:
-    /* Disable machine interrupts, install direct trap vector at 0x2007E000. */
+    /* Disable machine interrupts, install direct trap vector at rv_trap_entry (RV_SUP_BASE). */
     csrci mstatus, 8
     la    t0, rv_trap_entry
     csrw  mtvec, t0
