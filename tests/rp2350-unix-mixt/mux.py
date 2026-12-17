@@ -28,6 +28,7 @@ Modes:
 import base64
 import curses
 import fcntl
+import locale
 import os
 import pty
 import re
@@ -698,6 +699,33 @@ class PaneBuf:
             i += 1
 
 
+# Window borders: Unicode box-drawing characters when the terminal is
+# UTF-8. curses' box() uses the terminal's line-drawing charset (ESC ( 0,
+# then "lqqqk", "x", "mqqqj"), which shows as those letters when the
+# terminal ignores the switch, e.g. after raw board bytes put it in
+# another charset.
+UTF8_BOX = "utf" in locale.nl_langinfo(locale.CODESET).lower()  # the C locale curses uses
+
+
+def draw_box(win, attr: int) -> None:
+    h, w = win.getmaxyx()
+    if not UTF8_BOX:
+        win.attron(attr)
+        win.box()
+        win.attroff(attr)
+        return
+    rows = [(0, "\u250c" + "\u2500" * (w - 2) + "\u2510")]
+    rows += [(y, "\u2502") for y in range(1, h - 1)]
+    rows += [(h - 1, "\u2514" + "\u2500" * (w - 2) + "\u2518")]
+    for y, t in rows:
+        try:
+            win.addstr(y, 0, t, attr)
+            if len(t) == 1:
+                win.addstr(y, w - 1, t, attr)
+        except curses.error:
+            pass  # the bottom-right cell: written, but the cursor can't advance
+
+
 def draw_pane(
     win, buf: PaneBuf, color_attr: int, focused: bool = False,
     sel: tuple[int, int, int, int] | None = None, tag_extra: str = "",
@@ -711,8 +739,8 @@ def draw_pane(
     if h < 3 or w < 6:
         return []
     border_attr = color_attr | (curses.A_BOLD if focused else 0)
+    draw_box(win, border_attr)
     win.attron(border_attr)
-    win.box()
     tag = (" [FOCUS]" if focused else "") + tag_extra
     hdr = f" {buf.title}{tag} "
     if len(hdr) > w - 4:
@@ -811,7 +839,9 @@ def paste_bytes(text: str) -> bytes:
 MOUSE_SGR_RE = re.compile(rb"\x1b\[<(\d+);(\d+);(\d+)([Mm])")
 # The terminal modes the TUI uses: mouse clicks (1000) and drags (1002),
 # SGR coordinates (1006), bracketed paste (2004).
-MODES_ON = b"\x1b[?1000h\x1b[?1002h\x1b[?1006h\x1b[?2004h"
+# First, a clean charset: G0 and G1 ASCII, G0 in use (SI), whatever raw
+# board output left before.
+MODES_ON = b"\x1b(B\x1b)B\x0f\x1b[?1000h\x1b[?1002h\x1b[?1006h\x1b[?2004h"
 MODES_OFF = b"\x1b[?2004l\x1b[?1006l\x1b[?1002l\x1b[?1000l"
 PASTE_BEGIN = b"\x1b[200~"
 PASTE_END = b"\x1b[201~"
