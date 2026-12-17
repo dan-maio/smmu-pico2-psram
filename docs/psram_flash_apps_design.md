@@ -35,13 +35,13 @@ itself (no probe needed), and Section 12 the questions still open.
 | Fact | Where |
 |---|---|
 | Both roots run the kernel from flash (XIP): `main` and `proc_spawn` are at `0x1000xxxx`; only `libtlb_smmu` is copied to SRAM. (Some docs say the ARM root runs from SRAM: only true of the MMU code.) | `unix.ld`, `unix_rv.ld`; `nm` of both builds |
-| The kernel image takes about 557 KB of flash on the ARM root (`0x10000000`–`0x1008B0A0`, all 28 apps built in, with the µOS++ export table; 496 KB on the RISC-V root). OpenOCD's `program` erases only the sectors it writes, so flash above the image survives a reflash. | `objdump -h`; `shell.sh` (`program $ELF verify`) |
+| The kernel image takes about 792 KB of flash on the ARM root (`0x10000000`–`0x100C607C`, `--all`: 35 apps and 18 libraries built in, with the µOS++ export table; 746 KB on the RISC-V root). OpenOCD's `program` erases only the sectors it writes, so flash above the image survives a reflash. | `objdump -h`; `shell.sh` (`program $ELF verify`) |
 | PSRAM (8 MB, QMI chip select 1) is mapped at `0x11000000` (cached) and `0x15000000` (uncached). Used today: 0–512 KB the L2 page tables (cached alias), 1–1.5 MB the library data windows (`docs/libraries.md`), 1.5–8 MB the 6.5 MB swap tier (uncached alias, DMA; it was 1–8 MB, 7 MB, before the libraries). 512 KB–1 MB is the app area, which `sdbench` borrows a 64 KB block of. | `tlb_smmu/src/ports/rp2350_uos_smp.cpp` |
 | Apps run privileged (ARM: MPU with `PRIVDEFENA`; RISC-V: M-mode, PMP entry 1 is RWX for all memory). Code may run from PSRAM or flash without protection changes. | `tlb_mpu.c`, `tlb_pmp_rv.c` |
 | VRAM (`0x60000000`) is emulated: every load / store traps (about 2 µs). It can hold data but never code. | `tlb_emulate.c`, `tlb_emulate_rv.c` |
 | `libtlb_smmu` already maps a direct ROM / flash pointer into VRAM (`TLB_MAP_DIRECT`, `TLB_SRC_DIRECT`): a fault copies the 4 KB page from the source into a frame; a clean page is dropped on eviction (only dirty pages are written back); a write to a private mapping is copy-on-write. | `posix.h`, `tlb_vma.c`, `tlb_core.c` (fill, `evict`) |
 | No flash-write code exists in the project. | `grep` |
-| `kMaxProcs` = 4, `RV_MAX_TASKS` = 4 (mailbox at `0x2007F000`, 1 KB), 8 terminal channels, 16 address spaces (`TLB_MAX_SPACES`). | `main.cpp`, `guest_bridge.h`, `rv_bridge.h`, `tlb_smmu.h` |
+| `max_procs` = 4 and `guest_max_tasks` = 4 by default (`os_config.json`; `kMaxProcs`, `RV_MAX_TASKS`; mailbox at `0x2007F000`, 1 KB: 72 B + 80 B per task), 8 terminal channels, 16 address spaces (`TLB_MAX_SPACES`). | `os_config.json`, `main.cpp`, `guest_bridge.h`, `rv_bridge.h`, `tlb_smmu.h` |
 | A process's threads take their stacks from the slot (`th_stack_address`); a guest's stack top is passed in its task slot. Any address works. | `main.cpp` |
 
 ## 2.1 Flash and PSRAM at the same time
@@ -117,9 +117,10 @@ or PSRAM are no problem.
 
 ## 4.2 The PSRAM app area (512 KB)
 
-- `0x11080000`–`0x110FFFFF`: the gap between the page tables and the swap
-  tier, unused today (except `sdbench`'s scratch, which then borrows a free
-  block of it). The swap tier kept its 7 MB until the libraries took 512 KB of it (option A: 6.5 MB).
+- `0x11080000`–`0x110FFFFF`: the gap between the page tables and the
+  library windows (implemented, `app_area_*` in `os_config.json`;
+  `sdbench` borrows a 64 KB block of it). The swap tier kept its 7 MB until
+  the libraries took 512 KB of it (option A: 6.5 MB).
 - Two uses, one first-fit allocator (32-byte granularity, under a mutex):
   - the **code of a loaded app** (not in flash yet, or not cacheable:
     Section 6.2), freed when it ends;
@@ -127,8 +128,9 @@ or PSRAM are no problem.
     kept as long as the app stays in the cache.
 - Accessed through the **cached** alias only, so both cores see the same
   bytes; the swap DMA uses the uncached alias of other addresses.
-- **The file is read into the top of the largest free block** (today: into
-  the slot), so the file is no longer limited to 40,959 B.
+- **The file is read into the top of the largest free block** (implemented;
+  without PSRAM, into the slot), so the file is no longer limited to
+  40,959 B. An app's libraries are read below it (`libraries.md`).
 
 ## 4.3 Speed
 
@@ -145,7 +147,7 @@ is then loaded entirely into the pool, as today, and never cached.
 
 ## 5.1 The process pool
 
-- `s_procs[4]` (191,616 B) splits into a **process table** (bookkeeping
+- `s_procs[4]` (192,128 B on ARM) splits into a **process table** (bookkeeping
   only: name, pid, threads, address space, input ring, C++ state; about
   0.6 KB per entry) and a **process pool**: one SRAM area of `POOL_KB`
   (CMake option; 184 KB on both roots to start with, the same SRAM as
@@ -164,8 +166,8 @@ is then loaded entirely into the pool, as today, and never cached.
 - First fit, 32-byte granularity, neighbours merge on free, under a mutex.
   `free` shows the pool's use and its largest free block (fragmentation).
 - `kMaxProcs` rises from 4 to **8**: the 8 terminal channels and the 16
-  address spaces already allow it; `RV_MAX_TASKS` rises to 8 (the task
-  slots grow from 256 B to 512 B: the mailbox becomes 584 B of its 1 KB);
+  address spaces already allow it; `guest_max_tasks` rises to 8 (the task
+  slots grow from 320 B to 640 B: the mailbox becomes 712 B of its 1 KB);
   `spawn` takes up to 8 names.
 
 ## 5.2 How an app says what it needs
@@ -334,7 +336,7 @@ stale or not, free space); `flash rm NAME`; `flash clear`.
 | `rp2350_uos_smp.cpp` | app area constants; `sdbench` scratch from the app area |
 | libunix | `UNIX_APP_NEEDS`, `unix_needs_t`; `sys_flash_map`, `sys_flash_mmap` |
 | `unix_abi.h` | the two calls appended; `unix_needs_t` |
-| `guest_bridge.h`, `rv_bridge.h` | `RV_MAX_TASKS` 8 |
+| `os_config.json` | `max_procs` and `guest_max_tasks` 8 |
 | `rv_sup`, `arm_sup` | park on `sup_halt_req` (for `flash_op`) |
 | `os_config.json` | done: every size is a key there (`sram_pool_kb`, `default_heap_kb`, `app_store_mb`, `app_area_kb`, ...), `gen/os_config.h` at configure time; `app_image_kb` goes at step 2 |
 | tests | self-test: a big app (file > 40 KB, code > 24 KB), 8 processes, a cache miss then a hit (and after a changed file), a stale entry, `sys_flash_map` / `sys_flash_mmap`; the mixt scripts |

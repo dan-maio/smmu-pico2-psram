@@ -413,19 +413,19 @@ run time that a value suits the apps:
 
 | When | What it refuses |
 |---|---|
-| configure (`cmake/os-config.cmake`) | a key missing or not a number; `frames_kb` not a multiple of 4 or above 2048 (`TLB_MAX_FRAMES` 512); `max_procs` 0; `max_procs × (2 + uos_threads_per_proc)` above 16 (libtlb_smmu's thread binds); `guest_max_tasks` below `max_procs` or above 11; `app_area_align` not a power of two, or below 8; an app area outside PSRAM's free gap `0x11080000`–`0x110FFFFF`, or under 4 KB; an app store not 4 KB aligned or outside the flash |
+| configure (`cmake/os-config.cmake`) | a key missing or not a number; `frames_kb` not a multiple of 4 or above 2048 (`TLB_MAX_FRAMES` 512); `max_procs` 0; `max_procs × (2 + uos_threads_per_proc)` above 16 (libtlb_smmu's thread binds); `app_image_kb`, `default_stack_kb` or `thread_stack_kb` 0; `guest_max_tasks` below `max_procs` or above 11; `app_area_align` not a power of two, or below 8; `app_area_base` not aligned to it; an app area outside PSRAM's free gap `0x11080000`–`0x110FFFFF`, or under 4 KB; `app_area_blocks` below 2; `lib_window_base` not `0x11100000`; `lib_window_kb` not a multiple of 4; `lib_area_kb` not a multiple of 4, above 4096 or below `max_procs × lib_window_kb`; an app store not 4 KB aligned or outside the flash |
 | compile | the mailbox above 1 KB; `guest_max_tasks` below `max_procs`; more than 16 thread binds |
 | link | ARM root: SRAM overflow (`region 'RAM' overflowed`). RISC-V root: less than 16 KB of µOS++ heap left. Both: the kernel image running into the app store |
 
 **The SRAM budget.** Every SRAM key is paid `max_procs` times, except
 `frames_kb`. One slot is `app_image_kb + default_stack_kb +
-thread_stack_kb` plus the bookkeeping (2,912 B on ARM, 2,880 B on RISC-V):
-47,968 B on ARM today, 191,872 B for the 4 slots. What is left with today's values (the `--all` build):
+thread_stack_kb` plus the bookkeeping (2,976 B on ARM, 2,912 B on RISC-V):
+48,032 B on ARM today, 192,128 B for the 4 slots. What is left with today's values (the `--all` build):
 
 | Root | Spare SRAM | So |
 |---|---|---|
-| ARM | 67,240 B above the stack top (RAM ends at `0x2007E000`) | one more slot fits (`max_procs` 5 links, with `uos_threads_per_proc` at most 1; 6 overflows by 28 KB), or up to 16 KB more per slot over 4 slots, or 64 KB more frames |
-| RISC-V | the µOS++ heap is the rest of RAM: 45,200 B; the link keeps 16 KB | about 28 KB to spend: no fifth slot (`max_procs` 5 is refused), up to 7 KB more per slot, or 28 KB more frames |
+| ARM | 66,720 B above the stack top (RAM ends at `0x2007E000`) | one more slot fits (`max_procs` 5 links, with `uos_threads_per_proc` at most 1; 6 overflows by 29 KB), or up to 16 KB more per slot over 4 slots, or 64 KB more frames |
+| RISC-V | the µOS++ heap is the rest of RAM: 45,040 B; the link keeps 16 KB | about 28 KB to spend: no fifth slot (`max_procs` 5 is refused), up to 7 KB more per slot, or 28 KB more frames |
 
 The RISC-V heap is used at run time (µOS++, `new`): 16 KB is what the ARM
 root runs with, but the RISC-V root has only been tested with its full
@@ -447,11 +447,11 @@ root runs with, but the RISC-V root has only been tested with its full
 | `app_area_align` | yes, 8 or more | must be at least the largest section alignment in the apps' code (8 for the unwind table); 32 is safe. Bigger wastes up to that much per app |
 | `app_area_blocks` | yes | blocks in use at once: one per running app, one for a file while it loads, one for `sdbench`; keep at least `max_procs + 2`. When the table is full, `exec` loads into the slot instead |
 | `lib_window_base` | **no** | `0x11100000`, right above the app area's gap; configure refuses any other value |
-| `lib_window_kb` | yes, a multiple of 4 | the globals (`.data`, `.bss`) of all the libraries one app uses. Too small: `exec` fails with "loading its libraries: … out of memory" |
+| `lib_window_kb` | yes, a multiple of 4 | the globals (`.data`, `.bss`) of all the libraries one app uses, after a 264-byte header (`lib_hdr_t`: their `__unix_sys` and constructor table). Too small: `exec` fails with "loading its libraries: … too big for the slot …" |
 | `lib_area_kb` | yes, at most 4096 | must hold `max_procs × lib_window_kb`. Every KB comes off the PSRAM swap tier (8 MB − 1 MB − `lib_area_kb`). `main.cpp` names the swap size for 512 only (`PSRAM_SWAP_MB_STR`): another value stops the build there, add its text |
 | `flash_base` | **no** | the hardware's XIP address |
 | `flash_mb` | only to match the chip | 16 MB on this board. Today only `free` uses it; from step 3 the flash writer will, and a value bigger than the chip would write past it. The build does not know the chip |
-| `app_store_base`, `app_store_mb` | yes today; with care from step 4 | must stay above the kernel image (the link checks it): the image ends at 557 KB (ARM, with the µOS++ export table) and 496 KB (RISC-V) with `--all`, so the 4 MB base leaves room. Not written until step 4; after that, moving or shrinking it loses what is stored there (cached code is rebuilt at the next `exec`, data files are gone) |
+| `app_store_base`, `app_store_mb` | yes today; with care from step 4 | must stay above the kernel image (the link checks it): the image ends at 792 KB (ARM, with the µOS++ export table) and 746 KB (RISC-V) with `--all` (35 apps and 18 libraries), so the 4 MB base leaves room. Not written until step 4; after that, moving or shrinking it loses what is stored there (cached code is rebuilt at the next `exec`, data files are gone) |
 
 **What the file does not set.** These are fixed in the code and the
 linker scripts, not in `os_config.json`: the PSRAM map (L2 tables
@@ -495,7 +495,7 @@ image is byte-identical whatever folder the project is in.
 ./shell.sh --mux                   # attach to the running board, no build, no flash
 ./shell.sh --attach                # plain terminal on the running board
 ./shell.sh --test                  # the two board tests on the running board
-./shell.sh --push FILE.ELF         # copy a file to the SD card over UART0
+./shell.sh --push FILE.elf         # copy a file to the SD card over UART0
 ./shell.sh --pull FILE [local]     # copy a file from the SD card to the PC
 ./shell.sh --cmd "ls"              # run one shell command, print the reply
 ./shell.sh --dev /dev/ttyACM1 ...  # serial port (default: /dev/serial/by-id/*XV-Link*)

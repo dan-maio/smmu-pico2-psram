@@ -141,7 +141,7 @@ Clock-LRU eviction, zero-IPI shootdown, and 3-tier swapping:
    - **DMA CH0** reads slot #412 (`0x1531C000 → 0x20021000`) in **`89 µs`**,
      marks `pte[5]` resident, inserts `0x00030205` into `G.tlb[0][6]`, loads
      `s0` from `0x20021028`, and resumes (`~160 µs` total vs `~3.3 ms` on SD).
-   - When `mat-arm.elf` calls `sys->vread(0x60205000, stack_tile, 2500)`, this
+   - When `mat-arm.elf` calls `sys_vread (TILE (k, k), C, sizeof (tile_t))` for a tile at `0x60205000`, this
      lookup runs **once** for the whole 2,500-byte tile instead of 625 traps.
 
 ## 2.7 How the 1 GB microSD Swap Works
@@ -605,10 +605,10 @@ optimized step by step:
 
 | Document | Focus |
 |---|---|
-| `../docs/SOFTWARE-MMU.md` | Original Cortex-M33 fault-trap SMMU design, instruction decoder, and single-tier benchmarks |
-| `../docs/TLB-SMMU.md` | Full `libtlb_smmu` architecture: 2-level tables, 32-entry ASID Soft-TLB, POSIX VM/SHM API, SMP shootdown, and branch roadmap |
+| `mmu/docs/SOFTWARE-MMU.md` | Original Cortex-M33 fault-trap SMMU design, instruction decoder, and single-tier benchmarks |
+| `mmu/docs/TLB-SMMU.md` | Full `libtlb_smmu` architecture: 2-level tables, 32-entry ASID Soft-TLB, POSIX VM/SHM API, SMP shootdown, and branch roadmap |
 | `docs/TLB-SMMU-MIXT.md` | Complete plain-English handbook for `RP2350-UnixMixt`: ARM/RISC-V roots, `mux.py`, XV-Link probe notes, storage benchmarks, OpenOCD scripts, and writing apps |
-| `../docs/RP2350-PIZERO-SDSWAP.md` | microSD MBR Partition 1 (FAT32) + Partition 2 (1 GB swap) formatting and hardware wiring |
+| `mmu/docs/RP2350-PIZERO-SDSWAP.md` | microSD MBR Partition 1 (FAT32) + Partition 2 (1 GB swap) formatting and hardware wiring |
 
 # 9. Glossary
 

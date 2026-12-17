@@ -1,12 +1,12 @@
 /*
  * backend_tiered.c - 2-tier swap backend for tlb_smmu:
- *                    Tier 1 (fast): 7 MB QSPI PSRAM (slots 0 .. 1,791, ~130 us)
- *                    Tier 2 (cold): 1 GB microSD swap (slots 1,792 .. 262,143)
+ *                    Tier 1 (fast): QSPI PSRAM, 6.5 MB by default (slots 0 .. 1,663, ~130 us)
+ *                    Tier 2 (cold): 1 GB microSD swap (slots 1,664 .. 262,143)
  *
  * Paired with tlb_config_t::fast_swap_slots so tlb_core always allocates from
- * the fast PSRAM tier first and spills to microSD only when all 7 MB of PSRAM
+ * the fast PSRAM tier first and spills to microSD only when all of the PSRAM
  * swap slots are occupied. Zero SRAM metadata and zero microSD wear for any
- * working set <= 7 MB!
+ * working set that fits the PSRAM tier.
  */
 
 #include <tlb_smmu/backend.h>

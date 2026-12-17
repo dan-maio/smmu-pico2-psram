@@ -243,7 +243,7 @@ swap_alloc_l (uint32_t* out_slot)
   if (fast_n > n)
     fast_n = n;
 
-  /* Fast tier (e.g. 7 MB PSRAM): always prefer slots [0 .. fast_n-1] first! */
+  /* Fast tier (e.g. 6.5 MB PSRAM): always prefer slots [0 .. fast_n-1] first! */
   if (fast_n > 0u)
     {
       uint32_t fast_words = (fast_n + 31u) >> 5;

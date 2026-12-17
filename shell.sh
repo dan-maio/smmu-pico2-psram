@@ -6,8 +6,8 @@
 #   --root riscv             Option 1C: 2x Hazard3 RISC-V SMP <-> Core0 Hazard3 + Core1 ARM M33
 #
 # Usage:
-#   ./shell.sh --root arm              # build, flash ARM Root (default: 7 MB PSRAM + SPI1 41.66 MHz)
-#   ./shell.sh --root riscv            # build, flash RISC-V Root (default: 7 MB PSRAM + SPI1 41.66 MHz)
+#   ./shell.sh --root arm              # build, flash ARM Root (default: 6.5 MB PSRAM swap + SPI1 41.66 MHz)
+#   ./shell.sh --root riscv            # build, flash RISC-V Root (default: 6.5 MB PSRAM swap + SPI1 41.66 MHz)
 #   ./shell.sh --root arm --sdio       # opt-in PIO0 4-bit SDIO @ 41.66 MHz (needs 1 USB power-cycle after SPI)
 #   ./shell.sh --root riscv --mux      # RISC-V Root + dynamic split-screen TUI
 #   ./shell.sh --root arm --mux        # ARM Root + dynamic split-screen TUI

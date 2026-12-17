@@ -17,9 +17,9 @@ date: "16 December 2026"
 
 *Codebase involved:*
 
-- `../docs/TLB-SMMU.md`
+- `mmu/docs/TLB-SMMU.md`
 - `docs/TLB-SMMU-MIXT.md`
-- `../docs/SOFTWARE-MMU.md`
+- `mmu/docs/SOFTWARE-MMU.md`
 - `shell.sh`
 - `mux.py`
 - `term.py`
@@ -189,7 +189,7 @@ access, advances `PC`, and returns seamlessly to user C/C++ code.
 
 - `tlb_smmu/src/tlb_emulate.c` (Thumb-2 decode/execute)
 - `tlb_emulate_rv.c` (RV32I/C decode/execute)
-- `tlb_core.c` (`tlb_handle_fault_l`, page walk, swap-in)
+- `tlb_core.c` (`tlb_touch_l`: page walk, frame, swap-in)
 - `tlb_fault_m33.S` (exception frame save/restore)
 
 *Explanation: The fault handler inspects the instruction that faulted, extracts its memory operation and address, finds or loads the backing SRAM page, performs the load/store on the real SRAM, skips past the faulting instruction by updating PC, and returns — so the program never knows it was trapped.*
@@ -399,7 +399,7 @@ Clock-LRU eviction, zero-IPI shootdown, and 3-tier swapping:
 *Codebase involved:*
 
 - `tlb_emulate.c` / `tlb_emulate_rv.c` decode helpers
-- `tlb_core.c` (`tlb_handle_fault_l`)
+- `tlb_emulate.c` (`tlb_fault_dispatch`)
 - `tlb_port_lock()` / `tlb_port_unlock()` in `tlb_smmu/src/ports/rp2350_uos_smp.cpp` and `rp2350_uos_smp_rv.cpp` (lock 31), declared in `tlb_smmu/include/tlb_smmu/port.h`
 
 *Explanation: The handler decodes the instruction to find the address, access width, and operation, determines which process/core is active, and acquires the global SIO spinlock that protects page-table/TLB state across both cores.*
@@ -414,7 +414,7 @@ Clock-LRU eviction, zero-IPI shootdown, and 3-tier swapping:
 
 *Codebase involved:*
 
-- page-walk path (`tlb_walk_l`) — `tlb_smmu/src/tlb_core.c`
+- page walk (`tlb_pte_get_l`, from `tlb_touch_l`) — `tlb_smmu/src/tlb_core.c`
 - `tlb_space_t`, `tlb_l2_table_t`, `tlb_pte_t` — `tlb_smmu/include/tlb_smmu/tlb_smmu.h`
 - L2 pool allocation (`l2_bitmap`) — `tlb_smmu/src/tlb_core.c`
 
@@ -508,7 +508,7 @@ Clock-LRU eviction, zero-IPI shootdown, and 3-tier swapping:
 
 *Explanation: The requested page is read from PSRAM into the freed frame, its PTE is marked resident, the new translation is cached in the TLB, and the original instruction is completed. PSRAM makes this roughly twenty times faster than SD swap.*
 
-   - When `mat-arm.elf` calls `sys->vread(0x60205000, stack_tile, 2500)`, this
+   - When `mat-arm.elf` calls `sys_vread (TILE (k, k), C, sizeof (tile_t))` for a tile at `0x60205000`, this
      lookup runs **once** for the whole 2,500-byte tile instead of 625 traps.
 
 *Codebase involved:*
@@ -562,7 +562,7 @@ cold 4 KB pages onto a dedicated raw partition on the onboard microSD card:
 
 *Codebase involved:*
 
-- `tlb_sd_init`/`tlb_sd_scan_mbr` logic in `src/backends/backend_sdcard.cpp` (and mirrored in `backend_sdio_pio.cpp`)
+- `tlb_sd_init` (it reads the MBR) in `src/backends/backend_sdcard.cpp` (and mirrored in `backend_sdio_pio.cpp`)
 - `fat32.cpp`/`fat32.h` for Partition 1
 - `include/tlb_smmu/backend.h` (`tlb_sd_info_t`)
 
@@ -923,7 +923,7 @@ channels are completely decoupled from CPU count:
 - host tools `mux.py`
 - `term.py`
 - `xfer.py`
-- detailed notes in `docs/TLB-SMMU-MIXT.md` and `../docs/RP2350-PIZERO-SDSWAP.md`
+- detailed notes in `docs/TLB-SMMU-MIXT.md` and `mmu/docs/RP2350-PIZERO-SDSWAP.md`
 
 *Explanation: The debug probe’s USB-CDC serial endpoint has an internal receive ring that can wrap when the host port is reopened at the same baud without re-sending line settings, causing lost/misaligned boot output.*
 
@@ -979,7 +979,7 @@ through the XV-Link CMSIS-DAP probe (`0416:5951`, SWD 2 MHz, `FLASHSIZE
 
 - `shell.sh` OpenOCD invocations and comments
 - OpenOCD target config referenced by the script (`target/rp2350.cfg`)
-- hardware probe setup documented in `../docs/RP2350-PIZERO-SDSWAP.md`/`docs/TLB-SMMU-MIXT.md`
+- hardware probe setup documented in `mmu/docs/RP2350-PIZERO-SDSWAP.md`/`docs/TLB-SMMU-MIXT.md`
 
 *Explanation: The probe talks SWD at 2 MHz to the RP2350 and treats the 16 MB Flash as `0x1000000` bytes. Because a running RISC-V image can disable the Arm debug path, flashing uses two OpenOCD invocations: a rescue reset first, then the actual program/verify/run step.*
 
@@ -1149,7 +1149,7 @@ folder, and CMake recompiles only what the change affects:
 
 *Codebase involved:*
 
-- `enum tlb_swap_kind` (`TLB_SWAP_NONE/PSRAM/SDCARD/TIERED`) in `tlb_smmu/include/tlb_smmu/uos_smp.h`
+- `tlb_swap_kind_t` (`TLB_SWAP_NONE/PSRAM/SDCARD/TIERED`) in `tlb_smmu/include/tlb_smmu/uos_smp.h`
 - `backend_tiered.c`
 - configuration in `rp2350_uos_smp.cpp`/`rp2350_uos_smp_rv.cpp` and `main.cpp`
 
@@ -1320,7 +1320,7 @@ SECTIONS {
 - `tlb_smmu/src/tlb_core.c`
 - `tlb_emulate.c`
 - `backend_memory.c`
-- `mat-arm`/fault timing notes in `../docs/TLB-SMMU.md`
+- `mat-arm`/fault timing notes in `mmu/docs/TLB-SMMU.md`
 
 *Explanation: Initialized data is stored in Flash but copied to SRAM at startup. The hot trap handler, soft-TLB code, and PSRAM init helper are deliberately linked into this copied region so they execute without Flash XIP latency.*
 
@@ -1692,8 +1692,8 @@ optimized step by step:
 
 *Codebase involved:*
 
-- `../docs/SOFTWARE-MMU.md` (earlier design/benchmarks)
-- `../docs/TLB-SMMU.md`
+- `mmu/docs/SOFTWARE-MMU.md` (earlier design/benchmarks)
+- `mmu/docs/TLB-SMMU.md`
 - `docs/TLB-SMMU-MIXT.md`
 - benchmark code: `tests/rp2350-unix-lite/main.cpp` `sdbench`/self-test (and `mmu/bench/rp2350-pizero/` in the wider tree)
 
@@ -1809,7 +1809,7 @@ optimized step by step:
 *Codebase involved:*
 
 - `backend_sdcard.cpp` PL022 FIFO transfer path
-- benchmark history in `docs/TLB-SMMU-MIXT.md`/`../docs/RP2350-PIZERO-SDSWAP.md`
+- benchmark history in `docs/TLB-SMMU-MIXT.md`/`mmu/docs/RP2350-PIZERO-SDSWAP.md`
 
 *Explanation: DMA gave no speed benefit over the existing tight polling FIFO loop for SPI reads and added complexity/risk, so it was dropped for SPI1.*
 
@@ -1830,16 +1830,16 @@ optimized step by step:
 
 | Document | Focus |
 |-------------------------|---------------------------------------------------------------------------|
-| `../docs/SOFTWARE-MMU.md` | Original Cortex-M33 fault-trap SMMU design, instruction decoder, and single-tier benchmarks |
-| `../docs/TLB-SMMU.md` | Full `libtlb_smmu` architecture: 2-level tables, 32-entry ASID Soft-TLB, POSIX VM/SHM API, SMP shootdown, and branch roadmap |
+| `mmu/docs/SOFTWARE-MMU.md` | Original Cortex-M33 fault-trap SMMU design, instruction decoder, and single-tier benchmarks |
+| `mmu/docs/TLB-SMMU.md` | Full `libtlb_smmu` architecture: 2-level tables, 32-entry ASID Soft-TLB, POSIX VM/SHM API, SMP shootdown, and branch roadmap |
 | `docs/TLB-SMMU-MIXT.md` | Complete plain-English handbook for `RP2350-UnixMixt`: ARM/RISC-V roots, `mux.py`, XV-Link probe notes, storage benchmarks, OpenOCD scripts, and writing apps |
-| `../docs/RP2350-PIZERO-SDSWAP.md` | microSD MBR Partition 1 (FAT32) + Partition 2 (1 GB swap) formatting and hardware wiring |
+| `mmu/docs/RP2350-PIZERO-SDSWAP.md` | microSD MBR Partition 1 (FAT32) + Partition 2 (1 GB swap) formatting and hardware wiring |
 
 *Codebase involved:*
 
-- `mmu/smmu/` in the wider tree (older library: `smmu-core.c`, `smmu-emulate.c`, `smmu-mpu.c`; not part of this project)
+- `mmu/smmu/` in the wider tree (older library: `src/smmu-core.c`, `smmu-emulate.c`, `smmu-mpu.c`; not part of this project)
 - `tlb_smmu/src/tlb_emulate.c`
-- `../docs/SOFTWARE-MMU.md`
+- `mmu/docs/SOFTWARE-MMU.md`
 
 *Explanation: This is the earlier design document for the first Arm-only software MMU, explaining the trap approach, decoder, and baseline performance before the newer TLB/smp/heterogeneous features.*
 
@@ -1847,7 +1847,7 @@ optimized step by step:
 
 - `tlb_smmu/src/`
 - `tlb_smmu/include/tlb_smmu/`
-- `../docs/TLB-SMMU.md`
+- `mmu/docs/TLB-SMMU.md`
 
 *Explanation: This is the reference manual for the current software-MMU library and its background-memory, TLB, API, and SMP coherency design.*
 
@@ -1863,7 +1863,7 @@ optimized step by step:
 
 - see docs and tlb_smmu/
 
-*Explanation: This document covers preparing the two-partition SD card layout and the PiZero board wiring/pinout for SD and PSRAM. Codebase/scripts: `scripts/format-sdcard.sh`, `tlb_smmu/src/backends/backend_sdcard.cpp`/`backend_sdio_pio.cpp`, `tests/rp2350-unix-lite/fat32.cpp`; `../docs/RP2350-PIZERO-SDSWAP.md`.*
+*Explanation: This document covers preparing the two-partition SD card layout and the PiZero board wiring/pinout for SD and PSRAM. Codebase/scripts: `scripts/format-sdcard.sh`, `tlb_smmu/src/backends/backend_sdcard.cpp`/`backend_sdio_pio.cpp`, `tests/rp2350-unix-lite/fat32.cpp`; `mmu/docs/RP2350-PIZERO-SDSWAP.md`.*
 
 # 9. Glossary
 
@@ -2030,7 +2030,7 @@ optimized step by step:
 - `src/backends/backend_sdio_pio.cpp` (PIO0 program, pin mapping, CRC16, CMD/DAT handling)
 - `shell.sh --sdio`
 - CMake option `SD_PIO_SDIO`
-- docs `../docs/RP2350-PIZERO-SDSWAP.md`
+- docs `mmu/docs/RP2350-PIZERO-SDSWAP.md`
 
 *Explanation: The optional SD driver uses the RP2350 programmable I/O block to clock four data bits at once instead of SPI’s single data line, raising throughput. It is opt-in and may need a power cycle when changing modes.*
 

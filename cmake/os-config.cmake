@@ -90,7 +90,7 @@ math (EXPR _la "${CFG_LIB_AREA_KB} % 4")
 math (EXPR _ln "${CFG_MAX_PROCS} * ${CFG_LIB_WINDOW_KB}")
 _cfg_check ("lib_window_base must be 0x11100000 (right above the app area's gap; the swap follows the windows)" ${CFG_LIB_WINDOW_BASE} EQUAL 286261248)
 _cfg_check ("lib_window_kb must be a multiple of 4, at least 4" ${_lw} EQUAL 0 AND ${CFG_LIB_WINDOW_KB} GREATER_EQUAL 4)
-_cfg_check ("lib_area_kb must be a multiple of 4, at most 4096 (the swap keeps at least 2.5 MB), and hold max_procs x lib_window_kb (${_ln} KB)" ${_la} EQUAL 0 AND ${CFG_LIB_AREA_KB} LESS_EQUAL 4096 AND ${CFG_LIB_AREA_KB} GREATER_EQUAL ${_ln})
+_cfg_check ("lib_area_kb must be a multiple of 4, at most 4096 (the swap keeps at least 3 MB), and hold max_procs x lib_window_kb (${_ln} KB)" ${_la} EQUAL 0 AND ${CFG_LIB_AREA_KB} LESS_EQUAL 4096 AND ${CFG_LIB_AREA_KB} GREATER_EQUAL ${_ln})
 # The PSRAM swap tier starts after the windows: its offset in PSRAM.
 math (EXPR CFG_TLB_PSRAM_SWAP_OFF "${CFG_LIB_WINDOW_BASE} - 285212672 + ${CFG_LIB_AREA_KB} * 1024")
 string (APPEND _defs "#define TLB_PSRAM_SWAP_OFF ${CFG_TLB_PSRAM_SWAP_OFF}u /* computed: the PSRAM swap tier starts after the library windows */\n")

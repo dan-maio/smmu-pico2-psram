@@ -149,7 +149,7 @@ built-in apps the same way.
   exports it, so the app does not carry a second copy (CPPEH would be 17 KB
   instead of 7.6 KB).
 - Built by `make` in its folder (`build-arm/`, `build-rv/`, for the
-  standalone Makefiles) and by CMake (`apps/libunix-arm/`, `libunix-rv/`).
+  standalone Makefiles) and by CMake (`build/<root>/apps/libunix-arm/`, `libunix-rv/`).
 
 ## 5.2 `argc` / `argv`
 

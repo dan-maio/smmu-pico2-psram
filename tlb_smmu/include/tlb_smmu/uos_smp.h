@@ -25,9 +25,9 @@ extern "C" {
 typedef enum
 {
   TLB_SWAP_NONE   = 0,
-  TLB_SWAP_PSRAM  = 1, /* 7 MB QSPI PSRAM swap (upper 7 MB after L2 pool) */
+  TLB_SWAP_PSRAM  = 1, /* QSPI PSRAM swap: from TLB_PSRAM_SWAP_OFF to 8 MB (6.5 MB by default) */
   TLB_SWAP_SDCARD = 2, /* up to 1 GB microSD MBR Partition 2 (cleaned at boot!) */
-  TLB_SWAP_TIERED = 3  /* 7 MB PSRAM fast tier + 1 GB microSD cold spill! */
+  TLB_SWAP_TIERED = 3  /* PSRAM fast tier (6.5 MB by default) + 1 GB microSD cold spill */
 } tlb_swap_kind_t;
 
 typedef struct tlb_uos_cfg
@@ -39,7 +39,7 @@ typedef struct tlb_uos_cfg
   tlb_l2_table_t* l2_pool;        /* NULL -> auto-place L2 pool in PSRAM (512 KB = 256 MB!) */
   uint32_t        nl2_tables;     /* 0 -> default 256 tables in PSRAM (or caller count) */
   tlb_swap_kind_t swap_kind;
-  uint32_t        max_swap_bytes; /* 0 -> 7 MB (PSRAM) or 1 GB (SD) */
+  uint32_t        max_swap_bytes; /* 0 -> all of the PSRAM tier (6.5 MB by default) or 1 GB (SD) */
   bool            clean_sd_swap;  /* true -> call tlb_sd_clean_swap() at boot */
   uint32_t        malloc_vram_threshold; /* >0 -> route malloc/new >= N bytes to VRAM */
 } tlb_uos_cfg_t;

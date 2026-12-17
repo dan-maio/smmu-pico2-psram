@@ -70,7 +70,7 @@ int  tlb_backend_sdcard_init (tlb_backend_t* be, tlb_sd_be_ctx_t* ctx,
                               uint32_t flags);
 
 /* -------------------------------------------------------------------------
- * 2-tier swap backend (7 MB PSRAM fast tier + 1 GB microSD cold tier)
+ * 2-tier swap backend (PSRAM fast tier, 6.5 MB by default + 1 GB microSD cold tier)
  * ------------------------------------------------------------------------- */
 
 typedef struct tlb_tiered_stats

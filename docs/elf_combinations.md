@@ -347,16 +347,16 @@ the cost.
 
 ### 9.1 Four process slots
 
-- **What:** at most 4 apps at a time (`kMaxProcs = 4`, `RV_MAX_TASKS = 4`
-  for guests).
+- **What:** at most 4 apps at a time by default (`max_procs` and
+  `guest_max_tasks` in `os_config.json`: `kMaxProcs`, `RV_MAX_TASKS`).
 - **Why:** each slot is a fixed block of SRAM, reserved at build time. It
   holds a 24 KB image, a 16 KB main stack, a 4 KB second stack and its
-  bookkeeping, so about 45 KB per slot and 180 KB for all 4, out of
+  bookkeeping, so about 47 KB per slot and 188 KB for all 4, out of
   520 KB of SRAM.
-- **How to relax:** more slots cost about 45 KB of SRAM each, which the
+- **How to relax:** more slots cost about 47 KB of SRAM each, which the
   RISC-V root's heap can't spare. A real fix is to allocate slots on
   demand, or to make the image smaller per slot. Both mean changing how
-  slots are laid out, and the mailbox's 4-task arrays.
+  slots are laid out, and the mailbox (at most 11 guest tasks).
 
 ### 9.2 24 KB image, 40 KB area, 40,959-byte file (without PSRAM)
 
