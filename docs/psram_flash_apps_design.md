@@ -150,7 +150,8 @@ same cache; its stack and heap are in SRAM. To be measured (Section 11):
 MAT-ARM, CPPEH and the self-test, with code in SRAM, PSRAM and flash. An app
 that needs SRAM speed could ask for it (`UNIX_CODE_IN_SRAM`, Section 5.2): it
 would then be loaded entirely into the pool, as today, and never cached.
-*Not implemented: there is no such flag, and every app is cached.*
+*Implemented: `UNIX_APP_NEEDS (.flags = UNIX_CODE_IN_SRAM)`; such an app
+has no libraries (they need the app area).*
 
 # 5. Variable-size slots
 
@@ -194,8 +195,7 @@ UNIX_APP_NEEDS (.stack = 8192, .heap = 32768, .thread_stack = 4096);
   own, `.unix_needs` (the loader reads it from the file, like the symbol
   table; the compiler marks the section allocated, so its 24 bytes are
   also placed, unused). Fields: a magic and version, `stack`, `heap`,
-  `thread_stack`, and flags (planned: `UNIX_CODE_IN_SRAM`; none is
-  defined, the field is 0).
+  `thread_stack`, and flags (`UNIX_CODE_IN_SRAM`, or 0).
 - **Defaults** (Section 12): main stack 16 KB (what every app has today),
   heap 8 KB, second-thread stack 4 KB.
 - The loader rounds each value up to 32 bytes and caps it (e.g. 64 KB for a
@@ -269,7 +269,7 @@ masked); the QSPI pads, CS0's timing and CS1's registers are kept.*
      is single: one instance at a time from flash);
    - when the store has no room even after dropping old entries that are
      not running;
-   - when the app asks for SRAM (`UNIX_CODE_IN_SRAM`; not implemented).
+   - when the app asks for SRAM (`UNIX_CODE_IN_SRAM`).
 
 **Cost of a miss:** for 20 KB of code, about 5 sector erases and 80 page
 programs: about 0.3 s more on that one `exec` (typical times; the chip's
@@ -304,8 +304,9 @@ stale or not, free space); `flash rm NAME`; `flash clear`.
     (copy-on-write: a written page then goes to swap like any other). Each
     access traps like any VRAM access; the point is a VRAM address, private
     writes, and freeing the mapping with `munmap`, all with no swap space.
-    *As implemented: `sys_flash_mmap` has no protection argument; the view
-    is always read-only (`TLB_PROT_READ`).*
+    *As implemented: `sys_flash_mmap` has no protection argument and is
+    read-only; `sys_flash_mmap_rw` (a new entry at the end of the syscall
+    table, so older apps still work) is the writable copy-on-write view.*
 
 ## 6.4 The app store
 
@@ -356,8 +357,8 @@ stale or not, free space); `flash rm NAME`; `flash clear`.
 | Part | Change |
 |---|---|
 | SCL (patches 0004, 0005) | `load_split_no_init`, `load_split_set_no_init`: a code area and a data area |
-| `main.cpp` | process table + pool; the PSRAM app area; `exec` with the code cache; `flash`, `flash put`, `flash rm`, `flash clear`; `sys_flash_map`, `sys_flash_mmap`; `free` shows pool, app area, store |
-| new `tlb_smmu/src/ports/flash_rp2350.cpp` (SRAM) | the flash-safe writer (planned as `flash_op.c`; no JEDEC id) |
+| `main.cpp` | process table + pool; the PSRAM app area; `exec` with the code cache; `flash`, `flash put`, `flash rm`, `flash clear`, `lib ls`, `lib rm`; `sys_flash_map`, `sys_flash_mmap`, `sys_flash_mmap_rw`; `free` shows pool, app area, store |
+| new `tlb_smmu/src/ports/flash_rp2350.cpp` (SRAM) | the flash-safe writer (planned as `flash_op.c`); `mu_flash_cmd` (any SPI command, e.g. the JEDEC id) |
 | `main.cpp` (planned as `app_store.cpp`) | Core 1 parking, the directory, extents, keys, build id |
 | `rp2350_uos_smp.cpp` | app area constants; `sdbench` scratch from the app area |
 | libunix | `UNIX_APP_NEEDS`, `unix_needs_t`; `sys_flash_map`, `sys_flash_mmap` |
@@ -440,8 +441,7 @@ the board, and committed on its own.
   growing heap below, it no longer needs to).
 - Self-test: 6 `case` apps at once (3 native, 3 guests), then `kill all`
   and the pool empty again (4 checks); "zero leaked SRAM pool blocks" (1).
-  The record's `flags` field is 0: no flag is defined (`UNIX_CODE_IN_SRAM`
-  stayed a plan, also after step 4).
+  The record's `flags` field: `UNIX_CODE_IN_SRAM` (added after step 5).
 
 **After step 2: the heap grows, and overflows into PSRAM** (asked for
 after step 2; board, `--all`: ARM 148 pass, RISC-V 141 pass):
@@ -576,8 +576,8 @@ RISC-V 150 pass / 0 fail):
   on RISC-V); heaps of native ARM apps can also use the 1 MB PSRAM heap
   area. An ARM guest's heap (RISC-V root) does not grow.
 - Code can never run from VRAM.
-- The flash chip is not identified (no JEDEC id): the writer uses the
-  standard 4 KB erase and 256 B program commands through the boot ROM.
+- The writer uses the standard 4 KB erase and 256 B program commands
+  through the boot ROM, whatever the chip; its JEDEC id gives only its size.
 
 # 11. What the OS finds out by itself (no probe needed)
 
@@ -590,8 +590,10 @@ image. Everything `flash_op` needs, the OS reads on the board itself:
    into XIP through the boot ROM's own XIP setup code (a copy of boot RAM),
    or `flash_enter_cmd_xip` when there is none, so the read mode the boot
    chose is set again.
-2. **The flash chip's JEDEC id**: planned (command `0x9F`, printed at boot
-   and by `uname`), not implemented.
+2. **The flash chip's JEDEC id**: done. Command `0x9F` through the QMI's
+   direct mode (`mu_flash_cmd`), at boot: printed (`Flash: JEDEC ef 40 18,
+   16 MB`-style) and shown by `uname`; the size is 2^capacity byte. A
+   store that does not fit in the chip is refused.
 3. **The mailbox** (computed): 72 B + 80 B per task slot: 392 B with 4
    slots, 552 B with the 6 of step 2, within the 1 KB at `0x2007F000`.
 4. **Speed:** MAT-ARM's time and the boot self-test time with code in
@@ -602,7 +604,7 @@ image. Everything `flash_op` needs, the OS reads on the board itself:
 | Question | |
 |---|---|
 | How code gets into flash | **decided:** automatic code cache at `exec` |
-| Flash in the VRAM machinery | **done:** read-only VRAM views of data files in flash (copy-on-write not offered) |
+| Flash in the VRAM machinery | **done:** VRAM views of data files in flash: read-only (`sys_flash_mmap`) and copy-on-write (`sys_flash_mmap_rw`) |
 | PSRAM | **decided:** swap tier kept at 7 MB, then 6.5 MB for the library windows (option A, done), then 5.5 MB on the ARM root for the apps' 1 MB heap area (done) |
 | App store location and size | **done:** `0x10400000`, 12 MB, shared by all apps |
 | Directory | **decided:** 256 entries (apps and data files) |
@@ -618,8 +620,11 @@ SD card, loaded at each exec. Their code comes after the app's code in
 its PSRAM app-area block (not flash yet), and their globals go in the
 slot's 64 KB PSRAM window. Stage B (the flash writer) is done (step 3).
 Stage C is done only in part: a cached app carries its libraries' code in
-its own extent (step 4); there is no store of libraries on their own and
-no `lib ls` / `lib rm`. Differences from the
+its own extent (step 4); there is no store of libraries on their own (the
+per-slot copies below were not built, as decided). `lib ls` lists the
+`.lib` files and the cached apps linked with each; `lib rm NAME` drops
+those apps (the file stays). newlib as `libc-arm.lib` waits for per-slot
+libraries. Differences from the
 plan below, as agreed:
 - **Cycles are supported.** Mutually importing libraries are loaded as one
   group (SCL patch 0005).

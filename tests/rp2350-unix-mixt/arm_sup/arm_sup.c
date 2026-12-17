@@ -834,16 +834,28 @@ arm_sys_flash_map (const char* name, uint32_t* size)
 }
 
 static void*
-arm_sys_flash_mmap (const char* name, uint32_t* size)
+arm_sys_flash_mmap_w (const char* name, uint32_t* size, uint32_t rw)
 {
   uint32_t out = 0u;
   int32_t  sz  = arm_rpc (RV_RPC_FLASH_MMAP, (uint32_t)(uintptr_t)name,
-                          0u, 0u, 0u, &out);
+                          rw, 0u, 0u, &out);
   if (sz < 0)
     return 0;
   if (size)
     *size = (uint32_t)sz;
   return (void*)(uintptr_t)out;
+}
+
+static void*
+arm_sys_flash_mmap (const char* name, uint32_t* size)
+{
+  return arm_sys_flash_mmap_w (name, size, 0u);
+}
+
+static void*
+arm_sys_flash_mmap_rw (const char* name, uint32_t* size)
+{
+  return arm_sys_flash_mmap_w (name, size, 1u);
 }
 
 const unix_api_t g_arm_api = { /* also vector word 8 (Core 0 reads it) */
@@ -856,7 +868,7 @@ const unix_api_t g_arm_api = { /* also vector word 8 (Core 0 reads it) */
   arm_sys_should_stop,   arm_sys_shm_open,      arm_sys_shm_close,
   arm_sys_shm_unlink,    arm_sys_getc,          arm_sys_getc_nonblock,
   arm_sys_atomic_add,    arm_sys_vread,         arm_sys_vwrite,
-  arm_sys_flash_map,     arm_sys_flash_mmap
+  arm_sys_flash_map,     arm_sys_flash_mmap, arm_sys_flash_mmap_rw
 };
 
 void

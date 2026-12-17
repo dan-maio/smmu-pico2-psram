@@ -49,8 +49,12 @@ typedef struct unix_needs
   uint32_t stack;        /* main-thread stack (at most 64 KB) */
   uint32_t heap;         /* malloc / new (ARM apps; RISC-V apps have no heap) */
   uint32_t thread_stack; /* second-thread stack, taken at thread_create (at most 64 KB) */
-  uint32_t flags;        /* none yet: 0 */
+  uint32_t flags;        /* UNIX_CODE_IN_SRAM, or 0 */
 } unix_needs_t;
+/* flags: load the whole app (code too) into its SRAM pool block, never
+ * into the PSRAM app area or the flash code cache (SRAM speed; no
+ * libraries, which need the app area). */
+#define UNIX_CODE_IN_SRAM (1u << 0)
 
 struct unix_api;
 typedef int (*upic_thread_fn) (const struct unix_api* sys, uint32_t arg);
@@ -98,6 +102,9 @@ typedef struct unix_api
    * or a read-only private VRAM view (0: no such file). */
   const void* (*flash_map) (const char* name, uint32_t* size);
   void*       (*flash_mmap) (const char* name, uint32_t* size);
+  /* A private writable VRAM view (copy-on-write: a written page goes to
+   * swap like any other; the file in flash never changes). */
+  void*       (*flash_mmap_rw) (const char* name, uint32_t* size);
 } unix_api_t;
 
 typedef int (*upic_entry_fn) (const unix_api_t* sys, uint32_t arg);

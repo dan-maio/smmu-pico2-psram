@@ -526,16 +526,28 @@ rv_sys_flash_map (const char* name, uint32_t* size)
 }
 
 static void*
-rv_sys_flash_mmap (const char* name, uint32_t* size)
+rv_sys_flash_mmap_w (const char* name, uint32_t* size, uint32_t rw)
 {
   uint32_t out = 0u;
   int32_t  sz  = rv_rpc (RV_RPC_FLASH_MMAP, (uint32_t)(uintptr_t)name,
-                              0u, 0u, 0u, &out);
+                              rw, 0u, 0u, &out);
   if (sz < 0)
     return 0;
   if (size)
     *size = (uint32_t)sz;
   return (void*)(uintptr_t)out;
+}
+
+static void*
+rv_sys_flash_mmap (const char* name, uint32_t* size)
+{
+  return rv_sys_flash_mmap_w (name, size, 0u);
+}
+
+static void*
+rv_sys_flash_mmap_rw (const char* name, uint32_t* size)
+{
+  return rv_sys_flash_mmap_w (name, size, 1u);
 }
 
 static const unix_api_t g_rv_api = {
@@ -548,7 +560,7 @@ static const unix_api_t g_rv_api = {
   rv_sys_should_stop,   rv_sys_shm_open,      rv_sys_shm_close,
   rv_sys_shm_unlink,    rv_sys_getc,          rv_sys_getc_nonblock,
   rv_sys_atomic_add,    rv_sys_vread,         rv_sys_vwrite,
-  rv_sys_flash_map,   rv_sys_flash_mmap
+  rv_sys_flash_map,   rv_sys_flash_mmap, rv_sys_flash_mmap_rw
 };
 
 /* Called from rv_task_trampoline when a RISC-V PIC app returns! */

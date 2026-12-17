@@ -584,10 +584,14 @@ aligned). An app reads it with:
 ```c
 const void* sys_flash_map (const char* name, uint32_t* size);  /* its XIP address: read in place, no copy */
 void*       sys_flash_mmap (const char* name, uint32_t* size); /* a private read-only view in the app's VRAM */
+void*       sys_flash_mmap_rw (const char* name, uint32_t* size); /* a private writable copy (copy-on-write) */
 ```
 
 Both return `NULL` if there is no such data file. Both work in guests too.
-The view is read-only; free it with `munmap (view, size)`. Example:
+The `sys_flash_mmap` view is read-only. `sys_flash_mmap_rw` gives a
+writable one: a written page becomes the app's own copy (it goes to swap
+when evicted, like any VRAM page), and the file in flash never changes.
+Free either with `munmap (view, size)`. Example:
 `tests/rp2350-unix-mixt/fmap/fmap.c` (`fmap-arm.elf`, `fmap-riscv.elf`),
 which the boot self-test runs on a 10,000-byte `FMAP.DAT`.
 
@@ -1010,6 +1014,12 @@ UNIX_APP_NEEDS (.heap = 32768); /* the stacks keep their defaults */
 
 One per app; any of the fields, e.g. `UNIX_APP_NEEDS (.stack = 8192,
 .thread_stack = 2048);` for smaller stacks.
+
+`.flags = UNIX_CODE_IN_SRAM` asks for the app's code in SRAM: `exec`
+loads the whole app (code, globals, heap, main stack) into one block of
+the SRAM pool, as without PSRAM, and never caches it in flash. Its code
+runs at SRAM speed, but the pool must hold the whole file while it loads,
+and it cannot use libraries. Example: `tests/rp2350-unix-mixt/insram/`.
 
 - It writes a 24-byte record `unix_needs_t` (`unix_abi.h`: a magic, a
   version, `stack`, `heap`, `thread_stack`, `flags`) in the section

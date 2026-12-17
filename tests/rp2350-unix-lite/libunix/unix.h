@@ -19,7 +19,8 @@
  *   UNIX_APP_NEEDS (.stack = 8192, .heap = 32768, .thread_stack = 4096);
  * (in C++, the fields in this order). A field left out takes the OS's
  * default (16 KB stack, 8 KB heap, 4 KB second-thread stack). Without it,
- * the app gets the defaults. */
+ * the app gets the defaults. `.flags = UNIX_CODE_IN_SRAM` asks for its
+ * code in SRAM (its pool block), never in PSRAM or the flash cache. */
 #define UNIX_APP_NEEDS(...)                                                    \
   _Pragma ("GCC diagnostic push")                                              \
   _Pragma ("GCC diagnostic ignored \"-Wmissing-field-initializers\"")          \
@@ -112,6 +113,7 @@ int      sys_vwrite (void* va, const void* src, uint32_t len);
  * private VRAM view. NULL when there is no such file. */
 const void* sys_flash_map (const char* name, uint32_t* size);
 void*       sys_flash_mmap (const char* name, uint32_t* size);
+void*       sys_flash_mmap_rw (const char* name, uint32_t* size); /* copy-on-write */
 
 #ifdef __cplusplus
 }

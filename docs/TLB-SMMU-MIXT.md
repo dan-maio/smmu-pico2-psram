@@ -112,7 +112,7 @@ reset the probe's internal UART ring buffer automatically on open (Section 6.5.8
 | CMake preset → build folder | `arm` → `build/arm/` | `riscv` → `build/riscv/` |
 | ELF | `rp2350-unix-lite.elf` | `rp2350-unix-mixt-rv.elf` |
 | Boot self-test with the 16 built-in apps (board, 250 MHz) | **71/71 PASS** before steps 3–5 (`0` SD err, `32/32` frames free); steps 3–5 add 3 checks that need no other app | **71/71 PASS** before steps 3–5 (`0` SD err, `32/32` frames free); the same 3 checks added |
-| Boot self-test with all 37 apps and 18 libraries, `--all` (board, 250 MHz) | **171 checks** (with uosapi-arm, the growing heap, the flash code cache and data files, the µOS++ API, and the 7 library test apps, 2 as guests) | **164 checks** (cppdemo-arm and cppeh-arm as ARM guests; the flash code cache and data files; the 7 library test apps, 5 as guests) |
+| Boot self-test with all 39 apps and 18 libraries, `--all` (board, 250 MHz) | **181 checks** (with uosapi-arm, the growing heap, the flash code cache and data files, the µOS++ API, and the 7 library test apps, 2 as guests) | **174 checks** (cppdemo-arm and cppeh-arm as ARM guests; the flash code cache and data files; the 7 library test apps, 5 as guests) |
 | `mux.py --test` / `test-shell.py` (board) | PASS / 26 of 26 | PASS / 26 of 26 |
 
 Both roots share the guest mailbox at `0x2007F000` (1 KB) and the guest
@@ -413,9 +413,9 @@ build the apps into the image, and `main.cpp` writes them at every boot:
   standalone examples CALC (`calc-arm.elf`), OPER (`oper-arm.elf`, `oper-riscv.elf`),
   TPC (`tpc-arm.elf`, `tpc-riscv.elf`) and TPC-SPLIT (`tsnd-arm.elf`, `trcv-arm.elf`,
   `tsnd-riscv.elf`, `trcv-riscv.elf`), and the C++ `.ELF` apps CPPDEMO and CPPEH
-  (`cppdemo-arm.elf`, `cppeh-arm.elf`: native on the ARM root, guests with `arm_sup`'s C++ runtime on the RISC-V root), `uosapi-arm.elf` (the µOS++ API, ARM root), and FMAP (`fmap-arm.elf`, `fmap-riscv.elf`): 30 in all. `shell.sh`
+  (`cppdemo-arm.elf`, `cppeh-arm.elf`: native on the ARM root, guests with `arm_sup`'s C++ runtime on the RISC-V root), `uosapi-arm.elf` (the µOS++ API, ARM root), FMAP (`fmap-arm.elf`, `fmap-riscv.elf`), and INSRAM (`insram-arm.elf`, `insram-riscv.elf`: `UNIX_CODE_IN_SRAM`): 32 in all. `shell.sh`
   runs `make` in `tests/rp2350-unix-mixt/calc/`, `oper/`, `tpc/`,
-  `tpc-split/`, `cppdemo/`, `cppeh/`, `uosapi/` and `fmap/` first, then adds their `.ELF` files as with `--app`. Combined with `--app`, a file of the
+  `tpc-split/`, `cppdemo/`, `cppeh/`, `uosapi/`, `fmap/` and `insram/` first, then adds their `.ELF` files as with `--app`. Combined with `--app`, a file of the
   same name is refused as given twice.
 - **`--test` with `--root` implies `--all`**: the board tests run the
   built-in apps. `--test` without `--root` builds nothing; it tests the

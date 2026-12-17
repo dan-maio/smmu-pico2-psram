@@ -28,6 +28,12 @@
 namespace
 {
   constexpr std::uint32_t QMI_BASE = 0x400d0000u;
+  constexpr std::uint32_t QMI_DIRECT_CSR = QMI_BASE + 0x00u;
+  constexpr std::uint32_t QMI_DIRECT_TX = QMI_BASE + 0x04u;
+  constexpr std::uint32_t QMI_DIRECT_RX = QMI_BASE + 0x08u;
+  constexpr std::uint32_t CSR_EN = 1u << 0, CSR_BUSY = 1u << 1,
+                          CSR_ASSERT_CS0N = 1u << 2, CSR_TXFULL = 1u << 10,
+                          CSR_RXEMPTY = 1u << 16, CSR_CLKDIV_LSB = 22u;
   constexpr std::uint32_t QMI_M0_TIMING = QMI_BASE + 0x0cu;
   constexpr std::uint32_t QMI_M1_TIMING = QMI_BASE + 0x20u;
   constexpr std::uint32_t QMI_M1_RFMT = QMI_BASE + 0x24u;
@@ -244,6 +250,57 @@ extern "C"
           program (ops[i].offset, ops[i].data, ops[i].len);
       }
     flush (); /* also releases the ROM's CSn force */
+    xip_reenter (enter);
+    restore_state ();
+    irq_restore (s);
+  }
+
+  RAMFUNC void
+  mu_flash_cmd (const std::uint8_t* tx, std::uint8_t* rx, std::uint32_t n)
+  {
+    const auto connect
+        = reinterpret_cast<void_fn> (rom_func (rom_code ('I', 'F')));
+    const auto exit_xip
+        = reinterpret_cast<void_fn> (rom_func (rom_code ('E', 'X')));
+    const auto flush
+        = reinterpret_cast<void_fn> (rom_func (rom_code ('F', 'C')));
+    const auto enter
+        = reinterpret_cast<void_fn> (rom_func (rom_code ('C', 'X')));
+
+    const std::uint32_t s = irq_off ();
+#if !defined(__riscv)
+    *reinterpret_cast<volatile std::uint32_t*> (0xe000ed88u) |= 0x0000c000u;
+#endif
+    stub_copyout ();
+    cache_maintain (OP_CLEAN_SET_WAY);
+    save_state ();
+    barrier ();
+    connect ();
+    exit_xip ();
+    /* The QMI's direct mode, CS0 held low for the whole command (as the
+     * pico-sdk's flash_do_cmd on the RP2350): a slow clock, wait for the
+     * last XIP transfer's cooldown, then one byte out per byte in. */
+    reg (QMI_DIRECT_CSR) = (30u << CSR_CLKDIV_LSB) | CSR_EN;
+    while (reg (QMI_DIRECT_CSR) & CSR_BUSY)
+      ;
+    reg (QMI_DIRECT_CSR) |= CSR_ASSERT_CS0N;
+    std::uint32_t txn = n, rxn = n;
+    while (txn != 0u || rxn != 0u)
+      {
+        const std::uint32_t csr = reg (QMI_DIRECT_CSR);
+        if (txn != 0u && (csr & CSR_TXFULL) == 0u)
+          {
+            reg (QMI_DIRECT_TX) = *tx++;
+            --txn;
+          }
+        if (rxn != 0u && (csr & CSR_RXEMPTY) == 0u)
+          {
+            *rx++ = static_cast<std::uint8_t> (reg (QMI_DIRECT_RX));
+            --rxn;
+          }
+      }
+    reg (QMI_DIRECT_CSR) &= ~(CSR_ASSERT_CS0N | CSR_EN);
+    flush ();
     xip_reenter (enter);
     restore_state ();
     irq_restore (s);

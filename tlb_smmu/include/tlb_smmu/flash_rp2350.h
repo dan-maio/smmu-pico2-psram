@@ -38,6 +38,12 @@ struct mu_flash_op
 /* Erase/program all ops in order, in one XIP-off transaction. */
 void mu_flash_run (const struct mu_flash_op* ops, uint32_t n);
 
+/* Send one SPI command of n bytes to the flash (tx, from SRAM) and keep the
+ * n bytes clocked back (rx, in SRAM), in one XIP-off transaction; e.g.
+ * tx = { 0x9F, 0, 0, 0 }: rx[1..3] = the JEDEC id. Same rules as
+ * mu_flash_run(). */
+void mu_flash_cmd (const uint8_t* tx, uint8_t* rx, uint32_t n);
+
 /* Clean and invalidate the XIP cache (after writing flash). */
 void mu_flash_xip_flush (void);
 

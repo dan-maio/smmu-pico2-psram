@@ -332,20 +332,21 @@ is slower. `sys_vread` / `sys_vwrite` (one call per block) help most there.
 
 ## 8. What the self-test covers on each root
 
-- **ARM root: 171 checks** with `--all`. They
+- **ARM root: 181 checks** with `--all`. They
   include `cppdemo-arm.elf` and `cppeh-arm.elf` (native), `oper-arm.elf` +
   `oper-riscv.elf` (one native, one guest), `uosapi-arm.elf`, the µOS++ API
   (4 checks: the app, its exit, the OS heap unchanged, no thread left),
   the 5 ARM library test apps natively and the 2 RISC-V ones as guests
   (3 checks each, `libraries.md`).
-- **RISC-V root: 164 checks** with `--all` (0 skipped; 1 on the first boot
+- **RISC-V root: 174 checks** with `--all` (0 skipped; 1 on the first boot
   of an image). `cppdemo-arm.elf` and
   `cppeh-arm.elf` run as guests on Core 1. `uosapi-arm.elf` is only installed
   (1 check): the RISC-V root has no µOS++ API for apps. The 2 RISC-V
   library test apps run natively, the 5 ARM ones as guests with their ARM
   libraries (3 checks each).
 - Both roots, the flash app store (steps 3–5):
-  - the flash writer on the store's scratch sector;
+  - the flash writer on the store's scratch sector; the chip's JEDEC id
+    (read at boot, a known size that holds the store, the same id twice);
   - a hit for `calc-arm.elf`, cached by an earlier boot of the same image
     (skipped on the first boot after a flash); then, its entry dropped,
     a miss that caches it again and a hit that runs it from flash. It
@@ -353,10 +354,15 @@ is slower. `sys_vread` / `sys_vwrite` (one call per block) help most there.
   - a changed app file (`chg-arm.elf`, a copy of `calc-arm.elf`, then 4
     bytes longer): a miss each time, one entry left, then a hit;
   - a changed library (`prov-ISA.lib` 4 bytes longer, the root's own
-    `pc-prov-cons`): a miss, a hit, and a miss again once restored;
+    `pc-prov-cons`): a miss, a hit, and a miss again once restored; then
+    `lib ls`, and `lib rm prov-ISA.lib` drops the cached app;
+  - code in SRAM: `insram-arm.elf` and `insram-riscv.elf`
+    (`UNIX_CODE_IN_SRAM`) find their code and globals in SRAM, and the
+    cache is neither looked up nor changed;
   - data files: `FMAP.DAT` stored, `fmap-arm.elf` and `fmap-riscv.elf`
-    (one native, one guest) read it with `sys_flash_map` and
-    `sys_flash_mmap` (9 checks each, in the app), `flash rm`, then
+    (one native, one guest) read it with `sys_flash_map`,
+    `sys_flash_mmap` and `sys_flash_mmap_rw` (copy-on-write, kept through
+    swap; 16 checks each, in the app), `flash rm`, then
     `sys_flash_map` finds nothing; and `README.TXT` put and dropped.
 - ARM root: the growing heap, from the SRAM pool and into PSRAM, and back
   (3 checks).

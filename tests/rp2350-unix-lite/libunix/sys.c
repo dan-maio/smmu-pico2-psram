@@ -134,3 +134,9 @@ sys_flash_mmap (const char* name, uint32_t* size)
 {
   return SYS->flash_mmap (name, size);
 }
+
+void*
+sys_flash_mmap_rw (const char* name, uint32_t* size)
+{
+  return SYS->flash_mmap_rw (name, size);
+}

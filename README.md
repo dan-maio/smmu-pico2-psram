@@ -49,8 +49,9 @@ also carry apps, which it writes to the SD card at every boot. By default
   `quiet-riscv.elf`), plus the two 1000x1000 solvers, `mat-arm.elf` and
   `mat-riscv.elf`;
 - the standalone examples CALC, OPER, TPC and TPC-SPLIT, the C++ apps
-  CPPDEMO and CPPEH, UOSAPI, an app that uses the µOS++ API, and FMAP,
-  which reads a data file of the flash app store
+  CPPDEMO and CPPEH, UOSAPI, an app that uses the µOS++ API, FMAP,
+  which reads a data file of the flash app store, and INSRAM, which asks
+  for its code in SRAM
   (`tests/rp2350-unix-mixt/`, `docs/new_app.md`).
 
 **Tested on the board:** both images were flashed and used with
@@ -488,7 +489,7 @@ the mailbox (`0x2007A000` / `0x2007E000` up), the clock and SD options
 
 **After a change:** build both roots (`cmake --build --preset arm`,
 `--preset riscv`), which runs the three checks, then the boot self-test
-(`./shell.sh --root arm --all`: 171 checks, 0 fail; `--root riscv`: 164) and `--test` on the board.
+(`./shell.sh --root arm --all`: 181 checks, 0 fail; `--root riscv`: 174) and `--test` on the board.
 
 ## 6.7 What a build leaves
 
@@ -573,13 +574,15 @@ image is byte-identical whatever folder the project is in.
 
   | Image | ARM root | RISC-V root |
   |---|---|---|
-  | `--all` (37 apps + 18 libraries; `--test` implies it) | 171 (170 and 1 skipped on the first boot of an image) | 164 (163 and 1 skipped) |
+  | `--all` (39 apps + 18 libraries; `--test` implies it) | 181 (180 and 1 skipped on the first boot of an image) | 174 (173 and 1 skipped) |
   | 16 built-in apps (`--apps all`) | 80, 31 skipped (expected) | 77, 27 skipped |
   | no apps (the default) | 20, 75 skipped | 17, 71 skipped |
 
-  The last two rows were counted before steps 3–5, which added 3 checks
-  that always run and 20 that need `--all` (`calc-arm.elf`, the
-  `pc-prov-cons` libraries, `fmap-ISA.elf`).
+  The last two rows were counted before steps 3–5 and the later flash
+  features (the JEDEC id, code in SRAM, copy-on-write views, `lib ls` /
+  `lib rm`), which added checks that always run and checks that need
+  `--all` (`calc-arm.elf`, the `pc-prov-cons` libraries, `fmap-ISA.elf`,
+  `insram-ISA.elf`).
 
   Each app or library file adds one install check. Each of the 7 library
   test apps (`docs/libraries.md`; on both roots, the other ISA's as
@@ -752,9 +755,9 @@ build the apps into the image, and `main.cpp` writes them at every boot:
   standalone examples CALC (`calc-arm.elf`), OPER (`oper-arm.elf`, `oper-riscv.elf`),
   TPC (`tpc-arm.elf`, `tpc-riscv.elf`) and TPC-SPLIT (`tsnd-arm.elf`, `trcv-arm.elf`,
   `tsnd-riscv.elf`, `trcv-riscv.elf`), and the C++ apps CPPDEMO and CPPEH
-  (`cppdemo-arm.elf`, `cppeh-arm.elf`: native on the ARM root, guests with `arm_sup`'s C++ runtime on the RISC-V root), `uosapi-arm.elf` (the µOS++ API: ARM root only; on the RISC-V root it is installed but refused at `exec`), and FMAP (`fmap-arm.elf`, `fmap-riscv.elf`: the flash data file calls): 30 in all. `shell.sh`
+  (`cppdemo-arm.elf`, `cppeh-arm.elf`: native on the ARM root, guests with `arm_sup`'s C++ runtime on the RISC-V root), `uosapi-arm.elf` (the µOS++ API: ARM root only; on the RISC-V root it is installed but refused at `exec`), FMAP (`fmap-arm.elf`, `fmap-riscv.elf`: the flash data file calls), and INSRAM (`insram-arm.elf`, `insram-riscv.elf`: `UNIX_CODE_IN_SRAM`): 32 in all. `shell.sh`
   runs `make` in `tests/rp2350-unix-mixt/calc/`, `oper/`, `tpc/`,
-  `tpc-split/`, `cppdemo/`, `cppeh/`, `uosapi/` and `fmap/` first, then adds their `.ELF` files as with `--app`. Combined with `--app`, a file of the
+  `tpc-split/`, `cppdemo/`, `cppeh/`, `uosapi/`, `fmap/` and `insram/` first, then adds their `.ELF` files as with `--app`. Combined with `--app`, a file of the
   same name is refused as given twice.
 - **`--test` with `--root` implies `--all`**: the board tests run the
   built-in apps. `--test` without `--root` builds nothing; it tests the

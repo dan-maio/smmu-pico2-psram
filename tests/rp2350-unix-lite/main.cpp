@@ -3345,6 +3345,25 @@ cache_current (const char* filename, uint16_t machine)
   return false;
 }
 
+/* The flash chip's JEDEC id (command 0x9F: manufacturer, memory type,
+ * capacity) and its size, 2^capacity bytes (0: not a size this code
+ * knows, 1 MB to 1 GB). Read at boot. */
+static uint8_t  g_flash_jedec[3];
+static uint32_t g_flash_bytes;
+
+static void
+flash_identify (void)
+{
+  static uint8_t tx[4] = { 0x9Fu, 0u, 0u, 0u };
+  static uint8_t rx[4];
+  if (!flash_txn_begin ())
+    return;
+  mu_flash_cmd (tx, rx, 4u);
+  flash_txn_end ();
+  std::memcpy (g_flash_jedec, rx + 1, 3u);
+  g_flash_bytes = (rx[3] >= 20u && rx[3] <= 30u) ? (1u << rx[3]) : 0u;
+}
+
 /* The writer's self-test (step 3): erase, program and read back the scratch
  * sector. Leaves the scratch sector erased. */
 static int
@@ -3465,13 +3484,15 @@ elf_split_bytes (const uint8_t* f, uint32_t flen, uint32_t* code, uint32_t* data
 struct app_needs_t
 {
   uint32_t stack, heap, thread_stack;
-  bool     declared; /* the file has a valid record */
+  bool     declared;     /* the file has a valid record */
+  bool     code_in_sram; /* UNIX_CODE_IN_SRAM */
 };
 
 static app_needs_t
 elf_needs (const uint8_t* f, uint32_t flen, bool rv_app)
 {
-  app_needs_t n{ DEFAULT_STACK_KB * 1024u, DEFAULT_HEAP_KB * 1024u, THREAD_STACK_KB * 1024u, false };
+  app_needs_t n{ DEFAULT_STACK_KB * 1024u, DEFAULT_HEAP_KB * 1024u, THREAD_STACK_KB * 1024u, false,
+                 false };
   auto rd16 = [&] (uint32_t o) -> uint32_t {
     return (o + 2u <= flen) ? static_cast<uint32_t> (f[o] | (f[o + 1u] << 8)) : 0u;
   };
@@ -3505,6 +3526,7 @@ elf_needs (const uint8_t* f, uint32_t flen, bool rv_app)
         n.heap = r.heap;
       if (r.thread_stack)
         n.thread_stack = r.thread_stack;
+      n.code_in_sram = (r.flags & UNIX_CODE_IN_SRAM) != 0u;
       break;
     }
   auto round = [] (uint32_t v) { return (v + kPoolAlign - 1u) & ~(kPoolAlign - 1u); };
@@ -4645,6 +4667,7 @@ static int sys_thread_join (int tid);
 
 static const void* sys_flash_map (const char* name, uint32_t* size);
 static void* sys_flash_mmap (const char* name, uint32_t* size);
+static void* sys_flash_mmap_rw (const char* name, uint32_t* size);
 
 extern const unix_api_t g_unix_api = {
   sys_puts,          sys_put_hex,    sys_put_dec,    sys_mmap,
@@ -4654,7 +4677,7 @@ extern const unix_api_t g_unix_api = {
   sys_thread_join,   sys_sleep_ms,   sys_should_stop, sys_shm_open,
   sys_shm_close,     sys_shm_unlink, sys_getc,       sys_getc_nonblock,
   sys_atomic_add,     sys_vread,      sys_vwrite,
-  sys_flash_map,      sys_flash_mmap
+  sys_flash_map,      sys_flash_mmap, sys_flash_mmap_rw
 };
 
 /* -------------------------------------------------------------------------
@@ -5022,7 +5045,8 @@ core1_leave_guest (void)
 }
 
 static bool flash_data_find (const char* name, uint32_t* addr, uint32_t* size);
-static void* flash_mmap_for (proc_slot_t* p, const char* name, uint32_t* size);
+static void* flash_mmap_for (proc_slot_t* p, const char* name, uint32_t* size,
+                             bool writable);
 
 /* Core 0 RPC proxy thread servicing the Core 1 guest's syscalls & VRAM traps. */
 static void*
@@ -5288,7 +5312,7 @@ guest_proxy_func (void*)
                     const char* nm = reinterpret_cast<const char*> (
                         static_cast<uintptr_t> (b->rpc_a0));
                     uint32_t sz = 0u;
-                    void*    r  = flash_mmap_for (p, nm, &sz);
+                    void*    r  = flash_mmap_for (p, nm, &sz, b->rpc_a1 == 1u);
                     if (r != nullptr)
                       {
                         out = static_cast<uint32_t> (
@@ -5434,9 +5458,34 @@ proc_spawn (unsigned slot, const char* filename, int nargs, char* const* args)
   is_guest_app = (machine == 243u) != (ROOT_RV != 0);
   /* Move the file to the end of the area (4-byte aligned), and check
    * that what the loader places from the start stays below it. */
-  const uint32_t file_at = (area_sz - flen) & ~3u;
+  uint32_t file_at = (area_sz - flen) & ~3u;
   std::memmove (area + file_at, area, flen);
   const app_needs_t nd = elf_needs (area + file_at, flen, machine == 243u);
+  /* UNIX_CODE_IN_SRAM: the whole app in its pool block, as without PSRAM.
+   * The file moves from the app-area gap into the pool's largest block,
+   * and the gap is given back: no cache, no libraries. */
+  if (gap != nullptr && nd.code_in_sram)
+    {
+      uint32_t psz = 0u;
+      uint8_t* pa  = blk_take_largest (pool (), 4096u, &psz);
+      if (pa == nullptr || flen >= psz)
+        {
+          if (pa != nullptr)
+            blk_free (pool (), pa);
+          shprintf ("exec: '%s' asks for its code in SRAM (UNIX_CODE_IN_SRAM): "
+                    "the pool's largest free block is too small for its %u-byte file\n",
+                    filename, static_cast<unsigned> (flen));
+          return fail (-2);
+        }
+      const uint32_t at = (psz - flen) & ~3u;
+      std::memcpy (pa + at, area + file_at, flen);
+      blk_free (s_area, gap);
+      gap     = nullptr;
+      area    = pa;
+      area_sz = psz;
+      p->blk  = pa; /* shrunk once loaded */
+      file_at = at;
+    }
 
   /* The code cache (steps 4 and 5): a hit runs from flash; a miss links
    * the app and its libraries for flash and writes the entry. Any failure
@@ -6943,6 +6992,141 @@ cmd_flash (int argc, char* argv[])
   return 0;
 }
 
+/* The cached app entries (not running, unless `running`) that were linked
+ * with the library file `lib`: their indices in idx[] (at most max). */
+static unsigned
+lib_users (const char* lib, unsigned* idx, unsigned max, bool running = false)
+{
+  unsigned n = 0u;
+  if (s_dir_copy < 0)
+    return 0u;
+  pool_tmp<flash_obj_hdr> ht;
+  if (ht.p == nullptr)
+    return 0u;
+  flash_obj_hdr& h = *ht.p;
+  for (unsigned i = 1u; i < kFlashDirEntries && n < max; ++i)
+    {
+      flash_dir_ent e;
+      std::memcpy (&e, dir_ent_at (s_dir_copy, i), sizeof (e));
+      if (!ent_valid (e) || e.kind != FK_APP || !obj_read (e, &h))
+        continue;
+      if (!running && extent_running (e))
+        continue;
+      for (unsigned k = 0u; k < h.nlibfiles && k < kMaxLibs; ++k)
+        if (strcasecmp (h.libfiles[k].name, lib) == 0)
+          {
+            idx[n++] = i;
+            break;
+          }
+    }
+  return n;
+}
+
+static bool
+ends_with_lib (const char* name)
+{
+  const size_t n = std::strlen (name);
+  return n > 4u && strcasecmp (name + n - 4u, ".lib") == 0;
+}
+
+static void
+lib_ls_cb (const fat32_dirent_info_t* e, void* ctx)
+{
+  if (!ends_with_lib (e->name))
+    return;
+  ++*static_cast<unsigned*> (ctx);
+  unsigned idx[kFlashDirEntries > 64u ? 64u : kFlashDirEntries];
+  const unsigned users = lib_users (e->name, idx, 64u, true);
+  shprintf ("  %-28s %8lu B  in %u cached app%s\n", e->name,
+            static_cast<unsigned long> (e->size), users, users == 1u ? "" : "s");
+}
+
+/* lib ls: the library files on the card, and the cached apps with the
+ * libraries each was linked with (their code is in the app's extent).
+ * lib rm NAME...: drop every cached app linked with NAME (the file on the
+ * card stays: `rm` deletes it); the next exec of each links it again. */
+static int
+cmd_lib (int argc, char* argv[])
+{
+  if (argc >= 3 && std::strcmp (argv[1], "rm") == 0)
+    {
+      int r = 0;
+      for (int a = 2; a < argc; ++a)
+        {
+          struct idx_t
+          {
+            unsigned v[kFlashDirEntries];
+          };
+          pool_tmp<idx_t> it;
+          if (it.p == nullptr)
+            return -1;
+          unsigned* const idx  = it.p->v;
+          const unsigned  n    = lib_users (argv[a], idx, kFlashDirEntries);
+          unsigned        busy = 0u;
+          {
+            unsigned all[64];
+            busy = lib_users (argv[a], all, 64u, true) - (n < 64u ? n : 64u);
+          }
+          unsigned gone = 0u;
+          for (unsigned k = 0u; k < n; ++k)
+            {
+              flash_dir_ent e;
+              std::memcpy (&e, dir_ent_at (s_dir_copy, idx[k]), sizeof (e));
+              if (ent_valid (e) && dir_drop (idx[k]) == 0)
+                {
+                  cache_data_block_free (idx[k], e);
+                  gone++;
+                }
+            }
+          if (gone != 0u)
+            s_cache_disabled = false;
+          shprintf ("  lib: '%s': %u cached app%s dropped%s\n", argv[a], gone,
+                    gone == 1u ? "" : "s", busy ? " (some still running: kept)" : "");
+          if (gone != n)
+            r = -1;
+        }
+      return r;
+    }
+  if (argc >= 2 && std::strcmp (argv[1], "ls") != 0)
+    {
+      shprintf ("  usage: lib [ls] | lib rm <name.lib> [...]\n");
+      return -1;
+    }
+  shprintf ("  Library files on the card:\n");
+  unsigned nf = 0u;
+  s_fs_mtx.lock ();
+  const int fr = fat32_list_root (&g_fs, lib_ls_cb, &nf);
+  s_fs_mtx.unlock ();
+  if (nf == 0u)
+    shprintf ("  (none)\n");
+  shprintf ("  Cached apps linked with libraries:\n");
+  unsigned na = 0u;
+  if (s_dir_copy >= 0)
+    {
+      pool_tmp<flash_obj_hdr> ht;
+      if (ht.p == nullptr)
+        return -1;
+      flash_obj_hdr& h = *ht.p;
+      for (unsigned i = 1u; i < kFlashDirEntries; ++i)
+        {
+          flash_dir_ent e;
+          std::memcpy (&e, dir_ent_at (s_dir_copy, i), sizeof (e));
+          if (!ent_valid (e) || e.kind != FK_APP || !obj_read (e, &h)
+              || h.nlibfiles == 0u)
+            continue;
+          shprintf ("  %-28s %lu B of library code:", h.name,
+                    static_cast<unsigned long> (h.lib_code_bytes));
+          for (unsigned k = 0u; k < h.nlibfiles && k < kMaxLibs; ++k)
+            shprintf (" %s", h.libfiles[k].name);
+          shprintf ("\n");
+          na++;
+        }
+    }
+  if (na == 0u)
+    shprintf ("  (none)\n");
+  return fr >= 0 ? 0 : -1;
+}
+
 /* A data file of the app store, by name (the app API). */
 static bool
 flash_data_find (const char* name, uint32_t* addr, uint32_t* size)
@@ -6974,15 +7158,18 @@ sys_flash_map (const char* name, uint32_t* size)
   return reinterpret_cast<const void*> (static_cast<uintptr_t> (addr));
 }
 
+/* A private VRAM view of a data file: read-only, or writable (a written
+ * page is the process's own copy, which goes to swap when evicted; the
+ * file in flash never changes). */
 static void*
-flash_mmap_for (proc_slot_t* p, const char* name, uint32_t* size)
+flash_mmap_for (proc_slot_t* p, const char* name, uint32_t* size, bool writable)
 {
   uint32_t addr = 0u, sz = 0u;
   if (!p || !flash_data_find (name, &addr, &sz))
     return nullptr;
   if (size)
     *size = sz;
-  void* r = tlb_mmap_in (&p->space, nullptr, sz, TLB_PROT_READ,
+  void* r = tlb_mmap_in (&p->space, nullptr, sz, writable ? TLB_PROT_RW : TLB_PROT_READ,
                          TLB_MAP_PRIVATE | TLB_MAP_DIRECT | TLB_MAP_GUARD,
                          reinterpret_cast<const void*> (
                              static_cast<uintptr_t> (addr)),
@@ -6993,7 +7180,13 @@ flash_mmap_for (proc_slot_t* p, const char* name, uint32_t* size)
 static void*
 sys_flash_mmap (const char* name, uint32_t* size)
 {
-  return flash_mmap_for (current_proc (), name, size);
+  return flash_mmap_for (current_proc (), name, size, false);
+}
+
+static void*
+sys_flash_mmap_rw (const char* name, uint32_t* size)
+{
+  return flash_mmap_for (current_proc (), name, size, true);
 }
 
 static int
@@ -7022,7 +7215,8 @@ run_shell_cmd (const char* line, bool echo_prompt = true)
                 "            rx <f> <sz>, tx <f>, free, ps, shm [rm <n>|clear],\n"
                 "            exec <bin>, spawn <b1> [b2..], kill <pid|name|all> [...],\n"
                 "            wait, mux [on|off], vtest, sdbench, exit,\n"
-                "            flash [ls|test|put <f> [name]|rm <name>|clear]\n");
+                "            flash [ls|test|put <f> [name]|rm <name>|clear],\n"
+                "            lib [ls|rm <name.lib>]\n");
       return 0;
     }
   if (std::strcmp (argv[0], "arch") == 0)
@@ -7061,13 +7255,18 @@ run_shell_cmd (const char* line, bool echo_prompt = true)
     }
   if (std::strcmp (argv[0], "uname") == 0)
     {
-      shprintf ("  RP2350-UnixLite 0.3.0 %s %uMHz | SD %s %u.%02u MHz\n",
+      shprintf ("  RP2350-UnixLite 0.3.0 %s %uMHz | flash %02x%02x%02x %u MB"
+                " | SD %s %u.%02u MHz\n",
 #if ROOT_RV
                 g_core1_is_guest ? "hazard3-rv32+cortex-m33" : "hazard3-rv32 2-core SMP",
 #else
                 g_core1_is_guest ? "cortex-m33+hazard3-rv32" : "cortex-m33 2-core SMP",
 #endif
                 static_cast<unsigned> (app_cpu_hz () / 1000000u),
+                static_cast<unsigned> (g_flash_jedec[0]),
+                static_cast<unsigned> (g_flash_jedec[1]),
+                static_cast<unsigned> (g_flash_jedec[2]),
+                static_cast<unsigned> (g_flash_bytes >> 20),
 #if defined(SD_PIO_SDIO) && SD_PIO_SDIO
                 "PIO-SDIO 4-bit",
 #else
@@ -7305,6 +7504,8 @@ run_shell_cmd (const char* line, bool echo_prompt = true)
         shprintf ("  PSRAM DMA: skipped (no 64 KB free in the app area)\n");
       return (io_err == 0u && bad == 0u) ? 0 : -2;
     }
+  if (std::strcmp (argv[0], "lib") == 0)
+    return cmd_lib (argc, argv);
   if (std::strcmp (argv[0], "flash") == 0)
     {
       return cmd_flash (argc, argv);
@@ -7665,6 +7866,22 @@ os_main (int argc, char* argv[])
    * park it. Reads the directory and reserves the cached apps' globals
    * blocks in the PSRAM app area. */
   s_flash_ready = true;
+  flash_identify ();
+  {
+    const uint32_t store_end = kAppStoreBase - MU_FLASH_XIP_BASE + kAppStoreBytes;
+    aprintf ("Flash: JEDEC %02x %02x %02x, %u MB%s\n",
+             static_cast<unsigned> (g_flash_jedec[0]),
+             static_cast<unsigned> (g_flash_jedec[1]),
+             static_cast<unsigned> (g_flash_jedec[2]),
+             static_cast<unsigned> (g_flash_bytes >> 20),
+             g_flash_bytes == 0u ? " (size unknown)" : "");
+    if (g_flash_bytes != 0u && store_end > g_flash_bytes)
+      {
+        aprintf ("Flash: the app store (to %u MB) does not fit in this chip: no store\n",
+                 static_cast<unsigned> (store_end >> 20));
+        s_flash_ready = false;
+      }
+  }
   flash_store_init ();
   if (tlb_uos_psram_ok ())
     {
@@ -7741,6 +7958,17 @@ os_main (int argc, char* argv[])
   /* The flash writer (step 3) and the code cache / data files (steps 4-5). */
   check (run_shell_cmd ("flash test") == 0,
          "flash: erase/program/read back the app store's scratch sector");
+  {
+    /* The JEDEC id read at boot: a real manufacturer, a known size that
+     * holds the store, and the same id read again. */
+    uint8_t first[3];
+    std::memcpy (first, g_flash_jedec, 3u);
+    flash_identify ();
+    check (first[0] != 0x00u && first[0] != 0xFFu && g_flash_bytes != 0u
+               && g_flash_bytes >= kAppStoreBase - MU_FLASH_XIP_BASE + kAppStoreBytes
+               && std::memcmp (first, g_flash_jedec, 3u) == 0,
+           "flash: JEDEC id read (0x9F), size known, holds the store, read twice the same");
+  }
   /* Run an app to its end; its exit code (-999: it did not start). */
   auto app_rc = [&] (const char* app) -> int {
     char cmd[80];
@@ -7859,7 +8087,7 @@ os_main (int argc, char* argv[])
 #define CHG_LIB "prov-arm.lib"
 #define CHG_LIB2 "cons-arm.lib"
 #endif
-  if (need (4, "flash cache: a changed library", { CHG_APP, CHG_LIB, CHG_LIB2 }))
+  if (need (6, "flash cache: a changed library; lib ls / lib rm", { CHG_APP, CHG_LIB, CHG_LIB2 }))
     {
       uint32_t n = 0u;
       uint8_t* b = file_load (CHG_LIB, 4u, &n);
@@ -7884,12 +8112,33 @@ os_main (int argc, char* argv[])
              "flash cache: " CHG_LIB " restored: a miss again");
       if (b != nullptr)
         blk_free (pool (), b);
+      /* lib ls / lib rm: CHG_APP is cached, linked with CHG_LIB. */
+      unsigned users[8];
+      check (run_shell_cmd ("lib ls") == 0 && lib_users (CHG_LIB, users, 8u) >= 1u,
+             "lib ls; " CHG_APP " is cached, linked with " CHG_LIB);
+      check (run_shell_cmd ("lib rm " CHG_LIB) == 0 && lib_users (CHG_LIB, users, 8u, true) == 0u
+                 && !cache_current (CHG_APP, ROOT_RV ? 243u : 40u),
+             "lib rm " CHG_LIB ": no cached app linked with it is left");
     }
 #undef CHG_APP
 #undef CHG_LIB
 #undef CHG_LIB2
+  /* UNIX_CODE_IN_SRAM: loaded whole into the SRAM pool, never cached. */
+  if (need (3, "code in SRAM", { "insram-arm.elf", "insram-riscv.elf" }))
+    {
+      const uint32_t m0 = g_cache_misses, h0 = g_cache_hits;
+      check (app_rc ("insram-arm.elf") == 0,
+             "insram-arm.elf: UNIX_CODE_IN_SRAM, its code and globals in SRAM (4 checks)");
+      check (app_rc ("insram-riscv.elf") == 0,
+             "insram-riscv.elf: UNIX_CODE_IN_SRAM, its code and globals in SRAM (4 checks)");
+      check (g_cache_misses == m0 && g_cache_hits == h0
+                 && !cache_current ("insram-arm.elf", 40u)
+                 && !cache_current ("insram-riscv.elf", 243u),
+             "code in SRAM: neither app was looked up in or added to the flash cache");
+    }
   /* Data files seen by apps: sys_flash_map (an XIP pointer) and
-   * sys_flash_mmap (a read-only VRAM view), native and as a guest. */
+   * sys_flash_mmap / sys_flash_mmap_rw (VRAM views, read-only and
+   * copy-on-write), native and as a guest. */
   if (need (5, "flash data files", { "fmap-arm.elf", "fmap-riscv.elf" }))
     {
       constexpr uint32_t kFmapSize = 10000u; /* as in fmap.c */
@@ -7905,9 +8154,9 @@ os_main (int argc, char* argv[])
       check (ok && run_shell_cmd ("flash put FMAP.DAT FMAP.DAT") == 0,
              "flash: FMAP.DAT (10,000 B) stored as a data file");
       check (app_rc ("fmap-arm.elf") == 0,
-             "fmap-arm.elf: sys_flash_map and sys_flash_mmap read FMAP.DAT (9 checks)");
+             "fmap-arm.elf: sys_flash_map, sys_flash_mmap, sys_flash_mmap_rw on FMAP.DAT (16 checks)");
       check (app_rc ("fmap-riscv.elf") == 0,
-             "fmap-riscv.elf: sys_flash_map and sys_flash_mmap read FMAP.DAT (9 checks)");
+             "fmap-riscv.elf: sys_flash_map, sys_flash_mmap, sys_flash_mmap_rw on FMAP.DAT (16 checks)");
       check (run_shell_cmd ("flash rm FMAP.DAT") == 0, "flash: FMAP.DAT dropped");
       uint32_t sz = 0u;
       check (sys_flash_map ("FMAP.DAT", &sz) == nullptr,

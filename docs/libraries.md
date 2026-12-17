@@ -242,6 +242,12 @@ then go in the app's own block of the PSRAM `Cache Data` area (after a
 and CRC32 of each library file: a changed library makes the next `exec`
 a miss, which caches the app again.
 
+**`lib ls`** lists the `.lib` files on the card (with the number of
+cached apps linked with each) and the cached apps with their libraries.
+**`lib rm NAME`** drops every cached app linked with `NAME` that is not
+running (the file stays on the card; `rm` deletes it); their next `exec`
+links them again.
+
 ## PSRAM
 
 | PSRAM offset | Size | Use |
