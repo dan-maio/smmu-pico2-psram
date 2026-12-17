@@ -437,7 +437,7 @@ library: they need parts of libstdc++ that are not exported.
 | loader | SCL's `scl::reloc`, cloned and patched by `scripts/clone-deps.sh` |
 | program support | on the app side, libunix (`crt0`: `main (argc, argv)`) |
 | process memory | one block of the SRAM pool (184 KB ARM, 164 KB RISC-V): globals, heap, main stack (and the code without PSRAM); sizes from `UNIX_APP_NEEDS` or the defaults |
-| app code | the PSRAM app area, 512 KB at `0x11080000` (in the pool block without PSRAM) |
+| app code | the flash app store when cached (steps 4–5); else the PSRAM app area's 256 KB code part at `0x11080000` (in the pool block without PSRAM) |
 | file limit | the largest free gap of the app area; without PSRAM the pool's largest free block; seeded files the root's pool − 1 B; pushed files 164 KB (`xfer.py`) |
 | libgcc soft float for RISC-V | in the app (`-lgcc` with `-r`), so one `.ELF` runs on both roots |
 | C++ runtime for ARM guests | in `arm_sup` on Core 1, with the same names as the ARM root's OS |

@@ -23,6 +23,7 @@
 
 extern void arm_ctx_switch (uint32_t** old_sp, uint32_t* new_sp);
 extern void arm_task_trampoline (void);
+void arm_task_finish (uint32_t slot, int32_t rc);
 
 #define REG32(a)        (*(volatile uint32_t*)(uintptr_t)(a))
 #define REG8(a)         (*(volatile uint8_t*)(uintptr_t)(a))
@@ -593,21 +594,20 @@ arm_fault_handler (arm_exc_t* x)
 
   GUEST_BRIDGE->bad_mcause = (x->kind << 16) | mmfsr | 0x8000u;
   GUEST_BRIDGE->bad_mepc   = frame[6];
-  g_task_live[g_cur_slot]                 = 0u;
-  GUEST_BRIDGE->tasks[g_cur_slot].exit_code = -99;
-  __asm__ volatile ("dmb" ::: "memory");
-  GUEST_BRIDGE->tasks[g_cur_slot].state   = RV_TASK_DONE;
-  /* Redirect exception return back into scheduler loop cleanly via arm_sup_main?
-   * Park task cleanly: wait for Core 0 halt if unhandled fatal fault occurs. */
-  for (;;)
-    {
-      if (GUEST_BRIDGE->sup_halt_req)
-        {
-          GUEST_BRIDGE->sup_halted = 1u;
-          for (;;)
-            __asm__ volatile ("wfi");
-        }
-    }
+
+  /* End the task, not the supervisor: return from the exception into
+   * arm_task_finish (slot, -99) on the task's own stack, which marks it
+   * done and switches back to the scheduler loop (as rv_sup's
+   * rv_abort_task does). The other guests and Core 0's requests (a flash
+   * park, a kill) go on being served. */
+  REG32 (SCB_CFSR) = REG32 (SCB_CFSR); /* write-1-to-clear */
+  if (x->kind == 1u)
+    REG32 (SCB_HFSR) = HFSR_FORCED;
+  frame[0] = g_cur_slot;
+  frame[1] = (uint32_t)-99;
+  frame[5] = 0u; /* lr: arm_task_finish never returns */
+  frame[6] = (uint32_t)(uintptr_t)arm_task_finish & ~1u;
+  frame[7] = (frame[7] & (1u << 9)) | (1u << 24); /* keep the stack-align bit; Thumb, no IT */
 }
 
 /* -------------------------------------------------------------------------

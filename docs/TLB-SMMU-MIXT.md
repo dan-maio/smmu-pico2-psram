@@ -112,7 +112,7 @@ reset the probe's internal UART ring buffer automatically on open (Section 6.5.8
 | CMake preset → build folder | `arm` → `build/arm/` | `riscv` → `build/riscv/` |
 | ELF | `rp2350-unix-lite.elf` | `rp2350-unix-mixt-rv.elf` |
 | Boot self-test with the 16 built-in apps (board, 250 MHz) | **71/71 PASS** (`0` SD err, `32/32` frames free) | **71/71 PASS** (`0` SD err, `32/32` frames free) |
-| Boot self-test with all 35 apps and 18 libraries, `--all` (board, 250 MHz) | **148 checks** (with uosapi-arm, the growing heap, the µOS++ API, and the 7 library test apps, 2 as guests) | **141 checks** (cppdemo-arm and cppeh-arm as ARM guests; the 7 library test apps, 5 as guests) |
+| Boot self-test with all 35 apps and 18 libraries, `--all` (board, 250 MHz) | **157 checks** (with uosapi-arm, the growing heap, the flash code cache, the µOS++ API, and the 7 library test apps, 2 as guests) | **150 checks** (cppdemo-arm and cppeh-arm as ARM guests; the flash code cache; the 7 library test apps, 5 as guests) |
 | `mux.py --test` / `test-shell.py` (board) | PASS / 26 of 26 | PASS / 26 of 26 |
 
 Both roots share the guest mailbox at `0x2007F000` (1 KB) and the guest
@@ -517,7 +517,8 @@ Prompt `rp2350-arm:/# ` (ARM root) or `rp2350-riscv:/# ` (RISC-V root), full lin
 | `kill <pid>`, `kill <name>`, `kill all` (several allowed) | ask apps to stop (they see `should_stop()`), then reap them |
 | `wait` | wait until all apps have finished (`Ctrl-C` aborts) |
 | `shm`, `shm rm <name>`, `shm clear` | list / remove shared-memory segments |
-| `free` | TLB frames, the SRAM process pool (`Proc Pool`), VRAM, flash (kernel image, app store), the PSRAM app area, the PSRAM heap area (ARM), tiered swap (PSRAM 5.5 MB on ARM / 6.5 MB on RISC-V vs SD cold spill), and TLB statistics |
+| `flash`, `flash rm <name> [...]`, `flash clear`, `flash put <file> [name]`, `flash test` | the flash app store: list the cached apps and data files (and the cache hits / misses), drop entries, store a FAT32 file as a data file, run the flash writer's self-test on the scratch sector |
+| `free` | TLB frames, the SRAM process pool (`Proc Pool`), VRAM, flash (kernel image, app store and its cached entries), the PSRAM app area and the cached apps' globals (`Cache Data`), the PSRAM heap area (ARM), tiered swap (PSRAM 5.5 MB on ARM / 6.5 MB on RISC-V vs SD cold spill), and TLB statistics |
 | `sdbench` | live 256 KB (`64 × 4 KB`) microSD write/read + word-verify + 4 KB PSRAM benchmark (Section 6.6) |
 | `vtest` | 16 MiB `new[]`/`delete[]` + 16 MiB `.vram_bss` test of the kernel's own virtual memory |
 | `mux on`, `mux off` | framed multi-terminal mode (used by `mux.py`) |

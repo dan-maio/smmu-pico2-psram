@@ -246,7 +246,7 @@ app when it starts.
 | `crt0.c` | `app_entry (sys, arg)`, the symbol the loader looks for: it keeps `sys` in `__unix_sys` and calls `main (argc, argv)` with the argument block `arg` points to |
 | `stdio.c` | `printf`, `vprintf`, `snprintf`, `vsnprintf`, `puts`, `putchar` |
 | `string.c` | `memcpy`, `memmove`, `memset`, `memcmp`, `strlen`, `strcmp`, `strncmp`, `strcpy`, `strncpy`, `strchr`, `atoi`, `strtol`, `abs` |
-| `sys.c` | the calls into the OS, under POSIX names where there is one: `getchar`, `getpid`, `usleep`, `sleep`, `sched_yield`, `sched_getcpu`, `mmap` / `munmap` / `mprotect` (`MAP_ANONYMOUS` only); the others as `sys_*`: `sys_thread_create`, `sys_thread_join`, `sys_should_stop`, `sys_shm_open`, `sys_shm_close`, `sys_shm_unlink`, `sys_atomic_add`, `sys_write_file`, `sys_read_file`, `sys_vmalloc`, `sys_vfree`, `sys_vread`, `sys_vwrite`, `sys_getasid`, `sys_cycles`, `sys_getc_nonblock` |
+| `sys.c` | the calls into the OS, under POSIX names where there is one: `getchar`, `getpid`, `usleep`, `sleep`, `sched_yield`, `sched_getcpu`, `mmap` / `munmap` / `mprotect` (`MAP_ANONYMOUS` only); the others as `sys_*`: `sys_thread_create`, `sys_thread_join`, `sys_should_stop`, `sys_shm_open`, `sys_shm_close`, `sys_shm_unlink`, `sys_atomic_add`, `sys_write_file`, `sys_read_file`, `sys_vmalloc`, `sys_vfree`, `sys_vread`, `sys_vwrite`, `sys_getasid`, `sys_cycles`, `sys_getc_nonblock`, `sys_flash_map`, `sys_flash_mmap` (Section 7.2) |
 
 - **`printf`** knows `%d %i %u %x %X %o %c %s %p %f %%`, the flags `-` and
   `0`, width and precision (also `*`); `l`, `h` and `z` are accepted, `ll`
@@ -494,7 +494,8 @@ threads, and `tpc-arm.elf` runs as the guest with one thread.
 # 7. What `exec` does with an `.ELF` file
 
 1. **Read:** with PSRAM, the file is read into the largest free gap of the
-   PSRAM app area (512 KB at `0x11080000`), reserved while the app loads.
+   PSRAM app area's code part (256 KB at `0x11080000`), reserved while the
+   app loads.
    Without PSRAM, it is read into the largest free block of the SRAM pool,
    which becomes the process's block: the thread has not started yet. It starts with
    `\x7fELF`; anything else is refused (`is not an .ELF app`).
@@ -556,6 +557,36 @@ size.
 Without PSRAM, `mat-riscv.elf` needs the biggest block while it loads:
 its 29,580-byte file above the 10,856 placed bytes, about 40 KB; once
 loaded, it keeps 10,856 + 16 KB of stack (a RISC-V app has no heap).
+
+## 7.1 The flash code cache (with PSRAM)
+
+The first `exec` of an app (or of a changed one) also links it, and its
+libraries, for an address in the **flash app store** and writes it there;
+the shell prints `caching NAME in flash (N KB code, M KB globals)`. The
+next `exec` of the same file finds the entry and runs the app's code in
+place from flash: no linking; its globals are copied into a PSRAM block
+kept for it. `flash` lists the cached apps; `flash rm NAME` drops one.
+
+- A cached copy is used only while the file, each library it was linked
+  with, and the OS (the build id) are unchanged; otherwise the next `exec`
+  caches it again.
+- One instance runs from flash at a time; a second `exec` of the same app,
+  meanwhile, loads it into the PSRAM app area as above.
+- Writing flash freezes the board for a moment (Core 1 waits in SRAM);
+  when that is not possible (a guest busy in a long call), the app is just
+  loaded the usual way.
+
+## 7.2 Data files in flash
+
+`flash put FILE [NAME]` copies a FAT32 file into the app store (4 KB
+aligned). An app reads it with:
+
+```c
+const void* sys_flash_map (const char* name, uint32_t* size);  /* its XIP address: read in place, no copy */
+void*       sys_flash_mmap (const char* name, uint32_t* size); /* a private read-only view in the app's VRAM */
+```
+
+Both return `NULL` if there is no such data file. Both work in guests too.
 
 # 8. How the OS runs TPC's threads, and why `main.cpp` knows nothing about it
 

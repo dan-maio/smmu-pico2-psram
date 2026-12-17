@@ -478,7 +478,8 @@ Every app on FAT32 Partition 1 is an **`.ELF` file**: the relocatable object
 the compiler makes with `-r` (`ET_REL`), with no packer and no host tool. At
 `exec`, the OS:
 
-- reads it into the PSRAM app area (512 KB at `0x11080000`; without PSRAM,
+- runs it from the flash code cache when it is there; else reads it into
+  the PSRAM app area (its 256 KB code part at `0x11080000`; without PSRAM,
   into the largest free block of the **SRAM pool**: 184 KB on the ARM root,
   164 KB on the RISC-V root);
 - runs it natively if its `e_machine` is the root's ISA, else as a guest on

@@ -331,17 +331,21 @@ is slower. `sys_vread` / `sys_vwrite` (one call per block) help most there.
 
 ## 8. What the self-test covers on each root
 
-- **ARM root: 148 checks** with `--all`. They
+- **ARM root: 157 checks** with `--all`. They
   include `cppdemo-arm.elf` and `cppeh-arm.elf` (native), `oper-arm.elf` +
   `oper-riscv.elf` (one native, one guest), `uosapi-arm.elf`, the µOS++ API
   (4 checks: the app, its exit, the OS heap unchanged, no thread left),
   the 5 ARM library test apps natively and the 2 RISC-V ones as guests
   (3 checks each, `libraries.md`).
-- **RISC-V root: 141 checks** with `--all` (0 skipped). `cppdemo-arm.elf` and
+- **RISC-V root: 150 checks** with `--all` (0 skipped). `cppdemo-arm.elf` and
   `cppeh-arm.elf` run as guests on Core 1. `uosapi-arm.elf` is only installed
   (1 check): the RISC-V root has no µOS++ API for apps. The 2 RISC-V
   library test apps run natively, the 5 ARM ones as guests with their ARM
   libraries (3 checks each).
+- Both roots: the flash writer on the app store's scratch sector, the
+  code cache (the first `exec calc-arm.elf` is a miss that caches it, the
+  second a hit that runs it from flash), and a data file put into and
+  dropped from the store.
 - ARM root: the growing heap, from the SRAM pool and into PSRAM, and back
   (3 checks).
 - Both roots: step 2's 6 apps at once (3 native, 3 guests; with PSRAM

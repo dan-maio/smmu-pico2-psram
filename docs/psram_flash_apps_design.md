@@ -448,6 +448,78 @@ after step 2; board, `--all`: ARM 148 pass, RISC-V 141 pass):
 - A cost of the 1 MB: `mat-arm`'s 6.4 MB working set fitted the 6.5 MB
   swap tier; on the ARM root about 0.9 MB of it now spills to the SD card.
 
+**Steps 3 to 5, as implemented** (board, `--all`: ARM 157 pass / 0 fail,
+RISC-V 150 pass / 0 fail):
+
+- **The writer** (`tlb_smmu/src/ports/flash_rp2350.cpp`, both ISAs, in
+  SRAM): `mu_flash_run (ops, n)` does a list of erases and page programs
+  in one XIP-off stretch, with the boot ROM's functions (as the pico-sdk
+  does on the RP2350): interrupts off, the XIP cache cleaned, the QSPI
+  pads, CS0's timing and CS1's (PSRAM) five registers kept;
+  `connect_internal_flash`, `flash_exit_xip`, the erases and programs,
+  `flash_flush_cache`; back into XIP with the boot ROM's XIP setup code
+  (a copy of boot RAM), else `flash_enter_cmd_xip`; the registers put back.
+  The shell calls it once per 4 KB sector (one erase, 16 page programs), so
+  interrupts run between sectors.
+- **A transaction** (`flash_txn_begin` / `flash_txn_end` in `main.cpp`):
+  the flash mutex, the SCL loader mutex, a 4 KB staging sector borrowed
+  from the SRAM pool (the source may be PSRAM, which is off while flash is
+  written), and Core 1 parked:
+  - native Core 1: taken out of scheduling (`cpu_online (1, false)`), then,
+    once its idle thread runs, it spins in SRAM with interrupts masked on a
+    park flag (`tlb_uos_core1_park_request` / `_acked` / `_release`);
+  - a guest on Core 1: the supervisor's `sup_halt_req` handshake, which is
+    now a pause (the supervisor spins until it is cleared, then goes on). A
+    guest's RPC no longer fails when `sup_halt_req` is set: it used to, so a
+    pause that came while a guest was in a trapped VRAM access killed it.
+    If the guest does not reach its supervisor loop within 500 ms, the
+    write is not done and the app loads the usual way.
+  The swap needs no extra lock: a page-in or page-out, its DMA included,
+  runs under `tlb_port_lock` with interrupts masked.
+- **The app store** (12 MB at `0x10400000`): two directory copies of 16 KB
+  (256 entries of 64 B; entry 0 is a superblock with a generation number).
+  **Differs from Section 6.4:** every change (an entry added or dropped)
+  writes the whole other copy, its superblock last, and the newer valid
+  copy wins at boot: 4 sector erases per change, not per 256 changes.
+  Extents follow at 32 KB, 4 KB aligned, first fit; the store's last
+  sector is the writer's scratch sector (`flash test`). When the store is
+  full, the oldest app entry that is not running is dropped.
+- **An extent**: a header sector (`flash_obj_hdr`: the name, the key, the
+  offsets of code, initial globals, constructors, destructors and unwind
+  tables, the app's needs, and the size and CRC32 of each library file it
+  was linked with), then the libraries' and the app's code, then the
+  initial globals image.
+- **The key**: the file's size and CRC32, its ISA, and the build id, an
+  FNV-1a hash of the OS's export tables (`g_lib_exports`, `g_app_exports`,
+  the µOS++ wrappers and exports) and of the guest supervisor's binary. A
+  library that changed (size or CRC) also makes a miss.
+- **The PSRAM app area is split**: 256 KB for loaded code, 256 KB
+  (`Cache Data` in `free`) for the cached apps' globals blocks. Each
+  cached app has its block there, recorded in its entry and reserved again
+  at boot; above 48 cached apps the cache stays off until `flash clear`.
+- **`exec`, miss:** the libraries are measured in a temporary pool block,
+  then linked with the app for their flash addresses (the globals for the
+  PSRAM block), written (header, code, globals image), and the entry added;
+  the shell prints `caching NAME in flash`. **Hit:** the initial globals
+  are copied into the block, a pool block holds the heap and the main
+  stack, and the app runs from flash. One instance runs from flash at a
+  time: a second one loads into the app area as before.
+- **Data files:** `flash put FILE [NAME]`, `flash rm`, `flash clear`, and
+  `flash` lists the store. Apps (and guests, through two new RPCs):
+  `sys_flash_map` gives the XIP address, `sys_flash_mmap` a private
+  read-only VRAM view (`TLB_MAP_DIRECT`).
+- **RAM:** the ARM root's main thread (the shell, which runs the loader
+  and the cache) has a 16 KB stack (`unix.ld` gives the µOS++ heap 32 KB);
+  the RISC-V root keeps 8 KB. The large temporaries (object headers,
+  library link results, the staging sector) are borrowed from the SRAM pool
+  while in use (`pool_tmp<T>`): as statics they had cut the RISC-V root's
+  µOS++ heap to 20 KB, and it ran out at boot (`bad_alloc`).
+- **A guest's unhandled fault** ends that task (exit −99) and `arm_sup`
+  goes on, as `rv_sup` already did; it used to park Core 1 for good, so
+  later guests never started and `kill` waited forever. A flash park that
+  times out, and a `kill` still waiting after 3 s, print the supervisor's
+  state (`[guest] ...`).
+
 # 10. Limits that remain
 
 - An app runs from flash one instance at a time; a second instance is

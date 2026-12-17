@@ -10,7 +10,8 @@ date: "16 December 2026"
 bigger and more apps: app code in PSRAM and flash, and variable-size
 process slots. The design is `docs/psram_flash_apps_design.md`. **Step 1
 is implemented**: with PSRAM, `exec` places an app's code (and constants) in
-a 512 KB **PSRAM app area** at `0x11080000`, so an app file is no longer
+the 512 KB **PSRAM app area** at `0x11080000` (256 KB for loaded code,
+256 KB for the globals of apps cached in flash), so an app file is no longer
 limited by SRAM (Section 6.4); `free` shows the flash (kernel image, app
 store) and the app area. **Step 2 is implemented**: up to 6 apps at once,
 each taking what it needs (globals, heap, stacks) from an **SRAM pool**
@@ -18,8 +19,12 @@ each taking what it needs (globals, heap, stacks) from an **SRAM pool**
 declare its needs with `UNIX_APP_NEEDS` (`docs/new_app.md`). Also new on this branch: **libraries** (`.lib`
 files found by symbol at `exec`, `docs/libraries.md`), the **µOS++ API**
 for native ARM apps (`docs/new_app.md`), and the build settings in
-**`os_config.json`** (Section 6.6). Steps 3 to 5 (flash writer, flash
-code cache, data files) are not implemented yet. **Every app
+**`os_config.json`** (Section 6.6). **Steps 3 to 5 are implemented**: a
+flash writer that runs from SRAM and parks Core 1, a **flash code cache**
+(the first `exec` of an app links it and its libraries for flash and
+writes it to the 12 MB app store at `0x10400000`; later `exec`s run it in
+place, its globals in a PSRAM block), and **data files** in flash
+(`flash put`, `sys_flash_map`, `sys_flash_mmap`). **Every app
 is an `.ELF`**: an ELF relocatable object, a normal
 C or C++ program with `main (argc, argv)` and `printf` (libunix), placed and
 linked at `exec` by SCL's `scl::reloc`. ARM and RISC-V apps run on both
@@ -214,10 +219,11 @@ UOS_RISCV_BRANCH=smp UOS_RP2XXX_BRANCH=smp  scripts/clone-deps.sh
 
 # 5. Patching the kernel
 
-## 5.1 The five patches
+## 5.1 The six patches
 
 `main.cpp` needs two kernel changes that are not on the dan-maio branch, and
-the platforms' PSRAM and Core 1 launch code get three fixes. They are kept as
+the platforms' PSRAM and Core 1 launch code get three fixes, and a mutex
+built before the scheduler starts takes no kernel lock. They are kept as
 `git format-patch` files in `patches/micro-os-plus-iii/`:
 
 | Patch | Files | What it does |
@@ -227,6 +233,7 @@ the platforms' PSRAM and Core 1 launch code get three fixes. They are kept as
 | `0003-pico2-psram-no-on-a-volatile-loop-counter-C-20-Wvola.patch` | `tests/platforms/cortexm-pico2/glue/psram.cpp`, `tests/platforms/riscv-pico2/src/psram.cpp` | The PSRAM reset delays no longer use `++` on a volatile counter (deprecated in C++20, `-Wvolatile`); the delays are the same. |
 | `0004-cortexm-pico2-psram-really-drain-the-direct-mode-RX-.patch` | `tests/platforms/cortexm-pico2/glue/psram.cpp` | ARM root: `(void) reg (QMI_DIRECT_RX)` did not read the register in C++, so the RX FIFO was never drained (after the reset commands and the ID read's header). A `drain_rx ()` helper reads it, as the RISC-V platform does. |
 | `0005-cortexm-pico2-multicore-no-on-a-volatile-guard-count.patch` | `tests/platforms/cortexm-pico2/glue/multicore.cpp` | ARM root: the Core 1 launch's guard counter no longer uses `++` on a volatile (`-Wvolatile`); the same wait. |
+| `0006-rtos-mutex-no-kernel-lock-before-the-scheduler.patch` | `src/rtos/os-core.cpp`, `src/rtos/os-mutex.cpp` | A mutex constructed before the scheduler runs (a static one, before `main`) no longer calls `resume_all ()`: its list is empty, and taking the SMP kernel lock there can deadlock on the RP2350's hardware spinlock while the other core is still in its boot ROM. |
 
 `main.cpp` calls `cpu_online (1, false)` before Core 1 switches ISA to run a
 guest app, and `cpu_online (1, true)` when Core 1 comes back. Meanwhile
@@ -331,7 +338,8 @@ archive name `libtlb_smmu.a`.
 
 The apps are freestanding: no kernel, no libc. Every one is an `.ELF`,
 a relocatable object with `main (argc, argv)` and libunix. With PSRAM,
-`exec` reads it into the PSRAM app area (512 KB at `0x11080000`), places its
+`exec` runs it from the flash code cache if it is there (steps 4–5);
+else it reads it into the PSRAM app area (its 256 KB code part at `0x11080000`), places its
 code there and its globals, heap and main stack in a block of the SRAM pool;
 without PSRAM it reads it into the pool's largest free block and places
 everything there, so the file must fit in that block (at most the pool:
@@ -410,7 +418,7 @@ string; each key has a `doc` line.
 | `sram_pool_kb_arm`, `sram_pool_kb_riscv` | `184`, `164` | the SRAM pool of each root: every app's block (globals, heap, main stack; its code too without PSRAM), second-thread stacks, and the `rx` / `tx` buffer. Smaller on RISC-V, which keeps the rest of RAM for its µOS++ heap |
 | `guest_max_tasks` | `6` | mailbox task slots for guests on Core 1: a guest uses the one of its process's table index, so at least `max_procs`; at most 11 (the 1 KB mailbox) |
 | `app_area_base`, `app_area_kb` | `"0x11080000"`, `512` | the PSRAM app area (inside PSRAM's free gap `0x11080000`–`0x110FFFFF`) |
-| `app_area_align`, `app_area_blocks` | `32`, `16` | app-area block alignment, blocks in use at once |
+| `app_area_align`, `app_area_blocks` | `32`, `96` | app-area block alignment, blocks in use at once |
 | `lib_window_base`, `lib_window_kb`, `lib_area_kb` | `"0x11100000"`, `64`, `512` | the libraries' globals: one window per slot ([docs/libraries.md](docs/libraries.md)); the PSRAM heap area follows them |
 | `psram_heap_kb` | `1024` | ARM root: the PSRAM where native apps' heaps grow when the SRAM pool is full, at `0x11180000`; the swap starts after it (5.5 MB). The RISC-V root keeps it as swap (6.5 MB) |
 | `flash_base`, `flash_mb` | `"0x10000000"`, `16` | the flash |
@@ -468,7 +476,7 @@ root runs with, but the RISC-V root has only been tested with about 45 KB
 | `lib_window_kb` | yes, a multiple of 4 | the globals (`.data`, `.bss`) of all the libraries one app uses, after a 264-byte header (`lib_hdr_t`: their `__unix_sys` and constructor table). Too small: `exec` fails with "loading its libraries: … too big for the slot …" (the library window of the app's process) |
 | `lib_area_kb` | yes, at most 4096 | must hold `max_procs × lib_window_kb`. Every KB comes off the PSRAM swap tier (8 MB − 1 MB − `lib_area_kb`). `main.cpp` names the swap size for 512 only (`PSRAM_SWAP_MB_STR`): another value stops the build there, add its text |
 | `flash_base` | **no** | the hardware's XIP address |
-| `flash_mb` | only to match the chip | 16 MB on this board. Today only `free` uses it; from step 3 the flash writer will, and a value bigger than the chip would write past it. The build does not know the chip |
+| `flash_mb` | only to match the chip | 16 MB on this board. `free` and the flash writer (steps 3–5) use it; a value bigger than the chip would write past it. The build does not know the chip |
 | `app_store_base`, `app_store_mb` | yes today; with care from step 4 | must stay above the kernel image (the link checks it): the image ends at 797 KB (ARM, with the µOS++ export table) and 751 KB (RISC-V) with `--all` (35 apps and 18 libraries), so the 4 MB base leaves room. Not written until step 4; after that, moving or shrinking it loses what is stored there (cached code is rebuilt at the next `exec`, data files are gone) |
 
 **What the file does not set.** These are fixed in the code and the
@@ -479,7 +487,7 @@ the mailbox (`0x2007A000` / `0x2007E000` up), the clock and SD options
 
 **After a change:** build both roots (`cmake --build --preset arm`,
 `--preset riscv`), which runs the three checks, then the boot self-test
-(`./shell.sh --root arm --all`: 148 checks, 0 fail; `--root riscv`: 141) and `--test` on the board.
+(`./shell.sh --root arm --all`: 157 checks, 0 fail; `--root riscv`: 150) and `--test` on the board.
 
 ## 6.7 What a build leaves
 
@@ -562,7 +570,7 @@ image is byte-identical whatever folder the project is in.
 
   | Image | ARM root | RISC-V root |
   |---|---|---|
-  | `--all` (35 apps + 18 libraries; `--test` implies it) | 148 | 141 |
+  | `--all` (35 apps + 18 libraries; `--test` implies it) | 157 | 150 |
   | 16 built-in apps (`--apps all`) | 80, 31 skipped (expected) | 77, 27 skipped |
   | no apps (the default) | 20, 75 skipped | 17, 71 skipped |
 
