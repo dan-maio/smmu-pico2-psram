@@ -200,7 +200,7 @@ if (CMAKE_SYSTEM_PROCESSOR STREQUAL "riscv")
 else ()
   sup_bin (rv_sup RV
              SOURCES "${LITE}/rv_sup/rv_entry.S" "${LITE}/rv_sup/rv_sup.c"
-             DEPENDS "${LITE}/rv_sup/rv_bridge.h" "${LITE}/unix_abi.h"
+             DEPENDS "${LITE}/rv_sup/rv_bridge.h" "${LITE}/unix_abi.h" "${OS_CONFIG_H}"
                      "${LITE}/rv_sup/rv_sup.ld"
              FLAGS ${RV_SUP_CFLAGS} -T${LITE}/rv_sup/rv_sup.ld -Wl,--no-warn-rwx-segments
              LIBS -lgcc)

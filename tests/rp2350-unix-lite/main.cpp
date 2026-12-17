@@ -9090,13 +9090,18 @@ os_main (int argc, char* argv[])
   /* Step 2: many apps at once, half native and half guests (case waits
    * for keys until it is killed), each in its own block of the SRAM pool;
    * killed, they give every block back. With PSRAM a case app takes only
-   * its globals (52 B) + heap + main stack: 8 take 164,352 B, so every
-   * slot is filled up to max_procs 8 on both roots (184 KB ARM, 164 KB
-   * RISC-V pools). Without PSRAM each block holds the app's code too
+   * its globals (52 B) + heap + main stack: 8 take 164,352 B, so up to
+   * max_procs 8 every slot is filled on the ARM root (184 KB pool) and on
+   * a RISC-V root with the default 164 KB pool. Without PSRAM each block holds the app's code too
    * (about 25 KB each): 6 take 154,560 B, so at most 6 are spawned. */
   if (need (4, "max_procs apps at once", { N_CASE, G_CASE }))
     {
-      const unsigned n = app_area_ok () ? kMaxProcs : (kMaxProcs < 6u ? kMaxProcs : 6u);
+      /* With PSRAM a case app takes 20,544 B of the pool on average (8
+       * take 164,352 B): as many as the pool holds, up to max_procs (a
+       * RISC-V root with max_procs 8 needs a smaller pool, so 7 fit). */
+      constexpr unsigned kCaseFit = kPoolBytes / 20544u;
+      const unsigned     n = app_area_ok () ? (kMaxProcs < kCaseFit ? kMaxProcs : kCaseFit)
+                                            : (kMaxProcs < 6u ? kMaxProcs : 6u);
       char           cmd[200] = "spawn";
       for (unsigned i = 0u; i < n; ++i)
         {
@@ -9104,7 +9109,7 @@ os_main (int argc, char* argv[])
           std::strcat (cmd, (i < n / 2u) ? N_CASE : G_CASE);
         }
       aprintf ("  step 2: %u apps at once (%s)\n", n,
-               app_area_ok () ? "PSRAM: max_procs" : "no PSRAM: at most 6 fit the pool");
+               app_area_ok () ? "PSRAM: max_procs, or what the pool holds" : "no PSRAM: at most 6 fit the pool");
       check (run_shell_cmd (cmd) == 0,
              "step 2: spawn apps (native + guests), each in a block of the SRAM pool");
       sysclock.sleep_for (300);

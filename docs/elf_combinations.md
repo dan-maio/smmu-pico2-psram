@@ -389,9 +389,13 @@ the cost.
   its thread objects, TLB space, input ring), and the mailbox holds at
   most 11 guest tasks. Its memory comes from the shared SRAM pool.
 - **How to relax:** raise `max_procs` and `guest_max_tasks` together (up
-  to 11). 8 is built and fits: 8 `case` apps take 164,352 B of the pool
-  with PSRAM; without PSRAM, each block also holds the app's code, so
-  only about 6 fit. More processes share the same pool; only 8 terminal
+  to 11). **ARM root:** 8 is built and tested on the board: 8 `case` apps
+  take 164,352 B of the pool with PSRAM. **RISC-V root:** with 8, the two
+  extra process entries take 8 KB from its µOS++ heap (44,976 to 36,720 B)
+  and the boot runs out of heap (`bad_alloc`); lower `sram_pool_kb_riscv`
+  to about 156 KB, and then 7 `case` apps fit at once (the self-test
+  spawns as many as the pool holds, up to `max_procs`). Without PSRAM,
+  each block also holds the app's code, so only about 6 fit. More processes share the same pool; only 8 terminal
   channels exist (a 9th app runs without a `mux` terminal).
 
 ### 9.2 The SRAM pool (and, without PSRAM, the file in it)
