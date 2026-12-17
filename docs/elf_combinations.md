@@ -205,10 +205,10 @@ is slower. `sys_vread` / `sys_vwrite` (one call per block) help most there.
   read. Long loops must sleep or yield.
 - **Threads:** none: `thread_create` returns -1.
 - **Floating point:** software (libgcc), as in 4.2.
-- **Imports:** none. The OS links guests with no import resolver on this
-  root.
-- **Constructors/destructors:** **refused** ("a guest app with
-  constructors/destructors: not supported yet"). The C apps don't have any.
+- **Imports:** none from the OS (`rv_sup` has no exports); its libraries'
+  symbols (`*-riscv.lib`, `libraries.md`).
+- **Constructors/destructors:** run by `rv_sup` on Core 1, its libraries'
+  first (C constructors: `rv_sup` has no C++ runtime).
 - **OS calls:** `rv_sup`'s table, through the mailbox. `__unix_sys` is set
   by `crt0` from `app_entry`'s argument (the OS doesn't set it at load for
   guests on this root).
@@ -255,7 +255,7 @@ is slower. `sys_vread` / `sys_vwrite` (one call per block) help most there.
     at load, so constructors can already print.
 - **Mailbox:** the heap bounds, the `.init_array` / `.fini_array` and the
   unwind table go through new fields of the mailbox task slot
-  (`rv_task_slot_t`, now 64 bytes, checked at compile time in both
+  (`rv_task_slot_t`, now 80 bytes with the libraries' fields, checked at compile time in both
   `rv_bridge.h` and `guest_bridge.h`).
 - **Memory cost:** `arm_sup` moved to `0x2007A000` and is now 20 KB
   (18,256 bytes used, built with `--gc-sections`).
@@ -326,17 +326,17 @@ is slower. `sys_vread` / `sys_vwrite` (one call per block) help most there.
 
 ## 8. What the self-test covers on each root
 
-- **ARM root: 132 checks** with `--all`. They
+- **ARM root: 140 checks** with `--all`. They
   include `cppdemo-arm.elf` and `cppeh-arm.elf` (native), `oper-arm.elf` +
   `oper-riscv.elf` (one native, one guest), `uosapi-arm.elf`, the µOS++ API
   (4 checks: the app, its exit, the OS heap unchanged, no thread left),
-  and the 5 library test apps with the 11 ARM libraries (3 checks each,
-  `libraries.md`).
-- **RISC-V root: 119 checks** with `--all` (0 skipped). `cppdemo-arm.elf` and
+  the 5 ARM library test apps natively and the 2 RISC-V ones as guests
+  (3 checks each, `libraries.md`).
+- **RISC-V root: 136 checks** with `--all` (0 skipped). `cppdemo-arm.elf` and
   `cppeh-arm.elf` run as guests on Core 1. `uosapi-arm.elf` is only installed
   (1 check): the RISC-V root has no µOS++ API for apps. The 2 RISC-V
-  library test apps run natively with the 5 RISC-V libraries (3 checks
-  each).
+  library test apps run natively, the 5 ARM ones as guests with their ARM
+  libraries (3 checks each).
 - Each app or library file in the image adds one install check.
 
 ## 9. Limitations: why they exist, and how they could be removed

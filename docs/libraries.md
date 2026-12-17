@@ -43,24 +43,33 @@ libraries by its undefined symbols, not by its name. A test app lists
 every library it loads, including the ones another library pulls in
 (`pc-prov-cons-arm.elf`: the app calls cons, cons calls prov).
 
-What the OS gives libraries and native apps:
+What runs the app gives it and its libraries, besides `__unix_sys`
+(libunix's API table pointer, in every case):
 
-| Roots | Symbols |
+| App | Symbols |
 |---|---|
-| both | `__unix_sys` (libunix's API table pointer), `sinf`, `cosf`, `logf`, `sqrtf`, `log` (the OS's libm) |
-| ARM | also the C++ runtime of `.ELF` apps: `malloc`/`free`, `new`/`delete`, `std::nothrow`, exceptions, RTTI, and the µOS++ API (`new_app.md`) |
+| native, both roots | `sinf`, `cosf`, `logf`, `sqrtf`, `log` (the OS's libm) |
+| native, ARM root | also the C++ runtime of `.elf` apps: `malloc`/`free`, `new`/`delete`, `std::nothrow`, exceptions, RTTI, and the µOS++ API (`new_app.md`) |
+| ARM guest (RISC-V root) | `arm_sup`'s table (`arm_sup_exports.h`): the C++ runtime, `malloc`/`free`, `std::nothrow` |
+| RISC-V guest (ARM root) | nothing more (`rv_sup` has no exports) |
 
 Don't link libm into a library: it needs `errno`, and on RISC-V it makes
-the file about 50 KB. The OS's math functions are used instead. C++
-libraries are ARM only, because a RISC-V app has no C++ runtime.
+the file about 50 KB. A native app's libraries use the OS's math
+functions. A guest's can't (they are code of the other ISA), so they get
+them from `m-arm.lib` / `m-riscv.lib` (`libs/m`): libm's `sinf`, `cosf`,
+`logf`, `sqrtf` and `log` with an `errno` of its own (ARM about 9 KB of
+code, RISC-V about 24 KB, soft float). It is found by symbol like any
+library; app names don't list it. C++ libraries are ARM only, because a
+RISC-V app has no C++ runtime.
 
 ## What exec does
 
-Only for native apps, and only with PSRAM (the app area).
+For native and guest apps (the other ISA, on Core 1), only with PSRAM (the
+app area). The libraries are of the app's ISA.
 
-1. **What the OS lacks.** The app's undefined symbols that the OS doesn't
-   export. If there are none, nothing more is done.
-2. **Candidates.** The library files of the root's ISA on the SD root
+1. **What is missing.** The app's undefined symbols that what runs it
+   (table above) doesn't give. If there are none, nothing more is done.
+2. **Candidates.** The library files of the app's ISA on the SD root
    (`*-arm.lib` or `*-riscv.lib`), at
    most 24. They are read into the app's app-area gap, below the app file.
    A file that isn't an ELF relocatable object of the ISA is skipped, with
@@ -76,18 +85,26 @@ Only for native apps, and only with PSRAM (the app area).
      block.
    - Their globals go in the slot's **library window**: `lib_window_base +
      slot × lib_window_kb` (PSRAM, `os_config.json`).
-   - Their imports resolve to the group's exports first, then the OS's.
+   - Their imports resolve to the group's exports first, then what runs
+     the app gives. Their `__unix_sys` is a word in the window's header
+     (`lib_hdr_t`, `guest_bridge.h`).
      Their `.ARM.exidx` sections become one sorted table, registered for
      the group's code.
-5. **The app** is linked against the OS's exports first, then the group's.
+5. **The app** is linked against what runs it first, then the group's
+   exports.
 6. **The block shrinks** to the app's and the libraries' code. The files
    are dead once loaded.
-7. **Constructors and destructors**, in the app's thread:
+7. **Constructors and destructors**, in the app's thread (a guest's: run
+   by its supervisor on Core 1, `rv_sup` or `arm_sup`, which first writes
+   its own API table into the header's `__unix_sys`):
    - first the libraries' constructors (a library after those it imports
      from, depth first; within a cycle, in the order found);
    - then the app's;
    - at exit, the app's destructors, then the libraries' in reverse.
-8. **At exit** the block goes back to the app area, with the libraries'
+8. **Exceptions** (ARM): an ARM guest's supervisor gets the libraries'
+   unwind table too (the bridge task slot's `lib_exidx_*`), so an
+   exception thrown in one library is caught in another.
+9. **At exit** the block goes back to the app area, with the libraries'
    code. Their unwind table is unregistered, and the window is reused by
    the slot's next app.
 
@@ -134,6 +151,7 @@ The test apps (`check.h`: each returns its number of failed checks):
 
 The expected values come from the sources, in each app's call order: they
 were checked by building the same sources for the PC and running them. The
-boot self-test runs each test app of the root's ISA (3 checks each: exec,
-its checks pass, the app area is as before). `shell.sh --all` builds
+boot self-test runs every test app on both roots, the root's natively and
+the other's as guests (3 checks each: exec, its checks pass, the app area
+is as before). `shell.sh --all` builds
 `libs/` and puts its `.lib` and `.elf` files on the card.

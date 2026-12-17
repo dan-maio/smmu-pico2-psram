@@ -6,12 +6,15 @@ header the OS installs its apps from:
   boot, name + bytes, in the order given.
 --max: the largest app file exec takes without PSRAM (it reads the file into
 the slot's image area + main stack, proc_slot_t in main.cpp; with PSRAM it
-takes bigger ones, but a seeded app must load either way); default 40959."""
+takes bigger ones, but a seeded app must load either way); default 40959.
+A library (.lib) loads only with PSRAM, read into the app area: at most
+LIB_MAX bytes."""
 import pathlib
 import re
 import sys
 
 APP_MAX = 40959  # image + stack0 (24 + 16 KB); CMake passes --max from os_config.json
+LIB_MAX = 262144  # half the 512 KB app area: the app and its other libraries need room too
 
 def c_array(var, data):
     return (f"static const uint8_t {var}[{len(data)}] = {{ "
@@ -38,8 +41,9 @@ for i, arg in enumerate(args):
         sys.exit(f"seed-apps.py: '{fat}' is given twice (or is README.TXT)")
     seen.add(fat.lower())
     data = pathlib.Path(path).read_bytes()
-    if not 0 < len(data) <= APP_MAX:
-        sys.exit(f"seed-apps.py: {path} is {len(data)} bytes; an app is 1..{APP_MAX}")
+    lim, what = (LIB_MAX, "a library") if fat.lower().endswith(".lib") else (APP_MAX, "an app")
+    if not 0 < len(data) <= lim:
+        sys.exit(f"seed-apps.py: {path} is {len(data)} bytes; {what} is 1..{lim}")
     out.append(c_array(f"g_seed_app{i}", data))
     rows.append(f'  {{ "{fat}", g_seed_app{i}, sizeof (g_seed_app{i}) }},')
 

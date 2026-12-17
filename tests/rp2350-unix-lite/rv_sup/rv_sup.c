@@ -536,6 +536,41 @@ rv_task_finish (uint32_t slot, int32_t rc)
 }
 
 static void
+rv_run_array (uint32_t base, uint32_t count, int reverse)
+{
+  const uint32_t* a = (const uint32_t*)(uintptr_t)base;
+  for (uint32_t k = 0u; k < count; ++k)
+    {
+      uint32_t f = a[reverse ? count - 1u - k : k];
+      if (f != 0u && f != 0xFFFFFFFFu)
+        ((void (*) (void))(uintptr_t)f) ();
+    }
+}
+
+/* The task, on its own stack (rv_task_trampoline): its libraries'
+ * constructors (after writing their __unix_sys), its own, app_entry, then
+ * the destructors in reverse. Never returns. */
+void
+rv_task_run (uint32_t slot)
+{
+  rv_task_slot_t* t = &RV_BRIDGE->tasks[slot];
+  lib_hdr_t*      h = (lib_hdr_t*)(uintptr_t)t->lib_hdr;
+  uint32_t        n = (h && h->nlibs <= LIB_HDR_MAX) ? h->nlibs : 0u;
+  if (h)
+    h->sys = (uint32_t)(uintptr_t)&g_rv_api;
+  for (uint32_t i = 0u; i < n; ++i)
+    rv_run_array (h->rt[i].init_base, h->rt[i].init_count, 0);
+  rv_run_array (t->init_base, t->init_count, 0);
+  int32_t (*entry) (const unix_api_t*, uint32_t)
+      = (int32_t (*) (const unix_api_t*, uint32_t))(uintptr_t)(t->code_addr + t->entry_off);
+  int32_t rc = entry (&g_rv_api, t->arg);
+  rv_run_array (t->fini_base, t->fini_count, 1);
+  for (uint32_t i = n; i > 0u; --i)
+    rv_run_array (h->rt[i - 1u].fini_base, h->rt[i - 1u].fini_count, 1);
+  rv_task_finish (slot, rc);
+}
+
+static void
 rv_prepare_task (uint32_t slot)
 {
   rv_task_slot_t* t   = &RV_BRIDGE->tasks[slot];
@@ -544,9 +579,6 @@ rv_prepare_task (uint32_t slot)
   for (unsigned i = 0u; i < 14u; ++i)
     sp[i] = 0u;
   sp[0] = (uint32_t)(uintptr_t)rv_task_trampoline;    /* ra */
-  sp[1] = t->code_addr + t->entry_off;                /* s0 = entry_fn */
-  sp[2] = (uint32_t)(uintptr_t)&g_rv_api;             /* s1 = &g_rv_api */
-  sp[3] = t->arg;                                     /* s2 = arg */
   sp[4] = slot;                                       /* s3 = slot */
 
   g_task_sp[slot]       = sp;

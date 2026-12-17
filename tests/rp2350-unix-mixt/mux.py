@@ -25,13 +25,16 @@ Modes:
   ./mux.py --test [/dev/ttyACM0]           # Automated PTY + SHM + keyboard + kill hardware test
 """
 
+import base64
 import curses
 import fcntl
 import os
 import pty
 import re
 import select
+import shutil
 import signal
+import subprocess
 import sys
 import termios
 import time
@@ -696,16 +699,21 @@ class PaneBuf:
 
 
 def draw_pane(
-    win, buf: PaneBuf, color_attr: int, focused: bool = False
-) -> None:
+    win, buf: PaneBuf, color_attr: int, focused: bool = False,
+    sel: tuple[int, int, int, int] | None = None, tag_extra: str = "",
+) -> list[tuple[str, bool]]:
+    """Draw one window. Returns its visible rows, (text, continues the row
+    above) for a wrapped line, so a selection can be copied. `sel`: the
+    selected text, (row0, col0, row1, col1) in inner coordinates, start
+    before end, shown in reverse video."""
     win.erase()
     h, w = win.getmaxyx()
     if h < 3 or w < 6:
-        return
+        return []
     border_attr = color_attr | (curses.A_BOLD if focused else 0)
     win.attron(border_attr)
     win.box()
-    tag = " [FOCUS]" if focused else ""
+    tag = (" [FOCUS]" if focused else "") + tag_extra
     hdr = f" {buf.title}{tag} "
     if len(hdr) > w - 4:
         hdr = hdr[: w - 5] + " "
@@ -716,21 +724,31 @@ def draw_pane(
 
     inner_h = h - 2
     inner_w = w - 2
-    vis: list[str] = []
+    vis: list[tuple[str, bool]] = []
     for raw_ln in buf.lines:
         clean = CSI_RE.sub("", raw_ln)
         if not clean:
-            vis.append("")
+            vis.append(("", False))
         else:
             for k in range(0, len(clean), inner_w):
-                vis.append(clean[k : k + inner_w])
+                vis.append((clean[k : k + inner_w], k > 0))
     tail = vis[-inner_h:]
-    for row, ln in enumerate(tail):
+    for row, (ln, _) in enumerate(tail):
         try:
             win.addnstr(1 + row, 1, ln, inner_w)
         except curses.error:
             pass
-    if focused and tail:
+    if sel is not None:
+        r0, c0, r1, c1 = sel
+        for row in range(max(r0, 0), min(r1, len(tail) - 1) + 1):
+            a = c0 if row == r0 else 0
+            b = c1 if row == r1 else inner_w - 1
+            seg = tail[row][0].ljust(inner_w)[a : b + 1]
+            try:
+                win.addnstr(1 + row, 1 + a, seg, inner_w - a, curses.A_REVERSE)
+            except curses.error:
+                pass
+    if focused and tail and sel is None:
         cy = 1 + len(tail) - 1
         cx = 1 + min(buf.cur_col, inner_w - 1)
         try:
@@ -738,9 +756,69 @@ def draw_pane(
         except curses.error:
             pass
     win.noutrefresh()
+    return tail
+
+
+def sel_text(rows: list[tuple[str, bool]], sel: tuple[int, int, int, int]) -> str:
+    """The text of a selection over draw_pane()'s rows: a wrapped line is
+    joined back without a newline; trailing blanks are dropped."""
+    r0, c0, r1, c1 = sel
+    out = ""
+    for row in range(r0, min(r1, len(rows) - 1) + 1):
+        text, _ = rows[row]
+        a = c0 if row == r0 else 0
+        b = c1 + 1 if row == r1 else len(text)
+        piece = text[a:b]
+        nxt_cont = row + 1 < len(rows) and rows[row + 1][1]
+        if row < r1 and not nxt_cont:
+            piece = piece.rstrip() + "\n"
+        out += piece
+    return out.rstrip(" ")
+
+
+def copy_to_clipboard(text: str) -> None:
+    """Put text on the system clipboard: OSC 52 (the terminal does it:
+    kitty, foot, alacritty, wezterm, xterm with allowWindowOps, tmux with
+    set-clipboard) and, when there is one, wl-copy / xclip / xsel."""
+    b64 = base64.b64encode(text.encode("utf-8")).decode("ascii")
+    try:
+        os.write(sys.stdout.fileno(), f"\x1b]52;c;{b64}\x07".encode("ascii"))
+    except OSError:
+        pass
+    tools = []
+    if os.environ.get("WAYLAND_DISPLAY"):
+        tools.append(["wl-copy"])
+    if os.environ.get("DISPLAY"):
+        tools += [["xclip", "-selection", "clipboard"], ["xsel", "-b", "-i"]]
+    for cmd in tools:
+        if shutil.which(cmd[0]):
+            try:
+                pr = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                                      stderr=subprocess.DEVNULL, start_new_session=True)
+                pr.stdin.write(text.encode("utf-8"))
+                pr.stdin.close()
+            except OSError:
+                continue
+            break
+
+
+def paste_bytes(text: str) -> bytes:
+    """Pasted text as typed keys: line ends become RETURN (\\r)."""
+    t = text.replace("\r\n", "\r").replace("\n", "\r")
+    return t.encode("utf-8", errors="replace")
 
 
 MOUSE_SGR_RE = re.compile(rb"\x1b\[<(\d+);(\d+);(\d+)([Mm])")
+# The terminal modes the TUI uses: mouse clicks (1000) and drags (1002),
+# SGR coordinates (1006), bracketed paste (2004).
+MODES_ON = b"\x1b[?1000h\x1b[?1002h\x1b[?1006h\x1b[?2004h"
+MODES_OFF = b"\x1b[?2004l\x1b[?1006l\x1b[?1002l\x1b[?1000l"
+PASTE_BEGIN = b"\x1b[200~"
+PASTE_END = b"\x1b[201~"
+# Pasted text is typed in pieces: the board's input rings are 64 bytes.
+PASTE_CHUNK = 16
+PASTE_GAP_S = 0.02
+PASTE_LINE_TIMEOUT_S = 5.0  # longest wait for the prompt after a pasted line
 
 
 def run_tui(dev: str) -> int:
@@ -752,7 +830,7 @@ def run_tui(dev: str) -> int:
         sys.stderr.write("ERROR: board did not respond with its shell prompt / mux: ON\n")
         return 1
 
-    root_pane = PaneBuf("Root Shell (tty0) | Ctrl-W/click focus | Ctrl-K clear | Ctrl-] quit")
+    root_pane = PaneBuf("Root Shell (tty0) | Ctrl-W/click focus | drag: copy | mid/right-click: paste | Ctrl-K clear | Ctrl-] quit")
     root_pane.feed("RP2350-UnixLite Interactive Multi-Window Shell + Dynamic App PTYs\n")
     root_pane.feed("Try: exec case-arm.elf  (then Ctrl-W or click its window & type!)\n")
     root_pane.feed("     spawn prod-arm.elf cons-arm.elf  |  exec quiet-arm.elf  |  kill all\n")
@@ -773,8 +851,11 @@ def run_tui(dev: str) -> int:
         stdscr.nodelay(True)
         stdscr.keypad(False)
 
-        # Enable SGR mouse click reporting so clicking any window focuses it!
-        os.write(sys.stdout.fileno(), b"\x1b[?1000h\x1b[?1006h")
+        # SGR mouse reporting (clicks focus a window; with button-motion
+        # events, a drag selects text) and bracketed paste (pasted text
+        # arrives between ESC[200~ and ESC[201~, so it is never taken for
+        # Ctrl-W, Ctrl-K or a mouse event).
+        os.write(sys.stdout.fileno(), MODES_ON)
 
         tfd = sys.stdin.fileno()
         tail0 = ""
@@ -782,6 +863,45 @@ def run_tui(dev: str) -> int:
         # Bounding boxes of rendered windows for mouse-click focus: (ch, y0, y1, x0, x1)
         pane_rects: list[tuple[int, int, int, int, int]] = []
         dirty = True
+        # Copy: the rows each window shows, (ch -> (inner top, inner left,
+        # inner height, inner width, rows)); the drag's anchor and the
+        # selection, (ch, row0, col0, row1, col1); the last text copied.
+        pane_view: dict[int, tuple[int, int, int, int, list]] = {}
+        anchor: tuple[int, int, int] | None = None
+        sel: tuple[int, int, int, int, int] | None = None
+        clip = ""
+        note, note_until = "", 0.0
+        # Paste: bytes waiting to be typed into a window, (ch, bytes), sent
+        # paced (PASTE_CHUNK every PASTE_GAP_S); in the root shell a line
+        # waits for the prompt before the next is sent.
+        paste_q: list[list] = []
+        paste_wait_prompt = False
+        paste_deadline = 0.0
+        paste_next = 0.0
+        in_paste = False
+        paste_buf = bytearray()
+
+        def queue_paste(ch: int, data: bytes) -> None:
+            if data:
+                paste_q.append([ch, bytearray(data)])
+
+        def pane_at(mx: int, my: int) -> int | None:
+            for pch, y0, y1, x0, x1 in pane_rects:
+                if y0 <= my < y1 and x0 <= mx < x1:
+                    return pch
+            return None
+
+        def cell_in(ch: int, mx: int, my: int) -> tuple[int, int]:
+            top, left, ih, iw, _ = pane_view[ch]
+            return (min(max(my - top, 0), ih - 1), min(max(mx - left, 0), iw - 1))
+
+        def sel_of(ch: int) -> tuple[int, int, int, int] | None:
+            if sel is None or sel[0] != ch:
+                return None
+            _, ra, ca, rb, cb = sel
+            if (ra, ca) > (rb, cb):
+                ra, ca, rb, cb = rb, cb, ra, ca
+            return (ra, ca, rb, cb)
 
         def cycle_focus() -> None:
             nonlocal focused_ch
@@ -802,10 +922,19 @@ def run_tui(dev: str) -> int:
             pane_rects.clear()
             focused_win = None
 
+            pane_view.clear()
+            tag0 = f" [{note}]" if note and time.monotonic() < note_until else ""
+
+            def draw(ch, win, buf, col, foc, y0, x0):
+                rows = draw_pane(win, buf, col, focused=foc, sel=sel_of(ch),
+                                 tag_extra=tag0 if foc else "")
+                h_, w_ = win.getmaxyx()
+                pane_view[ch] = (y0 + 1, x0 + 1, max(h_ - 2, 1), max(w_ - 2, 1), rows)
+
             if not chs:
                 w0 = curses.newwin(H, W, 0, 0)
                 pane_rects.append((0, 0, H, 0, W))
-                draw_pane(w0, root_pane, curses.color_pair(1), focused=(focused_ch == 0))
+                draw(0, w0, root_pane, curses.color_pair(1), focused_ch == 0, 0, 0)
                 focused_win = w0
             else:
                 left_w = max(24, (W * 52) // 100)
@@ -816,27 +945,27 @@ def run_tui(dev: str) -> int:
                 w0 = curses.newwin(H, left_w, 0, 0)
                 pane_rects.append((0, 0, H, 0, left_w))
                 # Draw non-focused panes first, focused pane last so cursor lands inside it!
-                right_wins: list[tuple[int, object, int]] = []
+                right_wins: list[tuple[int, object, int, int]] = []
                 for idx, ch in enumerate(chs):
                     ph = (H - y) if (idx == n - 1) else min(base_h, H - y)
                     if ph < 3:
                         break
                     wp = curses.newwin(ph, right_w, y, left_w)
                     pane_rects.append((ch, y, y + ph, left_w, left_w + right_w))
-                    right_wins.append((ch, wp, curses.color_pair(2 + (idx % 4))))
+                    right_wins.append((ch, wp, curses.color_pair(2 + (idx % 4)), y))
                     y += ph
                 if focused_ch != 0:
-                    draw_pane(w0, root_pane, curses.color_pair(1), focused=False)
-                for ch, wp, col in right_wins:
+                    draw(0, w0, root_pane, curses.color_pair(1), False, 0, 0)
+                for ch, wp, col, py in right_wins:
                     if ch != focused_ch:
-                        draw_pane(wp, app_panes[ch], col, focused=False)
+                        draw(ch, wp, app_panes[ch], col, False, py, left_w)
                 if focused_ch == 0:
-                    draw_pane(w0, root_pane, curses.color_pair(1), focused=True)
+                    draw(0, w0, root_pane, curses.color_pair(1), True, 0, 0)
                     focused_win = w0
                 else:
-                    for ch, wp, col in right_wins:
+                    for ch, wp, col, py in right_wins:
                         if ch == focused_ch:
-                            draw_pane(wp, app_panes[ch], col, focused=True)
+                            draw(ch, wp, app_panes[ch], col, True, py, left_w)
                             focused_win = wp
                             break
             if focused_win is not None:
@@ -849,7 +978,34 @@ def run_tui(dev: str) -> int:
                     render_all()
                     dirty = False
 
-                r, _, _ = select.select([fd, tfd], [], [], 0.1)
+                now = time.monotonic()
+                if note and now >= note_until:
+                    note = ""
+                    dirty = True
+                # Type the next piece of pasted text.
+                if paste_q and now >= paste_next:
+                    if paste_wait_prompt and now < paste_deadline:
+                        pass  # the root shell is still running the last line
+                    else:
+                        paste_wait_prompt = False
+                        pch, pdata = paste_q[0]
+                        if pch != 0 and pch not in app_panes:
+                            paste_q.pop(0)  # its window has gone
+                        else:
+                            n_send = min(PASTE_CHUNK, len(pdata))
+                            if pch == 0 and b"\r" in pdata[:n_send]:
+                                n_send = pdata.index(b"\r") + 1
+                            piece = bytes(pdata[:n_send])
+                            del pdata[:n_send]
+                            send_window_input(fd, pch, piece)
+                            if pch == 0 and piece.endswith(b"\r") and (pdata or len(paste_q) > 1):
+                                paste_wait_prompt = True
+                                paste_deadline = now + PASTE_LINE_TIMEOUT_S
+                                tail0 = ""
+                            if not pdata:
+                                paste_q.pop(0)
+                            paste_next = now + PASTE_GAP_S
+                r, _, _ = select.select([fd, tfd], [], [], 0.01 if paste_q else 0.1)
                 if fd in r:
                     try:
                         raw = os.read(fd, 4096)
@@ -885,6 +1041,8 @@ def run_tui(dev: str) -> int:
                                 if ch == 0:
                                     root_pane.feed(txt)
                                     tail0 = (tail0 + txt)[-64:]
+                                    if paste_wait_prompt and tail0.endswith(PROMPT):
+                                        paste_wait_prompt = False
                                 else:
                                     if ch not in app_panes:
                                         app_panes[ch] = PaneBuf(f"tty{ch} [RUN]")
@@ -899,25 +1057,83 @@ def run_tui(dev: str) -> int:
                         chb = b""
                     if not chb:
                         break
+                    # Bracketed paste: the text between ESC[200~ and ESC[201~
+                    # (it may span reads) is typed into the focused window.
+                    plain = bytearray()
+                    rest = chb
+                    while rest:
+                        if in_paste:
+                            k = rest.find(PASTE_END)
+                            if k < 0:
+                                paste_buf += rest
+                                rest = b""
+                            else:
+                                paste_buf += rest[:k]
+                                rest = rest[k + len(PASTE_END):]
+                                in_paste = False
+                                queue_paste(focused_ch, paste_bytes(paste_buf.decode("utf-8", errors="replace")))
+                                paste_buf = bytearray()
+                        else:
+                            k = rest.find(PASTE_BEGIN)
+                            if k < 0:
+                                plain += rest
+                                rest = b""
+                            else:
+                                plain += rest[:k]
+                                rest = rest[k + len(PASTE_BEGIN):]
+                                in_paste = True
+                    chb = bytes(plain)
                     if b"\x1d" in chb:  # Ctrl-] quits cleanly
                         break
-                    # Handle SGR mouse clicks to focus clicked window!
+
+                    # The mouse: a left click focuses a window, a left drag
+                    # selects text and copies it on release, a middle or
+                    # right click pastes the last copy into that window.
                     def _on_mouse(m: re.Match) -> bytes:
-                        nonlocal focused_ch, dirty
+                        nonlocal focused_ch, dirty, anchor, sel, clip, note, note_until
                         btn = int(m.group(1))
                         mx = int(m.group(2)) - 1
                         my = int(m.group(3)) - 1
-                        ev = m.group(4)
-                        if ev == b"M" and (btn & 0x43) == 0:  # Left-button press
-                            for pch, y0, y1, x0, x1 in pane_rects:
-                                if y0 <= my < y1 and x0 <= mx < x1:
-                                    if focused_ch != pch:
-                                        focused_ch = pch
-                                        dirty = True
-                                    break
+                        press = m.group(4) == b"M"
+                        pch = pane_at(mx, my)
+                        if btn == 0 and press:  # left press
+                            if pch is not None:
+                                if focused_ch != pch:
+                                    focused_ch = pch
+                                if pch in pane_view:
+                                    r_, c_ = cell_in(pch, mx, my)
+                                    anchor = (pch, r_, c_)
+                            sel = None
+                            dirty = True
+                        elif btn == 32 and press and anchor is not None:  # drag
+                            ach, ar, ac = anchor
+                            if ach in pane_view:
+                                r_, c_ = cell_in(ach, mx, my)
+                                sel = (ach, ar, ac, r_, c_)
+                                dirty = True
+                        elif btn == 0 and not press:  # left release
+                            if sel is not None and (sel[1], sel[2]) != (sel[3], sel[4]):
+                                s4 = sel_of(sel[0])
+                                rows = pane_view.get(sel[0], (0, 0, 0, 0, []))[4]
+                                text = sel_text(rows, s4) if s4 else ""
+                                if text:
+                                    clip = text
+                                    copy_to_clipboard(text)
+                                    note, note_until = f"copied {len(text)} chars", time.monotonic() + 2.0
+                                    dirty = True
+                            anchor = None
+                        elif btn in (1, 2) and press:  # middle / right press
+                            if pch is not None:
+                                focused_ch = pch
+                                dirty = True
+                                if clip:
+                                    queue_paste(pch, paste_bytes(clip))
                         return b""
 
                     chb = MOUSE_SGR_RE.sub(_on_mouse, chb)
+                    if chb and sel is not None:  # typing clears the selection
+                        sel = None
+                        dirty = True
                     # Ctrl-W (0x17) or F2 (\x1bOQ / \x1b[12~) cycles window focus!
                     for seq in (b"\x17", b"\x1bOQ", b"\x1b[12~"):
                         while seq in chb:
@@ -934,7 +1150,7 @@ def run_tui(dev: str) -> int:
                     if chb:
                         send_window_input(fd, focused_ch, chb)
         finally:
-            os.write(sys.stdout.fileno(), b"\x1b[?1000l\x1b[?1006l")
+            os.write(sys.stdout.fileno(), MODES_OFF)
 
     try:
         curses.wrapper(curses_main)

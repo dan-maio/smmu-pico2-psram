@@ -82,8 +82,8 @@ typedef struct rv_task_slot
   volatile uint32_t state;     /* RV_TASK_IDLE / RUNNING / DONE */
   volatile int32_t  exit_code; /* set by Core 1 before state = DONE */
   volatile uint32_t stop_req;  /* Core 0 writes 1 to kill/stop */
-  /* C++ .ELF guests (arm_sup; rv_sup ignores them): the slot heap, the
-   * constructors/destructors and the ARM unwind table, set by Core 0. */
+  /* Set by Core 0: the slot heap (arm_sup), the app's constructors and
+   * destructors (both supervisors) and its ARM unwind table (arm_sup). */
   uint32_t          heap_lo;     /* [heap_lo, heap_hi): the app's heap */
   uint32_t          heap_hi;
   uint32_t          init_base;   /* .init_array: address, entries */
@@ -92,14 +92,39 @@ typedef struct rv_task_slot
   uint32_t          fini_count;
   uint32_t          exidx_base;  /* sorted .ARM.exidx table, entries */
   uint32_t          exidx_count;
+  /* Its libraries (docs/libraries.md), set by Core 0: the header of the
+   * slot's library window (lib_hdr_t; 0: none), where their code starts
+   * (it follows the app's) and their sorted .ARM.exidx table (ARM). */
+  uint32_t          lib_hdr;
+  uint32_t          lib_code;
+  uint32_t          lib_exidx_base;
+  uint32_t          lib_exidx_count;
 } rv_task_slot_t;
 /* rv_bridge.h (rv_sup, the ARM root) and guest_bridge.h (arm_sup) describe
  * the same mailbox: keep both in step. */
 #ifdef __cplusplus
-static_assert (sizeof (rv_task_slot_t) == 64u, "rv_task_slot_t layout");
+static_assert (sizeof (rv_task_slot_t) == 80u, "rv_task_slot_t layout");
 #else
-_Static_assert (sizeof (rv_task_slot_t) == 64u, "rv_task_slot_t layout");
+_Static_assert (sizeof (rv_task_slot_t) == 80u, "rv_task_slot_t layout");
 #endif
+
+/* The start of a slot's library window (PSRAM): what libraries need at
+ * run time, written by Core 0 when it loads them. sys: libunix's
+ * __unix_sys of the libraries (the API table: the OS's for a native app;
+ * a guest's supervisor writes its own before the constructors); then
+ * nlibs entries in constructor order (a library after those it imports
+ * from). The libraries' globals follow the header. */
+#define LIB_HDR_MAX 16u /* libraries in one app's group (scl::reloc MAX_SET) */
+typedef struct lib_hdr
+{
+  uint32_t sys;
+  uint32_t nlibs;
+  struct
+  {
+    uint32_t init_base, init_count; /* .init_array: address, entries */
+    uint32_t fini_base, fini_count; /* .fini_array */
+  } rt[LIB_HDR_MAX];
+} lib_hdr_t;
 
 typedef struct rv_bridge
 {

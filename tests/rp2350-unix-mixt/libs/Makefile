@@ -21,6 +21,8 @@
 #   cppeh  libcppeh/         exceptions, RTTI                       (ARM)
 #   ehx    ehx/              catches what cppeh throws              (ARM)
 #   cppsh  libcppsh/         C++ constructor, vtable, new/delete    (ARM)
+#   m      m/                sinf, cosf, logf, sqrtf, log from libm, for
+#                            guest apps (the OS gives them to native ones)
 #
 # The test apps (check.h: each returns its failed checks):
 #   myl-fmif-myl1-myl2-{arm,riscv}.elf   myl.c
@@ -48,13 +50,15 @@ EH_FLAGS     = -std=gnu++20 -fexceptions -frtti
 
 C_LIBS       = fmif myl1 myl2 prov cons
 ARM_C_LIBS   = $(addsuffix -arm.lib,$(C_LIBS) c1 c2)
+M_LIBS       = m-arm.lib m-riscv.lib
+M_SYMS       = -u sinf -u cosf -u logf -u sqrtf -u log
 ARM_CXX_LIBS = cpp3-arm.lib cppeh-arm.lib ehx-arm.lib cppsh-arm.lib
 RV_C_LIBS    = $(addsuffix -riscv.lib,$(C_LIBS))
 ARM_TESTS    = myl-fmif-myl1-myl2-arm.elf pc-prov-cons-arm.elf cyc-fmif-c1-c2-cpp3-arm.elf \
                eh-cppeh-ehx-arm.elf sh-cppsh-arm.elf
 RV_TESTS     = myl-fmif-myl1-myl2-riscv.elf pc-prov-cons-riscv.elf
 
-all: $(ARM_C_LIBS) $(ARM_CXX_LIBS) $(RV_C_LIBS) $(ARM_TESTS) $(RV_TESTS)
+all: $(ARM_C_LIBS) $(ARM_CXX_LIBS) $(RV_C_LIBS) $(M_LIBS) $(ARM_TESTS) $(RV_TESTS)
 
 SRC_fmif = fmiface/fmiface.c
 SRC_myl1 = mylib1/mylib1.c
@@ -72,6 +76,17 @@ $(ARM_C_LIBS): %-arm.lib: libunix
 
 $(RV_C_LIBS): %-riscv.lib: libunix
 	$(RV_CC) $(RV_FLAGS) $(C_FLAGS) $(FIX) $(INC) $(SRC_$*) $(RV_LIB_LIBS) -o $@.full
+	$(RV_OBJCOPY) $(RV_STRIP) $@.full $@
+	rm -f $@.full
+
+# The math library: libm's functions with their own errno (m/m.c).
+m-arm.lib: m/m.c libunix
+	$(ARM_CC) $(ARM_FLAGS) $(C_FLAGS) $(M_SYMS) $< -lm $(LIBUNIX)/build-arm/libgcc-app-arm.a -o $@.full
+	$(ARM_OBJCOPY) $(ARM_STRIP) $@.full $@
+	rm -f $@.full
+
+m-riscv.lib: m/m.c libunix
+	$(RV_CC) $(RV_FLAGS) $(C_FLAGS) $(M_SYMS) $< -lm -lgcc -o $@.full
 	$(RV_OBJCOPY) $(RV_STRIP) $@.full $@
 	rm -f $@.full
 

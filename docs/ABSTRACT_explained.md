@@ -92,7 +92,7 @@ memory** (`0x6FF00000`–`0x6FFFFFFF`), a **FAT32 filesystem**, and its own
 | Virtual address window | 256 MB (`0x60000000`–`0x6FFFFFFF`), 4 KB pages | 255 MB private / ASID + 1 MB global SHM |
 | Page tables & Soft-TLB | 2-level demand `L1 → L2` (PSRAM) + per-core 32-entry 2-way ASID TLB | `~2.12 µs` TLB hit (`2.13×` vs 1-entry cache), `0 B` SRAM for L2 |
 | 3-tier memory backing | 128 KB SRAM cache + **6.5 MB PSRAM DMA (125 MHz)** + **1 GB microSD** | PSRAM **56.3 / 44.9 MB/s** (ARM), **54.1 / 43.5 MB/s** (RV32); SD **3.44 MB/s** SPI1 (default) / **4.93 MB/s** opt-in PIO 4-bit SDIO |
-| Dual-root SMP + cross-ISA | Unpinned µOS++ IIIe SMP; live `ARCHSEL` Core 1 switch | boot self-test with all 35 apps and 16 libraries: **132 checks** (`--all`, ARM root; 119 on the RISC-V root); `mux.py` and `test-shell.py` pass on both roots |
+| Dual-root SMP + cross-ISA | Unpinned µOS++ IIIe SMP; live `ARCHSEL` Core 1 switch | boot self-test with all 35 apps and 18 libraries: **140 checks** (`--all`, ARM root; 136 on the RISC-V root); `mux.py` and `test-shell.py` pass on both roots |
 | Real 1000×1000 float solvers | `mat-arm.elf` (6.4 MB, hw FPU) & `mat-riscv.elf` (4.0 MB, soft-float) | **23.6 s** (`mat-arm`) & **13.4 s** (`mat-riscv`), `max\|x-x_true\| < 5e-6 PASS`, `0` SD wear |
 
 *Codebase involved:*
@@ -876,7 +876,9 @@ channels are completely decoupled from CPU count:
 
 - **Split-screen TUI (`./shell.sh --root arm --mux`):** left pane = shell,
   right stack = live app windows; switch keyboard focus with `Ctrl-W`, `F2`, or
-  mouse click; `Ctrl-K` clears exited panes; `Ctrl-]` quits cleanly (sends
+  mouse click; `Ctrl-K` clears exited panes; a mouse drag copies text
+  (OSC 52 / `wl-copy` / `xclip`), a middle or right click or the terminal's
+  paste types it into a window, paced; `Ctrl-]` quits cleanly (sends
   `mux off`).
 
 *Codebase involved:*
@@ -1098,7 +1100,7 @@ folder, and CMake recompiles only what the change affects:
 | `SYS_KHZ` | `250000` | RP2350 system clock (`250 MHz`); PSRAM QMI auto-tunes to `125 MHz` |
 | `SD_PIO_SDIO` | `OFF` (`--spi`) | `OFF` = hardware `SPI1` (default, zero power-cycle quirks); `ON` = opt-in `PIO0` 4-bit SDIO (`--sdio`) |
 | `SD_SPI_MHZ` | `42` (`41.66 MHz`) | microSD bus clock (`25`, `32`, or `42` MHz) |
-| `INTERACTIVE_SHELL` | `ON` (presets, `shell.sh`) | `ON` = run the boot self-test (94 checks on the ARM root, 90 on the RISC-V root, with all 28 apps, `--all`) then open interactive board shell; `OFF` = automated exit via `run.sh` |
+| `INTERACTIVE_SHELL` | `ON` (presets, `shell.sh`) | `ON` = run the boot self-test (140 checks on the ARM root, 136 on the RISC-V root, with all 35 apps and 18 libraries, `--all`) then open interactive board shell; `OFF` = automated exit via `run.sh` |
 | `frames_kb` (`os_config.json`, not `-D`) | `128` | Resident SRAM frame pool (`32 × 4 KB` frames) |
 | `UNIX_SWAP_KIND` | `TLB_SWAP_TIERED` | 6.5 MB PSRAM fast swap + 1 GB microSD cold spill (override with `-DEXTRA_DEFS=UNIX_SWAP_KIND=TLB_SWAP_SDCARD` or `TLB_SWAP_PSRAM`) |
 
@@ -1203,7 +1205,7 @@ folder, and CMake recompiles only what the change affects:
    Then `cmake/seed-apps.py` packs them into `build/<root>/gen/seed_apps.h`
    (`seed_apps_rv.h` for the RISC-V root), so the board seeds FAT32
    Partition 1 at boot. Only the apps chosen with `APPS` / `EXTRA_APPS` are
-   built in (`shell.sh`: none by default, all 27 with `--all`).
+   built in (`shell.sh`: none by default; `--all`: all 35 apps and 18 libraries).
 
 *Codebase involved:*
 
@@ -1445,8 +1447,8 @@ float into the app (`-lgcc`).
 
 **C++:** ARM apps may use global objects, `new` / `delete`, exceptions and
 RTTI. The runtime is not in the app: it is in the ARM root's OS for native
-apps and in `arm_sup` for ARM guests on the RISC-V root, both with the same
-97 exported names. RISC-V apps get C++ without a runtime (classes,
+apps and in `arm_sup` for ARM guests on the RISC-V root (98 exported names,
+`arm_sup_exports.h`). RISC-V apps get C++ without a runtime (classes,
 templates, virtual functions).
 
 *Codebase involved:*
@@ -1572,13 +1574,14 @@ cd ../../..                        # back to micro-os-tlb-smmu-elf-opt
 
 *Explanation: `make` builds the same source twice, once per ISA, into two `.ELF` files. The host tool sends each over UART to the board's FAT32 filesystem; then the shell runs both at once, one natively and one as a guest on Core 1. A new app: copy the folder, rename, and change the source and the Makefile's names; step by step in `docs/new_app.md`.*
 
-## 6.5 Built-In Apps (27 `.ELF` files)
+## 6.5 Built-In Apps and Libraries (35 `.elf` and 18 `.lib` files)
 
 When built in (`shell.sh --all`, or `--apps`), every boot seeds these apps
 onto FAT32 Partition 1: 8 ARM + 8 RISC-V from `rp2350-unix-lite`, and 11
 from `rp2350-unix-mixt` (`oper-arm`/`oper-riscv`, `tpc-arm`/`tpc-riscv`, `tsnd-arm`+`trcv-arm` /
 `tsnd-riscv`+`trcv-riscv`, `calc-arm`, `cppdemo-arm`, `cppeh-arm`; see `docs/TLB-SMMU-MIXT.md`
-§8.5).
+§8.5), plus `uosapi-arm` (the µOS++ API), the 7 library test apps and the
+18 libraries of `libs/` (`docs/libraries.md`).
 
 *Codebase involved:*
 

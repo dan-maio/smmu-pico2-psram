@@ -358,7 +358,7 @@ app's registers and stack and Core 0 is a RISC-V core.
 | | ARM root | RISC-V root |
 |---|---|---|
 | RAM in the linker script | 504 KB (top 8 KB: `rv_sup`, mailbox, its stack) | 488 KB (top 24 KB: `arm_sup` 20 KB, mailbox, its stack) |
-| guest supervisor | `rv_sup.bin`, 2,884 B | `arm_sup.bin`, 18,256 B: the supervisor and the C++ runtime of ARM guests (libsupc++, the unwinder; built with `-ffunction-sections -Wl,--gc-sections`) |
+| guest supervisor | `rv_sup.bin`, 3,112 B | `arm_sup.bin`, 18,380 B: the supervisor and the C++ runtime of ARM guests (libsupc++, the unwinder; built with `-ffunction-sections -Wl,--gc-sections`) |
 | C++ runtime in the kernel | the full libsupc++ and the unwinder, about 14 KB of flash | none |
 | what is left | 67,688 B free above the stack (the µOS++ heap is a fixed 16 KB) | the µOS++ heap: 49,296 B |
 

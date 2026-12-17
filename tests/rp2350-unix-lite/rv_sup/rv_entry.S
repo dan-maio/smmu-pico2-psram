@@ -159,15 +159,12 @@ rv_ctx_switch:
     addi sp, sp, 56
     ret
 
-/* Initial entry trampoline for each newly launched RV32 PIC app:
- * s0 = entry_fn, s1 = &g_rv_api, s2 = arg, s3 = slot */
+/* Initial entry trampoline for each newly launched RV32 app, on its own
+ * stack: s3 = slot. rv_task_run (rv_sup.c) runs the constructors, the app
+ * and the destructors, then rv_task_finish. */
 .globl rv_task_trampoline
 rv_task_trampoline:
-    mv   a0, s1
-    mv   a1, s2
-    jalr ra, s0, 0
-    mv   a1, a0
     mv   a0, s3
-    call rv_task_finish
+    call rv_task_run
     /* never returns */
 1:  j    1b

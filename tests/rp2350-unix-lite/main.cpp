@@ -422,9 +422,9 @@ struct proc_slot_t
   uint32_t       init_count;
   uint32_t       fini_base;   /* .fini_array */
   uint32_t       fini_count;
-  /* Its libraries (.LIB, native apps): their code follows the app's in
-   * code_blk; their globals and their constructor table are in the slot's
-   * PSRAM library window (lib_rt_of()). */
+  /* Its libraries (.lib): their code follows the app's in code_blk;
+   * their globals and their header (lib_hdr_t) are in the slot's PSRAM
+   * library window (lib_hdr_of()). */
   uint32_t       lib_code_base; /* run address of their code, or 0 */
   uint8_t        nlibs;
   uint8_t*       heap_lo;     /* [heap_lo, heap_hi): the process heap */
@@ -1430,14 +1430,12 @@ static_assert (kMaxLibs == static_cast<unsigned> (reloc::MAX_SET),
 static_assert (LIB_WINDOW_BASE == 0x11100000u && kMaxProcs * LIB_WINDOW_KB <= LIB_AREA_KB,
                "the library windows: max_procs x lib_window_kb in lib_area_kb (os_config.json)");
 
-/* A library's constructors and destructors, in constructor order: a
- * table at the start of the slot's library window (no SRAM: the RISC-V
- * root's heap is small); the libraries' globals follow it. */
-struct lib_rt_t
-{
-  uint32_t init_base, init_count, fini_base, fini_count;
-};
-constexpr uint32_t kLibRtBytes = kMaxLibs * sizeof (lib_rt_t);
+/* The start of the slot's library window: the libraries' __unix_sys and
+ * their constructors and destructors (lib_hdr_t, rv_bridge.h: a guest's
+ * supervisor reads it too). In PSRAM, not SRAM: the RISC-V root's heap is
+ * small. The libraries' globals follow it. */
+constexpr uint32_t kLibHdrBytes = (sizeof (lib_hdr_t) + 7u) & ~7u;
+static_assert (kMaxLibs == LIB_HDR_MAX, "lib_hdr_t: one entry per library of a group");
 
 static uint8_t*
 lib_window_of (unsigned slot)
@@ -1445,13 +1443,16 @@ lib_window_of (unsigned slot)
   return reinterpret_cast<uint8_t*> (static_cast<uintptr_t> (LIB_WINDOW_BASE + slot * kLibWindow));
 }
 
-/* libunix's __unix_sys, for the libraries (they have no crt0): the OS's
- * API table, the one native apps get. Set by lib_load(). */
-static const unix_api_t* s_unix_sys = nullptr;
+static lib_hdr_t*
+lib_hdr_of (unsigned slot)
+{
+  return reinterpret_cast<lib_hdr_t*> (lib_window_of (slot));
+}
 
-/* What the OS gives libraries and native apps on both roots, before the
- * C++ runtime (ARM root): __unix_sys and the single-precision math and
- * log of its libm (a library must not link libm: errno, size). */
+/* What the OS gives native libraries and apps on both roots, before the
+ * C++ runtime (ARM root): the single-precision math and log of its libm
+ * (a library must not link libm: errno, size). A guest's libraries get
+ * them from m-arm.lib / m-riscv.lib (libs/m). */
 struct lib_export_t
 {
   const char* name;
@@ -1459,7 +1460,6 @@ struct lib_export_t
 };
 #define LIB_EXPORT(n, f) { n, reinterpret_cast<uintptr_t> (f) }
 static const lib_export_t g_lib_exports[] = {
-  LIB_EXPORT ("__unix_sys", &s_unix_sys),
   LIB_EXPORT ("sinf", static_cast<float (*) (float)> (::sinf)),
   LIB_EXPORT ("cosf", static_cast<float (*) (float)> (::cosf)),
   LIB_EXPORT ("logf", static_cast<float (*) (float)> (::logf)),
@@ -1468,10 +1468,24 @@ static const lib_export_t g_lib_exports[] = {
 };
 #undef LIB_EXPORT
 
-/* The OS's exports for libraries and native apps. */
+#if ROOT_RV
+static loader::result<uint32_t> arm_sup_resolve (void*, std::string_view name);
+#endif
+
+/* What runs an app gives it and its libraries: for a native app the OS's
+ * exports; for an ARM guest on the RISC-V root arm_sup's (Core 1); for a
+ * RISC-V guest on the ARM root nothing (rv_sup has no exports). */
 static loader::result<uint32_t>
-lib_base_resolve (void*, std::string_view name)
+os_resolve (bool guest, std::string_view name)
 {
+  if (guest)
+    {
+#if ROOT_RV
+      return arm_sup_resolve (nullptr, name);
+#else
+      return loader::unexpected (loader::error::SYMBOL_NOT_FOUND);
+#endif
+    }
   for (const lib_export_t& e : g_lib_exports)
     if (name == e.name)
       return static_cast<uint32_t> (e.addr);
@@ -1482,16 +1496,44 @@ lib_base_resolve (void*, std::string_view name)
 #endif
 }
 
-/* A native app's imports: the OS's, then its libraries (ctx: the loaded
- * group, or null). */
-static loader::result<uint32_t>
-app_lib_resolve (void* ctx, std::string_view name)
+/* How an app and its libraries are linked (the symbol_source context). */
+struct lib_link_t
 {
-  auto r = lib_base_resolve (nullptr, name);
+  bool                     guest; /* an app of the other ISA, on Core 1 */
+  uint32_t                 sys;   /* the libraries' __unix_sys: &lib_hdr_t::sys */
+  const reloc::module_set* set;   /* the loaded group, or null */
+};
+
+/* Given to libraries and apps without looking in a library file. */
+static bool
+lib_os_has (bool guest, const char* name)
+{
+  return std::strcmp (name, "__unix_sys") == 0 || os_resolve (guest, name).has_value ();
+}
+
+/* A library's imports: its __unix_sys (libunix's API table pointer: the
+ * libraries have no crt0) is the word in the slot's library header; the
+ * rest, what runs the app gives (the group's own exports come first,
+ * scl::reloc). */
+static loader::result<uint32_t>
+lib_resolve (void* ctx, std::string_view name)
+{
+  const lib_link_t* l = static_cast<const lib_link_t*> (ctx);
+  if (name == "__unix_sys")
+    return l->sys;
+  return os_resolve (l->guest, name);
+}
+
+/* An app's imports: what runs it gives, then its libraries. */
+static loader::result<uint32_t>
+app_resolve (void* ctx, std::string_view name)
+{
+  const lib_link_t* l = static_cast<const lib_link_t*> (ctx);
+  auto              r = os_resolve (l->guest, name);
   if (r)
     return r;
-  if (ctx != nullptr)
-    if (uint32_t a = reloc::sym (*static_cast<const reloc::module_set*> (ctx), name))
+  if (l->set != nullptr)
+    if (uint32_t a = reloc::sym (*l->set, name))
       return a;
   return loader::unexpected (loader::error::SYMBOL_NOT_FOUND);
 }
@@ -1565,15 +1607,16 @@ struct lib_list_t
   lib_file_t* v;
   unsigned    n;
   unsigned    more; /* past kMaxLibFiles */
+  const char* suf;  /* "-arm.lib" or "-riscv.lib" */
 };
 
-/* The root's library files of the root's ISA: NAME-arm.lib, NAME-riscv.lib
- * (any case). */
+/* The root folder's library files of one ISA: name-arm.lib or
+ * name-riscv.lib (any case). */
 static void
 lib_list_cb (const fat32_dirent_info_t* e, void* ctx)
 {
   lib_list_t*  l   = static_cast<lib_list_t*> (ctx);
-  const char*  suf = ROOT_RV ? "-riscv.lib" : "-arm.lib";
+  const char*  suf = l->suf;
   const size_t n = std::strlen (e->name), ns = std::strlen (suf);
   if ((e->attr & 0x10u) != 0u || n <= ns || strcasecmp (e->name + n - ns, suf) != 0)
     return;
@@ -1590,8 +1633,9 @@ lib_list_cb (const fat32_dirent_info_t* e, void* ctx)
 
 static const char* scl_error_name (loader::error e);
 
-/* For the native app file `app` (alen bytes): load the libraries it needs
- * (none: returns 0 at once). Below `top` (the app file) in the area go the
+/* For the app file `app` (alen bytes; `guest`: of the other ISA, run on
+ * Core 1): load the libraries it needs, of its ISA (none: returns 0 at
+ * once). Below `top` (the app file) in the area go the
  * group's module set (*set: elf_load() links the app against it; 4 KB,
  * kept out of SRAM), then the library files: both are dead once the app
  * is loaded. Their code goes to area[code_at...]; *code_end: where it
@@ -1600,14 +1644,16 @@ static const char* scl_error_name (loader::error e);
 static int
 lib_load (proc_slot_t* p, unsigned slot, const char* filename, const uint8_t* app,
           uint32_t alen, uint8_t* area, uint32_t code_at, uint32_t top, uint32_t* code_end,
-          const unix_api_t* sys, reloc::module_set** set)
+          bool guest, const unix_api_t* sys, reloc::module_set** set)
 {
-  *code_end  = code_at;
-  *set       = nullptr;
-  s_unix_sys = sys;
-  unsigned need = 0u;
+  *code_end = code_at;
+  *set      = nullptr;
+  /* The app's ISA, and so its libraries'. */
+  const bool     rv_app  = guest != (ROOT_RV != 0);
+  const uint16_t machine = rv_app ? 243u : 40u;
+  unsigned       need    = 0u;
   elf_each_global (app, alen, [&] (const char* n, bool def) {
-    need += (!def && !lib_base_resolve (nullptr, n)) ? 1u : 0u;
+    need += (!def && !lib_os_has (guest, n)) ? 1u : 0u;
     return true;
   });
   if (need == 0u)
@@ -1623,23 +1669,37 @@ lib_load (proc_slot_t* p, unsigned slot, const char* filename, const uint8_t* ap
     }
   reloc::module_set& ls = *new (area + set_at) reloc::module_set{};
   lib_file_t files[kMaxLibFiles];
-  lib_list_t ll{ files, 0u, 0u };
+  lib_list_t ll{ files, 0u, 0u, rv_app ? "-riscv.lib" : "-arm.lib" };
   uint32_t   lo = set_at;
   s_fs_mtx.lock ();
   (void)fat32_list_root (&g_fs, lib_list_cb, &ll);
   for (unsigned i = 0u; i < ll.n; ++i)
     {
       const uint32_t sz = files[i].size;
-      if (sz < 52u || sz > lo || ((lo - sz) & ~3u) < code_at + 4096u)
-        continue;
+      if (sz < 52u)
+        {
+          shprintf ("exec: '%s' (%u bytes) is not a library: not used\n", files[i].name,
+                    static_cast<unsigned> (sz));
+          continue;
+        }
+      if (sz > lo || ((lo - sz) & ~3u) < code_at + 4096u)
+        {
+          shprintf ("exec: '%s' (%u bytes): no room left in the app area to read it: not used\n",
+                    files[i].name, static_cast<unsigned> (sz));
+          continue;
+        }
       const uint32_t at  = (lo - sz) & ~3u;
       uint32_t       got = 0u;
       if (fat32_read_file (&g_fs, files[i].name, area + at, sz, &got) != 0 || got != sz)
-        continue;
+        {
+          shprintf ("exec: cannot read '%s' (%u of %u bytes): not used\n", files[i].name,
+                    static_cast<unsigned> (got), static_cast<unsigned> (sz));
+          continue;
+        }
       const uint8_t* f = area + at;
       if (f[0] != 0x7Fu || f[1] != 'E' || f[2] != 'L' || f[3] != 'F'
           || elf_rd16 (f, sz, 16u) != 1u /* ET_REL */
-          || elf_rd16 (f, sz, 18u) != (ROOT_RV ? 243u : 40u))
+          || elf_rd16 (f, sz, 18u) != machine)
         {
           shprintf ("exec: '%s' is not a library of this ISA: not used\n", files[i].name);
           continue;
@@ -1663,7 +1723,7 @@ lib_load (proc_slot_t* p, unsigned slot, const char* filename, const uint8_t* ap
       const uint8_t*    mf = m ? m->f : app;
       const uint32_t    ml = m ? m->size : alen;
       elf_each_global (mf, ml, [&] (const char* s, bool def) {
-        if (def || lib_base_resolve (nullptr, s))
+        if (def || lib_os_has (guest, s))
           return true;
         int j = -1;
         for (unsigned q = 0u; q < n && j < 0; ++q)
@@ -1698,14 +1758,20 @@ lib_load (proc_slot_t* p, unsigned slot, const char* filename, const uint8_t* ap
   for (unsigned q = 0u; q < n; ++q)
     imgs[q] = std::span<const std::byte> (reinterpret_cast<const std::byte*> (files[order[q]].f),
                                           files[order[q]].size);
-  uint8_t* const        win = lib_window_of (slot);
-  const loader::error e   = reloc::load_split_set_no_init (
+  uint8_t* const   win = lib_window_of (slot);
+  lib_hdr_t* const hdr = lib_hdr_of (slot);
+  /* The OS's table for a native app's libraries; a guest's supervisor
+   * writes its own before their constructors. */
+  hdr->sys   = guest ? 0u : static_cast<uint32_t> (reinterpret_cast<uintptr_t> (sys));
+  hdr->nlibs = 0u;
+  lib_link_t          link{ guest, static_cast<uint32_t> (reinterpret_cast<uintptr_t> (&hdr->sys)), nullptr };
+  const loader::error e = reloc::load_split_set_no_init (
       std::span<const std::span<const std::byte>> (imgs, n),
       reloc::area{ std::span<std::byte> (reinterpret_cast<std::byte*> (area + code_at), lo - code_at), 0u },
-      reloc::area{ std::span<std::byte> (reinterpret_cast<std::byte*> (win + kLibRtBytes),
-                                         kLibWindow - kLibRtBytes),
+      reloc::area{ std::span<std::byte> (reinterpret_cast<std::byte*> (win + kLibHdrBytes),
+                                         kLibWindow - kLibHdrBytes),
                    0u },
-      loader::symbol_source{ lib_base_resolve, nullptr }, ls);
+      loader::symbol_source{ lib_resolve, &link }, ls);
   if (ls.n > 0 && ls.mods[0].code_run != 0u)
     p->lib_code_base = ls.mods[0].code_run;
   if (e != loader::error::OK)
@@ -1746,11 +1812,12 @@ lib_load (proc_slot_t* p, unsigned slot, const char* filename, const uint8_t* ap
                     files[order[ctor[c]]].name);
           return -1;
         }
-      reinterpret_cast<lib_rt_t*> (win)[c] = { ni ? ia.base : 0u, ni ? ia.size / 4u : 0u,
-                                               nf ? fa.base : 0u, nf ? fa.size / 4u : 0u };
+      hdr->rt[c] = { ni ? ia.base : 0u, ni ? ia.size / 4u : 0u, nf ? fa.base : 0u,
+                     nf ? fa.size / 4u : 0u };
     }
-  p->nlibs = static_cast<uint8_t> (n);
-  *set     = &ls;
+  hdr->nlibs = nc;
+  p->nlibs   = static_cast<uint8_t> (n);
+  *set       = &ls;
   return 0;
 }
 
@@ -2075,11 +2142,7 @@ elf_load (proc_slot_t* p, const char* filename, const uint8_t* file, uint32_t fl
   /* Imports: a native app on the ARM root links against the OS's C++
    * runtime, an ARM guest on the RISC-V root against arm_sup's (Core 1);
    * RISC-V apps (C, libunix) import nothing. */
-#if ELF_NATIVE_RT
-  auto resolve = guest ? app_no_import : app_lib_resolve;
-#else
-  auto resolve = guest ? arm_sup_resolve : app_lib_resolve;
-#endif
+  lib_link_t link{ guest, 0u, libs };
   const std::span<const std::byte> img (reinterpret_cast<const std::byte*> (file), flen);
   const std::span<std::byte> slot (reinterpret_cast<std::byte*> (p->image), sizeof (p->image));
   auto r = code_blk
@@ -2087,8 +2150,8 @@ elf_load (proc_slot_t* p, const char* filename, const uint8_t* file, uint32_t fl
                      img,
                      reloc::area{ std::span<std::byte> (reinterpret_cast<std::byte*> (code_blk), code_sz), 0u },
                      reloc::area{ slot, 0u },
-                     loader::symbol_source{ resolve, const_cast<reloc::module_set*> (libs) })
-               : reloc::load_no_init (img, slot, loader::symbol_source{ resolve, nullptr });
+                     loader::symbol_source{ app_resolve, &link })
+               : reloc::load_no_init (img, slot, loader::symbol_source{ app_resolve, &link });
   if (!r)
     {
       shprintf ("exec: '%s': %s\n", filename, scl_error_name (r.err ()));
@@ -2114,13 +2177,6 @@ elf_load (proc_slot_t* p, const char* filename, const uint8_t* file, uint32_t fl
   if (ni > 1u || nf > 1u)
     {
       shprintf ("exec: '%s': more than one .init_array/.fini_array section\n", filename);
-      dl_exidx_unregister (base);
-      return -1;
-    }
-  if (!ROOT_RV && guest && (ni || nf))
-    {
-      shprintf ("exec: '%s': a guest app with constructors/destructors: not supported yet\n",
-                filename);
       dl_exidx_unregister (base);
       return -1;
     }
@@ -2182,27 +2238,25 @@ run_array (uint32_t base, uint32_t count, bool reverse)
 
 /* In the app's own thread, before the app's constructors: its libraries'
  * (a library after those it imports from) ... */
-static const lib_rt_t*
-lib_rt_of (const proc_slot_t* p)
-{
-  return reinterpret_cast<const lib_rt_t*> (lib_window_of (static_cast<unsigned> (p - s_procs)));
-}
-
 static void
 lib_run_init (proc_slot_t* p)
 {
-  const lib_rt_t* rt = lib_rt_of (p);
-  for (unsigned i = 0u; i < p->nlibs; ++i)
-    run_array (rt[i].init_base, rt[i].init_count, false);
+  if (p->nlibs == 0u)
+    return;
+  const lib_hdr_t* h = lib_hdr_of (static_cast<unsigned> (p - s_procs));
+  for (unsigned i = 0u; i < h->nlibs; ++i)
+    run_array (h->rt[i].init_base, h->rt[i].init_count, false);
 }
 
 /* ... and their destructors after the app's, in reverse. */
 static void
 lib_run_fini (proc_slot_t* p)
 {
-  const lib_rt_t* rt = lib_rt_of (p);
-  for (unsigned i = p->nlibs; i > 0u; --i)
-    run_array (rt[i - 1u].fini_base, rt[i - 1u].fini_count, true);
+  if (p->nlibs == 0u)
+    return;
+  const lib_hdr_t* h = lib_hdr_of (static_cast<unsigned> (p - s_procs));
+  for (unsigned i = h->nlibs; i > 0u; --i)
+    run_array (h->rt[i - 1u].fini_base, h->rt[i - 1u].fini_count, true);
 }
 
 /* In the app's own thread: constructors before app_entry ... */
@@ -2417,7 +2471,8 @@ spin_func (void* arg)
 static uint32_t
 sched_spin_test (void)
 {
-  s_spin_mask[0] = s_spin_mask[1] = 0u;
+  s_spin_mask[0] = 0u;
+  s_spin_mask[1] = 0u;
   thread::attributes a0 = thread::initializer;
   a0.th_stack_address    = s_spin_stack[0];
   a0.th_stack_size_bytes = sizeof (s_spin_stack[0]);
@@ -3460,13 +3515,13 @@ proc_spawn (unsigned slot, const char* filename, int nargs, char* const* args)
           return fail (-3);
         }
     }
-  /* A native app's libraries (with PSRAM): their code after the app's,
-   * in the same block. */
-  const bool         use_libs = gap != nullptr && !is_guest_app;
+  /* The app's libraries, of its ISA (with PSRAM): their code after the
+   * app's, in the same block. */
+  const bool         use_libs = gap != nullptr;
   uint32_t           code_end = code_sz;
   reloc::module_set* libs     = nullptr;
   int lr = use_libs ? lib_load (p, slot, filename, area + file_at, flen, area, code_sz, file_at,
-                                &code_end, &g_unix_api, &libs)
+                                &code_end, is_guest_app, &g_unix_api, &libs)
                     : 0;
   int er = (lr == 0) ? elf_load (p, filename, area + file_at, flen, &entry_off,
                                  is_guest_app ? nullptr : &g_unix_api, is_guest_app, gap, code_sz,
@@ -3565,17 +3620,31 @@ proc_spawn (unsigned slot, const char* filename, int nargs, char* const* args)
       rt->init_count  = p->init_count;
       rt->fini_base   = p->fini_base;
       rt->fini_count  = p->fini_count;
-      rt->exidx_base  = 0u;
-      rt->exidx_count = 0u;
+      rt->exidx_base      = 0u;
+      rt->exidx_count     = 0u;
+      /* Its libraries: the header the supervisor reads (their __unix_sys,
+       * constructors, destructors) and where their code starts. */
+      rt->lib_hdr         = p->nlibs ? static_cast<uint32_t> (reinterpret_cast<uintptr_t> (lib_hdr_of (slot))) : 0u;
+      rt->lib_code        = p->lib_code_base;
+      rt->lib_exidx_base  = 0u;
+      rt->lib_exidx_count = 0u;
 #if ROOT_RV
       {
-        /* An ARM guest's sorted .ARM.exidx table, for arm_sup's unwinder. */
+        /* An ARM guest's sorted .ARM.exidx tables (the app's, its
+         * libraries'), for arm_sup's unwinder. */
         int            n  = 0;
         const uint32_t tb = __gnu_Unwind_Find_exidx (p->code_base, &n);
         if (tb != 0u && n > 0)
           {
             rt->exidx_base  = tb;
             rt->exidx_count = static_cast<uint32_t> (n);
+          }
+        n                 = 0;
+        const uint32_t lt = p->lib_code_base ? __gnu_Unwind_Find_exidx (p->lib_code_base, &n) : 0u;
+        if (lt != 0u && n > 0 && lt != tb)
+          {
+            rt->lib_exidx_base  = lt;
+            rt->lib_exidx_count = static_cast<uint32_t> (n);
           }
       }
 #endif
@@ -5347,19 +5416,28 @@ os_main (int argc, char* argv[])
     std::snprintf (msg, sizeof msg, "%s: the app area is as before (the libraries' code left with it)", app);
     check (gap1 == gap0, msg);
   };
+  /* Both ISAs on both roots: the root's natively, the other's as guests
+   * on Core 1 (their libraries are of their ISA too). A guest gets its
+   * math (log, sinf, ...) from m-ISA.lib, a native app from the OS. */
 #if ROOT_RV
-  lib_test ("myl-fmif-myl1-myl2-riscv.elf",
-            { "myl-fmif-myl1-myl2-riscv.elf", "fmif-riscv.lib", "myl1-riscv.lib", "myl2-riscv.lib" });
-  lib_test ("pc-prov-cons-riscv.elf", { "pc-prov-cons-riscv.elf", "prov-riscv.lib", "cons-riscv.lib" });
+#define M_ARM "m-arm.lib",
+#define M_RV
 #else
+#define M_ARM
+#define M_RV "m-riscv.lib",
+#endif
+  lib_test ("myl-fmif-myl1-myl2-riscv.elf",
+            { "myl-fmif-myl1-myl2-riscv.elf", "fmif-riscv.lib", "myl1-riscv.lib", M_RV "myl2-riscv.lib" });
+  lib_test ("pc-prov-cons-riscv.elf", { "pc-prov-cons-riscv.elf", "prov-riscv.lib", "cons-riscv.lib" });
   lib_test ("myl-fmif-myl1-myl2-arm.elf",
-            { "myl-fmif-myl1-myl2-arm.elf", "fmif-arm.lib", "myl1-arm.lib", "myl2-arm.lib" });
+            { "myl-fmif-myl1-myl2-arm.elf", "fmif-arm.lib", "myl1-arm.lib", M_ARM "myl2-arm.lib" });
   lib_test ("pc-prov-cons-arm.elf", { "pc-prov-cons-arm.elf", "prov-arm.lib", "cons-arm.lib" });
   lib_test ("cyc-fmif-c1-c2-cpp3-arm.elf",
-            { "cyc-fmif-c1-c2-cpp3-arm.elf", "fmif-arm.lib", "c1-arm.lib", "c2-arm.lib", "cpp3-arm.lib" });
+            { "cyc-fmif-c1-c2-cpp3-arm.elf", "fmif-arm.lib", "c1-arm.lib", "c2-arm.lib", M_ARM "cpp3-arm.lib" });
   lib_test ("eh-cppeh-ehx-arm.elf", { "eh-cppeh-ehx-arm.elf", "cppeh-arm.lib", "ehx-arm.lib" });
   lib_test ("sh-cppsh-arm.elf", { "sh-cppsh-arm.elf", "cppsh-arm.lib" });
-#endif
+#undef M_ARM
+#undef M_RV
   /* .ELF apps of both ISAs from one source (OPER, tests/rp2350-unix-mixt):
    * on either root, one runs natively and the other as a guest on Core 1,
    * each placed and linked by scl::reloc (ARM and RISC-V relocations).

@@ -105,14 +105,14 @@ reset the probe's internal UART ring buffer automatically on open (Section 6.5.8
 | `ARCHSEL` with a guest app running | `0x2` (Core 1 = RISC-V) | `0x1` (Core 1 = Arm) |
 | Native apps | ARM `.elf` (`*-arm.elf`, `e_machine` 40) | RISC-V `.elf` (`*-riscv.elf`, `e_machine` 243) |
 | Guest apps | RISC-V `.elf` (`*-riscv.elf`) | ARM `.elf` (`*-arm.elf`) |
-| Guest supervisor | `rv_sup.bin`, 2,884 B, at `0x2007E000` | `arm_sup.bin`, 18,256 B (with the C++ runtime of ARM guests), at `0x2007A000` |
+| Guest supervisor | `rv_sup.bin`, 3,112 B, at `0x2007E000` | `arm_sup.bin`, 18,380 B (with the C++ runtime of ARM guests), at `0x2007A000` |
 | Wake-up between cores (IPI) | SIO FIFO interrupt | CLINT `msip` software interrupt |
 | Shell prompt | `rp2350-arm:/# ` | `rp2350-riscv:/# ` |
 | Banner line | `RP2350-UnixLite -- ARM ROOT (2x ARM Cortex-M33, 250 MHz)` | `RP2350-UnixLite -- RISC-V ROOT (2x Hazard3 RV32, 250 MHz)` |
 | CMake preset → build folder | `arm` → `build/arm/` | `riscv` → `build/riscv/` |
 | ELF | `rp2350-unix-lite.elf` | `rp2350-unix-mixt-rv.elf` |
 | Boot self-test with the 16 built-in apps (board, 250 MHz) | **71/71 PASS** (`0` SD err, `32/32` frames free) | **71/71 PASS** (`0` SD err, `32/32` frames free) |
-| Boot self-test with all 35 apps and 16 libraries, `--all` (board, 250 MHz) | **132 checks** (with uosapi-arm, the µOS++ API, and the 5 library test apps) | **119 checks** (cppdemo-arm and cppeh-arm as ARM guests; the 2 RISC-V library test apps) |
+| Boot self-test with all 35 apps and 18 libraries, `--all` (board, 250 MHz) | **140 checks** (with uosapi-arm, the µOS++ API, and the 7 library test apps, 2 as guests) | **136 checks** (cppdemo-arm and cppeh-arm as ARM guests; the 7 library test apps, 5 as guests) |
 | `mux.py --test` / `test-shell.py` (board) | PASS / 26 of 26 | PASS / 26 of 26 |
 
 Both roots share the guest mailbox at `0x2007F000` (1 KB) and the guest
@@ -676,7 +676,21 @@ boot self-test runs first, up to 120 s), sends `mux on`, and draws:
 | typing | goes to the **focused** window (highlighted border): to the shell, or to that app's `getc` |
 | `Ctrl-W` or `F2`, or a mouse click on a window | move the focus to the next / clicked window |
 | `Ctrl-K` | remove the windows of apps that have ended |
+| left drag in a window | select text (reverse video); on release it is copied to the clipboard |
+| middle or right click on a window | paste the last text copied into that window |
+| the terminal's paste (e.g. `Ctrl-Shift-V`) | paste into the focused window |
 | `Ctrl-]` | quit: `mux off` is sent, the board keeps running |
+
+**Copy and paste.** A copy goes to the clipboard through the terminal
+(OSC 52: kitty, foot, alacritty, wezterm, tmux with `set-clipboard`; xterm
+needs `allowWindowOps`) and through `wl-copy`, `xclip` or `xsel` when one
+is installed. Pasted text is typed into the window like keys: a line end
+becomes RETURN, and it goes 16 bytes at a time (the board's input rings
+are 64 bytes). In the shell window each pasted line waits for the prompt
+before the next is sent (at most 5 s), so several commands can be pasted
+at once. The terminal's paste arrives as a bracketed paste, so pasted
+text is never taken for `Ctrl-W`, `Ctrl-K` or `Ctrl-]`. Most terminals
+still do their own selection with `Shift` held while dragging.
 
 Example with the two solvers:
 

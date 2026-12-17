@@ -24,7 +24,7 @@
   /* C++ allocation on the slot heap (Itanium names, 32-bit size_t) */      \
   X (_Znwj) X (_Znaj) X (_ZnwjRKSt9nothrow_t) X (_ZnajRKSt9nothrow_t)       \
   X (_ZdlPv) X (_ZdaPv) X (_ZdlPvj) X (_ZdaPvj)                             \
-  X (_ZdlPvRKSt9nothrow_t) X (_ZdaPvRKSt9nothrow_t)                         \
+  X (_ZdlPvRKSt9nothrow_t) X (_ZdaPvRKSt9nothrow_t) X (_ZSt7nothrow)        \
   /* C allocation, on the same heap */                                      \
   X (malloc) X (free) X (calloc) X (realloc)                                \
   /* C++ ABI: pure virtual, global destructors, function-local statics */   \

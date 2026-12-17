@@ -962,7 +962,6 @@ The design: `docs/psram_flash_apps_design.md`, "The µOS++ API for apps".
 | `exec: 'X' needs N bytes of code (K fit below its M-byte file) and G of globals (24576 fit)` | with PSRAM: the code plus the file does not fit in the gap, or the globals exceed 24 KB: move big data to `mmap` / `sys_vmalloc` |
 | `exec: 'X' needs N bytes in the slot; with its M-byte file, K fit` | without PSRAM: what the loader places, plus the file while it loads, does not fit in 40 KB (or placed > 24 KB): make it smaller, or move big data to `mmap` / `sys_vmalloc` |
 | `[scl] unresolved import: foo` + `an import the OS does not export` | the app uses something the OS does not give (`nm -u`): a libc / libstdc++ function. The ARM root and `arm_sup` (ARM guests on the RISC-V root) export the same C++ runtime; native RISC-V apps and RISC-V guests: any import |
-| `a guest app with constructors/destructors: not supported yet` | a C++ app with global objects, run as a RISC-V guest on the ARM root (`rv_sup` has no C++ runtime). ARM C++ apps run as guests on the RISC-V root |
 | `not a relocatable object (build it with -r)` | linked as an executable: build with `-r` |
 | `[scl] riscv: unsupported relocation type NN` | a RISC-V object built without the flags of `elf-app.mk` (e.g. without `-mno-relax`, or with `-mcmodel=medlow` and TLS) |
 | `is an ELF file for neither ARM nor RISC-V` | built for another target |

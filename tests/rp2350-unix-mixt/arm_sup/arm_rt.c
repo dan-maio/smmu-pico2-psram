@@ -192,6 +192,9 @@ _Znaj (size_t n) /* operator new[] */
 {
   return _Znwj (n);
 }
+/* std::nothrow, the object `new (std::nothrow)` names (an empty struct). */
+const unsigned char _ZSt7nothrow = 0u;
+
 void*
 _ZnwjRKSt9nothrow_t (size_t n, const void* nt)
 {
@@ -325,6 +328,14 @@ arm_task_run (uint32_t slot)
   g_eh[slot][0] = g_eh[slot][1] = g_eh[slot][2] = 0u;
   heap_init (r, t->heap_lo, t->heap_hi);
 
+  /* Its libraries (docs/libraries.md): their __unix_sys, then their
+   * constructors, a library after those it imports from. */
+  lib_hdr_t* h = (lib_hdr_t*)(uintptr_t)t->lib_hdr;
+  uint32_t   n = (h && h->nlibs <= LIB_HDR_MAX) ? h->nlibs : 0u;
+  if (h)
+    h->sys = (uint32_t)(uintptr_t)&g_arm_api;
+  for (uint32_t i = 0u; i < n; ++i)
+    run_array (h->rt[i].init_base, h->rt[i].init_count, 0);
   run_array (t->init_base, t->init_count, 0);
   int32_t (*entry) (const unix_api_t*, uint32_t)
       = (int32_t (*) (const unix_api_t*, uint32_t))(uintptr_t)((t->code_addr
@@ -337,6 +348,8 @@ arm_task_run (uint32_t slot)
       r->atx[r->natx].fn (r->atx[r->natx].arg);
     }
   run_array (t->fini_base, t->fini_count, 1);
+  for (uint32_t i = n; i > 0u; --i)
+    run_array (h->rt[i - 1u].fini_base, h->rt[i - 1u].fini_count, 1);
   arm_task_finish (slot, rc);
 }
 
@@ -435,6 +448,13 @@ uint32_t
 __gnu_Unwind_Find_exidx (uint32_t pc, int* pcount)
 {
   rv_task_slot_t* t = &GUEST_BRIDGE->tasks[g_cur_slot];
+  /* Its libraries' code follows the app's (both in the PSRAM app area,
+   * below the slot heap in SRAM): theirs first. */
+  if (t->lib_exidx_count && pc - t->lib_code < t->heap_lo - t->lib_code)
+    {
+      *pcount = (int)t->lib_exidx_count;
+      return t->lib_exidx_base;
+    }
   if (t->exidx_count && pc - t->code_addr < t->heap_lo - t->code_addr)
     {
       *pcount = (int)t->exidx_count;
