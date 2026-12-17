@@ -78,11 +78,12 @@ arm_rpc (uint32_t op, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3,
   __asm__ volatile ("dmb" ::: "memory");
   uint32_t seq   = b->rpc_req_seq + 1u;
   b->rpc_req_seq = seq;
+  /* No way out on sup_halt_req: a flash write's park (a temporary halt)
+   * waits for this call to end, and Core 0's proxy answers every request.
+   * Failing the call here would fail the trapped access and kill the app.
+   * (When Core 0 takes Core 1 back for good, it resets it.) */
   while (b->rpc_ack_seq != seq)
-    {
-      if (b->sup_halt_req)
-        return -1;
-    }
+    ;
   __asm__ volatile ("dmb" ::: "memory");
   if (out_val)
     *out_val = b->rpc_out;
@@ -819,6 +820,32 @@ arm_sys_vwrite (void* va, const void* src, uint32_t len)
                        (uint32_t)(uintptr_t)src, len, 0u, 0);
 }
 
+static const void*
+arm_sys_flash_map (const char* name, uint32_t* size)
+{
+  uint32_t out = 0u;
+  int32_t  sz  = arm_rpc (RV_RPC_FLASH_MAP, (uint32_t)(uintptr_t)name,
+                          0u, 0u, 0u, &out);
+  if (sz < 0)
+    return 0;
+  if (size)
+    *size = (uint32_t)sz;
+  return (const void*)(uintptr_t)out;
+}
+
+static void*
+arm_sys_flash_mmap (const char* name, uint32_t* size)
+{
+  uint32_t out = 0u;
+  int32_t  sz  = arm_rpc (RV_RPC_FLASH_MMAP, (uint32_t)(uintptr_t)name,
+                          0u, 0u, 0u, &out);
+  if (sz < 0)
+    return 0;
+  if (size)
+    *size = (uint32_t)sz;
+  return (void*)(uintptr_t)out;
+}
+
 const unix_api_t g_arm_api = { /* also vector word 8 (Core 0 reads it) */
   arm_sys_puts,          arm_sys_put_hex,       arm_sys_put_dec,
   arm_sys_mmap,          arm_sys_munmap,        arm_sys_mprotect,
@@ -828,7 +855,8 @@ const unix_api_t g_arm_api = { /* also vector word 8 (Core 0 reads it) */
   arm_sys_thread_create, arm_sys_thread_join,   arm_sys_sleep_ms,
   arm_sys_should_stop,   arm_sys_shm_open,      arm_sys_shm_close,
   arm_sys_shm_unlink,    arm_sys_getc,          arm_sys_getc_nonblock,
-  arm_sys_atomic_add,    arm_sys_vread,         arm_sys_vwrite
+  arm_sys_atomic_add,    arm_sys_vread,         arm_sys_vwrite,
+  arm_sys_flash_map,     arm_sys_flash_mmap
 };
 
 void
@@ -882,10 +910,16 @@ arm_sup_main (void)
     {
       if (b->sup_halt_req)
         {
+          /* Parked for a flash write on Core 0 (XIP is off): stay in this
+           * SRAM loop until Core 0 clears sup_halt_req, then resume. */
           __asm__ volatile ("dmb" ::: "memory");
           b->sup_halted = 1u;
-          for (;;)
-            __asm__ volatile ("wfi");
+          /* Busy-wait: a temporary park must notice the release (WFI
+           * would sleep forever with interrupts off). */
+          while (b->sup_halt_req)
+            __asm__ volatile ("dmb" ::: "memory");
+          b->sup_halted = 0u;
+          __asm__ volatile ("dmb" ::: "memory");
         }
 
       for (unsigned i = 0u; i < RV_MAX_TASKS; ++i)

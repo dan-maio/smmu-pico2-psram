@@ -68,6 +68,14 @@ void tlb_uos_smp_relaunch_core1_arm (void);
  * port_smp_secondary_start, and reinstalls Core 1's locked PMP trap window. */
 void tlb_uos_smp_relaunch_core1_rv (void);
 
+/* Temporarily park Core 1 in its SRAM idle loop with interrupts masked,
+ * for a flash write (XIP is off then). Core 0: request, wait for the ack,
+ * do the write, release, wait for the ack to drop. Core 1 must be an
+ * online native CPU (not a guest) and its idle thread must be running. */
+void tlb_uos_core1_park_request (void);
+bool tlb_uos_core1_park_acked (void);
+void tlb_uos_core1_park_release (void);
+
 /* Call once on Core 1 after Core 1 starts (enables DWT + installs Core 1 MPU). */
 int tlb_uos_smp_core1_init (void);
 

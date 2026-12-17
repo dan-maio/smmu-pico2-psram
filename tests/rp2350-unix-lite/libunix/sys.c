@@ -122,3 +122,15 @@ sys_thread_join (int tid)
       s_thr[i].fn = 0; /* the entry is free again */
   return rc;
 }
+
+const void*
+sys_flash_map (const char* name, uint32_t* size)
+{
+  return SYS->flash_map (name, size);
+}
+
+void*
+sys_flash_mmap (const char* name, uint32_t* size)
+{
+  return SYS->flash_mmap (name, size);
+}

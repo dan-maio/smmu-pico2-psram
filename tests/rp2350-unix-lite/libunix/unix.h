@@ -108,6 +108,10 @@ int      sys_getc_nonblock (void);    /* a key, or EOF if none */
 uint32_t sys_atomic_add (volatile uint32_t* addr, uint32_t delta);
 int      sys_vread (const void* va, void* dst, uint32_t len);
 int      sys_vwrite (void* va, const void* src, uint32_t len);
+/* Data files in the flash app store: a direct XIP pointer, or a read-only
+ * private VRAM view. NULL when there is no such file. */
+const void* sys_flash_map (const char* name, uint32_t* size);
+void*       sys_flash_mmap (const char* name, uint32_t* size);
 
 #ifdef __cplusplus
 }

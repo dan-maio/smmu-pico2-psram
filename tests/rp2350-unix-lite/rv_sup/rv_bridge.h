@@ -47,7 +47,9 @@ enum
   RV_RPC_VMEM_LR       = 23u, /* a0=va -> rpc_out=val (sets Core 1 excl) */
   RV_RPC_VMEM_SC       = 24u, /* a0=va, a1=val -> rpc_out=status (0=ok,1=fail) */
   RV_RPC_VREAD         = 25u, /* a0=va, a1=dst (SRAM), a2=len */
-  RV_RPC_VWRITE        = 26u  /* a0=va, a1=src (SRAM), a2=len */
+  RV_RPC_VWRITE        = 26u, /* a0=va, a1=src (SRAM), a2=len */
+  RV_RPC_FLASH_MAP     = 27u, /* a0=name -> rpc_out=XIP address, rpc_ret=size */
+  RV_RPC_FLASH_MMAP    = 28u  /* a0=name -> rpc_out=VA, rpc_ret=size */
 };
 
 enum

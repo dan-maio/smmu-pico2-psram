@@ -16,6 +16,7 @@ target_sources (
             "src/tlb_shm.c"
             "src/backends/backend_memory.c"
             "src/backends/backend_tiered.c"
+            "src/ports/flash_rp2350.cpp"
 )
 
 if (CMAKE_SYSTEM_PROCESSOR STREQUAL "riscv")

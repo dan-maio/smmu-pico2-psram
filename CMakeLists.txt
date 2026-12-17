@@ -116,6 +116,15 @@ set_target_properties (${OS_NAME} PROPERTIES SUFFIX ".elf" LINK_DEPENDS "${OS_LD
 
 target_include_directories (${OS_OBJS} PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/gen" "${LITE}")
 
+# The shell runs the ELF loader and the flash cache: the ARM root needs a
+# 16 KB main-thread stack. The RISC-V root's OS heap is small (the rest of
+# RAM), so it keeps the platform's 8 KB.
+if (CMAKE_SYSTEM_PROCESSOR STREQUAL "arm")
+  set (OS_MAIN_STACK_DEF "OS_INTEGER_RTOS_MAIN_STACK_SIZE_BYTES=16384")
+else ()
+  set (OS_MAIN_STACK_DEF "OS_INTEGER_RTOS_MAIN_STACK_SIZE_BYTES=8192")
+endif ()
+
 target_compile_definitions (
   ${OS_OBJS}
   PRIVATE "HW_BUILD"
@@ -125,6 +134,7 @@ target_compile_definitions (
           "TLB_PSRAM_SWAP_OFF=${CFG_TLB_PSRAM_SWAP_OFF}u" # libtlb_smmu: swap after the library windows and the PSRAM heap area
           "TLB_MAX_THREAD_BINDS=${CFG_TLB_MAX_THREAD_BINDS}u" # libtlb_smmu: every thread of every process
           "DL_EXIDX_MAX=${CFG_DL_EXIDX_MAX}" # SCL: an app's and its libraries' unwind tables, per process
+          ${OS_MAIN_STACK_DEF}
           ${EXTRA_DEFS}
 )
 

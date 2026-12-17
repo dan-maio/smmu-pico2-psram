@@ -672,12 +672,36 @@ extern "C"
       }
   }
 
+  /* Flash-write parking: core 0 asks core 1 to spin here, in SRAM, with
+   * its interrupts masked, while XIP is off. The idle thread itself lives
+   * in SRAM (this file is placed there by the linker script). */
+  static volatile uint32_t g_flash_park_req;
+  static volatile uint32_t g_flash_park_ack;
+
+  __attribute__ ((noinline)) static void
+  flash_park_poll (void)
+  {
+    if (g_flash_park_req == 0u)
+      return;
+    uint32_t s;
+    __asm__ volatile ("csrrci %0, mstatus, 8" : "=r"(s)::"memory");
+    g_flash_park_ack = 1u;
+    __asm__ volatile ("fence rw, rw" ::: "memory");
+    while (g_flash_park_req != 0u)
+      __asm__ volatile ("fence r, r" ::: "memory");
+    g_flash_park_ack = 0u;
+    __asm__ volatile ("fence rw, rw" ::: "memory");
+    if (s & 8u)
+      __asm__ volatile ("csrsi mstatus, 8" ::: "memory");
+  }
+
   static void*
   secondary_idle_rv_func (void*)
   {
     rv_counters_on (); /* hart 1, on every (re)launch */
     for (;;)
       {
+        flash_park_poll ();
         if ((g_core1_pmp_req || tlb_g.ready) && !g_core1_pmp_done)
           {
             (void)tlb_mpu_install ();
@@ -730,6 +754,28 @@ extern "C"
           {
           }
       }
+  }
+
+  void
+  tlb_uos_core1_park_request (void)
+  {
+    g_flash_park_req = 1u;
+    __asm__ volatile ("fence rw, rw" ::: "memory");
+    port_smp_ipi (1u);
+  }
+
+  bool
+  tlb_uos_core1_park_acked (void)
+  {
+    return g_flash_park_ack != 0u;
+  }
+
+  void
+  tlb_uos_core1_park_release (void)
+  {
+    g_flash_park_req = 0u;
+    __asm__ volatile ("fence rw, rw" ::: "memory");
+    port_smp_ipi (1u);
   }
 
   void

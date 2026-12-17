@@ -325,8 +325,11 @@ namespace os
 
 extern "C"
 {
-  volatile bool g_core1_faulted = false;
-  char          g_core1_fault_buf[256];
+  volatile bool     g_core1_faulted = false;
+  char              g_core1_fault_buf[256];
+  volatile uint32_t g_core1_fault_sp;
+  volatile uint32_t g_core1_fault_stack[32];
+  char              g_panic_msg[192];
 
   void
   core_enable_dwt (void)
@@ -489,6 +492,8 @@ extern "C"
                    info ? (unsigned long)info->insn : 0ul,
                    info ? (unsigned)info->write : 0u,
                    info ? (unsigned)info->reason : 0u);
+    std::snprintf (g_panic_msg, sizeof g_panic_msg, "%.*s",
+                   static_cast<int> (sizeof g_panic_msg - 1u), buf);
     uart::write (buf);
     if (cpu == 0u)
       {
@@ -703,11 +708,34 @@ extern "C"
       }
   }
 
+  /* Flash-write parking: core 0 asks core 1 to spin here, in SRAM, with
+   * its interrupts masked, while XIP is off. The idle thread itself lives
+   * in SRAM (this file is placed there by the linker script). */
+  static volatile uint32_t g_flash_park_req;
+  static volatile uint32_t g_flash_park_ack;
+
+  __attribute__ ((noinline)) static void
+  flash_park_poll (void)
+  {
+    if (g_flash_park_req == 0u)
+      return;
+    uint32_t pm;
+    __asm__ volatile ("mrs %0, primask\n cpsid i" : "=r"(pm)::"memory");
+    g_flash_park_ack = 1u;
+    __asm__ volatile ("dmb" ::: "memory");
+    while (g_flash_park_req != 0u)
+      __asm__ volatile ("dmb" ::: "memory");
+    g_flash_park_ack = 0u;
+    __asm__ volatile ("dmb" ::: "memory");
+    __asm__ volatile ("msr primask, %0" ::"r"(pm) : "memory");
+  }
+
   static void*
   secondary_idle_func (void*)
   {
     for (;;)
       {
+        flash_park_poll ();
         if ((g_core1_mpu_req || tlb_g.ready) && !g_core1_mpu_done)
           {
             core_enable_dwt ();
@@ -753,6 +781,26 @@ extern "C"
     multicore::launch_core1 (port_smp_secondary_start, port_core1_stack_top ());
     port_smp_core0_ipi_enable ();
     g_core1_launched = true;
+  }
+
+  void
+  tlb_uos_core1_park_request (void)
+  {
+    g_flash_park_req = 1u;
+    __asm__ volatile ("dmb\n sev" ::: "memory");
+  }
+
+  bool
+  tlb_uos_core1_park_acked (void)
+  {
+    return g_flash_park_ack != 0u;
+  }
+
+  void
+  tlb_uos_core1_park_release (void)
+  {
+    g_flash_park_req = 0u;
+    __asm__ volatile ("dmb\n sev" ::: "memory");
   }
 
   void
@@ -850,6 +898,15 @@ extern "C"
         static_cast<unsigned long> (reg (0xE000ED38u)),
         frame ? frame[6] : 0ul, frame ? frame[5] : 0ul,
         frame ? frame[7] : 0ul);
+    std::snprintf (g_panic_msg, sizeof g_panic_msg, "%.*s",
+                   static_cast<int> (sizeof g_panic_msg - 1u), buf);
+    if (cpu != 0u && frame)
+      {
+        g_core1_fault_sp = reinterpret_cast<uint32_t> (frame);
+        for (unsigned i = 0u; i < 32u; ++i)
+          g_core1_fault_stack[i] = frame[i];
+        __asm__ volatile ("dmb" ::: "memory");
+      }
     uart::write (buf);
     if (cpu == 0u)
       {

@@ -8,37 +8,96 @@
     "'step N' are read and defined already but used from that step on",
     "(docs/psram_flash_apps_design.md)."
   ],
-
   "sram": {
-    "frames_kb":        { "value": 128, "doc": "SRAM page frames of the TLB (4 KB each)" },
-    "max_procs":        { "value": 6,   "doc": "processes at once: each has a table entry (about 3 KB of SRAM) and takes what it needs from the SRAM pool" },
-    "default_stack_kb": { "value": 16,  "doc": "main-thread stack of an app that declares no needs (UNIX_APP_NEEDS)" },
-    "thread_stack_kb":  { "value": 4,   "doc": "second-thread stack of an app that declares no needs; taken from the pool when it calls thread_create" },
-    "uos_threads_per_proc": { "value": 2, "doc": "threads an app may create through the µOS++ API (ARM root), besides its main and second threads; their stacks come from its heap. The TLB gets max_procs x (2 + this) thread binds" },
-    "default_heap_kb":  { "value": 8,   "doc": "heap of an app that declares no needs" },
-    "sram_pool_kb_arm":   { "value": 184, "doc": "ARM root: the SRAM pool the processes take their blocks from (globals, heap, stacks; and code without PSRAM)" },
-    "sram_pool_kb_riscv": { "value": 164, "doc": "RISC-V root: the same pool, smaller so that its µOS++ heap (the rest of RAM) stays about 45 KB" }
+    "frames_kb": {
+      "value": 128,
+      "doc": "SRAM page frames of the TLB (4 KB each)"
+    },
+    "max_procs": {
+      "value": 6,
+      "doc": "processes at once: each has a table entry (about 3 KB of SRAM) and takes what it needs from the SRAM pool"
+    },
+    "default_stack_kb": {
+      "value": 16,
+      "doc": "main-thread stack of an app that declares no needs (UNIX_APP_NEEDS)"
+    },
+    "thread_stack_kb": {
+      "value": 4,
+      "doc": "second-thread stack of an app that declares no needs; taken from the pool when it calls thread_create"
+    },
+    "uos_threads_per_proc": {
+      "value": 2,
+      "doc": "threads an app may create through the \u00b5OS++ API (ARM root), besides its main and second threads; their stacks come from its heap. The TLB gets max_procs x (2 + this) thread binds"
+    },
+    "default_heap_kb": {
+      "value": 8,
+      "doc": "heap of an app that declares no needs"
+    },
+    "sram_pool_kb_arm": {
+      "value": 184,
+      "doc": "ARM root: the SRAM pool the processes take their blocks from (globals, heap, stacks; and code without PSRAM)"
+    },
+    "sram_pool_kb_riscv": {
+      "value": 164,
+      "doc": "RISC-V root: the same pool, smaller so that its \u00b5OS++ heap (the rest of RAM) stays about 45 KB"
+    }
   },
-
   "guest": {
-    "guest_max_tasks":  { "value": 6,   "doc": "mailbox task slots for guests on Core 1: a guest uses the one of its process slot's index, so at least max_procs; 72 + 80 per task must fit the 1 KB mailbox: at most 11" }
+    "guest_max_tasks": {
+      "value": 6,
+      "doc": "mailbox task slots for guests on Core 1: a guest uses the one of its process slot's index, so at least max_procs; 72 + 80 per task must fit the 1 KB mailbox: at most 11"
+    }
   },
-
   "psram": {
-    "app_area_base":    { "value": "0x11080000", "doc": "PSRAM app area (cached alias): app code; inside the free gap 0x11080000-0x110FFFFF" },
-    "app_area_kb":      { "value": 512, "doc": "size of the PSRAM app area" },
-    "app_area_align":   { "value": 32,  "doc": "app-area block alignment (a power of two)" },
-    "app_area_blocks":  { "value": 16,  "doc": "app-area blocks in use at once (one per running app, the file while it loads, sdbench)" },
-    "lib_window_base":  { "value": "0x11100000", "doc": "library data windows (cached alias): one per process slot, right above the app area's gap" },
-    "lib_window_kb":    { "value": 64,  "doc": "a slot's library data window: the .data and .bss of the libraries its app uses" },
-    "lib_area_kb":      { "value": 512, "doc": "PSRAM kept for the windows (max_procs x lib_window_kb must fit); taken from the swap tier, which starts after it" },
-    "psram_heap_kb":    { "value": 1024, "doc": "ARM root: PSRAM right after the library windows where native apps' heaps grow when the SRAM pool is full; taken from the swap tier (the RISC-V root keeps it as swap)" }
+    "app_area_base": {
+      "value": "0x11080000",
+      "doc": "PSRAM app area (cached alias): app code; inside the free gap 0x11080000-0x110FFFFF"
+    },
+    "app_area_kb": {
+      "value": 512,
+      "doc": "size of the PSRAM app area"
+    },
+    "app_area_align": {
+      "value": 32,
+      "doc": "app-area block alignment (a power of two)"
+    },
+    "app_area_blocks": {
+      "value": 96,
+      "doc": "app-area blocks in use at once (one per running app, the file while it loads, sdbench)"
+    },
+    "lib_window_base": {
+      "value": "0x11100000",
+      "doc": "library data windows (cached alias): one per process slot, right above the app area's gap"
+    },
+    "lib_window_kb": {
+      "value": 64,
+      "doc": "a slot's library data window: the .data and .bss of the libraries its app uses"
+    },
+    "lib_area_kb": {
+      "value": 512,
+      "doc": "PSRAM kept for the windows (max_procs x lib_window_kb must fit); taken from the swap tier, which starts after it"
+    },
+    "psram_heap_kb": {
+      "value": 1024,
+      "doc": "ARM root: PSRAM right after the library windows where native apps' heaps grow when the SRAM pool is full; taken from the swap tier (the RISC-V root keeps it as swap)"
+    }
   },
-
   "flash": {
-    "flash_base":       { "value": "0x10000000", "doc": "flash (XIP, cached alias)" },
-    "flash_mb":         { "value": 16,  "doc": "flash size" },
-    "app_store_base":   { "value": "0x10400000", "doc": "steps 4-5: the app store (code cache, data files); above the kernel image" },
-    "app_store_mb":     { "value": 12,  "doc": "steps 4-5: size of the app store" }
+    "flash_base": {
+      "value": "0x10000000",
+      "doc": "flash (XIP, cached alias)"
+    },
+    "flash_mb": {
+      "value": 16,
+      "doc": "flash size"
+    },
+    "app_store_base": {
+      "value": "0x10400000",
+      "doc": "steps 4-5: the app store (code cache, data files); above the kernel image"
+    },
+    "app_store_mb": {
+      "value": 12,
+      "doc": "steps 4-5: size of the app store"
+    }
   }
 }

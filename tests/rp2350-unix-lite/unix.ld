@@ -88,7 +88,7 @@ SECTIONS {
         PROVIDE(_end = __end__);
         __heap_start = .;
         _Heap_Begin = .;
-        . += 0x4000;
+        . += 0x8000; /* 32 KB: the main thread's stack is 16 KB (CMake) */
         __heap_limit = .;
         _Heap_Limit = .;
         __heap_end = .;

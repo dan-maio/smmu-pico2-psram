@@ -48,11 +48,12 @@ rv_rpc (uint32_t op, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3,
   __asm__ volatile ("fence w,w" ::: "memory");
   uint32_t seq   = b->rpc_req_seq + 1u;
   b->rpc_req_seq = seq;
+  /* No way out on sup_halt_req: a flash write's park (a temporary halt)
+   * waits for this call to end, and Core 0's proxy answers every request.
+   * Failing the call here would fail the trapped access and kill the app.
+   * (When Core 0 takes Core 1 back for good, it resets it.) */
   while (b->rpc_ack_seq != seq)
-    {
-      if (b->sup_halt_req)
-        return -1;
-    }
+    ;
   __asm__ volatile ("fence r,r" ::: "memory");
   if (out_val)
     *out_val = b->rpc_out;
@@ -511,6 +512,32 @@ rv_sys_vwrite (void* va, const void* src, uint32_t len)
                       (uint32_t)(uintptr_t)src, len, 0u, 0);
 }
 
+static const void*
+rv_sys_flash_map (const char* name, uint32_t* size)
+{
+  uint32_t out = 0u;
+  int32_t  sz  = rv_rpc (RV_RPC_FLASH_MAP, (uint32_t)(uintptr_t)name,
+                              0u, 0u, 0u, &out);
+  if (sz < 0)
+    return 0;
+  if (size)
+    *size = (uint32_t)sz;
+  return (const void*)(uintptr_t)out;
+}
+
+static void*
+rv_sys_flash_mmap (const char* name, uint32_t* size)
+{
+  uint32_t out = 0u;
+  int32_t  sz  = rv_rpc (RV_RPC_FLASH_MMAP, (uint32_t)(uintptr_t)name,
+                              0u, 0u, 0u, &out);
+  if (sz < 0)
+    return 0;
+  if (size)
+    *size = (uint32_t)sz;
+  return (void*)(uintptr_t)out;
+}
+
 static const unix_api_t g_rv_api = {
   rv_sys_puts,          rv_sys_put_hex,       rv_sys_put_dec,
   rv_sys_mmap,          rv_sys_munmap,        rv_sys_mprotect,
@@ -520,7 +547,8 @@ static const unix_api_t g_rv_api = {
   rv_sys_thread_create, rv_sys_thread_join,   rv_sys_sleep_ms,
   rv_sys_should_stop,   rv_sys_shm_open,      rv_sys_shm_close,
   rv_sys_shm_unlink,    rv_sys_getc,          rv_sys_getc_nonblock,
-  rv_sys_atomic_add,    rv_sys_vread,         rv_sys_vwrite
+  rv_sys_atomic_add,    rv_sys_vread,         rv_sys_vwrite,
+  rv_sys_flash_map,   rv_sys_flash_mmap
 };
 
 /* Called from rv_task_trampoline when a RISC-V PIC app returns! */
@@ -607,10 +635,17 @@ rv_sup_main (void)
     {
       if (b->sup_halt_req)
         {
+          /* Parked for a flash write on Core 0 (XIP is off): stay in this
+           * SRAM loop until Core 0 clears sup_halt_req, then resume the
+           * scheduler. core1_leave_guest() leaves it set and resets us. */
           __asm__ volatile ("fence w,w" ::: "memory");
           b->sup_halted = 1u;
-          for (;;)
-            __asm__ volatile ("wfi");
+          /* Busy-wait: a temporary park must notice the release. WFI
+           * would sleep forever here (interrupts are off on this core). */
+          while (b->sup_halt_req)
+            __asm__ volatile ("fence w,w" ::: "memory");
+          b->sup_halted = 0u;
+          __asm__ volatile ("fence w,w" ::: "memory");
         }
 
       /* Check for newly launched RISC-V apps from Core 0. */

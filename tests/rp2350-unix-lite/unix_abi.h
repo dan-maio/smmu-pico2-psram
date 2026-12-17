@@ -94,6 +94,10 @@ typedef struct unix_api
    * one call per block instead of one trap per element. 0 = OK. */
   int      (*vread) (const void* va, void* dst, uint32_t len);
   int      (*vwrite) (void* va, const void* src, uint32_t len);
+  /* Data files in the flash app store (steps 4-5): a direct XIP pointer,
+   * or a read-only private VRAM view (0: no such file). */
+  const void* (*flash_map) (const char* name, uint32_t* size);
+  void*       (*flash_mmap) (const char* name, uint32_t* size);
 } unix_api_t;
 
 typedef int (*upic_entry_fn) (const unix_api_t* sys, uint32_t arg);
