@@ -542,10 +542,25 @@ RISC-V 150 pass / 0 fail):
   later guests never started and `kill` waited forever. A flash park that
   times out, and a `kill` still waiting after 3 s, print the supervisor's
   state (`[guest] ...`).
-- **The self-test** (with `calc-arm.elf` on the card, so `--all`) runs
-  `flash clear` before its cache checks: every such boot empties the
-  store, data files included, and the apps are cached again as they run.
-  A hit across a reboot is not tested.
+- **A cached app's globals block belongs to its entry** from the entry's
+  creation (or its reservation at boot) until the entry is dropped; it
+  stays reserved while the app is not running. *It used to be freed when
+  the app ended, so another app's entry could get the same block, and
+  dropping one of them freed the other's live globals (a crash on the
+  board).* An entry whose block cannot be reserved at boot (an overlap
+  left by that bug) is not used, and is replaced or evicted later.
+- **A changed file replaces its entry:** a miss drops the older entries of
+  the same name (not running) in the same directory write as the new one,
+  and frees their blocks. *Before, each changed file or kernel rebuild
+  added an entry, until the 48-app limit turned the cache off.*
+- **A second instance** of an app that runs from flash is loaded the usual
+  way, and adds no entry.
+- **The self-test** (`--all`) checks, after the writer: a hit for
+  `calc-arm.elf` cached by an earlier boot of the same image (skipped on
+  the first boot after a flash); a miss then a hit; a changed app file
+  (a miss, one entry left, a hit); a changed library (a miss, a hit, a
+  miss once restored); and the data file calls from `fmap-arm.elf` and
+  `fmap-riscv.elf`. It leaves `calc-arm.elf` cached.
 
 # 10. Limits that remain
 

@@ -569,7 +569,7 @@ kept for it. `flash` lists the cached apps; `flash rm NAME` drops one.
 
 - A cached copy is used only while the file, each library it was linked
   with, and the OS (the build id) are unchanged; otherwise the next `exec`
-  caches it again.
+  caches it again, and the new copy replaces the old one.
 - One instance runs from flash at a time; a second `exec` of the same app,
   meanwhile, loads it into the PSRAM app area as above.
 - Writing flash freezes the board for a moment (Core 1 waits in SRAM);
@@ -587,6 +587,9 @@ void*       sys_flash_mmap (const char* name, uint32_t* size); /* a private read
 ```
 
 Both return `NULL` if there is no such data file. Both work in guests too.
+The view is read-only; free it with `munmap (view, size)`. Example:
+`tests/rp2350-unix-mixt/fmap/fmap.c` (`fmap-arm.elf`, `fmap-riscv.elf`),
+which the boot self-test runs on a 10,000-byte `FMAP.DAT`.
 
 # 8. How the OS runs TPC's threads, and why `main.cpp` knows nothing about it
 

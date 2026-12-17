@@ -2909,8 +2909,11 @@ dir_commit (const flash_dir_ent* add, unsigned add_idx,
   return 0;
 }
 
+/* Add `e` to the directory and drop the entries `drop` (ndrop indices)
+ * in the same directory write. */
 static int
-dir_add (const flash_dir_ent& e)
+dir_add (const flash_dir_ent& e, const unsigned* drop = nullptr, unsigned ndrop = 0u,
+         unsigned* out_idx = nullptr)
 {
   unsigned free_idx = 0u;
   for (unsigned i = 1u; i < kFlashDirEntries; ++i)
@@ -2927,8 +2930,10 @@ dir_add (const flash_dir_ent& e)
     return -1;
   if (!flash_txn_begin ())
     return -1;
-  int r = dir_commit (&e, free_idx, nullptr, 0u);
+  int r = dir_commit (&e, free_idx, drop, ndrop);
   flash_txn_end ();
+  if (r == 0 && out_idx != nullptr)
+    *out_idx = free_idx;
   return r;
 }
 
@@ -2965,12 +2970,51 @@ extent_running (const flash_dir_ent& e)
   return false;
 }
 
+/* A cached app's globals block belongs to its directory entry, from the
+ * entry's creation (or its reservation at boot) until the entry is dropped:
+ * it stays reserved while the app is not running, so no other entry gets
+ * it. s_blk_owned[i]: entry i holds its block (false: never reserved, e.g.
+ * an entry whose block overlaps another's; such an entry is not used). */
+static bool s_blk_owned[kFlashDirEntries];
+
+/* Entry `idx` (being dropped): free its globals block if it holds one. */
 static void
-cache_data_block_free (const flash_dir_ent& e)
+cache_data_block_free (unsigned idx, const flash_dir_ent& e)
 {
-  if (e.kind == FK_APP && e.data_blk != 0u && e.data_bytes != 0u)
+  if (idx < kFlashDirEntries && s_blk_owned[idx] && e.kind == FK_APP
+      && e.data_blk != 0u && e.data_bytes != 0u)
     blk_free (s_cdata, reinterpret_cast<uint8_t*> (
                            static_cast<uintptr_t> (kAppAreaBase + e.data_blk)));
+  if (idx < kFlashDirEntries)
+    s_blk_owned[idx] = false;
+}
+
+/* The cached entries of the app file `filename` that are not running: a
+ * new entry of that name replaces them (an older file, older libraries, or
+ * an older OS build). Up to `max`; their count. */
+static unsigned
+cache_same_name (const char* filename, unsigned* idx, flash_dir_ent* ents, unsigned max)
+{
+  unsigned n = 0u;
+  if (s_dir_copy < 0)
+    return 0u;
+  pool_tmp<flash_obj_hdr> ht;
+  if (ht.p == nullptr)
+    return 0u;
+  const uint32_t nh = name_hash_ci (filename);
+  for (unsigned i = 1u; i < kFlashDirEntries && n < max; ++i)
+    {
+      flash_dir_ent e;
+      std::memcpy (&e, dir_ent_at (s_dir_copy, i), sizeof (e));
+      if (!ent_valid (e) || e.kind != FK_APP || e.name_hash != nh || extent_running (e))
+        continue;
+      if (!obj_read (e, ht.p) || strcasecmp (ht.p->name, filename) != 0)
+        continue;
+      idx[n]  = i;
+      ents[n] = e;
+      n++;
+    }
+  return n;
 }
 
 /* Reserve a cached app's globals block: the directory records it as an
@@ -3008,7 +3052,7 @@ cache_evict_one (void)
     }
   if (victim < 0 || dir_drop (static_cast<unsigned> (victim)) != 0)
     return false;
-  cache_data_block_free (e);
+  cache_data_block_free (static_cast<unsigned> (victim), e);
   return true;
 }
 
@@ -3090,7 +3134,7 @@ extent_alloc (uint32_t bytes, uint32_t* out)
                    sizeof (e));
       if (dir_drop (static_cast<unsigned> (victim)) != 0)
         return -1;
-      cache_data_block_free (e);
+      cache_data_block_free (static_cast<unsigned> (victim), e);
     }
 }
 
@@ -3167,7 +3211,7 @@ flash_store_init (void)
         continue;
       const uint32_t len = (h.data_bytes_mem + kAppAreaAlign - 1u)
                            & ~(kAppAreaAlign - 1u);
-      (void)cache_data_take_at (e.data_blk, len);
+      s_blk_owned[i] = cache_data_take_at (e.data_blk, len) != nullptr;
     }
 }
 
@@ -3228,12 +3272,14 @@ struct cache_hit_t
   unsigned      idx;
 };
 
-static bool
+/* 1: a hit (*hit filled); 0: a miss (cache it); -1: neither (the cache is
+ * off, or this app runs from flash already: load it the usual way). */
+static int
 cache_lookup (const char* filename, const uint8_t* file, uint32_t flen,
               uint16_t machine, cache_hit_t* hit)
 {
   if (!s_flash_ready || !app_area_ok () || s_dir_copy < 0 || s_cache_disabled)
-    return false;
+    return -1;
   const uint32_t crc = crc32_ieee (file, flen);
   const uint32_t nh  = name_hash_ci (filename);
   for (unsigned i = 1u; i < kFlashDirEntries; ++i)
@@ -3246,7 +3292,7 @@ cache_lookup (const char* filename, const uint8_t* file, uint32_t flen,
         continue;
       pool_tmp<flash_obj_hdr> ht;
       if (ht.p == nullptr)
-        return false;
+        return -1;
       flash_obj_hdr& h = *ht.p;
       if (!obj_read (e, &h) || h.kind != FK_APP || h.isa != machine
           || h.file_size != flen || h.file_crc != crc
@@ -3262,18 +3308,40 @@ cache_lookup (const char* filename, const uint8_t* file, uint32_t flen,
         }
       if (!ok)
         continue;
-      const uint32_t len
-          = (h.data_bytes_mem + kAppAreaAlign - 1u) & ~(kAppAreaAlign - 1u);
-      uint8_t* blk = cache_data_take_at (e.data_blk, len);
-      if (blk == nullptr)
-        return false; /* the same cached app is already running */
+      if (!s_blk_owned[i])
+        continue; /* no globals block of its own: not used */
+      if (extent_running (e))
+        return -1; /* already running from flash: load it the usual way */
       hit->ent = e;
       hit->hdr = h;
       hit->idx = i;
       g_cache_hits++;
-      return true;
+      return 1;
     }
   g_cache_misses++;
+  return 0;
+}
+
+/* Whether the app file `filename` (on FAT32, of ISA `machine`) has a
+ * current entry: the same file, this OS build. Its libraries are not
+ * looked at. For the self-test. */
+static bool
+cache_current (const char* filename, uint16_t machine)
+{
+  uint32_t sz = 0u, crc = 0u;
+  if (!s_flash_ready || s_dir_copy < 0 || s_cache_disabled
+      || !file_key (filename, &sz, &crc))
+    return false;
+  const uint32_t nh = name_hash_ci (filename);
+  for (unsigned i = 1u; i < kFlashDirEntries; ++i)
+    {
+      flash_dir_ent e;
+      std::memcpy (&e, dir_ent_at (s_dir_copy, i), sizeof (e));
+      if (ent_valid (e) && e.kind == FK_APP && e.isa == machine
+          && e.key_size == sz && e.key_crc == crc && e.key_build == g_build_id
+          && e.name_hash == nh)
+        return true;
+    }
   return false;
 }
 
@@ -3861,7 +3929,13 @@ cache_build (unsigned slot, const char* filename, const uint8_t* file, uint32_t 
   e.data_bytes   = data_mem;
   e.generation   = s_dir_gen + 1u;
   e.crc          = ent_crc (e);
-  if (dir_add (e) != 0)
+  /* The older entries of this file go in the same directory write; their
+   * extents are free after it, their globals blocks freed here. */
+  unsigned      old_idx[4];
+  flash_dir_ent old_ent[4];
+  const unsigned nold = cache_same_name (filename, old_idx, old_ent, 4u);
+  unsigned       new_idx = 0u;
+  if (dir_add (e, old_idx, nold, &new_idx) != 0)
     {
       /* The entry did not make it: the extent is orphaned and reusable. */
       cache_note ("directory add failed"); shprintf ("cache: directory add failed\n");
@@ -3870,6 +3944,9 @@ cache_build (unsigned slot, const char* filename, const uint8_t* file, uint32_t 
       p->blk = nullptr;
       return 1;
     }
+  for (unsigned k = 0u; k < nold; ++k)
+    cache_data_block_free (old_idx[k], old_ent[k]);
+  s_blk_owned[new_idx] = true;
   shprintf ("  caching %s in flash (%lu KB code, %lu KB globals)\n", filename,
             static_cast<unsigned long> ((l.code_used + a.code_used + 1023u) >> 10),
             static_cast<unsigned long> ((data_mem + 1023u) >> 10));
@@ -3934,10 +4011,7 @@ cache_start (unsigned slot, const char* filename, const cache_hit_t& hit,
 
   p->blk = blk_alloc (pool (), nd.heap + nd.stack);
   if (p->blk == nullptr)
-    {
-      blk_free (s_cdata, data_blk);
-      return 1;
-    }
+    return 1; /* the globals block stays its entry's */
   /* The initial globals (the rest of the block is .bss). */
   if (h.data_bytes != 0u)
     std::memcpy (data_blk,
@@ -4010,7 +4084,7 @@ elf_release (proc_slot_t* p)
   p->lib_hdr       = nullptr;
   blk_free (s_area, p->code_blk);
   p->code_blk = nullptr;
-  blk_free (s_cdata, p->globals_blk);
+  /* A cached app's globals block is its entry's: it stays reserved. */
   p->globals_blk  = nullptr;
   p->globals_len  = 0u;
   p->from_flash   = false;
@@ -5370,8 +5444,10 @@ proc_spawn (unsigned slot, const char* filename, int nargs, char* const* args)
   if (gap != nullptr && s_flash_ready && app_area_ok ())
     {
       pool_tmp<cache_hit_t> ht;
-      if (ht.p != nullptr
-          && cache_lookup (filename, area + file_at, flen, machine, ht.p))
+      const int lk = ht.p != nullptr
+                         ? cache_lookup (filename, area + file_at, flen, machine, ht.p)
+                         : -1;
+      if (lk > 0)
         {
           if (cache_start (slot, filename, *ht.p, nd, is_guest_app) == 0)
             {
@@ -5380,9 +5456,10 @@ proc_spawn (unsigned slot, const char* filename, int nargs, char* const* args)
                                   flen);
             }
         }
-      else if (cache_build (slot, filename, area + file_at, flen, machine, nd,
-                            is_guest_app, area, area_sz, file_at)
-               == 0)
+      else if (lk == 0
+               && cache_build (slot, filename, area + file_at, flen, machine, nd,
+                               is_guest_app, area, area_sz, file_at)
+                      == 0)
         {
           blk_free (s_area, gap);
           return proc_launch (slot, filename, nargs, args, is_guest_app, flen);
@@ -6693,7 +6770,7 @@ flash_put (const char* file, const char* name)
           free_buf ();
           return -1;
         }
-      cache_data_block_free (old);
+      cache_data_block_free (old_idx, old);
     }
   const uint32_t data_off = MU_FLASH_SECTOR;
   const uint32_t extent_bytes
@@ -6784,7 +6861,7 @@ cmd_flash (int argc, char* argv[])
             }
           if (dir_drop (idx) == 0)
             {
-              cache_data_block_free (e);
+              cache_data_block_free (idx, e);
               s_cache_disabled = false;
               shprintf ("  flash: '%s' dropped\n", argv[a]);
               r = 0;
@@ -6818,7 +6895,7 @@ cmd_flash (int argc, char* argv[])
           std::memcpy (&e, dir_ent_at (s_dir_copy, idx[k]), sizeof (e));
           if (ent_valid (e) && dir_drop (idx[k]) == 0)
             {
-              cache_data_block_free (e);
+              cache_data_block_free (idx[k], e);
               gone++;
             }
         }
@@ -7664,9 +7741,64 @@ os_main (int argc, char* argv[])
   /* The flash writer (step 3) and the code cache / data files (steps 4-5). */
   check (run_shell_cmd ("flash test") == 0,
          "flash: erase/program/read back the app store's scratch sector");
-  if (need (6, "flash code cache", { "calc-arm.elf" }))
+  /* Run an app to its end; its exit code (-999: it did not start). */
+  auto app_rc = [&] (const char* app) -> int {
+    char cmd[80];
+    std::snprintf (cmd, sizeof cmd, "exec %s", app);
+    if (run_shell_cmd (cmd) != 0)
+      return -999;
+    proc_slot_t* lp = nullptr; /* the running one of that name */
+    for (unsigned i = 0u; i < kMaxProcs; ++i)
+      if (s_procs[i].active && std::strcmp (s_procs[i].name, app) == 0)
+        lp = &s_procs[i];
+    for (unsigned t = 0u; lp && lp->active && !lp->done && t < 2000u; ++t)
+      sysclock.sleep_for (5);
+    const int rc = lp ? lp->exit_code : -999;
+    (void)run_shell_cmd ("wait");
+    return rc;
+  };
+  /* A FAT32 file into a pool block (n bytes + `extra` spare); null if
+   * missing. The caller frees it. */
+  auto file_load = [&] (const char* name, uint32_t extra, uint32_t* n) -> uint8_t* {
+    uint32_t sz = 0u, crc = 0u;
+    if (!file_key (name, &sz, &crc))
+      return nullptr;
+    uint8_t* b = blk_alloc (pool (), sz + extra);
+    if (b == nullptr)
+      return nullptr;
+    s_fs_mtx.lock ();
+    const int r = fat32_read_file (&g_fs, name, b, sz, n);
+    s_fs_mtx.unlock ();
+    if (r != 0 || *n != sz)
+      {
+        blk_free (pool (), b);
+        return nullptr;
+      }
+    return b;
+  };
+  auto file_store = [&] (const char* name, const uint8_t* b, uint32_t n) -> bool {
+    s_fs_mtx.lock ();
+    const int r = fat32_write_file (&g_fs, name, b, n);
+    s_fs_mtx.unlock ();
+    return r == 0;
+  };
+  if (need (7, "flash code cache", { "calc-arm.elf" }))
     {
-      (void)run_shell_cmd ("flash clear");
+      /* The self-test leaves calc-arm.elf cached: the next boot of the
+       * same image (a reset, a power cycle) must find it. */
+      if (cache_current ("calc-arm.elf", 40u))
+        {
+          const uint32_t h0 = g_cache_hits;
+          check (run_shell_cmd ("exec calc-arm.elf") == 0 && run_shell_cmd ("wait") == 0
+                     && g_cache_hits > h0,
+                 "flash cache: a hit for calc-arm.elf, cached by an earlier boot of this image");
+        }
+      else
+        {
+          s_skip++;
+          aprintf ("  [SKIP] flash cache: a hit after a reboot: calc-arm.elf is not "
+                   "cached yet (the first boot of this image)\n");
+        }
       (void)run_shell_cmd ("flash rm calc-arm.elf");
       const uint32_t h0 = g_cache_hits, m0 = g_cache_misses;
       check (run_shell_cmd ("exec calc-arm.elf") == 0,
@@ -7678,7 +7810,111 @@ os_main (int argc, char* argv[])
       check (run_shell_cmd ("wait") == 0,
              "flash cache: the app runs from flash");
       check (g_cache_hits > h0, "flash cache: the second exec was a hit");
-      (void)run_shell_cmd ("flash rm calc-arm.elf");
+      /* calc-arm.elf stays cached, for the next boot's first check. */
+    }
+  /* A changed app file: another key, so a miss that replaces the entry. A
+   * copy of calc-arm.elf, then the same with 4 bytes appended (past the
+   * ELF's sections: the loader does not read them). */
+  if (need (4, "flash cache: a changed file", { "calc-arm.elf" }))
+    {
+      uint32_t n  = 0u;
+      uint8_t* b  = file_load ("calc-arm.elf", 4u, &n);
+      bool     ok = b != nullptr && file_store ("chg-arm.elf", b, n);
+      (void)run_shell_cmd ("flash rm chg-arm.elf");
+      uint32_t m0 = g_cache_misses;
+      check (ok && run_shell_cmd ("exec chg-arm.elf") == 0 && run_shell_cmd ("wait") == 0
+                 && g_cache_misses > m0,
+             "flash cache: chg-arm.elf (a copy of calc-arm.elf) is a miss, cached");
+      if (b != nullptr)
+        std::memcpy (b + n, "CHG!", 4u);
+      ok = b != nullptr && file_store ("chg-arm.elf", b, n + 4u);
+      m0                = g_cache_misses;
+      const uint32_t h0 = g_cache_hits;
+      check (ok && run_shell_cmd ("exec chg-arm.elf") == 0 && run_shell_cmd ("wait") == 0
+                 && g_cache_misses > m0 && g_cache_hits == h0,
+             "flash cache: chg-arm.elf changed (4 bytes more): a miss, cached again");
+      unsigned      idx[4];
+      flash_dir_ent ents[4];
+      check (cache_same_name ("chg-arm.elf", idx, ents, 4u) == 1u,
+             "flash cache: the changed file's old entry was dropped (one entry left)");
+      const uint32_t h1 = g_cache_hits;
+      check (run_shell_cmd ("exec chg-arm.elf") == 0 && run_shell_cmd ("wait") == 0
+                 && g_cache_hits > h1,
+             "flash cache: the new entry is a hit");
+      (void)run_shell_cmd ("flash rm chg-arm.elf");
+      s_fs_mtx.lock ();
+      fat32_remove_file (&g_fs, "chg-arm.elf");
+      s_fs_mtx.unlock ();
+      if (b != nullptr)
+        blk_free (pool (), b);
+    }
+  /* A changed library: the entry records each library file's size and
+   * CRC, so the next exec is a miss. The root's own ISA (native). */
+#if ROOT_RV
+#define CHG_APP "pc-prov-cons-riscv.elf"
+#define CHG_LIB "prov-riscv.lib"
+#define CHG_LIB2 "cons-riscv.lib"
+#else
+#define CHG_APP "pc-prov-cons-arm.elf"
+#define CHG_LIB "prov-arm.lib"
+#define CHG_LIB2 "cons-arm.lib"
+#endif
+  if (need (4, "flash cache: a changed library", { CHG_APP, CHG_LIB, CHG_LIB2 }))
+    {
+      uint32_t n = 0u;
+      uint8_t* b = file_load (CHG_LIB, 4u, &n);
+      check (b != nullptr && app_rc (CHG_APP) == 0,
+             "flash cache: " CHG_APP " runs (cached)");
+      bool ok = false;
+      if (b != nullptr)
+        {
+          std::memcpy (b + n, "CHG!", 4u);
+          ok = file_store (CHG_LIB, b, n + 4u);
+        }
+      uint32_t       m0 = g_cache_misses;
+      const uint32_t h0 = g_cache_hits;
+      check (ok && app_rc (CHG_APP) == 0 && g_cache_misses > m0 && g_cache_hits == h0,
+             "flash cache: " CHG_LIB " changed: " CHG_APP " is a miss, cached again");
+      const uint32_t h1 = g_cache_hits;
+      check (ok && app_rc (CHG_APP) == 0 && g_cache_hits > h1,
+             "flash cache: then a hit");
+      ok = b != nullptr && file_store (CHG_LIB, b, n);
+      m0 = g_cache_misses;
+      check (ok && app_rc (CHG_APP) == 0 && g_cache_misses > m0,
+             "flash cache: " CHG_LIB " restored: a miss again");
+      if (b != nullptr)
+        blk_free (pool (), b);
+    }
+#undef CHG_APP
+#undef CHG_LIB
+#undef CHG_LIB2
+  /* Data files seen by apps: sys_flash_map (an XIP pointer) and
+   * sys_flash_mmap (a read-only VRAM view), native and as a guest. */
+  if (need (5, "flash data files", { "fmap-arm.elf", "fmap-riscv.elf" }))
+    {
+      constexpr uint32_t kFmapSize = 10000u; /* as in fmap.c */
+      uint8_t*           b         = blk_alloc (pool (), kFmapSize);
+      bool               ok        = b != nullptr;
+      if (ok)
+        {
+          for (uint32_t i = 0u; i < kFmapSize; ++i)
+            b[i] = static_cast<uint8_t> (i * 13u + 5u);
+          ok = file_store ("FMAP.DAT", b, kFmapSize);
+          blk_free (pool (), b);
+        }
+      check (ok && run_shell_cmd ("flash put FMAP.DAT FMAP.DAT") == 0,
+             "flash: FMAP.DAT (10,000 B) stored as a data file");
+      check (app_rc ("fmap-arm.elf") == 0,
+             "fmap-arm.elf: sys_flash_map and sys_flash_mmap read FMAP.DAT (9 checks)");
+      check (app_rc ("fmap-riscv.elf") == 0,
+             "fmap-riscv.elf: sys_flash_map and sys_flash_mmap read FMAP.DAT (9 checks)");
+      check (run_shell_cmd ("flash rm FMAP.DAT") == 0, "flash: FMAP.DAT dropped");
+      uint32_t sz = 0u;
+      check (sys_flash_map ("FMAP.DAT", &sz) == nullptr,
+             "flash: sys_flash_map finds no FMAP.DAT after flash rm");
+      s_fs_mtx.lock ();
+      fat32_remove_file (&g_fs, "FMAP.DAT");
+      s_fs_mtx.unlock ();
     }
   check (run_shell_cmd ("flash put README.TXT README.TXT") == 0,
          "flash: a data file is stored in the app store");
