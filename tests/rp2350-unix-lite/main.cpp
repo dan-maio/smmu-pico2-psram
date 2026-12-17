@@ -1940,11 +1940,9 @@ lib_load (const char* filename, const uint8_t* app, uint32_t alen, uint8_t* area
           reinterpret_cast<const std::byte*> (files[order[q]].f), files[order[q]].size);
       exidx += elf_exidx_bytes (files[order[q]].f, files[order[q]].size);
     }
-  if (data_cap < kLibHdrBytes)
-    {
-      shprintf ("exec: '%s': no room for its libraries' globals\n", filename);
-      return -1;
-    }
+  /* data_cap: the globals only (the header is `hdr`); SCL reports a
+   * group that does not fit. The cache's relink passes exactly what the
+   * measuring pass used, which may be a few bytes. */
   /* The OS's table for a native app's libraries; a guest's supervisor
    * writes its own before their constructors. */
   hdr->sys   = guest ? 0u : static_cast<uint32_t> (reinterpret_cast<uintptr_t> (sys));
@@ -3621,7 +3619,7 @@ cache_register_exidx (uint32_t code_run, uint32_t code_used, uint32_t extent,
                        static_cast<int> (exidx_count));
 }
 
-char g_cache_debug[96];
+char g_cache_debug[160];
 static void
 cache_note (const char* what)
 {
@@ -3741,14 +3739,17 @@ cache_build (unsigned slot, const char* filename, const uint8_t* file, uint32_t 
   if (lr != 0 || l.code_used != m.code_used || l.data_used != m.data_used
       || l.nlibs != m.nlibs || l.code_used + app_code_sz > file_at)
     {
-      cache_note ("relink check"); shprintf ("cache: relink check lr=%d code %lu/%lu data %lu/%lu libs %lu/%lu fit %lu\n",
-                lr, static_cast<unsigned long> (l.code_used),
-                static_cast<unsigned long> (m.code_used),
-                static_cast<unsigned long> (l.data_used),
-                static_cast<unsigned long> (m.data_used),
-                static_cast<unsigned long> (l.nlibs),
-                static_cast<unsigned long> (m.nlibs),
-                static_cast<unsigned long> (l.code_used + app_code_sz));
+      std::snprintf (g_cache_debug, sizeof g_cache_debug,
+                     "relink %s lr=%d code %lu/%lu data %lu/%lu libs %lu/%lu fit %lu/%lu",
+                     filename, lr, static_cast<unsigned long> (l.code_used),
+                     static_cast<unsigned long> (m.code_used),
+                     static_cast<unsigned long> (l.data_used),
+                     static_cast<unsigned long> (m.data_used),
+                     static_cast<unsigned long> (l.nlibs),
+                     static_cast<unsigned long> (m.nlibs),
+                     static_cast<unsigned long> (l.code_used + app_code_sz),
+                     static_cast<unsigned long> (file_at));
+      shprintf ("cache: %s\n", g_cache_debug);
       blk_free (s_cdata, data_blk);
       blk_free (pool (), p->blk);
       p->blk = nullptr;
