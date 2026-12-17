@@ -379,7 +379,7 @@ the board, and committed on its own.
   also with the code linked for another address than its buffer (the flash
   case): ARM (CPPEH, CPPDEMO, OPER) and RISC-V (OPER-RV, TPC-RV, MAT-RV).
 
-**Step 2, as implemented** (board: every test passes on both roots; ARM `--all` 145 pass / 0 fail / 0 skipped, read over SWD):
+**Step 2, as implemented** (board, `--all`: ARM 145 pass / 0 fail / 0 skipped, RISC-V 141 pass / 0 fail):
 
 - **6 processes**, not 8 (decided after the first build: 8 apps of 16 KB
   stack each did not fit the pool without PSRAM). `max_procs` 6,
