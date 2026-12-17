@@ -329,7 +329,7 @@ extern "C"
   char              g_core1_fault_buf[256];
   volatile uint32_t g_core1_fault_sp;
   volatile uint32_t g_core1_fault_stack[32];
-  char              g_panic_msg[192];
+  char              g_panic_msg[256];
 
   void
   core_enable_dwt (void)
