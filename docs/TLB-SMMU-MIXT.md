@@ -111,7 +111,7 @@ reset the probe's internal UART ring buffer automatically on open (Section 6.5.8
 | Banner line | `RP2350-UnixLite -- ARM ROOT (2x ARM Cortex-M33, 250 MHz)` | `RP2350-UnixLite -- RISC-V ROOT (2x Hazard3 RV32, 250 MHz)` |
 | CMake preset → build folder | `arm` → `build/arm/` | `riscv` → `build/riscv/` |
 | ELF | `rp2350-unix-lite.elf` | `rp2350-unix-mixt-rv.elf` |
-| Boot self-test with the 16 built-in apps (board, 250 MHz) | **71/71 PASS** (`0` SD err, `32/32` frames free) | **71/71 PASS** (`0` SD err, `32/32` frames free) |
+| Boot self-test with the 16 built-in apps (board, 250 MHz) | **71/71 PASS** before steps 3–5 (`0` SD err, `32/32` frames free); steps 3–5 add 3 checks that need no other app | **71/71 PASS** before steps 3–5 (`0` SD err, `32/32` frames free); the same 3 checks added |
 | Boot self-test with all 35 apps and 18 libraries, `--all` (board, 250 MHz) | **157 checks** (with uosapi-arm, the growing heap, the flash code cache, the µOS++ API, and the 7 library test apps, 2 as guests) | **150 checks** (cppdemo-arm and cppeh-arm as ARM guests; the flash code cache; the 7 library test apps, 5 as guests) |
 | `mux.py --test` / `test-shell.py` (board) | PASS / 26 of 26 | PASS / 26 of 26 |
 
@@ -127,12 +127,12 @@ The CMake images of this folder were flashed and used on the board with
 **SRAM use** (the CMake builds, `--all`). ARM root: RAM is 504 KB
 (`0x20000000`–`0x2007E000`; the top 8 KB are for the RISC-V guest
 supervisor, the mailbox and its stack). `.data` + `.bss` end at
-`0x2006B820`, then the 16 KB µOS++ heap and the 8 KB stack, top
-`0x20071820`: 51,168 B stay free. RISC-V root: RAM is 488 KB
+`0x2006D9A0`, then the 32 KB µOS++ heap and the 8 KB stack, top
+`0x200779A0`: 26,208 B stay free. RISC-V root: RAM is 488 KB
 (`0x20000000`–`0x2007A000`; the top 24 KB are `arm_sup`, 20 KB with the C++
 runtime of ARM guests, the mailbox and its stack). `.data` + `.bss` end at
-`0x20069050`, then the irq and boot stacks (16 KB), and the rest is the
-µOS++ heap: 53,168 B (`0x2006D050`–`0x2007A000`). The kernel code stays in
+`0x2006B050`, then the irq and boot stacks (16 KB), and the rest is the
+µOS++ heap: 44,976 B (`0x2006F050`–`0x2007A000`). The kernel code stays in
 flash on both. The apps' memory is the SRAM pool inside `.bss`: 184 KB on
 ARM, 164 KB on RISC-V, one block per process (globals, heap, main stack;
 its code too without PSRAM) and the second-thread stacks; the process
@@ -476,8 +476,8 @@ folder. Set its two variables for your machine:
 - `OPENOCD`: its default is under the Desktop µOS++ build.
 
 `-DAPPS=all -DEXTRA_APPS=` matter: the build folder keeps the values of
-the last `shell.sh` run (no apps, by default), and the 72 checks need the 16
-built-in apps.
+the last `shell.sh` run (no apps, by default), and the built-in apps'
+checks need the 16 built-in apps.
 
 The self-test build uses the same `build/arm` folder as the interactive one.
 To go back, configure with `-DINTERACTIVE_SHELL=ON` again, or run
@@ -511,6 +511,7 @@ Prompt `rp2350-arm:/# ` (ARM root) or `rp2350-riscv:/# ` (RISC-V root), full lin
 | `uname` | OS name, root ISA, clock, and active SD driver mode/clock |
 | `arch` | live `ARCHSEL_STATUS`, which ISA each core runs, switch count, CPUs online |
 | `ls`, `cat <f>`, `write <f> <text>`, `rm <f> [...]` | FAT32 files on partition 1; `rm` takes several names and the wildcards `*` / `?` (`rm *.LOG`) |
+| `echo <text>` | print the text |
 | `rx <f> <size>`, `tx <f>` | CRC32-checked file transfer (used by `xfer.py`) |
 | `exec <bin> [arg]` | start one app in the background (native or guest, decided by its header) |
 | `spawn <b1> [b2..]` | start up to 6 apps at once (`max_procs`) |
@@ -518,7 +519,7 @@ Prompt `rp2350-arm:/# ` (ARM root) or `rp2350-riscv:/# ` (RISC-V root), full lin
 | `kill <pid>`, `kill <name>`, `kill all` (several allowed) | ask apps to stop (they see `should_stop()`), then reap them |
 | `wait` | wait until all apps have finished (`Ctrl-C` aborts) |
 | `shm`, `shm rm <name>`, `shm clear` | list / remove shared-memory segments |
-| `flash`, `flash rm <name> [...]`, `flash clear`, `flash put <file> [name]`, `flash test` | the flash app store: list the cached apps and data files (and the cache hits / misses), drop entries, store a FAT32 file as a data file, run the flash writer's self-test on the scratch sector |
+| `flash` (or `flash ls`), `flash rm <name> [...]`, `flash clear`, `flash put <file> [name]`, `flash test`, `flash stress` | the flash app store: list the cached apps and data files (and the cache hits / misses), drop entries, store a FAT32 file as a data file, run the flash writer's self-test on the scratch sector (`stress`: 50 times) |
 | `free` | TLB frames, the SRAM process pool (`Proc Pool`), VRAM, flash (kernel image, app store and its cached entries), the PSRAM app area and the cached apps' globals (`Cache Data`), the PSRAM heap area (ARM), tiered swap (PSRAM 5.5 MB on ARM / 6.5 MB on RISC-V vs SD cold spill), and TLB statistics |
 | `sdbench` | live 256 KB (`64 × 4 KB`) microSD write/read + word-verify + 4 KB PSRAM benchmark (Section 6.6) |
 | `vtest` | 16 MiB `new[]`/`delete[]` + 16 MiB `.vram_bss` test of the kernel's own virtual memory |
@@ -999,7 +1000,7 @@ arm-none-eabi-nm build/arm/rp2350-unix-lite.elf | grep -E "s_pass|s_fail|g_guest
 #   2003e4d0 b _ZL6s_fail      2003e4d4 b _ZL6s_pass   (addresses change per build)
 $OCD $COMMON -c "set USE_CORE { cm0 }" -c "set USE_SMP 0" -f target/rp2350.cfg \
   -c "init" -c "mdw 0x2003e4d0 2" -c "shutdown"
-#   0x2003e4d0: 00000000 00000047      -> 0 fail, 71 pass (16 built-in apps)
+#   0x2003e4d0: 00000000 00000047      -> 0 fail, 71 pass (16 built-in apps, before steps 3-5)
 ```
 
 Other useful reads:
@@ -1213,7 +1214,7 @@ its own), but the same binary is a guest on the other root.
 - `b = A x_true`, so at the end each app compares its `x` with `x_true` and
   prints the largest difference. **PASS** means it is below `1e-3`.
 
-**`mat-arm.elf`: block LU, hardware FPU** (`solver/mat_arm.c`; 8,900 B, 5,440 B placed)
+**`mat-arm.elf`: block LU, hardware FPU** (`solver/mat_arm.c`; 9,060 B, 5,464 B placed)
 
 - The matrix is cut into 40 x 40 **tiles** of 25 x 25 floats (2,500 B). Each
   tile sits in its own 4 KB virtual page: 1,600 pages = 6.4 MB, plus one page
@@ -1236,7 +1237,7 @@ its own), but the same binary is a guest on the other root.
   (10.4 MB combined), pages above 7 MB spill transparently to microSD.
 
 **`mat-riscv.elf`: iterative SOR with under-relaxation, software float**
-(`solver/mat_rv.c`; 29,580 B, 10,856 B placed, much of it libgcc's float code)
+(`solver/mat_rv.c`; 29,740 B, 10,880 B placed, much of it libgcc's float code)
 
 - Each matrix row is in its own 4 KB virtual page: 1,000 floats, then
   `b(i)`. 1,000 pages = 4 MB.

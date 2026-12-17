@@ -106,7 +106,7 @@ _cfg_check ("app_area_align must be a power of two, at least 8" ${CFG_APP_AREA_A
 math (EXPR _ab "${CFG_APP_AREA_BASE} % ${CFG_APP_AREA_ALIGN}")
 math (EXPR _ae "${CFG_APP_AREA_BASE} + ${CFG_APP_AREA_KB} * 1024")
 _cfg_check ("app_area_base must be aligned to app_area_align" ${_ab} EQUAL 0)
-_cfg_check ("the app area must lie in PSRAM's free gap 0x11080000-0x110FFFFF (L2 tables below, swap above), at least 4 KB" ${CFG_APP_AREA_BASE} GREATER_EQUAL 285736960 AND ${_ae} LESS_EQUAL 286261248 AND ${CFG_APP_AREA_KB} GREATER_EQUAL 4)
+_cfg_check ("the app area must lie in PSRAM's free gap 0x11080000-0x110FFFFF (L2 tables below, swap above), at least 320 KB (256 KB for the cached apps' globals, the rest for loaded code)" ${CFG_APP_AREA_BASE} GREATER_EQUAL 285736960 AND ${_ae} LESS_EQUAL 286261248 AND ${CFG_APP_AREA_KB} GREATER_EQUAL 320)
 _cfg_check ("app_area_blocks must be at least 2" ${CFG_APP_AREA_BLOCKS} GREATER_EQUAL 2)
 math (EXPR _lw "${CFG_LIB_WINDOW_KB} % 4")
 math (EXPR _la "${CFG_LIB_AREA_KB} % 4")

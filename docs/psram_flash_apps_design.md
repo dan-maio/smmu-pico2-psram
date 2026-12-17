@@ -110,6 +110,9 @@ to the code arena if it is not writable (`SHF_WRITE` clear: `.text`,
 `.bss`, `.init_array`, `.fini_array`). The sorted `.ARM.exidx` table goes
 to the code arena. `module::used` becomes one value per arena. A single
 arena stays possible (both the same), so the change is backward compatible.
+*As implemented: `load_no_init` is unchanged; patch 0004 adds
+`reloc::load_split_no_init` and patch 0005 `reloc::load_split_set_no_init`
+(a library group), each with a code area and a data area.*
 
 Pointers between the two areas are plain absolute or PC-relative values:
 ARM uses `R_ARM_ABS32` literals (`-mlong-calls`), RISC-V `auipc` pairs that
@@ -127,6 +130,10 @@ or PSRAM are no problem.
     Section 6.2), freed when it ends;
   - the **globals of each app in the flash cache**, a fixed block per app,
     kept as long as the app stays in the cache.
+
+  *As implemented: two allocators, a fixed split: the first 256 KB for
+  loaded code, the last 256 KB (`Cache Data`) for the cached apps'
+  globals.*
 - Accessed through the **cached** alias only, so both cores see the same
   bytes; the swap DMA uses the uncached alias of other addresses.
 - **The file is read into the top of the largest free block** (implemented;
@@ -141,8 +148,9 @@ that fits in the cache runs at full speed; code that does not waits for the
 QSPI bus. The globals of an app in the flash cache are in PSRAM, behind the
 same cache; its stack and heap are in SRAM. To be measured (Section 11):
 MAT-ARM, CPPEH and the self-test, with code in SRAM, PSRAM and flash. An app
-that needs SRAM speed can ask for it (`UNIX_CODE_IN_SRAM`, Section 5.2): it
-is then loaded entirely into the pool, as today, and never cached.
+that needs SRAM speed could ask for it (`UNIX_CODE_IN_SRAM`, Section 5.2): it
+would then be loaded entirely into the pool, as today, and never cached.
+*Not implemented: there is no such flag, and every app is cached.*
 
 # 5. Variable-size slots
 
@@ -186,7 +194,8 @@ UNIX_APP_NEEDS (.stack = 8192, .heap = 32768, .thread_stack = 4096);
   own, `.unix_needs` (the loader reads it from the file, like the symbol
   table; the compiler marks the section allocated, so its 24 bytes are
   also placed, unused). Fields: a magic and version, `stack`, `heap`,
-  `thread_stack`, and flags (`UNIX_CODE_IN_SRAM`).
+  `thread_stack`, and flags (planned: `UNIX_CODE_IN_SRAM`; none is
+  defined, the field is 0).
 - **Defaults** (Section 12): main stack 16 KB (what every app has today),
   heap 8 KB, second-thread stack 4 KB.
 - The loader rounds each value up to 32 bytes and caps it (e.g. 64 KB for a
@@ -229,6 +238,13 @@ One function in SRAM (`.sram_text`), used for every erase and program:
 A cache fill is many such steps, one sector erase or one page program
 each, so the system runs (and the UART is read) between them.
 
+*As implemented (Section 9, steps 3 to 5): the writer is
+`tlb_smmu/src/ports/flash_rp2350.cpp` in `.data.ramfunc`, one call per
+sector (an erase and 16 page programs); a native Core 1 leaves scheduling
+(`cpu_online`) and spins on a park flag, not a FIFO message; no swap lock
+is needed (a swap transfer runs under `tlb_port_lock` with interrupts
+masked); the QSPI pads, CS0's timing and CS1's registers are kept.*
+
 ## 6.2 The code cache
 
 **`exec NAME`:**
@@ -253,7 +269,7 @@ each, so the system runs (and the UART is read) between them.
      is single: one instance at a time from flash);
    - when the store has no room even after dropping old entries that are
      not running;
-   - when the app asks for SRAM (`UNIX_CODE_IN_SRAM`).
+   - when the app asks for SRAM (`UNIX_CODE_IN_SRAM`; not implemented).
 
 **Cost of a miss:** for 20 KB of code, about 5 sector erases and 80 page
 programs: about 0.3 s more on that one `exec` (typical times; the chip's
@@ -288,10 +304,13 @@ stale or not, free space); `flash rm NAME`; `flash clear`.
     (copy-on-write: a written page then goes to swap like any other). Each
     access traps like any VRAM access; the point is a VRAM address, private
     writes, and freeing the mapping with `munmap`, all with no swap space.
+    *As implemented: `sys_flash_mmap` has no protection argument; the view
+    is always read-only (`TLB_PROT_READ`).*
 
 ## 6.4 The app store
 
-- 12 MB at `0x10400000`–`0x10FFFFFF` (CMake option `APP_STORE_MB`; the
+- 12 MB at `0x10400000`–`0x10FFFFFF` (`app_store_base`, `app_store_mb` in
+  `os_config.json`; the
   start leaves the kernel room to grow and is erased by nobody else).
 - **One store for all apps:** every cached app and every data file has its
   own **extent** in it, a run of 4 KB sectors (4 KB is the erase unit).
@@ -314,6 +333,9 @@ stale or not, free space); `flash rm NAME`; `flash clear`.
   1 to 0 without an erase). When the directory copy in use is full (256
   entries written since it was erased), the live entries are copied to the
   other copy, and the old one is erased: 4 sector erases per 256 fills.
+  *As implemented: every change writes the whole other copy (4 sector
+  erases per change), its superblock last; Section 9. An entry keeps a
+  hash of the name; the name is in the extent's header.*
 - Extents are 4 KB aligned, first fit. When there is no room, entries of
   apps that are not running are dropped, oldest first. A sector is erased
   only when it is reused (flash endures about 100,000 erases per sector).
@@ -333,10 +355,10 @@ stale or not, free space); `flash rm NAME`; `flash clear`.
 
 | Part | Change |
 |---|---|
-| SCL (patch 0004) | two arenas in `load_no_init`; `module::used` per arena |
+| SCL (patches 0004, 0005) | `load_split_no_init`, `load_split_set_no_init`: a code area and a data area |
 | `main.cpp` | process table + pool; the PSRAM app area; `exec` with the code cache; `flash`, `flash put`, `flash rm`, `flash clear`; `sys_flash_map`, `sys_flash_mmap`; `free` shows pool, app area, store |
-| new `flash_op.c` (SRAM) | the flash-safe writer, Core 1 parking, the JEDEC id |
-| new `app_store.cpp` | the directory, extents, keys, build id |
+| new `tlb_smmu/src/ports/flash_rp2350.cpp` (SRAM) | the flash-safe writer (planned as `flash_op.c`; no JEDEC id) |
+| `main.cpp` (planned as `app_store.cpp`) | Core 1 parking, the directory, extents, keys, build id |
 | `rp2350_uos_smp.cpp` | app area constants; `sdbench` scratch from the app area |
 | libunix | `UNIX_APP_NEEDS`, `unix_needs_t`; `sys_flash_map`, `sys_flash_mmap` |
 | `unix_abi.h` | the two calls appended; `unix_needs_t` |
@@ -387,7 +409,8 @@ the board, and committed on its own.
 - `os_config.json`: `app_image_kb` is gone; `default_stack_kb` 16,
   `thread_stack_kb` 4, `default_heap_kb` 8; the pool is per root,
   `sram_pool_kb_arm` 184 and `sram_pool_kb_riscv` 164 (so the RISC-V
-  µOS++ heap keeps the rest of RAM: 53,168 B). libtlb_smmu's thread binds
+  µOS++ heap keeps the rest of RAM: 53,168 B then, 44,976 B after steps
+  3–5). libtlb_smmu's thread binds
   are sized from the file: `TLB_MAX_THREAD_BINDS` = `max_procs × (2 +
   uos_threads_per_proc)` = 24 (configure refuses more than 64).
 - `main.cpp`: the process table entry is bookkeeping only (2,980 B on
@@ -417,8 +440,8 @@ the board, and committed on its own.
   growing heap below, it no longer needs to).
 - Self-test: 6 `case` apps at once (3 native, 3 guests), then `kill all`
   and the pool empty again (4 checks); "zero leaked SRAM pool blocks" (1).
-  `UNIX_CODE_IN_SRAM` is defined in the record (flags) but not used yet:
-  without the code cache (step 4) there is nothing to opt out of.
+  The record's `flags` field is 0: no flag is defined (`UNIX_CODE_IN_SRAM`
+  stayed a plan, also after step 4).
 
 **After step 2: the heap grows, and overflows into PSRAM** (asked for
 after step 2; board, `--all`: ARM 148 pass, RISC-V 141 pass):
@@ -519,6 +542,10 @@ RISC-V 150 pass / 0 fail):
   later guests never started and `kill` waited forever. A flash park that
   times out, and a `kill` still waiting after 3 s, print the supervisor's
   state (`[guest] ...`).
+- **The self-test** (with `calc-arm.elf` on the card, so `--all`) runs
+  `flash clear` before its cache checks: every such boot empties the
+  store, data files included, and the apps are cached again as they run.
+  A hit across a reboot is not tested.
 
 # 10. Limits that remain
 
@@ -534,22 +561,22 @@ RISC-V 150 pass / 0 fail):
   on RISC-V); heaps of native ARM apps can also use the 1 MB PSRAM heap
   area. An ARM guest's heap (RISC-V root) does not grow.
 - Code can never run from VRAM.
+- The flash chip is not identified (no JEDEC id): the writer uses the
+  standard 4 KB erase and 256 B program commands through the boot ROM.
 
 # 11. What the OS finds out by itself (no probe needed)
 
 The system never depends on a debug probe: OpenOCD only flashes the kernel
 image. Everything `flash_op` needs, the OS reads on the board itself:
 
-1. **The QMI settings** (timing, read and write format and command, for
-   both chip selects): `flash_op` reads them right before each write, keeps
-   them in RAM, and writes them back after (pico-sdk does the same for chip
-   select 1). If the boot left flash in continuous-read mode (mode bits, no
-   command byte), restoring the registers is not enough: the OS then sends
-   one quad read with the mode bits, in direct mode, so the chip is back in
-   that mode before XIP resumes.
-2. **The flash chip's JEDEC id** (command `0x9F`, sent by the same SRAM
-   routine): printed at boot and by `uname`, so its real erase and program
-   times can be looked up in its datasheet.
+1. **The QMI settings**: the writer reads the QSPI pads, CS0's timing and
+   CS1's (PSRAM) five registers right before each write, keeps them in
+   SRAM, and writes them back after (as the pico-sdk does). Flash goes back
+   into XIP through the boot ROM's own XIP setup code (a copy of boot RAM),
+   or `flash_enter_cmd_xip` when there is none, so the read mode the boot
+   chose is set again.
+2. **The flash chip's JEDEC id**: planned (command `0x9F`, printed at boot
+   and by `uname`), not implemented.
 3. **The mailbox** (computed): 72 B + 80 B per task slot: 392 B with 4
    slots, 552 B with the 6 of step 2, within the 1 KB at `0x2007F000`.
 4. **Speed:** MAT-ARM's time and the boot self-test time with code in
@@ -560,9 +587,9 @@ image. Everything `flash_op` needs, the OS reads on the board itself:
 | Question | |
 |---|---|
 | How code gets into flash | **decided:** automatic code cache at `exec` |
-| Flash in the VRAM machinery | **decided:** read-only (copy-on-write) VRAM views of data files in flash |
+| Flash in the VRAM machinery | **done:** read-only VRAM views of data files in flash (copy-on-write not offered) |
 | PSRAM | **decided:** swap tier kept at 7 MB, then 6.5 MB for the library windows (option A, done), then 5.5 MB on the ARM root for the apps' 1 MB heap area (done) |
-| App store location and size | proposed: `0x10400000`, 12 MB, shared by all apps |
+| App store location and size | **done:** `0x10400000`, 12 MB, shared by all apps |
 | Directory | **decided:** 256 entries (apps and data files) |
 | Default needs of an app | **decided:** main stack 16 KB, heap 8 KB, second-thread stack 4 KB |
 | Pool size | **decided:** 184 KB on ARM, 164 KB on RISC-V (its µOS++ heap keeps the rest) |
@@ -574,8 +601,10 @@ image. Everything `flash_op` needs, the OS reads on the board itself:
 **Libraries, stage A (implemented, `libraries.md`):** `.lib` files on the
 SD card, loaded at each exec. Their code comes after the app's code in
 its PSRAM app-area block (not flash yet), and their globals go in the
-slot's 64 KB PSRAM window. Stage B (`flash_op`) and stage C (code in the
-flash store, `lib ls` / `lib rm`) are still to do. Differences from the
+slot's 64 KB PSRAM window. Stage B (the flash writer) is done (step 3).
+Stage C is done only in part: a cached app carries its libraries' code in
+its own extent (step 4); there is no store of libraries on their own and
+no `lib ls` / `lib rm`. Differences from the
 plan below, as agreed:
 - **Cycles are supported.** Mutually importing libraries are loaded as one
   group (SCL patch 0005).
@@ -801,7 +830,7 @@ free the slot.
 
 ## Memory map: general configuration and use
 
-Today's addresses (`--all` builds); *planned* marks what this design adds.
+Today's addresses (`--all` builds).
 
 ### SRAM (512 KB at `0x20000000`): the OS's data, the process pool
 

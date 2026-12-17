@@ -92,7 +92,7 @@ memory** (`0x6FF00000`–`0x6FFFFFFF`), a **FAT32 filesystem**, and its own
 | Virtual address window | 256 MB (`0x60000000`–`0x6FFFFFFF`), 4 KB pages | 255 MB private / ASID + 1 MB global SHM |
 | Page tables & Soft-TLB | 2-level demand `L1 → L2` (PSRAM) + per-core 32-entry 2-way ASID TLB | `~2.12 µs` TLB hit (`2.13×` vs 1-entry cache), `0 B` SRAM for L2 |
 | 3-tier memory backing | 128 KB SRAM cache + **5.5 MB (ARM) / 6.5 MB (RISC-V) PSRAM DMA (125 MHz)** + **1 GB microSD** | PSRAM **56.3 / 44.9 MB/s** (ARM), **54.1 / 43.5 MB/s** (RV32); SD **3.44 MB/s** SPI1 (default) / **4.93 MB/s** opt-in PIO 4-bit SDIO |
-| Dual-root SMP + cross-ISA | Unpinned µOS++ IIIe SMP; live `ARCHSEL` Core 1 switch | boot self-test with all 35 apps and 18 libraries: **140 checks** (`--all`, ARM root; 136 on the RISC-V root); `mux.py` and `test-shell.py` pass on both roots |
+| Dual-root SMP + cross-ISA | Unpinned µOS++ IIIe SMP; live `ARCHSEL` Core 1 switch | boot self-test with all 35 apps and 18 libraries: **157 checks** (`--all`, ARM root; 150 on the RISC-V root); `mux.py` and `test-shell.py` pass on both roots |
 | Real 1000×1000 float solvers | `mat-arm.elf` (6.4 MB, hw FPU) & `mat-riscv.elf` (4.0 MB, soft-float) | **23.6 s** (`mat-arm`) & **13.4 s** (`mat-riscv`), `max\|x-x_true\| < 5e-6 PASS`, `0` SD wear |
 
 *Codebase involved:*
@@ -547,7 +547,7 @@ cold 4 KB pages onto a dedicated raw partition on the onboard microSD card:
 *Codebase involved:*
 
 - swap bitmap/allocator in `tlb_core.c` and port init
-- partition base `part2_lba` in `backend_sdcard.cpp`/`backend_sdio_pio.cpp`
+- partition base (`swap_lba` found at probe, `base_lba` in the backend context) in `backend_sdcard.cpp`/`backend_sdio_pio.cpp`
 - constants in `tlb_smmu.h` (`TLB_MAX_SWAP_SLOTS`) and `uos_smp.h`
 
 *Explanation: One bitmap tracks free/used status for both tiers. Low slot numbers map to PSRAM; high slot numbers convert to a byte offset inside SD Partition 2, and dividing by 512 gives the starting sector; each 4 KB page spans eight 512-byte sectors.*
@@ -557,7 +557,8 @@ cold 4 KB pages onto a dedicated raw partition on the onboard microSD card:
 1. **Zero-FS-corruption MBR discovery at boot (`backend_sdcard.cpp`):** the
    driver reads Sector 0 (MBR), checks `0x55AA`, and scans the four primary
    entries for Linux swap (`type == 0x82`, `>= 16 MiB`). It locks onto
-   `part2_lba` (capped at `1,024 MiB`), leaving Partition 1 (`FAT32`, mounted
+   that partition's first sector (`swap_lba`, then `base_lba` of the
+   backend; capped at `1,024 MiB`), leaving Partition 1 (`FAT32`, mounted
    by `fat32.cpp`) completely untouched by paging traffic.
 
 *Codebase involved:*
@@ -584,7 +585,7 @@ cold 4 KB pages onto a dedicated raw partition on the onboard microSD card:
 *Explanation: The 32 KB bitmap has one bit per 4 KB slot across the full 1 GB. The allocator searches the bit array for the first zero bit using the CPU’s count-trailing-zeros instruction; PSRAM bits come first. Only when those bits are exhausted does it walk a rotating pointer through SD slots to avoid repeatedly hitting the same area.*
 
 3. **One multi-block transfer per 4 KB page:** each 4 KB page equals exactly
-   **8 consecutive 512-byte sectors** (`LBA = part2_lba + (soff >> 9)`),
+   **8 consecutive 512-byte sectors** (`LBA = base_lba + (soff >> 9)`),
    transferred in a single SD transaction:
 
 *Codebase involved:*
@@ -748,16 +749,15 @@ concurrent processes** (`kMaxProcs`, `max_procs` in `os_config.json`):
 - shell implementation in `tests/rp2350-unix-lite/main.cpp` (`kMaxProcs`, the process table and SRAM pool, line-editor/parser)
 - terminal scripts under `rp2350-unix-mixt/`
 
-*Explanation: The shell reads/edit commands interactively with history and control keys, and it can keep up to four process slots active simultaneously without blocking the prompt on one app.*
+*Explanation: The shell reads/edit commands interactively with history and control keys, and it can keep up to six processes active simultaneously without blocking the prompt on one app.*
 
 | Group | Commands | Purpose |
 |------------------|----------------------------------|------------------------------------------------|
 | Files (FAT32 Part 1) | `ls`, `cat <f>`, `write <f> <txt>`, `rm <f>` | Inspect and edit files on the SD card |
 | Host file transfer | `rx <f> <sz>`, `tx <f>` | CRC32-checked UART0 upload/download (`xfer.py`) |
-| Process control | `exec <bin>`, `spawn <b1..b4>`, `ps`, `kill <id\|name\|all>`, `wait` | Launch any mix of ARM + RV32 binaries; prompt returns immediately |
-| Memory & IPC | `free`, `shm [rm\|clear]`, `vtest`, `sdbench` | Live SRAM/PSRAM/SD/TLB counters, SHM segments, 16 MiB `new[]` test, 256 KB SD + PSRAM DMA benchmark |
-| System & terminals | `uname`, `arch`, `mux [on\|off]`, `help`, `exit` | Root ISA/clocks, live `ARCHSEL_STATUS` & switch count, framed mux mode |
-| Files (FAT32 Part 1) | `ls`, `cat <f>`, `write <f> <txt>`, `rm <f>` | Inspect and edit files on the SD card |
+| Process control | `exec <app> [args]`, `spawn <a1..a6>`, `ps`, `kill <id\|name\|all>`, `wait` | Launch any mix of ARM + RV32 `.ELF` apps; prompt returns immediately |
+| Memory & IPC | `free`, `shm [rm\|clear]`, `vtest`, `sdbench`, `flash [ls\|test\|put <f> [name]\|rm <name>\|clear]` | Live SRAM/PSRAM/SD/TLB counters, SHM segments, 16 MiB `new[]` test, 256 KB SD + PSRAM DMA benchmark, the flash app store (code cache, data files) |
+| System & terminals | `uname`, `arch`, `echo <txt>`, `mux [on\|off]`, `help`, `exit` | Root ISA/clocks, live `ARCHSEL_STATUS` & switch count, framed mux mode |
 
 *Codebase involved:*
 
@@ -1100,7 +1100,7 @@ folder, and CMake recompiles only what the change affects:
 | `SYS_KHZ` | `250000` | RP2350 system clock (`250 MHz`); PSRAM QMI auto-tunes to `125 MHz` |
 | `SD_PIO_SDIO` | `OFF` (`--spi`) | `OFF` = hardware `SPI1` (default, zero power-cycle quirks); `ON` = opt-in `PIO0` 4-bit SDIO (`--sdio`) |
 | `SD_SPI_MHZ` | `42` (`41.66 MHz`) | microSD bus clock (`25`, `32`, or `42` MHz) |
-| `INTERACTIVE_SHELL` | `ON` (presets, `shell.sh`) | `ON` = run the boot self-test (140 checks on the ARM root, 136 on the RISC-V root, with all 35 apps and 18 libraries, `--all`) then open interactive board shell; `OFF` = automated exit via `run.sh` |
+| `INTERACTIVE_SHELL` | `ON` (presets, `shell.sh`) | `ON` = run the boot self-test (157 checks on the ARM root, 150 on the RISC-V root, with all 35 apps and 18 libraries, `--all`) then open interactive board shell; `OFF` = automated exit via `run.sh` |
 | `frames_kb` (`os_config.json`, not `-D`) | `128` | Resident SRAM frame pool (`32 × 4 KB` frames) |
 | `UNIX_SWAP_KIND` | `TLB_SWAP_TIERED` | PSRAM fast swap (5.5 MB ARM, 6.5 MB RISC-V) + 1 GB microSD cold spill (override with `-DEXTRA_DEFS=UNIX_SWAP_KIND=TLB_SWAP_SDCARD` or `TLB_SWAP_PSRAM`) |
 
@@ -2017,7 +2017,7 @@ optimized step by step:
 
 *Explanation: OpenOCD programs/verifies Flash and can inspect the target over SWD. The rescue reset makes the chip halt in boot ROM before firmware can switch architectures, restoring debug access.*
 
-- **ET_REL (relocatable ELF object):** What `gcc -r` produces: sections, symbols and relocations, not yet at a fixed address. Every app is one; the OS places it into a process slot and fixes its addresses at `exec`.
+- **ET_REL (relocatable ELF object):** What `gcc -r` produces: sections, symbols and relocations, not yet at a fixed address. Every app is one; the OS places it (PSRAM app area or flash code cache, SRAM pool) and fixes its addresses at `exec`.
 
 *Codebase involved:*
 

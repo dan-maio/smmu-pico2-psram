@@ -14,7 +14,7 @@ import re
 import sys
 
 APP_MAX = 40959  # CMake passes --max: the root's SRAM pool - 1 (os_config.json)
-LIB_MAX = 262144  # half the 512 KB app area: the app and its other libraries need room too
+LIB_MAX = 131072  # half the app area's 256 KB code part: the app and its other libraries need room too
 
 def c_array(var, data):
     return (f"static const uint8_t {var}[{len(data)}] = {{ "

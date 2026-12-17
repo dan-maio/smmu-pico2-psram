@@ -2313,6 +2313,8 @@ blk_used (blk_area_t& a)
 constexpr unsigned kMaxCachedApps = 48u;
 constexpr uint32_t kCacheDataBytes = 256u * 1024u;
 constexpr uint32_t kCodeAreaBytes  = kAppAreaBytes - kCacheDataBytes;
+static_assert (kAppAreaBytes >= kCacheDataBytes + 64u * 1024u,
+               "os_config.json: app_area_kb must be at least 320 (256 KB of cached apps' globals + 64 KB of code)");
 static blk_t      s_area_v[kAppAreaBlocks];
 static mutex      s_area_mtx{ "app-area" };
 static blk_area_t s_area{ kAppAreaBase, kCodeAreaBytes, kAppAreaAlign,
@@ -2806,13 +2808,19 @@ flash_txn_end (void)
 
 /* Erase and program one 4 KB sector from an SRAM buffer. */
 static void
-flash_sector_write_raw (uint32_t offset, const uint8_t* data)
+flash_sector_write_raw (uint32_t offset, const uint8_t* data, bool page0_last = false)
 {
+  /* page0_last: the pages in the order 1..15, 0 (a directory copy's
+   * superblock is in page 0 and must be the last thing written). */
+  constexpr unsigned kPages = MU_FLASH_SECTOR / MU_FLASH_PAGE;
   s_flash_ops[0] = mu_flash_op{ offset, MU_FLASH_SECTOR, nullptr };
-  for (unsigned i = 0u; i < MU_FLASH_SECTOR / MU_FLASH_PAGE; ++i)
-    s_flash_ops[1u + i]
-        = mu_flash_op{ offset + i * MU_FLASH_PAGE, MU_FLASH_PAGE,
-                       data + i * MU_FLASH_PAGE };
+  for (unsigned i = 0u; i < kPages; ++i)
+    {
+      const unsigned pg = page0_last ? (i + 1u) % kPages : i;
+      s_flash_ops[1u + i]
+          = mu_flash_op{ offset + pg * MU_FLASH_PAGE, MU_FLASH_PAGE,
+                         data + pg * MU_FLASH_PAGE };
+    }
   mu_flash_run (s_flash_ops, 1u + MU_FLASH_SECTOR / MU_FLASH_PAGE);
 }
 
@@ -2846,16 +2854,21 @@ store_rel (uint32_t offset) /* an app-store offset -> a flash offset */
 }
 
 /* Write a new directory copy with `add` (one entry, or null) and `drop`
- * (indices). The superblock goes last; the other copy stays valid until
- * then. */
+ * (indices). The superblock (entry 0, the first page of sector 0) goes
+ * last: sectors 1..3 first, then sector 0 with its first page programmed
+ * after the others. Until that page is written the new copy has no valid
+ * superblock (the erase took the old one), so a power cut leaves the other
+ * copy in use. */
 static int
 dir_commit (const flash_dir_ent* add, unsigned add_idx,
             const unsigned* drop, unsigned ndrop)
 {
   const int      dst = (s_dir_copy < 0) ? 0 : 1 - s_dir_copy;
   const uint32_t gen = s_dir_gen + 1u;
-  for (unsigned sec = 0u; sec < kFlashDirBytes / MU_FLASH_SECTOR; ++sec)
+  constexpr unsigned kSecs = kFlashDirBytes / MU_FLASH_SECTOR;
+  for (unsigned k = 1u; k <= kSecs; ++k)
     {
+      const unsigned sec = k % kSecs; /* 1, 2, 3, then 0 */
       std::memset (s_flash_stage, 0xFF, MU_FLASH_SECTOR);
       if (s_dir_copy >= 0)
         std::memcpy (s_flash_stage,
@@ -2889,7 +2902,7 @@ dir_commit (const flash_dir_ent* add, unsigned add_idx,
         }
       flash_sector_write_raw (store_rel (static_cast<uint32_t> (dst) * kFlashDirBytes
                                          + sec * MU_FLASH_SECTOR),
-                              s_flash_stage);
+                              s_flash_stage, sec == 0u);
     }
   s_dir_copy = dst;
   s_dir_gen  = gen;

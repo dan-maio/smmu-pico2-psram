@@ -113,27 +113,27 @@ def mem_sram():
     s.text(410, 24, "SRAM (512 KB at 0x20000000): the OS's data and the process pool", 14, weight="bold")
     arm = [
         ("0x20000000", 30, "os", [".data / .bss of the OS"]),
-        ("0x20006000", 112, "vm", ["TLB page frames (s_frames)", "128 KB: 32 frames of 4 KB",
+        ("0x20007000", 112, "vm", ["TLB page frames (s_frames)", "128 KB: 32 frames of 4 KB",
                                    "hold the resident VRAM pages"]),
-        ("0x20026000", 150, "app", ["SRAM pool (s_pool) 184 KB", "one block per process:",
+        ("0x20027000", 150, "app", ["SRAM pool (s_pool) 184 KB", "one block per process:",
                                     "globals + heap + main stack", "(+ code without PSRAM);",
                                     "2nd-thread stacks, rx / tx buffer"]),
-        ("0x20054000", 64, "os", ["rest of .data / .bss: process", "table 6 x 3,068 B, TLB, buffers"]),
-        ("0x2006B820", 34, "os", ["µOS++ heap 16 KB"]),
-        ("0x2006F820", 26, "os", ["boot stack 8 KB"]),
-        ("0x20071820", 70, "free", ["free 49 KB"]),
+        ("0x20055000", 64, "os", ["rest of .bss: process table", "6 x 3,088 B, TLB, buffers"]),
+        ("0x2006D9A0", 52, "os", ["µOS++ heap 32 KB", "(the shell's 16 KB stack)"]),
+        ("0x200759A0", 26, "os", ["boot stack 8 KB"]),
+        ("0x200779A0", 52, "free", ["free 25 KB"]),
         ("0x2007E000", 30, "guest", ["rv_sup 4 KB", "(RISC-V guests on Core 1)"]),
         ("0x2007F000", 30, "guest", ["mailbox 1 KB + rv_sup stack 3 KB"]),
     ]
     rv = [
         ("0x20000000", 40, "os", [".data / .bss of the OS"]),
-        ("0x20009500", 140, "app", ["SRAM pool (s_pool) 164 KB", "one block per process:",
+        ("0x2000A6C0", 140, "app", ["SRAM pool (s_pool) 164 KB", "one block per process:",
                                     "globals + heap + main stack", "(+ code without PSRAM);",
                                     "2nd-thread stacks, rx / tx buffer"]),
-        ("0x20032500", 30, "os", ["process table 6 x 3,020 B, ..."]),
-        ("0x20038000", 112, "vm", ["TLB page frames (s_frames)", "128 KB: 32 frames of 4 KB"]),
-        ("0x20058000", 64, "os", ["rest of .bss,", "irq + boot stacks (16 KB)"]),
-        ("0x2006D050", 60, "os", ["µOS++ heap 52 KB", "(the rest of RAM)"]),
+        ("0x200336C0", 30, "os", ["process table 6 x 3,040 B, ..."]),
+        ("0x2003A000", 112, "vm", ["TLB page frames (s_frames)", "128 KB: 32 frames of 4 KB"]),
+        ("0x2005A000", 64, "os", ["rest of .bss,", "irq + boot stacks (16 KB)"]),
+        ("0x2006F050", 60, "os", ["µOS++ heap 44 KB", "(the rest of RAM)"]),
         ("0x2007A000", 70, "guest", ["arm_sup 20 KB", "(ARM guests on Core 1,", "their C++ runtime)"]),
         ("0x2007F000", 30, "guest", ["mailbox 1 KB + arm_sup stack 3 KB"]),
     ]
@@ -150,7 +150,7 @@ def mem_psram():
     s.text(410, 24, "PSRAM (8 MB): 0x11000000 cached, 0x15000000 uncached (offsets below)", 14, weight="bold")
     arm = [
         ("0 KB", 50, "vm", ["L2 page tables 512 KB", "256 x 2 KB: the 256 MB window"]),
-        ("512 KB", 50, "app", ["app area 512 KB (cached)", "app code, one block per app"]),
+        ("512 KB", 50, "app", ["app area 512 KB (cached): 256 KB", "loaded code, 256 KB cached apps' globals"]),
         ("1 MB", 50, "app", ["library data windows (cached)", "64 KB x max_procs, 512 KB"]),
         ("1.5 MB", 60, "app", ["apps' heap area 1 MB (cached)", "heaps grow here when the", "SRAM pool is full"]),
         ("2.5 MB", 200, "vm", ["swap tier 5.5 MB (uncached, DMA)", "1,408 slots: 4 KB VRAM pages",
@@ -158,7 +158,7 @@ def mem_psram():
     ]
     rv = [
         ("0 KB", 50, "vm", ["L2 page tables 512 KB"]),
-        ("512 KB", 50, "app", ["app area 512 KB (cached)"]),
+        ("512 KB", 50, "app", ["app area 512 KB (cached)", "the same split"]),
         ("1 MB", 50, "app", ["library data windows (cached)", "64 KB x max_procs, 512 KB"]),
         ("1.5 MB", 260, "vm", ["swap tier 6.5 MB (uncached, DMA)", "1,664 slots",
                                "(no heap area: native RISC-V", "apps have no heap)"]),
@@ -175,9 +175,9 @@ def mem_flash():
     s = Svg(820, 560)
     s.text(410, 24, "Flash (16 MB at 0x10000000, executed in place through the 16 KB XIP cache)", 14, weight="bold")
     flash = [
-        ("0x10000000", 60, "os", ["kernel image (OpenOCD)", "462 KB ARM / 480 KB RISC-V (--all)"]),
-        ("", 90, "free", ["free: room for the", "kernel to grow (~3.5 MB)"]),
-        ("0x10400000", 290, "planned", ["app store 12 MB", "(steps 4-5, libraries)"]),
+        ("0x10000000", 60, "os", ["kernel image (OpenOCD)", "820 KB ARM / 775 KB RISC-V (--all)"]),
+        ("", 90, "free", ["free: room for the", "kernel to grow (~3.2 MB)"]),
+        ("0x10400000", 290, "store", ["app store 12 MB", "(steps 3-5: code cache, data files)"]),
     ]
     column(s, 120, 70, 250, "flash", flash, "0x11000000")
     # zoom of the store
@@ -185,17 +185,17 @@ def mem_flash():
     store = [
         ("0x10400000", 34, "store", ["directory, copy A 16 KB"]),
         ("0x10404000", 34, "store", ["directory, copy B 16 KB"]),
-        ("0x10408000", 56, "app", ["app code cache", "one copy per app (code + constants)"]),
-        ("", 56, "app", ["library copies", "one per slot it is used in"]),
-        ("", 50, "planned", ["data files (flash put)", "mapped into VRAM"]),
+        ("0x10408000", 56, "app", ["app code cache: an extent per app", "header, code, globals image"]),
+        ("", 56, "app", ["its libraries' code,", "linked with that app"]),
+        ("", 50, "store", ["data files (flash put)", "XIP pointer or VRAM view"]),
         ("", 60, "free", ["free 4 KB sectors"]),
     ]
     column(s, zx, zy, zw, "the app store, in detail", store, "0x10FFFFFF")
     s.path(f"M370,220 L{zx},{zy}", dash=True)
     s.path(f"M370,510 L{zx},{zy + 290}", dash=True)
-    s.text(675, 470, "256 entries of 64 B, used alternately;", 10.5, fill="#555")
-    s.text(675, 485, "each entry written last, with a CRC", 10.5, fill="#555")
-    legend(s, 180, 540, ["os", "app", "store", "free", "planned"])
+    s.text(675, 470, "256 entries of 64 B; each change writes", 10.5, fill="#555")
+    s.text(675, 485, "the other copy, its superblock last", 10.5, fill="#555")
+    legend(s, 180, 540, ["os", "app", "store", "free"])
     s.save("mem-flash")
 
 
@@ -205,15 +205,15 @@ def mem_vram():
     vram = [
         ("0x60000000", 230, "vm", ["private to each process (its ASID)", "mmap, sys_vmalloc, .vram_bss",
                                    "(the self-test's 16 MB .vram_bss too)",
-                                   "planned: flash data files mapped",
-                                   "read-only or copy-on-write"]),
+                                   "flash data files mapped",
+                                   "read-only (sys_flash_mmap)"]),
         ("0x6FF00000", 50, "vm", ["shared memory 1 MB (shm_open)", "all apps, ASID 0"]),
     ]
     column(s, 130, 70, 290, "virtual addresses", vram, "0x70000000")
     # backing chain
     bx = 540
     s.text(bx + 110, 82, "where a page lives", 13, weight="bold")
-    boxes = [("vm", ["SRAM frames", "32 x 4 KB, resident"]), ("vm", ["PSRAM swap tier", "7 MB, DMA ~71-89 µs"]),
+    boxes = [("vm", ["SRAM frames", "32 x 4 KB, resident"]), ("vm", ["PSRAM swap tier", "5.5 / 6.5 MB, DMA ~71-89 µs"]),
              ("store", ["SD card partition 2", "1 GB, ~1-2 ms a page"])]
     y = 100
     for i, (k, l) in enumerate(boxes):

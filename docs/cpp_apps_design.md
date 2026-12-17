@@ -83,6 +83,7 @@ The patches:
 | `SCL-shared-new/0002` | `module::used` is the real end of what the loader put in the arena: alignment padding and the sorted `.ARM.exidx` table included (the heap began on top of that table before) |
 | `SCL-shared-new/0003` | RISC-V (RV32) relocatable objects: `EM_RISCV`, `SHT_RELA`, the RISC-V applier (`include/reloc/riscv-reloc.hpp`; Section 10) |
 | `SCL-shared-new/0004` | `reloc::load_split_no_init()`: the code (sections that are not writable, the sorted `.ARM.exidx`) to one area and the globals to another, each with a buffer and a run address (the address the code is linked for may differ from where it is written: for flash later). `module::code_run`, `data_run`, `data_used`, `exidx_base`, `exidx_count` |
+| `SCL-shared-new/0005` | `reloc::load_split_set_no_init()`: a group of modules (an app's libraries) loaded together into one code area and one data area, resolving each other's symbols, cycles included (`libraries.md`) |
 | `elf32_read_parse-new/0001` | `R_ARM_THM_JUMP24` to a Thumb function is a plain branch (GCC emits it for tail calls); the check was inverted |
 
 **Constructors are not run by the loader** (`load_no_init`): the loading
@@ -163,11 +164,11 @@ cut, with a warning. `spawn` passes only the name.
 | App | File | Placed |
 |---|---|---|
 | `oper-arm.elf` / `oper-riscv.elf` | 4,808 / 20,976 B | 3,068 / 7,940 B |
-| `tpc-arm.elf` / `tpc-riscv.elf` | 6,728 / 23,888 B | 3,312 / 8,888 B |
-| `mat-arm.elf` / `mat-riscv.elf` | 8,900 / 29,580 B | 5,440 / 10,856 B |
+| `tpc-arm.elf` / `tpc-riscv.elf` | 6,888 / 24,048 B | 3,336 / 8,912 B |
+| `mat-arm.elf` / `mat-riscv.elf` | 9,060 / 29,740 B | 5,464 / 10,880 B |
 | `cppdemo-arm.elf` | 6,268 B | 3,000 B |
 | `cppeh-arm.elf` | 7,608 B | 3,592 B |
-| `quiet-riscv.elf` (no `printf`) | 3,592 B | 824 B |
+| `quiet-riscv.elf` (no `printf`) | 3,752 B | 848 B |
 
 A RISC-V file is 3 to 4 times its placed size: the toolchain's libgcc was
 built with relaxation, so every branch in its soft-float routines carries a
@@ -285,8 +286,8 @@ app's registers and stack and Core 0 is a RISC-V core.
 
 ![Where an app lives: with PSRAM, its code is in the app area; without, everything is in its pool block](figures/slot-layout.svg){width=100%}
 
-- `s_procs` is bookkeeping only: 6 entries of 3,068 B on ARM, 3,020 B on
-  RISC-V *(measured)*. The memory is one block of the SRAM pool per
+- `s_procs` is bookkeeping only: 6 entries of 3,088 B on ARM, 3,040 B on
+  RISC-V *(measured after steps 3–5)*. The memory is one block of the SRAM pool per
   process (globals, heap, main stack; the code too without PSRAM), and a
   second block for the second thread's stack while that thread exists.
 - The heap follows the globals in the block: 8 KB by default (ARM apps;
@@ -376,9 +377,9 @@ app's registers and stack and Core 0 is a RISC-V core.
 | | ARM root | RISC-V root |
 |---|---|---|
 | RAM in the linker script | 504 KB (top 8 KB: `rv_sup`, mailbox, its stack) | 488 KB (top 24 KB: `arm_sup` 20 KB, mailbox, its stack) |
-| guest supervisor | `rv_sup.bin`, 3,136 B | `arm_sup.bin`, 18,392 B: the supervisor and the C++ runtime of ARM guests (libsupc++, the unwinder; built with `-ffunction-sections -Wl,--gc-sections`) |
+| guest supervisor | `rv_sup.bin`, 3,244 B | `arm_sup.bin`, 18,512 B: the supervisor and the C++ runtime of ARM guests (libsupc++, the unwinder; built with `-ffunction-sections -Wl,--gc-sections`) |
 | C++ runtime in the kernel | the full libsupc++ and the unwinder, about 14 KB of flash | none |
-| what is left | 51,168 B free above the stack (the µOS++ heap is a fixed 16 KB) | the µOS++ heap: 53,168 B |
+| what is left | 26,208 B free above the stack (the µOS++ heap is a fixed 32 KB) | the µOS++ heap: 44,976 B |
 
 The RISC-V root's µOS++ heap is what is left between its `.bss` and
 `arm_sup`. µOS++ allocates the 8 KB main and idle stacks from it before

@@ -228,8 +228,9 @@ is slower. `sys_vread` / `sys_vwrite` (one call per block) help most there.
 - **Floating point:** the hardware FPU. `arm_sup` enables it and saves the
   FP registers when it switches tasks.
 - **OS calls:** `arm_sup`'s `g_arm_api` table, through the mailbox.
-- **C++ runtime: in `arm_sup` (new; tested in QEMU, not yet on the
-  board).** ARM guests now get the same C++ runtime as native ARM apps,
+- **C++ runtime: in `arm_sup` (tested in QEMU and on the board: the
+  RISC-V root's self-test runs `cppdemo-arm.elf` and `cppeh-arm.elf` as
+  guests).** ARM guests now get the same C++ runtime as native ARM apps,
   but it runs on Core 1, inside `arm_sup` (`arm_sup/arm_rt.c`). A call is
   a plain function call on the same core, not a round trip to Core 0.
   - **Allocation:** `new` / `delete` and `malloc` / `free` on the slot
@@ -343,9 +344,10 @@ is slower. `sys_vread` / `sys_vwrite` (one call per block) help most there.
   library test apps run natively, the 5 ARM ones as guests with their ARM
   libraries (3 checks each).
 - Both roots: the flash writer on the app store's scratch sector, the
-  code cache (the first `exec calc-arm.elf` is a miss that caches it, the
-  second a hit that runs it from flash), and a data file put into and
-  dropped from the store.
+  code cache (`flash clear` first, so the whole store is emptied; then
+  the first `exec calc-arm.elf` is a miss that caches it, the second a hit
+  that runs it from flash), and a data file put into and dropped from the
+  store.
 - ARM root: the growing heap, from the SRAM pool and into PSRAM, and back
   (3 checks).
 - Both roots: step 2's 6 apps at once (3 native, 3 guests; with PSRAM
@@ -588,8 +590,8 @@ PSRAM app area and only the globals, the heap and the stack use the pool.
 ### 9.17 The RISC-V root's heap budget
 
 - **What:** the RISC-V root's µOS++ heap is what's left between its
-  `.bss` + stacks and `arm_sup`. It is 53,168 B now (with `max_procs` 6;
-  44,912 B with 8).
+  `.bss` + stacks and `arm_sup`. It is 44,976 B now (with `max_procs` 6,
+  after steps 3–5; before them 53,168 B, and 44,912 B with 8).
 - **Why:**
   - Every static buffer, and the `arm_sup` area, comes out of it.
   - µOS++ allocates its 8 KB thread stacks from it before `main`.

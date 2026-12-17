@@ -218,7 +218,7 @@ wait
 
 What to expect (from QEMU: `oper-arm.elf` under QEMU's Cortex-M33 board,
 `oper-riscv.elf` under QEMU's RISC-V `virt` board, each through the loader
-code of `main.cpp`; not yet on the RP2350):
+code of `main.cpp`; on the board the boot self-test runs both, `--all`):
 
 ```
 [OPER] add<int>(3, 4)          = 7
@@ -397,7 +397,7 @@ cd tests/rp2350-unix-mixt/tpc && make        # tpc-arm.elf, tpc-riscv.elf
 | `readelf -h` | `REL (Relocatable file)`; `ARM` / `RISC-V` |
 | `nm -u` | nothing (libunix imports nothing) |
 | `nm ... \| grep app_entry` | `T app_entry` (from libunix's `crt0`) |
-| size | `tpc-arm.elf` 6,728 B (3,312 placed), `tpc-riscv.elf` 23,888 B (8,888 placed) |
+| size | `tpc-arm.elf` 6,888 B (3,336 placed), `tpc-riscv.elf` 24,048 B (8,912 placed) |
 
 `make clean` removes the outputs. If the folder is somewhere else, give the
 paths: `make SDK=/path/tests/rp2350-unix-lite XPACKS_BIN=/path/xpacks/.bin`.
@@ -549,14 +549,14 @@ size.
 | App | File | Placed |
 |---|---|---|
 | `oper-arm.elf` / `oper-riscv.elf` | 4,808 / 20,976 B | 3,068 / 7,940 B |
-| `tpc-arm.elf` / `tpc-riscv.elf` | 6,728 / 23,888 B | 3,312 / 8,888 B |
-| `tsnd-arm.elf` / `tsnd-riscv.elf` | 7,124 / 24,624 B | 3,536 / 9,200 B |
-| `mat-arm.elf` / `mat-riscv.elf` | 8,900 / 29,580 B | 5,440 / 10,856 B |
+| `tpc-arm.elf` / `tpc-riscv.elf` | 6,888 / 24,048 B | 3,336 / 8,912 B |
+| `tsnd-arm.elf` / `tsnd-riscv.elf` | 7,340 / 24,868 B | 3,580 / 9,264 B |
+| `mat-arm.elf` / `mat-riscv.elf` | 9,060 / 29,740 B | 5,464 / 10,880 B |
 | `cppeh-arm.elf` | 7,608 B | 3,592 B |
 
 Without PSRAM, `mat-riscv.elf` needs the biggest block while it loads:
-its 29,580-byte file above the 10,856 placed bytes, about 40 KB; once
-loaded, it keeps 10,856 + 16 KB of stack (a RISC-V app has no heap).
+its 29,740-byte file above the 10,880 placed bytes, about 40 KB; once
+loaded, it keeps 10,880 + 16 KB of stack (a RISC-V app has no heap).
 
 ## 7.1 The flash code cache (with PSRAM)
 
@@ -843,7 +843,7 @@ CALC PID=5 CPU=0 ASID=1 SUM=340 OK
   done   [pid=5 cpus=... asid=1] calc-arm.elf   (exit 0x301)
 ```
 
-(from the source; not yet on the board).
+(from the source; the boot self-test runs `calc-arm.elf` on both roots, `--all`).
 
 # 12. C++ with a runtime: CPPDEMO and CPPEH (ARM apps, both roots)
 

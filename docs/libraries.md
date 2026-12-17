@@ -4,8 +4,10 @@ A library is code that several apps share without each one linking it in.
 It is a file on the SD card, `name-arm.lib` or `name-riscv.lib`, next to
 the apps. An app uses a library by calling its functions or using
 its data: nothing else is declared. This is stage A of "libraries in flash"
-(`psram_flash_apps_design.md`): library code still comes from the SD card
-on each exec. Stage C will keep it in the flash store.
+(`psram_flash_apps_design.md`): library files come from the SD card. An
+app's first `exec` (with PSRAM) also caches it in flash together with its
+libraries' code, linked for that app ("With the flash code cache" below);
+there is no store of libraries on their own.
 
 ## What a library is
 
@@ -17,15 +19,133 @@ without crt0, because it has no `main`.
 - Its undefined symbols are what it **imports**: from the OS, and from other
   libraries.
 
-```make
-x-arm.lib: x.c libunix
-	$(ARM_CC) $(ARM_FLAGS) $(C_FLAGS) $< \
-	    $(LIBUNIX)/build-arm/libunix-arm.a $(LIBUNIX)/build-arm/libgcc-app-arm.a -o $@.full
-	$(ARM_OBJCOPY) $(ARM_STRIP) $@.full $@
+How to build one, for both ISAs: the next section.
+
+## How to build a library
+
+The rules are in `tests/rp2350-unix-mixt/elf-app.mk` (shared with the
+apps) and `tests/rp2350-unix-mixt/libs/Makefile` (the libraries here).
+Use the compilers in `xpacks/.bin` (`xpm install`): `arm-none-eabi-gcc` /
+`-g++` and `riscv-none-elf-gcc` / `-g++`.
+
+**One command per library:** compile and partially link in one go
+(`-r`), then strip.
+
+```
+gcc  <ISA flags> <common flags> <language flags>  sources...  <libunix> <libgcc>  -o x-ISA.lib.full
+objcopy <strip flags> x-ISA.lib.full x-ISA.lib
 ```
 
-For RISC-V, use `$(RV_CC) $(RV_FLAGS)` and `libunix-rv.a -lgcc`, and name
-the file `x-riscv.lib`.
+**Common flags** (`ELF_COMMON`, both ISAs):
+
+| Flag | Why |
+|---|---|
+| `-Os` | small code: it is read from the card and placed in PSRAM or flash |
+| `-ffreestanding -nostdlib` | no libc, no startup files: libunix gives `printf`, `malloc`, the string functions and the calls into the OS |
+| `-fno-pic` | required: the loader applies absolute and PC-relative relocations and builds no GOT or PLT |
+| `-I$(LIBUNIX)` | `unix.h` and the other libunix headers |
+| `-r` | a partial link: the output stays one relocatable object, placed and relocated at `exec` |
+| `-Wl,--force-group-allocation -T apps/app_elf.ld` | merge C and C++'s many small sections (COMDAT groups too) into a few: the loader takes at most 48 sections |
+
+**ARM** (`ARM_FLAGS`): `-mcpu=cortex-m33 -mthumb -mfloat-abi=hard
+-mfpu=fpv5-sp-d16 -mlong-calls`.
+- Hard float, as the OS and every ARM app: the float ABIs must match.
+- `-mlong-calls`: every call goes through a 32-bit address, since the
+  library, the app and the OS may be far apart (SRAM, PSRAM, flash).
+
+**RISC-V** (`RV_FLAGS`): `-march=rv32imac_zicsr_zifencei_zba_zbb_zbs
+-mabi=ilp32 -mcmodel=medany -mno-relax -msmall-data-limit=0
+-fno-asynchronous-unwind-tables -fno-unwind-tables`.
+- `ilp32`: soft float (Hazard3 has no FPU); floats come from libgcc.
+- `-mcmodel=medany`: `auipc` pairs reach any address (±2 GB).
+- `-mno-relax`: the loader does not relax; the code stays as assembled.
+- `-msmall-data-limit=0`: no `gp`-relative small data (libgcc's small-data
+  sections are merged into the normal ones by `app_elf.ld`).
+- No unwind tables: RISC-V apps have no exceptions.
+
+**Language flags:**
+
+| Kind | Flags | ISAs |
+|---|---|---|
+| C | `-std=gnu11` (`C_FLAGS`) | both |
+| C++ without exceptions | `-std=gnu++20 -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit` (`CXX_FLAGS`) | ARM only |
+| C++ with exceptions, RTTI | `-std=gnu++20 -fexceptions -frtti` (`EH_FLAGS` in `libs/Makefile`) | ARM only |
+
+C++ libraries are ARM only: a RISC-V app has no C++ runtime. Their
+`new` / `delete`, exceptions and RTTI are imports, given by what runs the
+app (the table in "Names").
+
+**What to link in** (no crt0: a library has no `main`):
+
+| ISA | Libraries |
+|---|---|
+| ARM | `$(LIBUNIX)/build-arm/libunix-arm.a $(LIBUNIX)/build-arm/libgcc-app-arm.a` (`ARM_LIB_LIBS`): libgcc without its unwinder, since the OS has the only one |
+| RISC-V | `$(LIBUNIX)/build-rv/libunix-rv.a -lgcc` (`RV_LIB_LIBS`) |
+
+`make -C tests/rp2350-unix-lite/libunix` builds libunix for both ISAs.
+Don't add `-lm` (see "Names" for why); the exception is the math library
+itself, `m-ISA.lib`, built with `-u sinf -u cosf -u logf -u sqrtf -u log
+-lm` so those functions are pulled in and exported.
+
+**Strip** (`ARM_STRIP` / `RV_STRIP`): `--strip-unneeded -R .comment -R
+.ARM.attributes` (RISC-V: `-R .riscv.attributes`). The global symbols
+stay: they are the exports.
+
+**A template** (in a folder of `tests/rp2350-unix-mixt/`, next to `libs/`):
+
+```make
+ROOT ?= ../../..
+include ../elf-app.mk
+
+ARM_LIB_LIBS = $(LIBUNIX)/build-arm/libunix-arm.a $(LIBUNIX)/build-arm/libgcc-app-arm.a
+RV_LIB_LIBS  = $(LIBUNIX)/build-rv/libunix-rv.a -lgcc
+
+all: x-arm.lib x-riscv.lib
+
+x-arm.lib: x.c libunix
+	$(ARM_CC) $(ARM_FLAGS) $(C_FLAGS) $< $(ARM_LIB_LIBS) -o $@.full
+	$(ARM_OBJCOPY) $(ARM_STRIP) $@.full $@
+	rm -f $@.full
+
+x-riscv.lib: x.c libunix
+	$(RV_CC) $(RV_FLAGS) $(C_FLAGS) $< $(RV_LIB_LIBS) -o $@.full
+	$(RV_OBJCOPY) $(RV_STRIP) $@.full $@
+	rm -f $@.full
+```
+
+For a C++ library use `$(ARM_CXX)` with `$(CXX_FLAGS)` (or the
+exception flags) and build only `x-arm.lib`.
+
+**Check it** with `nm`: `T` / `D` / `B` are its exports, `U` its imports.
+
+```
+xpacks/.bin/arm-none-eabi-nm x-arm.lib
+xpacks/.bin/riscv-none-elf-nm x-riscv.lib
+```
+
+- Every global symbol is exported, including the libunix and libgcc
+  functions linked in (`atoi`, `__aeabi_dadd`, ...). An app that imports
+  such a name may get it from this library. Make helpers `static`.
+- `U __unix_sys` is normal: the loader gives each library group its own
+  pointer to the API table.
+- Each `U` must be given by what runs the app (OS, `arm_sup`) or by
+  another library of the same ISA on the card; else `exec` names it
+  (`unresolved import: ...`).
+
+**Rules:**
+- No `main`, no crt0.
+- No thread-locals (`thread_local`, `__thread`): the loader has no TLS.
+- Constructors and destructors are allowed (`.init_array` /
+  `.fini_array`): they run before the app's and after it.
+- Globals (`.data`, `.bss`) of all the libraries of one app must fit in a
+  library window (`lib_window_kb`, 64 KB, minus a 264-byte header); with
+  the code cache, in the app's `Cache Data` block.
+- A file of at most 128 KB (built in with `--all` / `--app`), and it must
+  fit in the app area's free gap below the app file at `exec`.
+
+**Install:** `./shell.sh --app path/x-arm.lib` builds it into the image
+(written to the card at every boot), or `./shell.sh --push path/x-arm.lib`
+copies it once. Then `exec` any app that calls it.
 
 ## Names
 
@@ -60,7 +180,8 @@ them from `m-arm.lib` / `m-riscv.lib` (`libs/m`): libm's `sinf`, `cosf`,
 `logf`, `sqrtf` and `log` with an `errno` of its own (ARM about 9 KB of
 code, RISC-V about 24 KB, soft float). It is found by symbol like any
 library; app names don't list it. `m-riscv.lib` (73,684 B) reaches the
-card with `--all` or `--app` (libraries up to 256 KB), or with
+card with `--all` or `--app` (libraries up to 128 KB, half the app area's
+code part), or with
 `shell.sh --push` (up to 164 KB) when the pool has a block that big free. C++ libraries are ARM only,
 because a RISC-V app has no C++ runtime.
 
@@ -113,12 +234,20 @@ app area). The libraries are of the app's ISA.
 Each process gets its own copy of a library: its code in the block and its
 globals in the window. Libraries are not shared between running apps yet.
 
+**With the flash code cache** (steps 4–5, `new_app.md` §7.1): an app's
+first `exec` measures the group as above, then links the libraries and
+the app for the app's flash extent and writes them there. Their globals
+then go in the app's own block of the PSRAM `Cache Data` area (after a
+`lib_hdr_t`), not in the slot's window. The cached copy records the size
+and CRC32 of each library file: a changed library makes the next `exec`
+a miss, which caches the app again.
+
 ## PSRAM
 
 | PSRAM offset | Size | Use |
 |---|---|---|
 | 0 – 512 KB | 512 KB | L2 page tables |
-| 512 KB – 1 MB | 512 KB | app area (app and library code) |
+| 512 KB – 1 MB | 512 KB | app area: 256 KB for loaded app and library code, 256 KB (`Cache Data`) for the globals of cached apps and their libraries |
 | 1 MB – 1.5 MB | 512 KB (`lib_area_kb`) | library windows, `lib_window_kb` (64 KB) per slot |
 | 1.5 MB – 2.5 MB | 1 MB (`psram_heap_kb`) | ARM root: the apps' heap area (heaps grow there when the SRAM pool is full); swap on the RISC-V root |
 | 2.5 MB – 8 MB | 5.5 MB | swap tier on the ARM root (1,408 slots of 4 KB); the RISC-V root's starts at 1.5 MB (6.5 MB, 1,664 slots) |
