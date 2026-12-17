@@ -2798,11 +2798,20 @@ flash_unpark_core1 (void)
   port_smp_ipi (1u);
 }
 
-/* Freeze times (item 13), in µs: the longest XIP-off call (Core 0's
- * interrupts off, nothing runs from flash or PSRAM), and the last and
- * longest transaction (Core 1 parked, from the park to the unpark). */
+/* Freeze times, in µs: the longest XIP-off call (Core 0's interrupts off,
+ * nothing runs from flash or PSRAM), and the last and longest time Core 1
+ * was parked for one (from the park to the unpark). Core 1 is parked per
+ * XIP-off call (at most one sector), not per transaction: between the
+ * calls it runs; nothing reads the sectors being written (a new extent or
+ * the directory copy not in use) until the transaction's end, which
+ * flushes the XIP cache. */
 static uint32_t g_xipoff_max_us, g_freeze_last_us, g_freeze_max_us;
-static uint32_t s_txn_c0;
+/* A park failed inside the transaction: its other operations are skipped
+ * (the flash is left as a power cut would leave it), and flash_txn_end()
+ * reports the failure. */
+static bool s_txn_failed;
+static bool flash_park_core1 (void);
+static void flash_unpark_core1 (void);
 
 static inline uint32_t
 cycles_to_us (uint32_t c)
@@ -2862,18 +2871,40 @@ flash_run_cut (const mu_flash_op* ops, uint32_t n)
     }
 }
 
-/* mu_flash_run, timed (Core 1 is parked: this runs on Core 0). */
+/* One XIP-off call with Core 1 parked around it, timed (Core 1 parked:
+ * this runs on Core 0). fn: mu_flash_run or the like. */
+template <typename F>
+static void
+flash_parked (F fn)
+{
+  if (s_txn_failed)
+    return;
+  if (!flash_park_core1 ())
+    {
+      s_txn_failed = true;
+      return;
+    }
+  const uint32_t p0 = app_cycles ();
+  fn ();
+  const uint32_t p1 = app_cycles ();
+  flash_unpark_core1 ();
+  const uint32_t us = cycles_to_us (p1 - p0);
+  if (us > g_xipoff_max_us)
+    g_xipoff_max_us = us;
+  g_freeze_last_us = cycles_to_us (app_cycles () - p0);
+  if (g_freeze_last_us > g_freeze_max_us)
+    g_freeze_max_us = g_freeze_last_us;
+}
+
 static void
 flash_run (const mu_flash_op* ops, uint32_t n)
 {
-  const uint32_t c0 = app_cycles ();
-  if (s_cut_at != 0u)
-    flash_run_cut (ops, n);
-  else
-    mu_flash_run (ops, n);
-  const uint32_t us = cycles_to_us (app_cycles () - c0);
-  if (us > g_xipoff_max_us)
-    g_xipoff_max_us = us;
+  flash_parked ([&] {
+    if (s_cut_at != 0u)
+      flash_run_cut (ops, n);
+    else
+      mu_flash_run (ops, n);
+  });
 }
 
 /* One flash transaction: exclude exec and other writers, park Core 1, and
@@ -2893,30 +2924,24 @@ flash_txn_begin (void)
       return false;
     }
   scl_loader_lock ();
-  if (!flash_park_core1 ())
-    {
-      scl_loader_unlock ();
-      blk_free (pool (), s_flash_stage);
-      s_flash_stage = nullptr;
-      s_flash_mtx.unlock ();
-      return false;
-    }
-  s_txn_c0 = app_cycles ();
+  s_txn_failed = false;
   return true;
 }
 
-static void
+/* true: every operation of the transaction ran. */
+static bool
 flash_txn_end (void)
 {
   mu_flash_xip_flush ();
-  g_freeze_last_us = cycles_to_us (app_cycles () - s_txn_c0);
-  if (g_freeze_last_us > g_freeze_max_us)
-    g_freeze_max_us = g_freeze_last_us;
-  flash_unpark_core1 ();
   scl_loader_unlock ();
   blk_free (pool (), s_flash_stage);
   s_flash_stage = nullptr;
+  const bool ok = !s_txn_failed;
+  if (!ok)
+    shprintf ("  flash: Core 1 could not be parked: the write was abandoned\n");
+  s_txn_failed = false;
   s_flash_mtx.unlock ();
+  return ok;
 }
 
 /* Erase and program one 4 KB sector from an SRAM buffer. */
@@ -3026,6 +3051,8 @@ dir_commit (const flash_dir_ent* add, unsigned add_idx,
                                          + sec * MU_FLASH_SECTOR),
                               s_flash_stage, sec == 0u);
     }
+  if (s_txn_failed)
+    return -1; /* the new copy is incomplete: the old one stays in use */
   s_dir_copy = dst;
   s_dir_gen  = gen;
   return 0;
@@ -3500,8 +3527,9 @@ flash_identify (void)
   static uint8_t rx[4];
   if (!flash_txn_begin ())
     return;
-  mu_flash_cmd (tx, rx, 4u);
-  flash_txn_end ();
+  flash_parked ([&] { mu_flash_cmd (tx, rx, 4u); });
+  if (!flash_txn_end ())
+    return;
   std::memcpy (g_flash_jedec, rx + 1, 3u);
   g_flash_bytes = (rx[3] >= 20u && rx[3] <= 30u) ? (1u << rx[3]) : 0u;
 }
@@ -3527,7 +3555,8 @@ flash_selftest (void)
                                     page };
       flash_run (s_flash_ops, 1u);
     }
-  flash_txn_end ();
+  if (!flash_txn_end ())
+    return -1;
 
   const uint8_t* got
       = reinterpret_cast<const uint8_t*> (kAppStoreBase + kFlashScratchOff);
@@ -3540,7 +3569,8 @@ flash_selftest (void)
     return -1;
   s_flash_ops[0] = mu_flash_op{ off, MU_FLASH_SECTOR, nullptr };
   flash_run (s_flash_ops, 1u);
-  flash_txn_end ();
+  if (!flash_txn_end ())
+    return -1;
   shprintf ("  flash: scratch sector erase/program/read back: %s (XIP via %s)\n",
             bad == 0 ? "OK" : "FAIL",
             mu_flash_xip_via_stub ? "boot stub" : "enter_cmd_xip");
@@ -4076,7 +4106,14 @@ cache_build (unsigned slot, const char* filename, const uint8_t* file, uint32_t 
   flash_write_bytes (store_rel (extent + lib_code_off), area,
                      l.code_used + a.code_used);
   flash_write_bytes (store_rel (extent + data_off), data_blk, data_mem);
-  flash_txn_end ();
+  if (!flash_txn_end ())
+    {
+      cache_note ("flash write abandoned");
+      blk_free (s_cdata, data_blk);
+      blk_free (pool (), p->blk);
+      p->blk = nullptr;
+      return 1;
+    }
 
   flash_dir_ent e{};
   e.magic        = kEntMagic;
@@ -7003,8 +7040,10 @@ flash_put (const char* file, const char* name)
     }
   flash_write_bytes (store_rel (extent), &h, sizeof (h));
   flash_write_bytes (store_rel (extent + data_off), buf, sz);
-  flash_txn_end ();
+  const bool wrote = flash_txn_end ();
   free_buf ();
+  if (!wrote)
+    return -1;
 
   flash_dir_ent e{};
   e.magic        = kEntMagic;

@@ -71,9 +71,14 @@ QMI, and one 16 KB XIP cache.
   datasheet to be checked): erasing a 4 KB sector about 45 ms (up to
   400 ms), programming a 256 B page about 1 ms. *Measured (the board's
   Puya chip, JEDEC `85 20 18`; `flash ls` shows them): one sector (erase
-  and 16 pages, one XIP-off call, Core 0's interrupts off) up to 76 ms;
-  Core 1 parked for a whole transaction up to 742 ms (caching a 48 KB
-  app: its extent and the directory).* During an erase the whole
+  and 16 pages, one XIP-off call, Core 0's interrupts off) up to 81 ms.
+  Core 1 is parked around each XIP-off call only (at most one sector),
+  not for a whole transaction: up to 81 ms (it was up to 742 ms when a
+  48 KB app was cached in one park). Between the calls it runs; nothing
+  reads the sectors being written until the transaction ends. A park that
+  fails (a guest that does not reach its supervisor within 500 ms)
+  abandons the rest of the write, which leaves the store as a power cut
+  would.* During an erase the whole
   board is frozen; the UART's 32-byte receive FIFO overflows after about
   3 ms at 115200 baud, so typed input can be lost.
 
