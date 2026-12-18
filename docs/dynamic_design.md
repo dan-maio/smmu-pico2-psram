@@ -524,5 +524,21 @@ PSRAM together have no room.
    gives them back; the pool takes all but the floor, not a page more;
    pages in frames the pool takes are evicted and read back intact.*
 
+   *Frame checks (added after one ARM run where `cons-arm.elf` read bad
+   frames from one SHM ring page, not seen again since):
+   (a) a frame is evicted (by the pool or the clock) only if its page
+   still points back to it; otherwise the eviction is refused and
+   counted (`stale_frames`). (b) `tlb_frames_check` counts frames whose
+   page does not point back, or that are both used and lent.
+   (c) `TLB_POISON_FREE` (on): a frame that becomes free is filled with a
+   pattern, its first two words saying how (page released: ASID and vpn;
+   pool return: the block's first frame, its size, the pid freeing it);
+   a 1-bit-per-frame bitmap marks the filled ones. When such a frame is
+   taken again (a page or the pool) a changed word is counted
+   (`poison_bad`) with the frame, the offset and that tag. `free` shows
+   one line, `Frame chk`; the self-test checks all three are 0 after the
+   SHM test and at the end (2 checks). Cost: no RAM tables beyond the
+   bitmap; a 4 KB fill and scan per freed frame.*
+
 Steps 1–3 are local to `main.cpp` and need no change to `tlb_smmu`, the
 guests or the linker scripts.

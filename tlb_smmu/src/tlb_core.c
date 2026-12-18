@@ -378,6 +378,68 @@ writeback_page_l (tlb_space_t* sp, uint32_t vpn, tlb_pte_t* pte,
   return TLB_OK;
 }
 
+/* TLB_POISON_FREE: a free frame holds a pattern; one found changed when it
+ * is taken again was written while free (a pool block or a page used after
+ * it was given up). */
+#ifndef TLB_POISON_FREE
+#define TLB_POISON_FREE 1
+#endif
+#define TLB_POISON_WORD 0xF5EEF5EEu
+#define TLB_POISON_HEAD 0xF5EE0000u /* word 0: | why; word 1: the tag */
+
+static uint32_t s_free_tag;
+static uint32_t s_poisoned[(TLB_MAX_FRAMES + 31u) / 32u]; /* frames holding the pattern */
+
+void
+tlb_frames_free_tag (uint32_t tag)
+{
+  s_free_tag = tag;
+}
+
+static void
+frame_poison_l (uint32_t idx, uint8_t why, uint32_t tag)
+{
+#if TLB_POISON_FREE
+  uint32_t* w = (uint32_t*)tlb_frame_ptr ((uint16_t)idx);
+  s_poisoned[idx / 32u] |= 1u << (idx % 32u);
+  w[0]        = TLB_POISON_HEAD | why;
+  w[1]        = tag;
+  for (uint32_t i = 2u; i < TLB_PAGE_SIZE / 4u; ++i)
+    w[i] = TLB_POISON_WORD;
+#else
+  (void)idx;
+  (void)why;
+  (void)tag;
+#endif
+}
+
+static void
+frame_poison_check_l (uint32_t idx)
+{
+#if TLB_POISON_FREE
+  const uint32_t bit = 1u << (idx % 32u);
+  if (!(s_poisoned[idx / 32u] & bit))
+    return; /* never poisoned (free since boot): nothing to compare */
+  s_poisoned[idx / 32u] &= ~bit;
+  const uint32_t* w  = (const uint32_t*)tlb_frame_ptr ((uint16_t)idx);
+  const bool      hd = (w[0] & 0xFFFFFF00u) == TLB_POISON_HEAD;
+  uint32_t        i  = hd ? 2u : 0u;
+  for (; i < TLB_PAGE_SIZE / 4u; ++i)
+    if (w[i] != TLB_POISON_WORD)
+      break;
+  if (i < TLB_PAGE_SIZE / 4u)
+    {
+      G.st.poison_bad++;
+      G.st.poison_frame = idx;
+      G.st.poison_off   = i * 4u;
+      G.st.poison_why   = hd ? (w[0] & 0xFFu) : 0xFFu;
+      G.st.poison_tag   = hd ? w[1] : 0u;
+    }
+#else
+  (void)idx;
+#endif
+}
+
 static int
 frame_alloc_l (uint16_t* out_fidx)
 {
@@ -390,6 +452,7 @@ frame_alloc_l (uint16_t* out_fidx)
         {
           if (!G.frames[i].used && !G.frames[i].lent)
             {
+              frame_poison_check_l (i);
               G.frames[i].used      = 1u;
               G.frames[i].pin_count = 0u;
               G.free_frames--;
@@ -410,7 +473,7 @@ frame_alloc_l (uint16_t* out_fidx)
         continue;
 
       tlb_pte_t* vpte = tlb_pte_get_l (fm->space, fm->vpn, false);
-      if (!vpte)
+      if (!vpte || !(vpte->flags & TLB_PTE_PRESENT) || vpte->frame != idx)
         continue;
 
       if (vpte->flags & TLB_PTE_ACCESSED)
@@ -467,8 +530,14 @@ evict_frame_l (uint32_t idx)
   if (fm->space == NULL || fm->pin_count > 0u)
     return false;
   tlb_pte_t* vpte = tlb_pte_get_l (fm->space, fm->vpn, false);
-  if (vpte != NULL)
+  /* Its page must point back to it: else the record is stale, and evicting
+   * would take another frame's page away. Refused (and counted). */
+  if (vpte == NULL || !(vpte->flags & TLB_PTE_PRESENT) || vpte->frame != idx)
     {
+      G.st.stale_frames++;
+      return false;
+    }
+  {
       if ((vpte->flags & TLB_PTE_DIRTY) && !G.cfg.swap)
         {
           uint32_t   vva  = G.cfg.window_base + (fm->vpn << TLB_PAGE_SHIFT);
@@ -499,6 +568,7 @@ frame_unlend_l (uint32_t i)
     {
       G.lent_frames--;
       G.free_frames++;
+      frame_poison_l (i, 2u, s_free_tag);
     }
 }
 
@@ -526,6 +596,8 @@ tlb_frames_lend (uint32_t first, uint32_t n)
       tlb_frame_meta_t* fm = &G.frames[i];
       if (fm->lent == 0u)
         {
+          if (!fm->used)
+            frame_poison_check_l (i);
           if (fm->used && !evict_frame_l (i))
             {
               while (i-- > first)
@@ -553,6 +625,27 @@ tlb_frames_return (uint32_t first, uint32_t n)
   tlb_port_unlock (s);
 }
 
+uint32_t
+tlb_frames_check (void)
+{
+  uint32_t bad = 0u;
+  uint32_t s   = tlb_port_lock ();
+  for (uint32_t i = 0u; i < G.cfg.nframes; ++i)
+    {
+      const tlb_frame_meta_t* fm = &G.frames[i];
+      if (fm->used && fm->lent)
+        bad++;
+      else if (fm->used && fm->space != NULL)
+        {
+          tlb_pte_t* p = tlb_pte_get_l (fm->space, fm->vpn, false);
+          if (p == NULL || !(p->flags & TLB_PTE_PRESENT) || p->frame != i)
+            bad++;
+        }
+    }
+  tlb_port_unlock (s);
+  return bad;
+}
+
 void
 tlb_frames_set_min (uint32_t n)
 {
@@ -566,6 +659,9 @@ frame_release_l (uint16_t fidx)
 {
   if (fidx < G.cfg.nframes && G.frames[fidx].used)
     {
+      const tlb_space_t* sp = G.frames[fidx].space;
+      frame_poison_l (fidx, 1u,
+                      ((uint32_t)(sp ? sp->asid : 0xFFFFu) << 16) | (G.frames[fidx].vpn & 0xFFFFu));
       G.frames[fidx].used      = 0u;
       G.frames[fidx].pin_count = 0u;
       G.frames[fidx].space     = NULL;

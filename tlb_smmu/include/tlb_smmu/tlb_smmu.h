@@ -289,6 +289,14 @@ typedef struct tlb_stats
   uint32_t used_swap_slots;
   uint32_t max_swap_slots;
   uint32_t lent_frames; /* lent to the OS (tlb_frames_lend) */
+  /* Frame checks (the SRAM arena): */
+  uint32_t stale_frames;  /* evictions refused: the frame's page does not point back to it */
+  uint32_t poison_bad;    /* free frames found written while free (TLB_POISON_FREE) */
+  uint32_t poison_frame;  /* the last such frame, its first changed byte, */
+  uint32_t poison_off;    /* and how it became free: 1 a page released, */
+  uint32_t poison_why;    /* 2 the pool gave it back, 0xFF unknown (tag overwritten) */
+  uint32_t poison_tag;    /* why 1: ASID << 16 | vpn & 0xFFFF; why 2: the
+                           * tlb_frames_free_tag set when it was returned */
 } tlb_stats_t;
 
 /* -------------------------------------------------------------------------
@@ -308,6 +316,12 @@ int          tlb_init (const tlb_config_t* cfg);
 int          tlb_frames_lend (uint32_t first, uint32_t n);
 void         tlb_frames_return (uint32_t first, uint32_t n);
 void         tlb_frames_set_min (uint32_t n);
+/* Every used frame's page points back to it, and no frame is both used
+ * and lent: the number of frames that break that (0: consistent). */
+uint32_t     tlb_frames_check (void);
+/* The tag the next tlb_frames_return records in the frames it frees (for
+ * the written-while-free report). */
+void         tlb_frames_free_tag (uint32_t tag);
 int          tlb_mpu_install (void); /* call on EACH core! */
 tlb_space_t* tlb_global_space (void);
 

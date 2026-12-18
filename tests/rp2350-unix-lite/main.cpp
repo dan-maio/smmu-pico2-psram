@@ -2759,6 +2759,19 @@ blk_alloc_top (blk_area_t& a, uint32_t len)
   return found ? blk_take_l (a, best, len) : nullptr;
 }
 
+/* Diagnosis (TLB_POISON_FREE): the pid freeing pool blocks now (0: the
+ * OS). Frames a block gives back carry pid << 16 | first page << 8 | pages
+ * of that block, for the written-while-free report. */
+static uint16_t s_free_pid;
+
+static void
+frames_tag (uint32_t off, uint32_t len)
+{
+  tlb_frames_free_tag ((static_cast<uint32_t> (s_free_pid) << 16)
+                       | ((off / TLB_PAGE_SIZE) & 0xFFu) << 8
+                       | (((len + TLB_PAGE_SIZE - 1u) / TLB_PAGE_SIZE) & 0xFFu));
+}
+
 static void
 blk_free (blk_area_t& a, const void* blk)
 {
@@ -2773,6 +2786,7 @@ blk_free (blk_area_t& a, const void* blk)
           {
             uint32_t f, nf;
             blk_pages (off, a.v[i].len, &f, &nf);
+            frames_tag (off, a.v[i].len);
             tlb_frames_return (f, nf);
           }
         for (unsigned j = i + 1u; j < a.n; ++j)
@@ -2798,7 +2812,10 @@ blk_shrink (blk_area_t& a, const void* blk, uint32_t len)
             const uint32_t keep = (off + len - 1u) >> 12;
             const uint32_t last = (off + a.v[i].len - 1u) >> 12;
             if (last > keep)
-              tlb_frames_return (keep + 1u, last - keep);
+              {
+                frames_tag (off, a.v[i].len);
+                tlb_frames_return (keep + 1u, last - keep);
+              }
           }
         a.v[i].len = len;
       }
@@ -5651,6 +5668,7 @@ cache_start (unsigned slot, const char* filename, const cache_hit_t& hit,
 static void
 elf_release (proc_slot_t* p)
 {
+  s_free_pid = static_cast<uint16_t> (p->pid);
   if (p->is_elf || p->code_blk)
     dl_exidx_unregister (p->code_base);
   if (p->lib_code_base != 0u)
@@ -5686,6 +5704,7 @@ elf_release (proc_slot_t* p)
   p->stack_sz = 0u;
   p->heap_lo  = nullptr;
   p->heap_hi  = nullptr;
+  s_free_pid  = 0u;
 }
 
 static void
@@ -6311,7 +6330,9 @@ sys_thread_join (int tid)
   p->th[1]         = nullptr;
   p->worker_active = false;
   memstat_tstack (p);
+  s_free_pid = static_cast<uint16_t> (p->pid);
   blk_free (pool (), p->tstack);
+  s_free_pid = 0u;
   p->tstack = nullptr;
   return rc;
 }
@@ -8086,6 +8107,36 @@ cmd_rm (const char* arg)
   return removed ? 0 : -1;
 }
 
+/* The frame checks (docs/dynamic_design.md 5.1, diagnosis): frames whose
+ * page does not point back, evictions refused for that, free frames found
+ * written while free, and where the last such frame came from. Returns
+ * true when all is clean. */
+template <typename Pr>
+static bool
+frames_check_report (Pr pr)
+{
+  tlb_stats_t st;
+  tlb_stats_get (&st);
+  const uint32_t bad = tlb_frames_check ();
+  pr ("  Frame chk  : %lu inconsistent, %lu stale evictions refused, %lu written while free\n",
+      static_cast<unsigned long> (bad), static_cast<unsigned long> (st.stale_frames),
+      static_cast<unsigned long> (st.poison_bad));
+  if (st.poison_bad != 0u)
+    {
+      const unsigned long f = st.poison_frame, o = st.poison_off, t = st.poison_tag;
+      if (st.poison_why == 2u)
+        pr ("               last: frame %lu (+%lu), given back by the pool block at frame %lu (%lu frames) freed by pid %lu\n",
+            f, o, (t >> 8) & 0xFFu, t & 0xFFu, t >> 16);
+      else if (st.poison_why == 1u)
+        pr ("               last: frame %lu (+%lu), freed as page asid %lu vpn 0x%lx\n",
+            f, o, t >> 16, t & 0xFFFFu);
+      else
+        pr ("               last: frame %lu (+%lu), how it was freed unknown (why %lu)\n",
+            f, o, static_cast<unsigned long> (st.poison_why));
+    }
+  return bad == 0u && st.stale_frames == 0u && st.poison_bad == 0u;
+}
+
 static void
 cmd_free (void)
 {
@@ -8226,6 +8277,7 @@ cmd_free (void)
             static_cast<unsigned long> (st.tlb_shootdowns),
             static_cast<unsigned long> (st.swap_outs),
             static_cast<unsigned long> (st.swap_ins));
+  frames_check_report (shprintf);
 }
 
 static void
@@ -10946,6 +10998,8 @@ os_main (int argc, char* argv[])
       check (run_shell_cmd ("kill " N_PROD " " N_CONS) == 0,
              "cmd: kill " N_PROD " " N_CONS " (multi-app kill!)");
       check (run_shell_cmd ("shm rm ipc0") == 0, "cmd: shm rm ipc0 (unlink & reclaim frames)");
+      check (frames_check_report (aprintf),
+             "frames after the SHM test: consistent, no stale eviction, none written while free");
     }
   if (need (3, "3-app spawn", { N_HELLO, N_VMEM, N_SMP }))
     {
@@ -11364,6 +11418,8 @@ os_main (int argc, char* argv[])
   check (st.lent_frames == 0u && st.free_frames == kArenaFrames,
          "zero leaked SRAM frames (and none still lent to the pool)");
   check (blk_used (pool ()) == 0u, "zero leaked SRAM pool blocks (step 2)");
+  check (frames_check_report (aprintf),
+         "frames at the end: consistent, no stale eviction, none written while free");
   /* Only the VMEM apps make the swap work (in the 3-app spawn and 4-app
    * mix groups); without them there is nothing to check. */
   if (s_swap_apps_ran)
