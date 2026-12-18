@@ -246,8 +246,7 @@ is slower. `sys_vread` / `sys_vwrite` (one call per block) help most there.
   on the first throw, which `rv_sup` refuses (a heap of one task would
   hold a table shared by all). An uncaught exception or
   `std::terminate` ends only that task (`[RISC-V guest] fatal: ...`).
-- **Heap:** the slot heap, fixed: what the app declares (8 KB by
-  default). It doesn't grow.
+- **Heap:** the slot heap: the first region in its pool block (8 KB by default; after a first run, what it used + 50%), then up to 4 more regions that `rv_sup` / `arm_sup` ask Core 0 for (`RV_RPC_HEAP_GROW`): from the SRAM pool, else the PSRAM heap area (ARM root); freed when the process ends.
 - **OS calls:** `rv_sup`'s table, through the mailbox. Core 0 writes it
   into the app's `__unix_sys` at load (the table's address is the word at
   `0x2007C1FC`), so constructors can already print.
@@ -269,7 +268,9 @@ is slower. `sys_vread` / `sys_vwrite` (one call per block) help most there.
   but it runs on Core 1, inside `arm_sup` (`arm_sup/arm_rt.c`). A call is
   a plain function call on the same core, not a round trip to Core 0.
   - **Allocation:** `new` / `delete` and `malloc` / `free` on the slot
-    heap (8 KB by default, after its globals in its pool block).
+    heap (8 KB by default, after its globals in its pool block), which
+    grows by up to 4 regions `arm_sup` asks Core 0 for
+    (`RV_RPC_HEAP_GROW`, from the SRAM pool).
   - **Global objects:** `atexit` / `__aeabi_atexit` / `__cxa_atexit`, and
     `__cxa_guard_*` for function-local statics. The guards need no lock,
     because Core 1 runs one guest at a time.
@@ -375,7 +376,7 @@ is slower. `sys_vread` / `sys_vwrite` (one call per block) help most there.
 
 ## 8. What the self-test covers on each root
 
-- **ARM root: 285 checks** with `--all` (284 and 1 skipped on the first
+- **ARM root: 291 checks** with `--all` (290 and 1 skipped on the first
   boot of an image). They include `cppdemo-arm.elf` and `cppeh-arm.elf`
   (native), `oper-arm.elf` + `oper-riscv.elf` (one native, one guest),
   `uosapi-arm.elf`, the µOS++ API (4 checks: the app, its exit, the OS
@@ -383,10 +384,10 @@ is slower. `sys_vread` / `sys_vwrite` (one call per block) help most there.
   and the 9 RISC-V ones as guests with `rv_sup`'s C++ runtime (3 checks
   per run; `sa`, `sb`, `cb`, `nl` run twice, `libraries.md`), one copy of
   `shp` per slot for each ISA, `rv_sup`'s flash part at the address
-  it was linked for, and a C++ app that ends the hard way (an uncaught exception; out of memory in `new`, after `new (std::nothrow)` returned null), for each ISA: then another app in its slot and the app normally again (6 checks per ISA, plus 1 on the RISC-V root: no ended process keeps unwind tables).
-- **RISC-V root: 281 checks** with `--all` (279 and 2 skipped: the PSRAM
-  heap, which this root doesn't have, and on the first boot of an image
-  the flash-cache hit). `cppdemo-arm.elf`, `cppeh-arm.elf` and the 9 ARM
+  it was linked for, and a C++ app that ends the hard way (an uncaught exception; out of memory in `new`, after `new (std::nothrow)` returned null), for each ISA: then another app in its slot and the app normally again (6 checks per ISA, plus 1 for the guest: its heap grew from Core 0 and all came back; plus 1 on the RISC-V root: no ended process keeps unwind tables). Memory placement (`dynamic_design.md` §10): 3 checks on the SRAM pool (small blocks at its top, a big block below them) and 2 on the PSRAM fallback (ARM root).
+- **RISC-V root: 287 checks** with `--all` (283 and 4 skipped: the PSRAM
+  heap and the PSRAM fallback (3), which this root doesn't have, and on
+  the first boot of an image the flash-cache hit). `cppdemo-arm.elf`, `cppeh-arm.elf` and the 9 ARM
   library test apps run as guests on Core 1 with `arm_sup`'s runtime; the
   9 RISC-V ones natively, with the kernel's (exceptions included).
   `uosapi-arm.elf` is only installed (1 check): the RISC-V root has no
@@ -580,24 +581,19 @@ PSRAM app area and only the globals, the heap and the stack use the pool.
     their C++ runtime, or from a shared library, would remove them from
     every app.
 
-### 9.11 RISC-V guests: a fixed heap, a linear frame lookup
+### 9.11 RISC-V guests: a linear frame lookup
 
 - **What:**
-  - a RISC-V guest's heap is what it declares (8 KB by default); it
-    doesn't grow, where a native app's grows from the pool;
+  - (its heap now grows: `RV_RPC_HEAP_GROW`, Core 0 gives regions as for
+    native apps)
   - a throw in a RISC-V guest searches the frame tables of all modules
     in turn, not a sorted table.
 - **Why:**
-  - `rv_sup` runs in 8 KB of SRAM and allocates nothing of its own: a
-    growing heap would need Core 0 to hand it pool blocks while the guest
-    runs.
   - libgcc sorts the tables with `malloc` on the first lookup; in `rv_sup`
     that memory would come from the heap of the task that throws first,
     and stay in use by the others. So `rv_sup` makes that `malloc` fail,
     and libgcc falls back to its linear search.
 - **How to relax:**
-  - Heap: declare a bigger one (`UNIX_APP_NEEDS`); or a mailbox call to
-    grow it, Core 0 giving a pool block as for native apps.
   - Lookup: a small static area in `rv_sup` for the sorted tables, or
     each module's table sorted at link time by Core 0 (as SCL does for
     ARM's `.ARM.exidx`). It only matters for code that throws often.

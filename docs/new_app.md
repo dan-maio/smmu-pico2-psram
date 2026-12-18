@@ -78,7 +78,7 @@ unless a step says otherwise.
 | No C library (`-ffreestanding -nostdlib`): libunix gives `printf`, the string functions and the calls into the OS | there is no newlib on the board for apps |
 | Global and static variables are fine | `.data` and `.bss` are placed in the process's block of the SRAM pool |
 | C or C++, on both ISAs: global objects, `new` / `delete`, exceptions and RTTI when the app is built for them | the C++ runtime (`new`, `__cxa_*`, the unwinder) is not in the app: it is in each root's OS for native apps, in `arm_sup` / `rv_sup` for guests (Section 12) |
-| With PSRAM: the file fits in the largest free gap of the 512 KB PSRAM app area (`free`), and globals + heap + main stack in a free block of the **SRAM pool** (212 KB ARM, 164 KB RISC-V, shared by up to 6 apps). Without PSRAM: the file, and what the loader places + heap + stack, must fit in the pool's largest free block. Built-in apps: at most the root's pool − 1 B; pushed: 164 KB | `exec` reads the file into the app area (or the pool) and places the sections from the start (Section 7) |
+| With PSRAM: the file fits in the largest free gap of the 512 KB PSRAM app area (`free`), and globals + heap + main stack in free blocks of the **SRAM pool** (212 KB ARM, 164 KB RISC-V, shared by up to 6 apps): globals + heap in one, the main stack in another (on the ARM root globals + heap may go to the PSRAM heap area). Without PSRAM: the file, and what the loader places + heap + stack, must fit in the pool's largest free block. Built-in apps: at most the root's pool − 1 B; pushed: 164 KB | `exec` reads the file into the app area (or the pool) and places the sections from the start (Section 7) |
 | Stack 16 KB, heap 8 KB, second-thread stack 4 KB, unless the app declares other sizes with `UNIX_APP_NEEDS` (Section 13) | `exec` sizes the app's pool block from the declaration |
 | A file name `name-arm.elf` / `name-riscv.elf` (at most 63 characters; with libraries `name-lib1-lib2-arm.elf`), e.g. `tpc-riscv.elf` | the convention for every app (`libraries.md`); the board's FAT32 code reads long names in the root folder |
 | Check `sys_should_stop()` in long loops | that is how `kill` and Ctrl-C stop an app |
@@ -506,8 +506,9 @@ threads, and `tpc-arm.elf` runs as the guest with one thread.
    place, and reads the app's needs (its `.unix_needs` record, or the
    defaults). With PSRAM: the code (the sections that are not writable,
    plus the sorted copy of `.ARM.exidx`) must stay below the file, and a
-   pool block of globals (the writable sections) + heap + main stack is
-   taken. Without PSRAM: everything must stay below the file, and placed +
+   pool block of globals (the writable sections) + heap and one of the
+   main stack are taken (globals + heap from the PSRAM heap area when the
+   pool has no gap for them, ARM root). Without PSRAM: everything must stay below the file, and placed +
    heap + stack must fit in the block. Else `exec` refuses the app, naming
    what it needs and the pool's largest free block.
 4. **Load:** `reloc::load_split_no_init()` (SCL) copies the code to the
@@ -1039,8 +1040,10 @@ and it cannot use libraries. Example: `tests/rp2350-unix-mixt/insram/`.
   1 MB PSRAM heap area (`PSRAM Heap` in `free`), up to 7 more blocks, and
   takes each back once it is entirely free. So `.heap` is only the
   starting size: worth raising only to keep a known amount in the app's
-  own block. An ARM guest's heap (on the RISC-V root) does not grow: there
-  `.heap` is all it gets.
+  own block. A guest's heap grows too, by up to 4 regions its supervisor
+  asks Core 0 for (`RV_RPC_HEAP_GROW`). After a first run, the OS gives
+  the next runs what the app used + 50% instead of what it declares
+  (`memstat`, `dynamic_design.md` §10).
 - Example: `uosapi-arm.elf` declares nothing, and its µOS++ threads'
   stacks (4 KB each, from its heap) make the heap grow past 8 KB.
 
@@ -1052,7 +1055,7 @@ and it cannot use libraries. Example: `tests/rp2350-unix-mixt/insram/`.
 | `exec: 'X' is not an .ELF app` | not an ELF relocatable object (it must start with `\x7fELF`): rebuild it with `elf-app.mk` |
 | `exec: 'X' is too big (an app file is at most N bytes now)` | the file does not fit in the largest free gap of the app area (with PSRAM: other apps' code takes the rest) or in the SRAM pool's largest free block (without PSRAM): `free` |
 | `exec: 'X' needs N bytes of code (K fit below its M-byte file)` | with PSRAM: the code plus the file does not fit in the gap |
-| `exec: 'X' needs N bytes of SRAM (globals G, heap H, stack S); the pool's largest free block is L` | with PSRAM: no pool block for globals + heap + stack: end other apps (`ps`, `kill`), declare smaller needs (`UNIX_APP_NEEDS`), or move big data to `mmap` / `sys_vmalloc` |
+| `exec: 'X' needs N bytes of SRAM (globals G, heap H, stack S); the pool's largest free block is L` | with PSRAM: no pool blocks for globals + heap and the stack: end other apps (`ps`, `kill`), declare smaller needs (`UNIX_APP_NEEDS`), or move big data to `mmap` / `sys_vmalloc` |
 | `exec: 'X' needs N bytes of SRAM (placed P, heap H, stack S; the M-byte file must stay above what is placed); …` | without PSRAM: what the loader places + heap + stack, or the file while it loads, does not fit in the pool's largest free block: the same remedies |
 | `exec: no free SRAM in the pool (N KB) to load 'X'` | without PSRAM: no pool block of at least 4 KB is free: end other apps |
 | `[scl] unresolved import: foo` + `an import the OS does not export` | the app uses something the OS does not give (`nm -u`): a libc / libstdc++ function. The ARM root and `arm_sup` (ARM guests on the RISC-V root) export the same C++ runtime; native RISC-V apps and RISC-V guests: any import |

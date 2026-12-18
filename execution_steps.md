@@ -757,8 +757,10 @@ Results:
 
 On a hit, no relocation or linking happens:
 
-1. Allocate one **SRAM pool** block for `heap + main stack`:
-   `blk_alloc(pool(), nd.heap + nd.stack)`. If it fails, fall back.
+1. Allocate the process's **SRAM** blocks, `heap` and `main stack`
+   (`proc_take_sram`: below 8 KB from the top of the pool, bigger first
+   fit from the bottom; the heap from the PSRAM heap area on the ARM root
+   when the pool has no gap). If it fails, fall back.
 2. **Globals:** copy the app's initial `.data` image from the app-store
    extent (`data_off`, `data_bytes`) into its PSRAM Cache Data block;
    zero the remainder (`.bss` / metadata).
@@ -828,7 +830,7 @@ For each **shared unit** in dependency order (`uorder`):
 - `code_b` (app + per-app libs code) must be ≤ `code_top`
   (`s->files_lo` if libraries were read into the PSRAM app area, else
   `file_at`). If not: return 1 → fallback to PSRAM loader.
-- Allocate the process's SRAM pool block for `heap + main stack`.
+- Allocate the process's SRAM blocks for `heap` and `main stack` (`proc_take_sram`).
 - Allocate its PSRAM Cache Data globals block (`blk_alloc(s_cdata, data_mem)`)
   — evicting old cached apps if needed. If none: fallback.
 - Allocate a Flash extent (`extent_alloc()`) for header (4 KB sector) + code
@@ -898,7 +900,7 @@ area (or SRAM pool if no PSRAM):
 
 1. **`lib_scan`** finds libraries in the PSRAM app area (below the file).
 2. Compute app + per-app library code/data sizes. The code must fit below
-   `files_lo`; allocate one SRAM pool block for globals + heap + stack.
+   `files_lo`; allocate the SRAM blocks for globals + heap and for the stack.
 3. **Shared libraries:** `lib_link_shared()` links all shared libraries as
    one group into the PSRAM app area after the app's code space, with
    globals in the slot's library window after the 528-byte `lib_hdr_t`.
@@ -909,7 +911,7 @@ area (or SRAM pool if no PSRAM):
    SRAM pool block), applies relocations, finds `app_entry`, sets
    `__unix_sys`, and initializes heap pointers.
 5. Shrink the PSRAM gap to just the linked code (`p->code_blk = gap`) and the
-   pool block to `globals + heap + stack`. The raw ELF file is gone.
+   globals + heap block to what it holds. The raw ELF file is gone.
 6. `proc_launch()` starts the process.
 
 Without PSRAM or for `UNIX_CODE_IN_SRAM`, `elf_load()` instead uses
@@ -1138,8 +1140,10 @@ Differences from a native app:
   memory window in its ISA, emulates the instruction partially and asks
   Core 0's `libtlb_smmu` (via RPC: `RV_RPC_VMEM_READ/WRITE/AMO/LR/SC`) to
   resolve/page-in/copy; `vread`/`vwrite` bulk copies also go via RPC.
-- **Fixed heap:** the guest heap is exactly `heap_lo..heap_hi` from its
-  SRAM pool block; it does not grow.
+- **Growing heap:** the guest heap starts as `heap_lo..heap_hi` in its
+  SRAM pool block; when `malloc` finds no room, the supervisor asks Core 0
+  for another region (`RV_RPC_HEAP_GROW`, up to 4), freed when the
+  process ends.
 - **C/C++ runtime:** in the supervisor for guests (in `rv_sup`/`arm_sup`,
   partly in Flash/SRAM), running on Core 1 — not a round trip to Core 0.
 
@@ -1524,7 +1528,8 @@ Rules:
   - `.flags = UNIX_CODE_IN_SRAM` asks for the whole app in one SRAM pool
     block: no libraries, no Flash cache, must fit one pool block.
   - Native ARM heaps can grow from the pool then the 1 MB PSRAM heap area;
-    RISC-V native heaps grow from the SRAM pool only; guest heaps are fixed.
+    RISC-V native heaps grow from the SRAM pool only; guest heaps grow
+    through Core 0 (`RV_RPC_HEAP_GROW`) from the same areas.
 
 ## 7.4 App build flags (`tests/rp2350-unix-mixt/elf-app.mk`)
 

@@ -431,11 +431,15 @@ the board, and committed on its own.
   TLB space and the input ring are most of it). One allocator serves the
   PSRAM app area and the SRAM pool (`blk_area_t`: first fit, a sorted
   table of used blocks, alignment per area: 32 B for the pool; up to
-  `2 × max_procs + 4` pool blocks).
+  `max_procs × 10 + 4` pool blocks: globals + heap, stack, second
+  thread's stack and 7 grown heap regions per process).
 - `exec`: the needs come from the file (`elf_needs`: the `.unix_needs`
   section by name, magic and version checked; a field left 0 takes the
   default; stacks capped at 64 KB; RISC-V apps get no heap, they have no
-  allocator). With PSRAM the pool block is globals + heap + main stack.
+  allocator). With PSRAM the process takes two pool blocks, globals + heap and the main
+  stack: one below 8 KB from the highest gap that fits, a bigger one first
+  fit from the bottom; globals + heap from the PSRAM heap area when the
+  pool has no gap (ARM root; `dynamic_design.md` §10).
   Without PSRAM the file is read into the pool's largest free block, the
   loader places everything from its start, and the block shrinks to what
   was placed + heap + stack. `exec` refuses an app that does not fit,
@@ -602,7 +606,8 @@ RISC-V 150 pass / 0 fail):
   16 KB cache, which it shares with the kernel.
 - The SRAM pool still bounds the sum of all stacks (212 KB on ARM, 164 KB
   on RISC-V); heaps of native ARM apps can also use the 1 MB PSRAM heap
-  area. An ARM guest's heap (RISC-V root) does not grow.
+  area. A guest's heap grows too: `rv_sup` / `arm_sup` ask Core 0 for
+  regions (`RV_RPC_HEAP_GROW`), taken the same way.
 - Code can never run from VRAM.
 - The writer uses the standard 4 KB erase and 256 B program commands
   through the boot ROM, whatever the chip; its JEDEC id gives only its size.

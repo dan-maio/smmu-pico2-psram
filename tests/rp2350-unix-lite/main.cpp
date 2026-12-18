@@ -666,6 +666,7 @@ app_rgn_alloc (uint8_t* lo, uint8_t* hi, uint32_t want)
 static uint8_t* heap_grow_take (uint32_t len, uint32_t need, uint32_t* got, blk_area_t** area);
 static uint32_t g_guest_heap_grows; /* regions given to guests' heaps (RV_RPC_HEAP_GROW) */
 static void     heap_grow_give (blk_area_t* area, void* blk);
+static bool     psram_heap_ok (void);
 
 /* Called with the kernel lock held (app_malloc, the µOS++ resource). */
 static void*
@@ -953,7 +954,9 @@ app_new (size_t n)
 {
   void* q = app_malloc (n);
   if (!q)
-    app_fatal ("out of memory in operator new (the heap cannot grow: the SRAM pool and the PSRAM heap area are full)");
+    app_fatal (psram_heap_ok ()
+                   ? "out of memory in operator new (the heap cannot grow: the SRAM pool and the PSRAM heap area are full)"
+                   : "out of memory in operator new (the heap cannot grow: the SRAM pool is full)");
   return q;
 }
 static void*
@@ -1530,7 +1533,9 @@ uos_stack_for (thread::attributes& a)
   n       = (n + 7u) & ~static_cast<std::size_t> (7u);
   void* s = app_malloc (n);
   if (!s)
-    app_fatal ("out of memory for a thread stack (the heap cannot grow: the SRAM pool and the PSRAM heap area are full)");
+    app_fatal (psram_heap_ok ()
+                   ? "out of memory for a thread stack (the heap cannot grow: the SRAM pool and the PSRAM heap area are full)"
+                   : "out of memory for a thread stack (the heap cannot grow: the SRAM pool is full)");
   a.th_stack_address    = s;
   a.th_stack_size_bytes = n;
   return s;

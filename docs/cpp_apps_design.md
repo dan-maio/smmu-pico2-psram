@@ -22,7 +22,7 @@ memory it costs. How to write and build an app step by step is in
 | RISC-V C apps | guests on Core 1 (`rv_sup`) | native |
 | ARM C++ apps (globals, `new`, exceptions, RTTI) | native, runtime in the OS | guests, runtime in `arm_sup` |
 | RISC-V C++ apps (globals, `new`, exceptions, RTTI) | guests, runtime in `rv_sup` (Section 7.3) | native, runtime in the OS (Section 7.3) |
-| Board | `--all`: boot self-test 285 pass / 0 fail (1 skipped on the first boot of an image) | `--all`: boot self-test 279 pass / 0 fail / 2 skipped |
+| Board | `--all`: boot self-test 290 pass / 0 fail (1 skipped on the first boot of an image) | `--all`: boot self-test 283 pass / 0 fail / 4 skipped |
 
 Numbers marked *measured* come from the code or from builds with the
 project's compilers (`xpacks/.bin`).
@@ -192,8 +192,9 @@ that prints carries libgcc's soft float (about 7 KB placed) for `printf`'s
    aligned). With PSRAM, `elf_split_bytes` gives the code (sections that
    are not writable, plus the sorted `.ARM.exidx`), which must stay below
    the file. The app's needs come from its `.unix_needs` section
-   (`elf_needs`, `UNIX_APP_NEEDS`; the defaults otherwise). With PSRAM, a
-   pool block of globals + heap + main stack is taken. Without PSRAM,
+   (`elf_needs`, `UNIX_APP_NEEDS`; the defaults otherwise). With PSRAM, two
+   pool blocks are taken: globals + heap, and the main stack
+   (`dynamic_design.md` §10). Without PSRAM,
    `elf_placed_bytes` adds up everything; it must stay below the file, and
    placed + heap + main stack must fit in the block.
 4. **Load:** `reloc::load_split_no_init()` places the code from the start
@@ -354,8 +355,8 @@ unwinder (`libraries.md`, "RISC-V C++ and exceptions").
   calls `app_entry`, runs the atexit list and `.fini_array`, and ends the
   task with the exit code.
 - **RISC-V guests** (`rv_sup`, on the ARM root): the same, with
-  `rv_sup`'s table (`rv_sup_exports.h`): heap (the slot's, fixed: a guest's
-  doesn't grow), `new`/`delete`, `atexit`, exceptions (DWARF frame tables,
+  `rv_sup`'s table (`rv_sup_exports.h`): heap (the slot's first region, then
+  up to 4 regions from Core 0, `RV_RPC_HEAP_GROW`), `new`/`delete`, `atexit`, exceptions (DWARF frame tables,
   registered by each module), RTTI, `errno`.
 - A guest gets no threads (`thread_create` returns `-1`) and shares Core 1
   cooperatively with the other guests.
@@ -401,9 +402,9 @@ unwinder (`libraries.md`, "RISC-V C++ and exceptions").
 | | ARM root | RISC-V root |
 |---|---|---|
 | RAM in the linker script | 496 KB (top 16 KB: `rv_sup` 8 KB, mailbox, its stack) | 488 KB (top 24 KB: `arm_sup` 20 KB, mailbox, its stack) |
-| guest supervisor | `rv_sup.bin`, 5,412 B in SRAM (the supervisor and the C core of RISC-V guests: heap, exit, errno, atexit), and `rv_sup_xip.bin`, 33,864 B, in flash at `0x103F0000` (libsupc++, libgcc's DWARF unwinder, their frame tables) | `arm_sup.bin`, 18,744 B: the supervisor and the C++ runtime of ARM guests (libsupc++, the unwinder; built with `-ffunction-sections -Wl,--gc-sections`) |
+| guest supervisor | `rv_sup.bin`, 5,688 B in SRAM (the supervisor and the C core of RISC-V guests: heap, exit, errno, atexit), and `rv_sup_xip.bin`, 33,864 B, in flash at `0x103F0000` (libsupc++, libgcc's DWARF unwinder, their frame tables) | `arm_sup.bin`, 19,008 B: the supervisor and the C++ runtime of ARM guests (libsupc++, the unwinder; built with `-ffunction-sections -Wl,--gc-sections`) |
 | C++ runtime in the kernel | the full libsupc++ and the ARM EHABI unwinder, about 10 KB of flash | the full libsupc++ and libgcc's DWARF unwinder, about 32 KB of flash, with the kernel's frame tables (registered at boot) |
-| what is left | 1,576 B free above the stack (the µOS++ heap is a fixed 32 KB, peak use 21,640 B) | the µOS++ heap: 56,992 B (peak use 41,600 B) |
+| what is left | 1,304 B free above the stack (the µOS++ heap is a fixed 32 KB, peak use 27,120 B) | the µOS++ heap: 56,992 B (peak use 41,600 B) |
 
 The RISC-V root's µOS++ heap is what is left between its `.bss` and
 `arm_sup`: 56,992 B. µOS++ allocates thread stacks from it (2 KB at least
@@ -444,8 +445,8 @@ The self-test's C++ group (2 checks per app): `exec cppdemo-arm.elf` /
 so exit 0 is a pass.
 
 **Board, 18 December 2026** (`--all`, 52 apps and 34 libraries): ARM root
-285 pass / 0 fail; RISC-V root 279 pass / 0 fail / 2 skipped. Both include
-a C++ app that ends the hard way (an uncaught exception; out of memory in `new`, after `new (std::nothrow)` returned null), for each ISA: then another app in its slot and the app normally again (6 checks per ISA, plus 1 on the RISC-V root: no ended process keeps unwind tables). The RISC-V C++ library apps (`cyc-fmif-c1-c2-cpp3`,
+290 pass / 0 fail / 1 skipped; RISC-V root 283 pass / 0 fail / 4 skipped. Both include
+a C++ app that ends the hard way (an uncaught exception; out of memory in `new`, after `new (std::nothrow)` returned null), for each ISA: then another app in its slot and the app normally again (6 checks per ISA, plus 1 for the guest: its heap grew from Core 0 and all came back; plus 1 on the RISC-V root: no ended process keeps unwind tables). The RISC-V C++ library apps (`cyc-fmif-c1-c2-cpp3`,
 `eh-cppeh-ehx`: a throw in `cppeh` caught in `ehx`, `sh-cppsh`, `sa`, `sb`,
 `nl`) pass natively on the RISC-V root and as guests with `rv_sup` on the
 ARM root.

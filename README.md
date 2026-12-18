@@ -457,7 +457,7 @@ largest free block. What is left with today's values (the `--all` build):
 
 | Root | Spare SRAM | So |
 |---|---|---|
-| ARM | 1,576 B above the stack top (RAM ends at `0x2007C000`; the µOS++ heap is 32 KB, the boot stack 8 KB, `unix.ld`; its peak use over the self-test is 21,640 B) | nothing more: the rest went to the pool (212 KB) |
+| ARM | 1,304 B above the stack top (RAM ends at `0x2007C000`; the µOS++ heap is 32 KB, the boot stack 8 KB, `unix.ld`; its peak use over the self-test is 27,120 B) | nothing more: the rest went to the pool (212 KB) |
 | RISC-V | the µOS++ heap is the rest of RAM: 56,992 B; its peak use over the self-test is 41,600 B (its threads' stacks; below that it stops with `bad_alloc`), and the link refuses less than 46 KB | about 10 KB to spend on pool or frames |
 
 The RISC-V heap is used at run time (µOS++, `new`). The ARM root runs
@@ -494,7 +494,7 @@ the mailbox (`0x2007A000` / `0x2007C000` up; `rv_sup`'s flash part at `0x103F000
 
 **After a change:** build both roots (`cmake --build --preset arm`,
 `--preset riscv`), which runs the three checks, then the boot self-test
-(`./shell.sh --root arm --all`: 285 checks, 0 fail; `--root riscv`: 281) and `--test` on the board.
+(`./shell.sh --root arm --all`: 291 checks, 0 fail; `--root riscv`: 287) and `--test` on the board.
 
 ## 6.7 What a build leaves
 
@@ -579,7 +579,7 @@ image is byte-identical whatever folder the project is in.
 
   | Image | ARM root | RISC-V root |
   |---|---|---|
-  | `--all` (52 apps + 34 libraries; `--test` implies it) | 285 (284 and 1 skipped on the first boot of an image) | 281 (279 and 2 skipped: the PSRAM heap, which the RISC-V root doesn't have, and on the first boot the flash-cache hit) |
+  | `--all` (52 apps + 34 libraries; `--test` implies it) | 291 (290 and 1 skipped on the first boot of an image) | 287 (283 and 4 skipped: the PSRAM heap and the PSRAM fallback, which the RISC-V root doesn't have, and on the first boot the flash-cache hit) |
   | 16 built-in apps (`--apps all`) | 80, 31 skipped (expected) | 77, 27 skipped |
   | no apps (the default) | 20, 75 skipped | 17, 71 skipped |
 

@@ -105,14 +105,14 @@ reset the probe's internal UART ring buffer automatically on open (Section 6.5.8
 | `ARCHSEL` with a guest app running | `0x2` (Core 1 = RISC-V) | `0x1` (Core 1 = Arm) |
 | Native apps | ARM `.elf` (`*-arm.elf`, `e_machine` 40) | RISC-V `.elf` (`*-riscv.elf`, `e_machine` 243) |
 | Guest apps | RISC-V `.elf` (`*-riscv.elf`) | ARM `.elf` (`*-arm.elf`) |
-| Guest supervisor | `rv_sup.bin`, 5,412 B, at `0x2007C000`, and `rv_sup_xip.bin`, 33,864 B, in flash at `0x103F0000` (the C/C++ runtime of RISC-V guests) | `arm_sup.bin`, 18,744 B (with the C++ runtime of ARM guests), at `0x2007A000` |
+| Guest supervisor | `rv_sup.bin`, 5,688 B, at `0x2007C000`, and `rv_sup_xip.bin`, 33,864 B, in flash at `0x103F0000` (the C/C++ runtime of RISC-V guests) | `arm_sup.bin`, 19,008 B (with the C++ runtime of ARM guests), at `0x2007A000` |
 | Wake-up between cores (IPI) | SIO FIFO interrupt | CLINT `msip` software interrupt |
 | Shell prompt | `rp2350-arm:/# ` | `rp2350-riscv:/# ` |
 | Banner line | `RP2350-UnixLite -- ARM ROOT (2x ARM Cortex-M33, 250 MHz)` | `RP2350-UnixLite -- RISC-V ROOT (2x Hazard3 RV32, 250 MHz)` |
 | CMake preset → build folder | `arm` → `build/arm/` | `riscv` → `build/riscv/` |
 | ELF | `rp2350-unix-lite.elf` | `rp2350-unix-mixt-rv.elf` |
 | Boot self-test with the 16 built-in apps (board, 250 MHz) | **71/71 PASS** before steps 3–5 (`0` SD err, `32/32` frames free); steps 3–5 add 3 checks that need no other app | **71/71 PASS** before steps 3–5 (`0` SD err, `32/32` frames free); the same 3 checks added |
-| Boot self-test with all 52 apps and 34 libraries, `--all` (board, 250 MHz) | **285 checks** (284 pass and 1 skipped on the first boot of an image: uosapi-arm, the growing heap, the flash code cache and data files, the µOS++ API, the 18 library test apps, the RISC-V ones as guests with `rv_sup`'s C++ runtime, a C++ app's hard end) | **281 checks** (279 pass and 2 skipped: cppdemo-arm, cppeh-arm and the ARM library test apps as guests with `arm_sup`'s C++ runtime; the native RISC-V C++ apps with the kernel's; the flash code cache and data files) |
+| Boot self-test with all 52 apps and 34 libraries, `--all` (board, 250 MHz) | **291 checks** (290 pass and 1 skipped on the first boot of an image: the SRAM pool placement and the PSRAM fallback, uosapi-arm, the growing heap, the flash code cache and data files, the µOS++ API, the 18 library test apps, the RISC-V ones as guests with `rv_sup`'s C++ runtime, a C++ app's hard end) | **287 checks** (283 pass and 4 skipped (no PSRAM heap area; the first-boot cache hit): cppdemo-arm, cppeh-arm and the ARM library test apps as guests with `arm_sup`'s C++ runtime; the native RISC-V C++ apps with the kernel's; the flash code cache and data files) |
 | `mux.py --test` / `test-shell.py` (board) | PASS / 26 of 26 | PASS / 26 of 26 |
 
 Both roots share the guest mailbox at `0x2007F000` (1 KB) and the guest
@@ -127,8 +127,8 @@ The CMake images of this folder were flashed and used on the board with
 **SRAM use** (the CMake builds, `--all`). ARM root: RAM is 496 KB
 (`0x20000000`–`0x2007C000`; the top 16 KB are for the RISC-V guest
 supervisor, 8 KB, the mailbox and its stack). `.data` + `.bss` end at
-`0x200719D8`, then the 32 KB µOS++ heap and the 8 KB stack, top
-`0x2007B9D8`: 1,576 B stay free. RISC-V root: RAM is 488 KB
+`0x20071AE8`, then the 32 KB µOS++ heap and the 8 KB stack, top
+`0x2007BAE8`: 1,304 B stay free. RISC-V root: RAM is 488 KB
 (`0x20000000`–`0x2007A000`; the top 24 KB are `arm_sup`, 20 KB with the C++
 runtime of ARM guests, the mailbox and its stack). `.data` + `.bss` end,
 then the irq and boot stacks (16 KB), and the rest is the
@@ -522,6 +522,7 @@ Prompt `rp2350-arm:/# ` (ARM root) or `rp2350-riscv:/# ` (RISC-V root), full lin
 | `shm`, `shm rm <name>`, `shm clear` | list / remove shared-memory segments |
 | `flash` (or `flash ls`), `flash rm <name> [...]`, `flash clear`, `flash put <file> [name]`, `flash test`, `flash stress` | the flash app store: list the cached apps and data files (and the cache hits / misses), drop entries, store a FAT32 file as a data file, run the flash writer's self-test on the scratch sector (`stress`: 50 times) |
 | `free` | TLB frames, the SRAM process pool (`Proc Pool`), VRAM, flash (kernel image, app store and its cached entries), the PSRAM app area and the cached apps' globals (`Cache Data`), the PSRAM heap area (ARM), tiered swap (PSRAM 5.5 MB on ARM / 6.5 MB on RISC-V vs SD cold spill), and TLB statistics |
+| `memstat` | per app: the most of its main stack, second thread's stack and heap it used over its runs, and what its next run gets (used + 50%, at least 1 KB more; learned in RAM, lost at reboot; `dynamic_design.md` §10) |
 | `sdbench` | live 256 KB (`64 × 4 KB`) microSD write/read + word-verify + 4 KB PSRAM benchmark (Section 6.6) |
 | `vtest` | 16 MiB `new[]`/`delete[]` + 16 MiB `.vram_bss` test of the kernel's own virtual memory |
 | `mux on`, `mux off` | framed multi-terminal mode (used by `mux.py`) |
@@ -1061,8 +1062,8 @@ from `exec NAME args`).
   newlib is available as a library instead (`libc-arm.lib`,
   `libc-riscv.lib`, `docs/libraries.md`).
 - **Size limit:** with PSRAM, the file fits in the largest free gap of the
-  512 KB PSRAM app area, where the code goes, and globals + heap + main
-  stack in a block of the SRAM pool. Without PSRAM, the file and what the
+  512 KB PSRAM app area, where the code goes, and globals + heap and the main
+  stack in two blocks of the SRAM pool. Without PSRAM, the file and what the
   loader places (+ heap + stack) must fit in the pool's largest free block
   (`new_app.md` §7).
 - **Stack:** 16 KB for the app's main thread (on a guest too), 4 KB for the
@@ -1167,7 +1168,7 @@ the flags of `elf-app.mk`), then `./shell.sh --push myapp-arm.elf` and
 | Scheduling | µOS++ threads, preemptive | guest supervisor, cooperative round-robin (up to `guest_max_tasks` guest apps, 6) |
 | `thread_create` | works (1 extra thread) | returns `-1` |
 | C++ runtime (constructors, `new`, exceptions) | from the root's OS (both ISAs) | ARM guests: from `arm_sup`; RISC-V guests: from `rv_sup` |
-| Heap | grows from the SRAM pool (ARM root: then the PSRAM heap area) | fixed: what the app declares (8 KB by default) |
+| Heap | grows from the SRAM pool (ARM root: then the PSRAM heap area) | grows the same way, by up to 4 regions the supervisor asks Core 0 for (`RV_RPC_HEAP_GROW`) |
 | VRAM access | trapped locally | trapped on Core 1, served by `guest-proxy` on Core 0 (slower) |
 | Everything else | identical | identical |
 

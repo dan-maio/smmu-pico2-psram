@@ -181,8 +181,8 @@ Both roots compile the same `main.cpp`; `__riscv` selects the RISC-V root.
 * **Guest apps (other ISA):** the first guest triggers `core1_enter_guest()`:
   `cpu_online(1, false)` removes Core 1 from µOS++ scheduling (Core 0 runs all
   native threads), the supervisor is copied into SRAM
-  (`rv_sup.bin` 5,412 B at `0x2007C000` on ARM root, with its C++/DWARF runtime
-  `rv_sup_xip` 33,864 B at `0x103F0000` in flash; or `arm_sup.bin` 18,744 B at
+  (`rv_sup.bin` 5,688 B at `0x2007C000` on ARM root, with its C++/DWARF runtime
+  `rv_sup_xip` 33,864 B at `0x103F0000` in flash; or `arm_sup.bin` 19,008 B at
   `0x2007A000` on RISC-V root), `ARCHSEL` is set (`0x2` ARM→RV32; `0x1`
   RV32→ARM), Core 1 is reset/launched via bootrom FIFO.
 * **Guest execution:** the supervisor has a cooperative round-robin scheduler
@@ -246,7 +246,7 @@ always stays on the root ISA and owns the OS.
 | Native ISA (Core 0 + both) | 2× Cortex-M33 | 2× Hazard3 RV32 |
 | Guest ISA on Core 1 | Hazard3 RV32 | Cortex-M33 (ARMv8-M, FPU) |
 | `ARCHSEL` native / guest | `0x0` / `0x2` (Core 0 stays ARM) | `0x3` / `0x1` (Core 0 stays RISC-V) |
-| Guest supervisor | `rv_sup.bin` 5,412 B in SRAM at `0x2007C000` (entry `0x2007C200`, trap vector at base) + `rv_sup_xip` 33,864 B in flash at `0x103F0000` (libsupc++/DWARF unwinder, XIP) | `arm_sup.bin` 18,744 B in SRAM at `0x2007A000` (20 KB slot; includes libsupc++, ARM unwinder, C++ runtime) |
+| Guest supervisor | `rv_sup.bin` 5,688 B in SRAM at `0x2007C000` (entry `0x2007C200`, trap vector at base) + `rv_sup_xip` 33,864 B in flash at `0x103F0000` (libsupc++/DWARF unwinder, XIP) | `arm_sup.bin` 19,008 B in SRAM at `0x2007A000` (20 KB slot; includes libsupc++, ARM unwinder, C++ runtime) |
 | Supervisor stack / mailbox | stack top `0x20080000` (3 KB) / 1 KB mailbox `0x2007F000` (`"RV32"` alive magic) | stack top `0x20080000` (3 KB) / 1 KB mailbox `0x2007F000` (`"ARM3"` alive magic) |
 | Guest binary names | `*-riscv.elf` (`e_machine` 243) | `*-arm.elf` (`e_machine` 40) |
 | Guest code location | flash cache extent (XIP) or PSRAM app area (`UNIX_CODE_IN_SRAM`: pool) | same |
@@ -302,8 +302,10 @@ always stays on the root ISA and owns the OS.
    (default 6) guest tasks. `yield`/`usleep` use RP2350 TIMER0 `TIMELR`
    (`0x400B0028`); a sleeping task is skipped until its wake time or
    `stop_req`. Several guest apps can share Core 1. A guest has no µOS++
-   threads (`sys_thread_create` returns `-1`) and its heap stays fixed at
-   the size in its pool block (no PSRAM heap growth for guests).
+   threads (`sys_thread_create` returns `-1`) and its heap grows: when
+   `malloc` finds no room, the supervisor asks Core 0 for another region
+   (`RV_RPC_HEAP_GROW`, up to 4; the SRAM pool, then the PSRAM heap area
+   on the ARM root), freed when the process ends.
 7. **Run constructors and libraries.** The supervisor writes its own
    `unix_api_t` pointer into the app's `__unix_sys`/slot library header so
    libunix and libraries call the supervisor's API table. It runs shared/
@@ -401,36 +403,36 @@ to 8 KB in SRAM plus its XIP runtime in flash.
 
 | Region | Size | Purpose |
 |---|---:|---|
-| `.data` + hot code + pad (`0x20000000`) | 28,672 B (5.4%) | `.data`/globals, `.psram_ram`, hot `libtlb_smmu` code, SRAM flash writer (`.data.ramfunc`), alignment to `0x20007000`. Total `.data` = 25,184 B. |
+| `.data` + hot code + pad (`0x20000000`) | 28,672 B (5.4%) | `.data`/globals, `.psram_ram`, hot `libtlb_smmu` code, SRAM flash writer (`.data.ramfunc`), alignment to `0x20007000`. Total `.data` = 25,216 B. |
 | `s_frames` (`0x20007000`) | 131,072 B (24.6%) | 32 × 4 KB = 128 KB VRAM frames. |
 | `s_pool` (`0x20027000`) | 217,088 B (40.8%) | **212 KB variable process pool** (globals, heaps, main stacks, second-thread stacks, `rx`/`tx` temporary). |
 | other `.bss` (1) | 8,432 B (1.6%) | guest-proxy stack 4 KB, spin stack 2 KB, scan/area tables. |
-| `s_procs[6]` (`0x2005E0F0`) | 19,440 B (3.7%) | 6 process-table entries (~3,240 B each). |
+| `s_procs[6]` (`0x2005E0F0`) | 19,560 B (3.7%) | 6 process-table entries (3,260 B each). |
 | other `.bss` (2) | 21,336 B (4.0%) | `tlb_g` (~10 KB: soft-TLBs, frame metadata, spaces), Core 1/shell stacks, SHM table, cache/store state. |
 | swap bitmap + tail | 39,320 B (7.4%) | 32 KB `g_swap_bitmap` (1 bit per 4 KB swap slot, 1 GB max) + kernel/lib bss. |
-| `.heap` (`0x200719D8`) | 32,768 B (6.2%) | µOS++ small heap; the shell thread's 16 KB stack comes from it (peak use 21,640 B). Before the free store starts, the PSRAM test at boot borrows 8 KB of it. |
-| `.stack` (`0x200799D8`) | 8,192 B (1.5%) | Boot stack. |
-| spare + top reserve | 26,152 B (4.9%) | 1,576 B spare to `0x2007C000`; 8 KB `rv_sup` slot at `0x2007C000` (uses 5,412 B); 1 KB mailbox at `0x2007F000`; 3 KB guest stack; 4 KB gap; 8 KB top untouched. |
+| `.heap` (`0x20071AE8`) | 32,768 B (6.2%) | µOS++ small heap; the shell thread's 16 KB stack comes from it (peak use 27,120 B). Before the free store starts, the PSRAM test at boot borrows 8 KB of it. |
+| `.stack` (`0x20079AE8`) | 8,192 B (1.5%) | Boot stack. |
+| spare + top reserve | 25,880 B (4.9%) | 1,304 B spare to `0x2007C000`; 8 KB `rv_sup` slot at `0x2007C000` (uses 5,688 B); 1 KB mailbox at `0x2007F000`; 3 KB guest stack; 4 KB gap; 8 KB top untouched. |
 
 ### RISC-V-root SRAM consumers (current `--all` build)
 
-* `.psram_ram` 652 B + `.data`/hot MMU 25,328 B + pad → 28 KB to `0x20007000`.
-* `.bss` 397,680 B (388.4 KB), containing `s_frames` 128 KB, `s_pool` 164 KB,
-  `s_procs[6]` 19,152 B (~3,192 B each), `g_swap_bitmap` 32 KB, `tlb_g`
+* `.psram_ram` 652 B + `.data`/hot MMU 25,280 B + pad → 28 KB to `0x20007000`.
+* `.bss` 397,664 B (388.3 KB), containing `s_frames` 128 KB, `s_pool` 164 KB,
+  `s_procs[6]` 19,272 B (3,212 B each), `g_swap_bitmap` 32 KB, `tlb_g`
   ~10 KB, stacks/cache state (the PSRAM test at boot borrows the first 8 KB
   of `s_frames`, before the TLB starts). Its order differs from ARM (pool
-  at `0x20008E00`, process table at `0x20034210`, frames at `0x20039000`).
+  at `0x20008E80`, process table at `0x20034290`, frames at `0x20039000`).
 * `irq_stack` 8 KB + `boot_stack` 8 KB = 16 KB.
 * µOS++ heap: 56,992 B (~55.7 KB) up to `0x2007A000` (the linker asserts at
   least 46 KB remain; its peak use over the `--all` self-test is 41,600 B).
 * Top reservation 32 KB (`0x2007A000`–`0x20082000`): `arm_sup.bin` 20 KB
-  slot (uses 18,744 B), mailbox 1 KB, guest stack 3 KB, top 8 KB untouched.
+  slot (uses 19,008 B), mailbox 1 KB, guest stack 3 KB, top 8 KB untouched.
 
 Key points: **no SRAM for L2 page tables** (512 KB pool in PSRAM);
 **`.vram_bss` 16 MB at `0x60000000` costs 0 B SRAM until touched**; process
 pool is shared dynamically, so six small apps fit while a big app can take
 most of the 212/164 KB alone; the 212 KB ARM pool + 32 KB heap leave only
-1,576 B spare above the stack, which is why the old 66 KB gap from the
+1,304 B spare above the stack, which is why the old 66 KB gap from the
 non-opt layout is gone.
 
 # 2. The address space and its geometry
@@ -817,9 +819,9 @@ An app reads the data file by name through three ABI calls appended to `sys`:
   pool block; when `malloc`/`new` finds no room, the OS adds regions (8, 16,
   32 KB..., doubling, up to 7 regions) from the SRAM pool first, then from the
   1 MB PSRAM heap area (ARM root only, `0x11180000`). Entirely free grown
-  regions return immediately; all return on process exit. On RISC-V root and
-  for ARM guests the PSRAM heap area is not available (stays swap; guest heap
-  fixed in `arm_sup`).
+  regions return immediately; all return on process exit. The RISC-V root has no PSRAM heap area. Guest heaps
+  grow too (`RV_RPC_HEAP_GROW`: up to 4 regions from Core 0, the same
+  areas), all returned at process exit.
 * **Per-process cleanup:** `kill`/exit destroys the TLB space (frees frames,
   swap slots, flushes ASID), releases pool blocks (and grown heap regions),
   removes library window contents, unregisters unwind tables, and reaps slot.
@@ -875,7 +877,7 @@ can freeze the board up to tens of ms per sector (typed UART input can be
 lost); code in flash/PSRAM is slower than SRAM outside the 16 KB XIP cache;
 code cannot run from VRAM; 32 VMAs per space; 1 MB global SHM at
 `0x6FF00000`; swap capacity PSRAM tier + SD partition; ARM root only has
-1,576 B SRAM spare at default config; RISC-V keeps ~57 KB µOS++ heap.
+1,304 B SRAM spare at default config; RISC-V keeps ~57 KB µOS++ heap.
 
 # 12. Where to read the code
 
