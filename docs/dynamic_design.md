@@ -395,6 +395,18 @@ PSRAM together have no room.
    heap filled with the magic word by Core 0 before it starts and measured
    as how far they were touched. What an app is given does not change.*
 2. Right-size from the measures; small first heap that grows (native).
+   *Implemented (decided 18 December 2026: kept in RAM only, lost at
+   reboot; stack margin +50 %, at least 1 KB). Learned only from runs that
+   end with exit 0 and were not killed. Next run: stack = most used +
+   50 % (at least + 1 KB), rounded to 256 B, above µOS++'s minimum for a
+   native thread (256 B ARM, 2,048 B RISC-V: below it µOS++ takes the
+   stack from its own heap); a native heap's first region = its peak,
+   rounded, at most 8 KB (it grows past that); a guest's heap (fixed) =
+   its peak with the stack's margin. `UNIX_APP_NEEDS` stays a minimum.
+   A stack with no magic word left at its bottom (it may have overflowed:
+   nothing traps it yet) prints a warning and doubles the next run's.
+   Measured on the board before this step (`--all`): RISC-V root, 42 apps
+   given 1,032,244 B of stack + first heap, used at most 71,660 B.*
 3. Separate blocks; placement by size.
 4. PSRAM fallback for big globals / stacks; guest heaps that grow.
 5. One SRAM manager with the frames as the reserve (§5.1), only if 1–4

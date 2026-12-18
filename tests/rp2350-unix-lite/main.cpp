@@ -502,6 +502,8 @@ struct proc_slot_t
 static proc_slot_t      s_procs[kMaxProcs];
 static void memstat_fill (void* lo, uint32_t len);  /* memstat, below */
 static void memstat_tstack (proc_slot_t* p);
+struct app_needs_t;
+static void memstat_size (const char* name, bool guest, app_needs_t& nd);
 static uint32_t         s_next_pid          = 1u;
 static thread*          g_shell_thread      = nullptr;
 static thread*          g_guest_proxy_thread   = nullptr;
@@ -6798,7 +6800,8 @@ proc_spawn (unsigned slot, const char* filename, int nargs, char* const* args)
    * that what the loader places from the start stays below it. */
   uint32_t file_at = (area_sz - flen) & ~3u;
   std::memmove (area + file_at, area, flen);
-  const app_needs_t nd = elf_needs (area + file_at, flen);
+  app_needs_t nd = elf_needs (area + file_at, flen);
+  memstat_size (filename, is_guest_app, nd); /* sizes learned from earlier runs */
   /* UNIX_CODE_IN_SRAM: the whole app in its pool block, as without PSRAM.
    * The file moves from the app-area gap into the pool's largest block,
    * and the gap is given back: no cache, no libraries. */
@@ -7140,6 +7143,10 @@ struct memstat_t
   uint32_t stack_sz, stack_max;
   uint32_t tstack_sz, tstack_max;
   uint32_t heap_sz, heap_max; /* the first region; peak (or reach), all regions */
+  /* Learned from the runs that ended with exit 0 (not killed): the most
+   * they used. exec sizes the next run from them (memstat_size). */
+  bool     learned;
+  uint32_t learn_stack, learn_tstack, learn_heap;
 };
 static memstat_t* s_memstat;
 static unsigned   s_nmemstat;
@@ -7197,9 +7204,74 @@ memstat_tstack (proc_slot_t* p)
     p->tstack_hw = u;
 }
 
+/* The entry of an app (its file name, native or guest); the lock held. */
+static memstat_t*
+memstat_find_l (const char* name, bool guest)
+{
+  for (unsigned i = 0u; s_memstat && i < s_nmemstat; ++i)
+    if (std::strncmp (s_memstat[i].name, name, kMemstatName - 1u) == 0
+        && s_memstat[i].guest == guest)
+      return &s_memstat[i];
+  return nullptr;
+}
+
+/* What a learned use becomes (docs/dynamic_design.md 10.3): a stack the
+ * most used + 50 %, at least + 1 KB, rounded up to 256 B; a native thread's
+ * stack also above µOS++'s minimum (else µOS++ takes it from its own
+ * heap). Heaps: memstat_heap_for. */
+static uint32_t
+memstat_round256 (uint32_t v)
+{
+  return (v + 255u) & ~255u;
+}
+static uint32_t
+memstat_stack_for (uint32_t used, bool guest)
+{
+  uint32_t v = used + used / 2u;
+  if (v < used + 1024u)
+    v = used + 1024u;
+  v = memstat_round256 (v);
+  const uint32_t floor
+      = guest ? 1024u
+              : memstat_round256 (static_cast<uint32_t> (os::rtos::thread::stack::min_size ()) + 256u);
+  return v < floor ? floor : (v > kStackMax ? kStackMax : v);
+}
+
+/* A native heap's first region: its peak, rounded, at most the default
+ * (it grows by regions past that: no big contiguous block for it). A
+ * guest's heap does not grow: its peak with a stack's margin. */
+static uint32_t
+memstat_heap_for (uint32_t peak, bool guest)
+{
+  if (guest)
+    return memstat_stack_for (peak, true);
+  const uint32_t v = memstat_round256 (peak);
+  return v < DEFAULT_HEAP_KB * 1024u ? v : DEFAULT_HEAP_KB * 1024u;
+}
+
+/* exec: the sizes of the next run of an app from what it used before;
+ * UNIX_APP_NEEDS stays a minimum. Nothing learned: nd unchanged. */
+static void
+memstat_size (const char* name, bool guest, app_needs_t& nd)
+{
+  s_memstat_mtx.lock ();
+  const memstat_t* e = memstat_find_l (name, guest);
+  if (e != nullptr && e->learned)
+    {
+      auto pick = [&] (uint32_t& field, uint32_t learnt) {
+        field = (nd.declared && field > learnt) ? field : learnt;
+      };
+      pick (nd.stack, memstat_stack_for (e->learn_stack, guest));
+      if (e->learn_tstack != 0u)
+        pick (nd.thread_stack, memstat_stack_for (e->learn_tstack, guest));
+      pick (nd.heap, memstat_heap_for (e->learn_heap, guest));
+    }
+  s_memstat_mtx.unlock ();
+}
+
 /* At the end of a run, before its blocks are freed. */
 static void
-memstat_note (proc_slot_t* p)
+memstat_note (proc_slot_t* p, bool killed)
 {
   if (!p->is_elf || p->stack_lo == nullptr)
     return;
@@ -7213,11 +7285,7 @@ memstat_note (proc_slot_t* p)
       os_alloc_scope oas; /* the OS heap, also from an app's thread */
       s_memstat = new (std::nothrow) memstat_t[kMemstatApps];
     }
-  memstat_t* e = nullptr;
-  for (unsigned i = 0u; s_memstat && i < s_nmemstat && !e; ++i)
-    if (std::strncmp (s_memstat[i].name, p->name, kMemstatName - 1u) == 0
-        && s_memstat[i].guest == p->is_guest)
-      e = &s_memstat[i];
+  memstat_t* e = memstat_find_l (p->name, p->is_guest);
   if (e == nullptr && s_memstat && s_nmemstat < kMemstatApps)
     {
       e = &s_memstat[s_nmemstat++];
@@ -7236,6 +7304,26 @@ memstat_note (proc_slot_t* p)
       mx (e->tstack_max, p->tstack_hw);
       mx (e->heap_sz, heap_sz);
       mx (e->heap_max, heap_max);
+      /* No magic word left at the bottom of its stack: it may have run
+       * past it (nothing traps that yet). Learn twice what it was given. */
+      const bool over = stack_used + 16u >= p->stack_sz;
+      if (over)
+        {
+          e->learned     = true;
+          e->learn_stack = p->stack_sz * 2u > kStackMax ? kStackMax : p->stack_sz * 2u;
+        }
+      else if (!killed && p->exit_code == 0)
+        {
+          e->learned = true;
+          mx (e->learn_stack, stack_used);
+          mx (e->learn_tstack, p->tstack_hw);
+          mx (e->learn_heap, heap_max);
+        }
+      if (over)
+        shprintf ("  memstat: %s used all of its %lu-byte stack (it may have overflowed); "
+                  "its next run gets %lu B\n",
+                  p->name, static_cast<unsigned long> (p->stack_sz),
+                  static_cast<unsigned long> (memstat_stack_for (e->learn_stack, p->is_guest)));
     }
   s_memstat_mtx.unlock ();
 }
@@ -7244,10 +7332,10 @@ static void
 memstat_print (void)
 {
   s_memstat_mtx.lock ();
-  shprintf ("  Memory each app used (the most over its runs; B):\n"
-            "  %-30s %4s %13s %13s %15s\n", "app", "runs", "stack used/of",
-            "thread st.", "heap peak/first");
-  uint32_t given = 0u, used = 0u;
+  shprintf ("  Memory each app used (the most over its runs; B) and what its next run gets:\n"
+            "  %-30s %4s %13s %13s %15s %13s\n", "app", "runs", "stack used/of",
+            "thread st.", "heap peak/first", "next st/heap");
+  uint32_t given = 0u, used = 0u, next = 0u;
   for (unsigned i = 0u; s_memstat && i < s_nmemstat; ++i)
     {
       const memstat_t& e = s_memstat[i];
@@ -7257,15 +7345,27 @@ memstat_print (void)
                        static_cast<unsigned long> (e.tstack_sz));
       else
         std::snprintf (ts, sizeof ts, "-");
-      shprintf ("  %-30s %4u %6lu/%-6lu %13s %7lu/%-6lu%s\n", e.name, e.runs,
+      app_needs_t nd{ DEFAULT_STACK_KB * 1024u, DEFAULT_HEAP_KB * 1024u, THREAD_STACK_KB * 1024u,
+                      false, false };
+      if (e.learned)
+        {
+          nd.stack = memstat_stack_for (e.learn_stack, e.guest);
+          nd.heap  = memstat_heap_for (e.learn_heap, e.guest);
+        }
+      char nx[24];
+      std::snprintf (nx, sizeof nx, "%lu/%lu", static_cast<unsigned long> (nd.stack),
+                     static_cast<unsigned long> (nd.heap));
+      shprintf ("  %-30s %4u %6lu/%-6lu %13s %7lu/%-6lu %13s%s\n", e.name, e.runs,
                 static_cast<unsigned long> (e.stack_max), static_cast<unsigned long> (e.stack_sz), ts,
-                static_cast<unsigned long> (e.heap_max), static_cast<unsigned long> (e.heap_sz),
-                e.guest ? " guest (heap: reach)" : "");
+                static_cast<unsigned long> (e.heap_max), static_cast<unsigned long> (e.heap_sz), nx,
+                e.guest ? " guest" : "");
       given += e.stack_sz + e.heap_sz;
+      next += nd.stack + nd.heap;
       used += e.stack_max + (e.heap_max < e.heap_sz ? e.heap_max : e.heap_sz);
     }
-  shprintf ("  %u apps: stack + first heap given %lu B, used at most %lu B\n", s_nmemstat,
-            static_cast<unsigned long> (given), static_cast<unsigned long> (used));
+  shprintf ("  %u apps: stack + first heap given %lu B, used at most %lu B; their next runs: %lu B\n",
+            s_nmemstat, static_cast<unsigned long> (given), static_cast<unsigned long> (used),
+            static_cast<unsigned long> (next));
   s_memstat_mtx.unlock ();
 }
 
@@ -7275,7 +7375,7 @@ proc_reap_slot (unsigned slot, uint8_t* out_cpu_mask = nullptr,
                 bool killed = false)
 {
   proc_slot_t* p = &s_procs[slot];
-  memstat_note (p);
+  memstat_note (p, killed);
   if (p->is_guest)
     {
       if (out_cpu_mask)
