@@ -1,0 +1,294 @@
+---
+title: "A really dynamic version: no fixed partitions, no fixed counts (analysis)"
+date: "18 December 2026"
+---
+
+# 1. Goal
+
+`micro-os-tlb-smmu-elf-opt` removed the fixed 44 KB slots: a process takes
+one block of an SRAM pool sized from what it needs. But the memory is still
+**cut into fixed parts at build time** (TLB frames, process pool, OS heap,
+PSRAM areas), and most **counts are fixed** (6 processes, 16 address spaces,
+8 terminals, 16 libraries per app, 32 VMAs, ...). A part that is full fails
+even when another part is empty.
+
+A really dynamic version would have:
+
+1. **No fixed partition of a memory.** SRAM and PSRAM are each one resource;
+   the frames, the processes, the OS's own data and the caches take from it
+   at run time, and give back.
+2. **No fixed count of objects.** Processes, threads, libraries, VMAs,
+   terminals, guest tasks: as many as memory allows.
+3. **Sizes learned, not declared.** The OS measures what an app used
+   (stack, heap) and gives it that next time; `UNIX_APP_NEEDS` becomes a
+   hint.
+
+This document is an analysis: what is fixed today (measured in this copy's
+code and images), what can become dynamic, what cannot, what it costs, and
+in which order to do it. Nothing here is implemented. Section 9 lists the
+decisions that are yours.
+
+# 2. Facts this rests on
+
+| Fact | Consequence | Where |
+|---|---|---|
+| A VRAM access (`0x60000000`) traps and is emulated: about 2 µs, against a few ns for SRAM | code, stacks and hot data can never live in VRAM: the dynamic memory of a process stays **physically addressed** (SRAM, or PSRAM through the XIP cache) | `tlb_emulate.c`, `psram_flash_apps_design.md` §2 |
+| There is no address translation for SRAM and PSRAM | a block in use **cannot be moved**: no compaction; fragmentation can only be avoided, not repaired | the RP2350 |
+| PSRAM is directly addressable through the 16 KB XIP cache (`0x11000000`), shared with flash code | PSRAM is the big physical memory (8 MB) for data; slower than SRAM when the cache misses | `ABSTRACT.md` §3 |
+| A TLB frame is a cache of a VRAM page: it can be evicted (written to swap if dirty) | the frames are the one SRAM user that can **give memory back** on demand, at the cost of an eviction | `tlb_core.c` `frame_alloc_l` (clock) |
+| Frames are taken inside the fault handler (`frame_alloc_l`, page-in) | the frame pool must never wait for memory there: reclaiming frames for other uses runs in a thread, ahead of time | `tlb_core.c` |
+| The µOS++ free store is one region (`first_fit_top`, `_Heap_Begin`–`_Heap_Limit`) | a growing OS heap needs a memory resource that takes more regions (µOS++ allows replacing the default resource) | `startup.cpp`, `rp2350_uos_smp.cpp` |
+| The boot order: the port's constructor sets up the free store; `main` sets up the frames and the pool | a single SRAM manager must exist before the free store, i.e. in that first constructor | `rp2350_uos_smp.cpp` |
+
+## 2.1 SRAM today (ARM root, `--all` image)
+
+| Part | Size | Fixed by |
+|---|---:|---|
+| `.data` + hot code | 28 KB | the image |
+| `s_frames` (TLB frames) | 128 KB | `frames_kb` |
+| `s_pool` (process pool) | 212 KB | `sram_pool_kb_arm` |
+| `s_procs[6]` (process table) | 19,440 B (3,240 B each; 2,316 B of it is the TLB space: L1 table 1.5 KB, 32 VMAs 768 B) | `max_procs` |
+| `g_swap_bitmap` | 32 KB (1 bit per 4 KB of a 1 GB swap) | `TLB_MAX_SWAP_SLOTS` |
+| `tlb_g` | 10,192 B | `TLB_MAX_FRAMES`, `TLB_MAX_SPACES` |
+| fixed stacks (guest proxy 4 KB, idle1 2 KB, core1 MSP 4 KB, spin 2 KB) | 12 KB | source |
+| µOS++ heap | 32 KB (peak use 21,640 B) | `unix.ld` |
+| boot stack | 8 KB | `unix.ld` |
+| free | 1,576 B | |
+| top: `rv_sup` 8 KB, mailbox, guest stack | 16 KB | `unix.ld`, `guest_bridge.h` |
+
+The RISC-V root is the same with a 164 KB pool and the µOS++ heap as the
+rest (56,992 B, peak 41,600 B), and `arm_sup` (20 KB) at the top.
+
+**So, of about 500 KB, three users have a fixed share**: frames 128 KB,
+pool 212 / 164 KB, OS heap 32 / 57 KB. At boot, while no app runs, the
+pool's 212 KB are empty; with one big app, the frames' 128 KB may be cold.
+
+## 2.2 PSRAM today (8 MB)
+
+`0x11000000`: 512 KB L2 page tables; 512 KB app area (256 KB code, 256 KB
+cached globals, `app_area_blocks` 96); library windows 6 × 64 KB (one per
+process slot, `lib_area_kb` 512); PSRAM heap 1 MB (ARM root); then the
+swap tier (5.5 MB ARM, 6.5 MB RISC-V). Every border is a constant in
+`os_config.json`.
+
+# 3. Everything that is fixed today
+
+Kinds: **P** a partition of a memory; **C** a count of objects; **A** a
+per-process count; **S** a size given to a process; **X** fixed by
+hardware or protocol.
+
+| What | Value | Kind | Where | Dynamic? |
+|---|---|---|---|---|
+| SRAM: frames / pool / OS heap | 128 / 212 / 32 KB (ARM) | P | `os_config.json`, `unix.ld` | yes (§5.1) |
+| PSRAM: L2 / app code / cached globals / lib windows / heap / swap | 512 K / 256 K / 256 K / 6×64 K / 1 M / rest | P | `os_config.json` | yes (§5.2) |
+| processes | 6 (`max_procs`) | C | `s_procs[kMaxProcs]` | yes (§5.3) |
+| guest tasks (mailbox) | 6, at most 11 (1 KB mailbox) | C, X | `guest_bridge.h` | yes, with a mailbox in pool memory (§5.7) |
+| address spaces | 16 (`TLB_MAX_SPACES`) | C | `tlb_smmu.h` | yes: software ASIDs (§5.3) |
+| app terminals (PTYs) | 8 (`kMaxAppTtys`) | C | `main.cpp`, `mux.py` | yes: the channel is a byte (§5.3) |
+| threads per process | 2 + 2 µOS++ (`kMaxThreadsPerProc`) | A | `proc_slot_t` | yes (§5.4) |
+| thread binds in the TLB | 16 (`TLB_MAX_THREAD_BINDS`) | C | ports | yes (§5.4) |
+| libraries per app / files looked at | 16 / 24 (`kMaxLibs`, `kMaxLibFiles`, `LIB_HDR_MAX`) | A | `main.cpp` | yes (§5.4) |
+| unwind tables per process (RISC-V) | 18 | A | `eh_frames[]` | yes (§5.4) |
+| heap regions a heap may grow by | 7 (`kHeapGrowRegions`) | A | `xheap[]` | yes (§5.4) |
+| `atexit` entries | 16 | A | `atx[]` | yes (§5.4) |
+| VMAs per space | 32 (`TLB_MAX_VMAS`, 768 B per space) | A | `tlb_space_t` | yes (§5.5) |
+| L1 table per space | 256 entries, 1.5 KB, always | A | `tlb_space_t` | on demand (§5.5) |
+| frames | 32 (max 512) | C | `TLB_MAX_FRAMES` | yes (§5.1) |
+| swap bitmap | 32 KB for 1 GB, whatever the card | P | `g_swap_bitmap` | sized at boot (§5.6) |
+| SHM regions | 16 × 1 MB | C | `posix.h` | yes (§5.5) |
+| pool / app-area / PSRAM-heap block tables | `kPoolBlocks`, 96, `kPsramHeapBlocks` | C | `blk_t` arrays | yes (§5.1) |
+| code-cache entries in PSRAM | 48 (`kMaxCachedApps`) | C | `s_cdata_v` | yes (§5.2) |
+| flash app store directory | 256 entries (16 KB) | C | `kFlashDirBytes` | could grow by chaining; low priority |
+| main stack | 16 KB default, `UNIX_APP_NEEDS`, cap 64 KB | S | loader | learned (§5.8) |
+| heap | 8 KB default; native grows, guest fixed | S | loader, `rv_rt.c`, `arm_rt.c` | learned + growing guests (§5.7, §5.8) |
+| input ring | 64 B per process | S | `rx_buf` | could be a pool block; low priority |
+| `rv_sup` / `arm_sup` SRAM | 8 KB at `0x2007C000` / 20 KB at `0x2007A000` | X | linked there | no: the guest core runs it at that address |
+| mailbox, guest stack | `0x2007F000`, `0x20080000` | X | `guest_bridge.h` | the base stays; its contents can point to pool memory |
+| VRAM window | 256 MB per space | X | the design of the soft MMU | no |
+| SRAM, PSRAM, flash, 2 cores | 520 KB, 8 MB, 16 MB | X | hardware | no |
+
+# 4. What cannot be dynamic, and why
+
+- **Moving a block in use.** No translation for SRAM/PSRAM (§2): a block
+  given to a process stays where it is until freed. Everything below
+  therefore *avoids* fragmentation (§5.9); nothing repairs it.
+- **Process memory in VRAM.** 2 µs per access. VRAM stays what it is today:
+  big data an app asks for (`mmap`, `malloc` ≥ 8 KB).
+- **A stack that grows in place.** It is contiguous and below other memory;
+  without an MMU it cannot be extended. It can be **sized right** (§5.8)
+  and **checked** (ARM `PSPLIM`, RISC-V a PMP guard), not grown.
+- **The guest supervisors' addresses.** Core 1 runs `rv_sup` / `arm_sup`
+  linked at a fixed address; only what they manage can move.
+- **Memory for the fault path, found in the fault path.** A page-in takes a
+  frame inside the fault handler; it cannot wait for another user to give
+  memory back (an eviction may write to the SD card: milliseconds).
+
+# 5. The design
+
+## 5.1 One SRAM manager
+
+One allocator owns all SRAM between the image and the top reserve
+(`0x20007000`–`0x2007C000`, 468 KB on ARM), set up in the port's first constructor, before the µOS++
+free store:
+
+- **Users**, each taking blocks from it: the OS heap (µOS++ default
+  resource: a multi-region resource that asks for another region when
+  full), the process blocks (today's pool), the TLB frames, the process
+  table entries, the fixed stacks, the block tables.
+- **Frames as the elastic user.** The TLB has a *floor* (e.g. 8 frames, so
+  the VRAM machinery always works) and borrows everything else that is
+  free, page by page. When another user needs memory, a **reclaimer
+  thread** evicts frames (clean ones first: no I/O) and hands back whole
+  runs. The fault path only ever takes frames the TLB already owns (§4).
+- **Frames need not be contiguous.** `tlb_core` already addresses frames by
+  index (`tlb_frame_ptr`: `base + (i << 12)`); the frame table becomes a
+  list of 4 KB-aligned addresses instead (`TLB_MAX_FRAMES` becomes the table's capacity,
+  grown with the manager).
+- **Cost.** The reclaimer, a changed frame table, and a lock order (SRAM
+  manager > TLB lock). The gain: an empty system lends ~300 KB to the VRAM
+  cache; a full one gives it to the apps.
+
+## 5.2 One PSRAM manager
+
+The same for PSRAM (8 MB): L2 tables, app code, cached globals, library
+windows, heaps that grow, and the swap tier.
+
+- **Swap as the elastic user.** The PSRAM swap tier is a cache of the SD
+  swap: its slots can be migrated to the card (one 4 KB write each) to give
+  PSRAM back, as the frames do for SRAM. Its floor is what the PSRAM tier
+  must keep to stay useful.
+- **Library windows per process, not per slot.** Today slot *i* owns
+  window *i* (64 KB) whether its app uses libraries or not; a window
+  becomes a block sized from the libraries' `.data` + `.bss`.
+- **L2 tables on demand** from the same manager (today 512 KB kept).
+- **The code-cache globals** (48 entries) become blocks, freed when an
+  entry is dropped.
+
+## 5.3 No fixed number of processes
+
+- `s_procs[kMaxProcs]` becomes entries allocated from the SRAM manager
+  (3,240 B each today; about 1 KB with §5.5), found by pid in a small
+  table that grows.
+- The other caps follow:
+  - **address spaces** (`TLB_MAX_SPACES` 16): the ASID is a software tag
+    (`uint16_t`); a space is a structure in the entry, so the cap becomes
+    the tag's range, with a TLB flush when tags wrap;
+  - **PTYs** (8): the `mux` channel is one byte; `kMaxAppTtys` and `mux.py`
+    take more (e.g. 32) with a bitmap instead of a 32-bit mask;
+  - **guest tasks**: §5.7.
+- **Admission.** `exec` refuses only when memory is short, naming what is
+  missing (as it does for the pool today).
+
+## 5.4 No fixed per-process arrays
+
+Threads, thread binds, libraries, unwind tables, heap regions, `atexit`
+entries: each array in `proc_slot_t` becomes a small list taken from the
+**process's own memory** (its block, or its heap), so it dies with the
+process and costs nothing to an app that does not use it. The loader's
+`kMaxLibs` / `kMaxLibFiles` become lists from the OS heap for the time of
+the link.
+
+## 5.5 The TLB space on demand
+
+- The **L1 table** (1.5 KB per space, always) is allocated on the first
+  VRAM fault of the process: an app that never touches VRAM pays nothing.
+- **VMAs** (32 × 24 B per space, always) become a list of blocks of 8.
+- **SHM regions** (16) become a list.
+
+## 5.6 The swap bitmap sized from the card
+
+`g_swap_bitmap` is 32 KB of SRAM for a 1 GB partition, whatever the card.
+It becomes a block sized from the partition found at boot, in PSRAM (it is
+touched once per swap-out, not per access).
+
+## 5.7 Guests
+
+- **Growing guest heaps.** A guest's heap is fixed (8 KB default). `rv_sup`
+  and `arm_sup` ask Core 0, through the mailbox, for another region when
+  `malloc` finds no room; Core 0 takes it from the SRAM manager, then the
+  PSRAM manager, as for native apps (`xheap`). Point 3 of the open list.
+- **A mailbox without a task cap.** The 1 KB mailbox keeps its address and
+  holds a pointer to the task array, a pool block that grows with the
+  processes (11 today at most).
+
+## 5.8 Sizes the OS learns
+
+- At exit, the OS records the app's **stack high-water mark** (stacks are
+  filled with a pattern at `exec`; µOS++ already does it for its threads:
+  `thread::stack::available ()`)
+  and its **heap peak**, in the app's flash code-cache entry (rewritten
+  only if the value changes by more than a step, to spare the flash).
+- The next `exec` gives that, plus a margin, instead of the 16 KB / 8 KB
+  defaults; `UNIX_APP_NEEDS` remains a minimum the app can insist on.
+- A stack overflow (`PSPLIM` fault on ARM, PMP on RISC-V) ends the app with
+  a message and raises the recorded size: the next run has more.
+- This is "the OS finds out by itself" for memory, as it already does for
+  PSRAM timing and flash.
+
+## 5.9 Fragmentation, avoided
+
+No compaction is possible (§4), so:
+
+- **Long-lived from the top, short-lived from the bottom.** Process table
+  entries, frames, L2 tables (long) from one end; app blocks and
+  temporaries (short) from the other.
+- **Size classes** for the many small blocks (entries, list blocks):
+  no holes between them.
+- **Overflow to PSRAM**, as heaps do today.
+- `free` shows the largest free block of each manager (it does for the pool).
+
+# 6. What it costs
+
+| Area | Cost |
+|---|---|
+| Speed | an allocation under one lock instead of a fixed address; negligible next to `exec`; frames: one indirection per page-in |
+| Predictability | a fixed partition fails early and the same way each time; a dynamic one can fail later (an eviction storm, a fragmented pool). Floors (§5.1, §5.2) and admission (§5.3) keep it bounded |
+| SMP | lock order: SRAM manager → PSRAM manager → TLB; the reclaimer runs on either core; nothing allocates in an ISR |
+| Boot | the SRAM manager comes first (port constructor); µOS++ gets a multi-region resource |
+| Guests | the mailbox format changes (both supervisors, both bridges) |
+| Tests | every manager needs fault injection: refuse the n-th allocation, sweep n (the `smart-tests` rule) |
+
+# 7. In which order
+
+Each step keeps both roots passing the `--all` self-test, adds its sweep
+tests, and can be stopped after.
+
+1. **Measure first.** Per-app stack high-water mark and heap peak, printed
+   at exit (no behaviour change). Gives the numbers for 5.8 and the floors.
+2. **Per-process arrays as lists** (§5.4) and **TLB space on demand**
+   (§5.5): saves ~2 KB per process, removes 7 caps; local changes.
+3. **Dynamic process table** (§5.3) with more PTYs and ASIDs.
+4. **One SRAM manager** (§5.1): pool + OS heap first, then the frames as
+   the elastic user with the reclaimer. The biggest step.
+5. **One PSRAM manager** (§5.2) and the swap bitmap from the card (§5.6).
+6. **Guests**: growing heaps, the mailbox task array (§5.7).
+7. **Learned sizes** (§5.8).
+
+# 8. How it is tested
+
+- **Fault injection in every manager:** a debug switch makes the *n*-th
+  allocation fail; the self-test sweeps *n* over an `exec` (and a library
+  link, a thread create, a page-in) and checks each case ends cleanly with
+  nothing leaked (the managers' free totals as before).
+- **Elastic users:** fill the pool with apps while a VMEM app pages; check
+  frames are lent and given back, and that the floor holds.
+- **Counts:** start processes until memory refuses (not a constant), on
+  both roots, natively and as guests.
+- **Learned sizes:** an app with a known stack depth; the second run gets
+  the measured size; a forced overflow ends the app and raises it.
+
+# 9. Decisions that are yours
+
+1. **Scope.** All of §5, or a subset (e.g. steps 1–3 only, which keep the
+   SRAM partition but remove the counts)?
+2. **Frames as the elastic user** (§5.1): accept that a page-in may be
+   slower when apps hold most of SRAM (fewer frames, more swap), in
+   exchange for no fixed 128 KB?
+3. **Floors**: minimum frames (e.g. 8 = 32 KB) and minimum PSRAM swap tier?
+4. **Learned sizes** written to flash (§5.8): allowed (a small flash write
+   when an app's measured size changes), or kept in RAM only (lost at
+   reboot)?
+5. **Guest mailbox format change** (§5.7): acceptable to change both
+   supervisors and bridges?
+6. **Stack overflow checks** (`PSPLIM` / PMP guard): wanted as part of
+   this, or later?
