@@ -8012,9 +8012,16 @@ cmd_free (void)
     /* The SRAM process pool (step 2): every process's block and second
      * thread stack. */
     uint32_t       at = 0u;
-    const uint32_t lg = blk_largest (pool (), &at);
     const uint32_t u  = blk_used (pool ());
-    shprintf ("  Proc Pool  : %4lu KB    %4lu KB    %4lu KB  (SRAM arena, at most; apps' globals, heaps, stacks; largest free gap %lu KB)\n",
+    /* The largest gap, but no more than the TLB can lend above its floor. */
+    tlb_stats_t    ls;
+    tlb_stats_get (&ls);
+    const uint32_t room = (kArenaFrames - ls.lent_frames > kFloorFrames)
+                              ? (kArenaFrames - ls.lent_frames - kFloorFrames) << 12
+                              : 0u;
+    uint32_t       lg   = blk_largest (pool (), &at);
+    lg                  = lg < room ? lg : room;
+    shprintf ("  Proc Pool  : %4lu KB    %4lu KB    %4lu KB  (SRAM arena, at most; apps' globals, heaps, stacks; largest block it can take now %lu KB)\n",
               static_cast<unsigned long> (kPoolBytes >> 10),
               static_cast<unsigned long> ((u + 1023u) >> 10),
               static_cast<unsigned long> ((kPoolBytes - u) >> 10),
