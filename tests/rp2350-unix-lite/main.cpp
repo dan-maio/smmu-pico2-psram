@@ -7145,12 +7145,15 @@ static memstat_t* s_memstat;
 static unsigned   s_nmemstat;
 static mutex      s_memstat_mtx{ "memstat" };
 
+/* Every whole word of [lo, lo + len), the top one included: memstat_reach
+ * scans down from it. */
 static void
 memstat_fill (void* lo, uint32_t len)
 {
-  uint32_t* w = reinterpret_cast<uint32_t*> ((reinterpret_cast<uintptr_t> (lo) + 3u) & ~uintptr_t (3u));
-  for (uint32_t i = 0u; i + 1u < len / 4u; ++i)
-    w[i] = kStackMagic;
+  const uintptr_t a = (reinterpret_cast<uintptr_t> (lo) + 3u) & ~uintptr_t (3u);
+  const uintptr_t e = (reinterpret_cast<uintptr_t> (lo) + len) & ~uintptr_t (3u);
+  for (uint32_t* w = reinterpret_cast<uint32_t*> (a); reinterpret_cast<uintptr_t> (w) < e; ++w)
+    *w = kStackMagic;
 }
 
 /* Bytes of a stack [lo, lo + sz) used: its size less the magic words left
