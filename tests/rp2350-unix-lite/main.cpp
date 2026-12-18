@@ -400,6 +400,10 @@ struct proc_slot_t
    * (UNIX_APP_NEEDS, or the defaults); freed when the slot is reaped. */
   uint8_t*       blk;
   uint32_t       blk_len;
+  /* Its main stack, a block of its own (docs/dynamic_design.md 10.3: only
+   * the biggest piece must be contiguous); null: the stack is the end of
+   * blk (an app without PSRAM, whose code is in blk too). */
+  uint8_t*       stack_blk;
   uint8_t*       stack_lo; /* the main stack: [stack_lo, stack_lo + stack_sz) */
   uint32_t       stack_sz;
   /* The second thread's stack (thread_create): a pool block taken then,
@@ -1707,7 +1711,8 @@ uos_proc_end (proc_slot_t* p)
   for (unsigned r = 0u; r <= p->nxheap; ++r)
     {
       const uint8_t* lo = (r == 0u) ? p->blk : p->xheap[r - 1u].lo;
-      const uint8_t* hi = (r == 0u) ? p->stack_lo : p->xheap[r - 1u].hi;
+      const uint8_t* hi = (r == 0u) ? (p->stack_blk ? p->blk + p->blk_len : p->stack_lo)
+                                    : p->xheap[r - 1u].hi;
       uos_clock_sweep (sysclock.steady_list (), lo, hi);
       uos_clock_sweep (hrclock.steady_list (), lo, hi);
       uos_clock_sweep (rtclock.steady_list (), lo, hi);
@@ -2627,6 +2632,30 @@ blk_alloc (blk_area_t& a, uint32_t len)
   return r;
 }
 
+/* The highest gap that fits: `len` bytes (rounded up to `align`) at its
+ * end, or null. */
+static uint8_t*
+blk_alloc_top (blk_area_t& a, uint32_t len)
+{
+  len = (len + a.align - 1u) & ~(a.align - 1u);
+  blk_guard g{ a };
+  uint32_t  best  = 0u;
+  bool      found = false;
+  uint32_t  cur   = 0u;
+  for (unsigned i = 0u; i <= a.n; ++i)
+    {
+      const uint32_t end = (i < a.n) ? a.v[i].off : a.bytes;
+      if (end - cur >= len)
+        {
+          best  = end - len;
+          found = true;
+        }
+      if (i < a.n)
+        cur = a.v[i].off + a.v[i].len;
+    }
+  return found ? blk_take_l (a, best, len) : nullptr;
+}
+
 static void
 blk_free (blk_area_t& a, const void* blk)
 {
@@ -2702,7 +2731,7 @@ constexpr uint32_t kPoolBytes  = SRAM_POOL_KB * 1024u;
 constexpr uint32_t kPoolAlign  = 32u;
 /* Per process: its block, its second thread's stack, the regions its heap
  * grew by; then rx / tx. */
-constexpr unsigned kPoolBlocks = kMaxProcs * (2u + kHeapGrowRegions) + 4u;
+constexpr unsigned kPoolBlocks = kMaxProcs * (3u + kHeapGrowRegions) + 4u; /* blk, stack, thread stack, heap regions */
 constexpr uint32_t kStackMax   = 64u * 1024u;          /* the loader's cap on a stack */
 static uint8_t     s_pool[kPoolBytes] __attribute__ ((aligned (32)));
 static blk_t       s_pool_v[kPoolBlocks];
@@ -2762,6 +2791,52 @@ static bool
 psram_heap_ok (void)
 {
   return kPsramHeapBytes != 0u && tlb_uos_psram_ok ();
+}
+
+/* A process's piece of the SRAM pool, placed by size so big holes stay
+ * big (docs/dynamic_design.md 10.3): a small one (below kSmallBlk) in the
+ * highest gap that fits, packed at the top with the other small ones; a
+ * big one first fit from the bottom. */
+constexpr uint32_t kSmallBlk = 8u * 1024u;
+static uint8_t*
+pool_take (uint32_t len)
+{
+  return len < kSmallBlk ? blk_alloc_top (pool (), len) : blk_alloc (pool (), len);
+}
+
+/* A process's globals + heap block and its stack block (both null on
+ * failure: nothing kept). The bigger first, while the pool is least cut. */
+static bool
+proc_take_sram (proc_slot_t* p, uint32_t data_len, uint32_t stack_len)
+{
+  const uint32_t d = data_len ? data_len : 32u;
+  if (d >= stack_len)
+    {
+      p->blk       = pool_take (d);
+      p->stack_blk = p->blk ? pool_take (stack_len) : nullptr;
+    }
+  else
+    {
+      p->stack_blk = pool_take (stack_len);
+      p->blk       = p->stack_blk ? pool_take (d) : nullptr;
+    }
+  if (p->blk == nullptr || p->stack_blk == nullptr)
+    {
+      blk_free (pool (), p->blk);
+      blk_free (pool (), p->stack_blk);
+      p->blk = p->stack_blk = nullptr;
+      return false;
+    }
+  p->blk_len = data_len;
+  return true;
+}
+
+static void
+proc_free_sram (proc_slot_t* p)
+{
+  blk_free (pool (), p->blk);
+  blk_free (pool (), p->stack_blk);
+  p->blk = p->stack_blk = nullptr;
 }
 
 /* A native app's heap grows from the SRAM pool, then from PSRAM: `len`
@@ -5128,9 +5203,8 @@ cache_setup (unsigned slot, const flash_dir_ent& e, const flash_obj_hdr& h, uint
   p->init_count    = h.app_init_count;
   p->fini_base     = data_blk_addr + h.app_fini_off;
   p->fini_count    = h.app_fini_count;
-  p->blk_len       = nd.heap + nd.stack;
   p->stack_sz      = nd.stack;
-  p->stack_lo      = p->blk + nd.heap;
+  p->stack_lo      = p->stack_blk ? p->stack_blk : p->blk + nd.heap;
   p->tstack_sz     = nd.thread_stack;
   p->is_elf        = true;
   if (!guest)
@@ -5235,9 +5309,8 @@ cache_build (unsigned slot, const char* filename, const uint8_t* file, uint32_t 
       return 1;
     }
 
-  /* The process's SRAM: heap + main stack (its globals are in PSRAM). */
-  p->blk = blk_alloc (pool (), nd.heap + nd.stack);
-  if (p->blk == nullptr)
+  /* The process's SRAM: heap, main stack (its globals are in PSRAM). */
+  if (!proc_take_sram (p, nd.heap, nd.stack))
     {
       cache_note ("no SRAM pool block"); shprintf ("cache: no SRAM pool block\n");
       return 1;
@@ -5250,8 +5323,7 @@ cache_build (unsigned slot, const char* filename, const uint8_t* file, uint32_t 
     shprintf ("cache: %s\n", what);
     if (data_blk != nullptr)
       blk_free (s_cdata, data_blk);
-    blk_free (pool (), p->blk);
-    p->blk = nullptr;
+    proc_free_sram (p);
     return 1;
   };
   if (data_blk == nullptr)
@@ -5381,8 +5453,7 @@ cache_build (unsigned slot, const char* filename, const uint8_t* file, uint32_t 
     {
       /* A unit went (cannot happen: they are pinned): load it the usual way. */
       cache_unsetup (p);
-      blk_free (pool (), p->blk);
-      p->blk = nullptr;
+      proc_free_sram (p);
       return 1;
     }
   return 0;
@@ -5400,8 +5471,7 @@ cache_start (unsigned slot, const char* filename, const cache_hit_t& hit,
   uint8_t*             data_blk = reinterpret_cast<uint8_t*> (
       static_cast<uintptr_t> (kAppAreaBase + hit.ent.data_blk));
 
-  p->blk = blk_alloc (pool (), nd.heap + nd.stack);
-  if (p->blk == nullptr)
+  if (!proc_take_sram (p, nd.heap, nd.stack))
     return 1; /* the globals block stays its entry's */
   /* The initial globals (the rest of the block is .bss). */
   if (h.data_bytes != 0u)
@@ -5413,8 +5483,7 @@ cache_start (unsigned slot, const char* filename, const cache_hit_t& hit,
   if (cache_setup (slot, hit.ent, h, data_blk, nd, guest) != 0)
     {
       cache_unsetup (p);
-      blk_free (pool (), p->blk);
-      p->blk = nullptr;
+      proc_free_sram (p);
       return 1;
     }
   return 0;
@@ -5453,9 +5522,8 @@ elf_release (proc_slot_t* p)
   }
 #endif
   blk_free (pool (), p->tstack);
-  blk_free (pool (), p->blk);
+  proc_free_sram (p);
   p->tstack   = nullptr;
-  p->blk      = nullptr;
   p->blk_len  = 0u;
   p->stack_lo = nullptr;
   p->stack_sz = 0u;
@@ -6042,7 +6110,7 @@ sys_thread_create (upic_thread_fn fn, uint32_t arg)
     return -1;
   /* Its stack: a pool block of what the app declared (or the default). */
   if (p->tstack == nullptr)
-    p->tstack = blk_alloc (pool (), p->tstack_sz);
+    p->tstack = pool_take (p->tstack_sz); /* placed by size */
   if (p->tstack == nullptr)
     return -1;
 
@@ -6703,6 +6771,7 @@ proc_spawn (unsigned slot, const char* filename, int nargs, char* const* args)
   p->nux           = 0u;
   p->nlibs         = 0u;
   p->blk           = nullptr;
+  p->stack_blk     = nullptr;
   p->blk_len       = 0u;
   p->stack_lo      = nullptr;
   p->stack_sz      = 0u;
@@ -6742,10 +6811,9 @@ proc_spawn (unsigned slot, const char* filename, int nargs, char* const* args)
     p->nlibs         = 0u;
     blk_free (s_area, gap);
     blk_free (s_area, p->globals_blk);
-    blk_free (pool (), p->blk);
+    proc_free_sram (p);
     p->code_blk    = nullptr;
     p->globals_blk = nullptr;
-    p->blk         = nullptr;
     p->heap_lo     = nullptr;
     p->heap_hi     = nullptr;
     return rc;
@@ -6893,8 +6961,7 @@ proc_spawn (unsigned slot, const char* filename, int nargs, char* const* args)
         }
       place_sz = round (data) + nd.heap;
       total    = place_sz + nd.stack;
-      p->blk   = blk_alloc (pool (), total);
-      if (p->blk == nullptr)
+      if (!proc_take_sram (p, place_sz, nd.stack))
         {
           uint32_t at = 0u;
           shprintf ("exec: '%s' needs %u bytes of SRAM (globals %u, heap %u, stack %u); the pool's largest free block is %u\n",
@@ -6940,7 +7007,8 @@ proc_spawn (unsigned slot, const char* filename, int nargs, char* const* args)
     }
   int er = elf_load (p, filename, area + file_at, flen, &entry_off,
                      is_guest_app ? nullptr : &g_unix_api, is_guest_app, gap, code_sz, link, ls,
-                     hdr, place, place_sz, p->blk + total - nd.stack);
+                     hdr, place, place_sz,
+                     p->stack_blk ? place + place_sz : p->blk + total - nd.stack);
   if (er == 0)
     p->entry_off = entry_off; /* not 0 when libraries come before the app */
   if (er == 0 && hdr != nullptr)
@@ -6958,9 +7026,10 @@ proc_spawn (unsigned slot, const char* filename, int nargs, char* const* args)
     }
   else
     blk_shrink (pool (), p->blk, total); /* the file is dead too */
-  p->blk_len      = total;
+  if (p->stack_blk == nullptr)
+    p->blk_len = total - nd.stack; /* the stack is blk's end */
   p->stack_sz     = nd.stack;
-  p->stack_lo     = p->blk + total - nd.stack;
+  p->stack_lo     = p->stack_blk ? p->stack_blk : p->blk + total - nd.stack;
   p->tstack_sz    = nd.thread_stack;
   p->is_elf       = true;
   p->from_flash   = false;
@@ -7143,7 +7212,7 @@ struct memstat_t
   uint32_t stack_sz, stack_max;
   uint32_t tstack_sz, tstack_max;
   uint32_t heap_sz, heap_max; /* the first region; peak (or reach), all regions */
-  /* Learned from the runs that ended with exit 0 (not killed): the most
+  /* Learned from the runs that ended by themselves (memstat_note): the most
    * they used. exec sizes the next run from them (memstat_size). */
   bool     learned;
   uint32_t learn_stack, learn_tstack, learn_heap;
@@ -7312,7 +7381,10 @@ memstat_note (proc_slot_t* p, bool killed)
           e->learned     = true;
           e->learn_stack = p->stack_sz * 2u > kStackMax ? kStackMax : p->stack_sz * 2u;
         }
-      else if (!killed && p->exit_code == 0)
+      /* Every run that ended by itself: not killed, not stopped (kill,
+       * Ctrl-C), not a fatal error (-1: out of memory, an uncaught
+       * exception, abort, in the OS, rv_sup and arm_sup alike). */
+      else if (!killed && !p->stop_req && p->exit_code != -1)
         {
           e->learned = true;
           mx (e->learn_stack, stack_used);
@@ -10747,6 +10819,47 @@ os_main (int argc, char* argv[])
              "step 2: ps: all of them running at once");
       check (run_shell_cmd ("kill all") == 0, "step 2: kill all (every app reaped)");
       check (blk_used (pool ()) == 0u, "step 2: the SRAM pool is empty again (every block freed)");
+    }
+  /* Placement by size (docs/dynamic_design.md 10.3), on the empty pool:
+   * small blocks (as learned stacks and heaps are) pack at its top, so the
+   * rest stays one free block from the bottom; the small ones that end
+   * leave holes among the small ones only; and a big block still gets all
+   * the free space below them. */
+  if (blk_used (pool ()) != 0u)
+    {
+      s_skip += 3;
+      aprintf ("  [SKIP] pool placement: the pool is not empty (3 checks)\n");
+    }
+  else
+    {
+      uint8_t* sm[12] = {};
+      uint32_t sum    = 0u;
+      bool     all    = true;
+      for (unsigned i = 0u; i < 12u; ++i)
+        {
+          const uint32_t len = (i & 1u) ? 2304u : 1024u; /* a stack, a heap */
+          sm[i]              = pool_take (len);
+          all                = all && sm[i] != nullptr;
+          sum += (len + kPoolAlign - 1u) & ~(kPoolAlign - 1u);
+        }
+      uint32_t       at0 = 1u, at1 = 1u;
+      const uint32_t big0 = blk_largest (pool (), &at0);
+      check (all && at0 == 0u && big0 == kPoolBytes - sum,
+             "pool: small blocks pack at its top, the rest stays one free block from the bottom");
+      for (unsigned i = 0u; i < 12u; i += 2u)
+        {
+          blk_free (pool (), sm[i]);
+          sm[i] = nullptr;
+        }
+      const uint32_t big1 = blk_largest (pool (), &at1);
+      check (at1 == 0u && big1 == big0,
+             "pool: small blocks that end leave holes among the small ones, not in the big free block");
+      uint8_t* const big = pool_take (big1);
+      check (big == reinterpret_cast<uint8_t*> (pool ().base) && big1 >= kSmallBlk,
+             "pool: a big block takes all the free space below the small ones");
+      blk_free (pool (), big);
+      for (uint8_t* b : sm)
+        blk_free (pool (), b);
     }
 #if ELF_NATIVE_RT
   /* The growing heap, on a free process slot (no app needed): a 4 KB

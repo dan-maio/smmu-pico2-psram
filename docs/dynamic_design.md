@@ -406,8 +406,20 @@ PSRAM together have no room.
    A stack with no magic word left at its bottom (it may have overflowed:
    nothing traps it yet) prints a warning and doubles the next run's.
    Measured on the board before this step (`--all`): RISC-V root, 42 apps
-   given 1,032,244 B of stack + first heap, used at most 71,660 B.*
-3. Separate blocks; placement by size.
+   given 1,032,244 B of stack + first heap, used at most 71,660 B. Learned
+   from every run that ended by itself: not killed or stopped, and not -1
+   (a fatal error in the OS, `rv_sup` and `arm_sup` alike).*
+3. Separate blocks; placement by size. *Implemented: the main stack is
+   a pool block of its own (`stack_blk`) beside the globals + heap block,
+   on every path with PSRAM (code-cache hit, cache build, load into the
+   PSRAM app area; without PSRAM the code is in the block, which stays
+   one). A block below 8 KB (`kSmallBlk`) is taken from the highest gap
+   that fits, a bigger one first fit from the bottom; the bigger of the
+   two pieces is taken first. The second thread's stack is placed the
+   same way. The self-test checks it on the empty pool (3 checks): 12
+   small blocks pack at the top and leave one free block from the bottom;
+   every other one freed, that block is unchanged; a big block takes all
+   of it.*
 4. PSRAM fallback for big globals / stacks; guest heaps that grow.
 5. One SRAM manager with the frames as the reserve (§5.1), only if 1–4
    are not enough.
