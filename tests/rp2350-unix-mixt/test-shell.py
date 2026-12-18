@@ -14,6 +14,7 @@ Usage:
 """
 
 import os
+import re
 import select
 import sys
 import termios
@@ -135,7 +136,7 @@ def main() -> int:
             ("kill all", "killed [", "kill all stops all running apps cleanly"),
             ("vtest", "vtest: 16 MiB new float[4M]/delete[] + 16 MiB .vram_bss: OK", "vtest passes 16 MiB new[]/delete[] + 16 MiB .vram_bss"),
             ("ps", "kernel/shell", "ps reports kernel/shell"),
-            ("free", "32/32 frames", "free reports 32/32 SRAM frames free & Soft-TLB stats"),
+            ("free", "re:\\b(\\d+)/\\1 frames", "free reports all SRAM frames free (N/N) & Soft-TLB stats"),
             ("rm SH.TXT", "removed /SH.TXT", "rm deletes /SH.TXT cleanly"),
             ("cat SH.TXT", "cannot open", "cat confirms /SH.TXT is gone"),
             ("notacmd", "unknown command", "unknown command handled cleanly"),
@@ -149,7 +150,9 @@ def main() -> int:
             out = send_cmd(fd, cmd)
             # Strip trailing prompt for clean display
             body = out[: out.rfind("\n") + 1] if out.endswith(PROMPT) else out
-            ok = (PROMPT in out) and (expect in out)
+            # "re:..." is a regular expression; else a substring.
+            found = (re.search(expect[3:], out) is not None) if expect.startswith("re:") else (expect in out)
+            ok = (PROMPT in out) and found
             tag = "PASS" if ok else "FAIL"
             if ok:
                 passed += 1

@@ -107,8 +107,8 @@ flash, among them all of newlib (`libc-arm.lib`, `libc-riscv.lib`)
 |----------------------|--------------------------------------|----------------------------------------|
 | Virtual address window | 256 MB (`0x60000000`–`0x6FFFFFFF`), 4 KB pages | 255 MB private / ASID + 1 MB global SHM |
 | Page tables & Soft-TLB | 2-level demand `L1 → L2` (PSRAM) + per-core 32-entry 2-way ASID TLB | `~2.12 µs` TLB hit (`2.13×` vs 1-entry cache), `0 B` SRAM for L2 |
-| 3-tier memory backing | 128 KB SRAM cache + **5.5 MB (ARM) / 6.5 MB (RISC-V) PSRAM DMA (125 MHz)** + **1 GB microSD** | PSRAM **56.3 / 44.9 MB/s** (ARM), **54.1 / 43.5 MB/s** (RV32); SD **3.44 MB/s** SPI1 (default) / **4.93 MB/s** opt-in PIO 4-bit SDIO |
-| Dual-root SMP + cross-ISA | Unpinned µOS++ IIIe SMP; live `ARCHSEL` Core 1 switch | boot self-test with all 52 apps and 34 libraries: **291 checks** (`--all`, ARM root; 287 on the RISC-V root); `mux.py` and `test-shell.py` pass on both roots |
+| 3-tier memory backing | 64–340 KB SRAM cache (ARM; 64–292 KB RISC-V: the frames the process pool leaves) + **5.5 MB (ARM) / 6.5 MB (RISC-V) PSRAM DMA (125 MHz)** + **1 GB microSD** | PSRAM **56.3 / 44.9 MB/s** (ARM), **54.1 / 43.5 MB/s** (RV32); SD **3.44 MB/s** SPI1 (default) / **4.93 MB/s** opt-in PIO 4-bit SDIO |
+| Dual-root SMP + cross-ISA | Unpinned µOS++ IIIe SMP; live `ARCHSEL` Core 1 switch | boot self-test with all 52 apps and 34 libraries: **295 checks** (`--all`, ARM root; 291 on the RISC-V root); `mux.py` and `test-shell.py` pass on both roots |
 | Real 1000×1000 float solvers | `mat-arm.elf` (6.4 MB, hw FPU) & `mat-riscv.elf` (4.0 MB, soft-float) | **23.6 s** (`mat-arm`) & **13.4 s** (`mat-riscv`), `max\|x-x_true\| < 5e-6 PASS`, `0` SD wear |
 
 *Codebase involved:*
@@ -291,7 +291,7 @@ therefore keeps a **32-entry, 2-way set-associative Software TLB** (`16 sets ×
 
 | Tier | Physical Medium | Capacity | Role & Throughput |
 |---------------|--------------------|-----------------|------------------------------------------------|
-| **Tier 1 (Hot)** | Internal SRAM | `128 KB` (`32 × 4 KB` frames) | Resident active pages, Clock-LRU eviction |
+| **Tier 1 (Hot)** | Internal SRAM | the SRAM arena's frames the pool leaves: 340 KB (85 × 4 KB) idle on ARM, 292 KB (73) on RISC-V, at least 64 KB | Resident active pages, Clock-LRU eviction |
 | **Tier 2 (Fast Swap)** | Uncached QSPI PSRAM (`0x15280000` ARM, `0x15180000` RISC-V) | **`5.5 MB`** ARM (`1,408` slots), **`6.5 MB`** RISC-V (`1,664` slots) | Auto-tuned **125.0 MHz** QMI (`CLKDIV=2`, centered `RXDELAY`, 64 KB DMA-verified at boot) + **RP2350 32-bit DMA CH0**: **56.3 MB/s wr (`71 µs`) / 44.9 MB/s rd (`89 µs`)** on ARM; **54.1 / 43.5 MB/s** on RISC-V |
 | **Tier 3 (Cold Swap)** | microSD MBR Partition 2 (`0x82`) | **`1 GB`** (`262,080` slots) | Automatic spill when working sets exceed the PSRAM tier; **SPI1 @ 41.66 MHz** default (**3.44 MB/s rd / ~2.0–2.5 MB/s wr**), or opt-in **PIO0 4-bit SDIO @ 41.66 MHz** (**4.93 MB/s rd / 2.7 MB/s wr**) |
 
@@ -301,7 +301,7 @@ therefore keeps a **32-entry, 2-way set-associative Software TLB** (`16 sets ×
 - `tlb_frame_meta_t`, `frames[]`, `clock_hand` — `tlb_smmu/src/tlb_internal.h`
 - `frame_alloc_l()` and Clock-LRU logic — `tlb_smmu/src/tlb_core.c`
 
-*Explanation: The fastest tier is 128 KB of internal SRAM split into 32 page frames. Resident pages live here, and when full, a clock-style LRU algorithm chooses a victim to move out.*
+*Explanation: The fastest tier is the internal SRAM the process pool leaves free, in 4 KB page frames (85 when idle on the ARM root, at least 16). Resident pages live here, and when full, a clock-style LRU algorithm chooses a victim to move out.*
 
 *Codebase involved:*
 
@@ -481,7 +481,7 @@ Clock-LRU eviction, zero-IPI shootdown, and 3-tier swapping:
 *Codebase involved:*
 
 - `tlb_lookup_l()` hit path and `tlb_emulate.c` (`vldr` handling)
-- frame arena pointer from `s_frames` in `main.cpp` / port frame registration
+- frame arena pointer from `s_sram` in `main.cpp` (the SRAM arena shared with the pool) / port frame registration
 - `tlb_g` in `tlb_core.c`
 
 *Explanation: If the tag is already in Core 0’s set 6, the handler finds the physical frame pointer directly, performs the 4-byte FPU load from SRAM, skips the instruction, and returns without touching slow memory.*
@@ -1117,8 +1117,8 @@ folder, and CMake recompiles only what the change affects:
 | `SYS_KHZ` | `250000` | RP2350 system clock (`250 MHz`); PSRAM QMI auto-tunes to `125 MHz` |
 | `SD_PIO_SDIO` | `OFF` (`--spi`) | `OFF` = hardware `SPI1` (default, zero power-cycle quirks); `ON` = opt-in `PIO0` 4-bit SDIO (`--sdio`) |
 | `SD_SPI_MHZ` | `42` (`41.66 MHz`) | microSD bus clock (`25`, `32`, or `42` MHz) |
-| `INTERACTIVE_SHELL` | `ON` (presets, `shell.sh`) | `ON` = run the boot self-test (291 checks on the ARM root, 287 on the RISC-V root, with all 52 apps and 34 libraries, `--all`) then open interactive board shell; `OFF` = automated exit via `run.sh` |
-| `frames_kb` (`os_config.json`, not `-D`) | `128` | Resident SRAM frame pool (`32 × 4 KB` frames) |
+| `INTERACTIVE_SHELL` | `ON` (presets, `shell.sh`) | `ON` = run the boot self-test (295 checks on the ARM root, 291 on the RISC-V root, with all 52 apps and 34 libraries, `--all`) then open interactive board shell; `OFF` = automated exit via `run.sh` |
+| `frames_kb` (`os_config.json`, not `-D`) | `128` | TLB frames; with the pool, one SRAM arena the TLB uses except what the pool holds (`frames_min_kb`, 64: the TLB's floor) |
 | `UNIX_SWAP_KIND` | `TLB_SWAP_TIERED` | PSRAM fast swap (5.5 MB ARM, 6.5 MB RISC-V) + 1 GB microSD cold spill (override with `-DEXTRA_DEFS=UNIX_SWAP_KIND=TLB_SWAP_SDCARD` or `TLB_SWAP_PSRAM`) |
 
 *Codebase involved:*
@@ -1158,11 +1158,11 @@ folder, and CMake recompiles only what the change affects:
 *Codebase involved:*
 
 - `frames_kb` in `os_config.json` (`cmake/os-config.cmake`)
-- `s_frames[FRAMES_KB << 10]` in `main.cpp`
+- `s_sram[(FRAMES_KB + SRAM_POOL_KB) << 10]` in `main.cpp`, `tlb_frames_lend` in `tlb_core.c`
 - `TLB_MAX_FRAMES`/frame arena config in `tlb_smmu.h` and ports
 - Clock-LRU in `tlb_core.c`
 
-*Explanation: Sets how much internal SRAM is reserved for the hot physical page cache; 128 KB split into 4 KB pages gives 32 frames, which limits simultaneously resident virtual pages.*
+*Explanation: With the pool size it sets the SRAM arena (340 KB on ARM). The TLB uses every 4 KB frame of it that no process block covers, and keeps at least `frames_min_kb` (64 KB, 16 frames): the number of resident virtual pages follows the apps' memory use.*
 
 *Codebase involved:*
 
@@ -1430,8 +1430,8 @@ the compiler makes with `-r` (`ET_REL`), with no packer and no host tool. At
 
 - runs it from the flash code cache when it is there; else reads it into
   the PSRAM app area (its 256 KB code part at `0x11080000`; without PSRAM,
-  into the largest free block of the **SRAM pool**: 212 KB on the ARM root,
-  164 KB on the RISC-V root);
+  into the largest free block of the **SRAM pool**: up to 276 KB on the ARM
+  root, 228 KB on the RISC-V root);
 - runs it natively if its `e_machine` is the root's ISA, else as a guest on
   Core 1 — the app source does not need to know which root is booted;
 - places its code in the app area and its globals in **one block of the
@@ -1969,7 +1969,7 @@ optimized step by step:
 - `clock_hand`, frame metadata, eviction loop — `tlb_smmu/src/tlb_core.c` (state in `tlb_smmu/src/tlb_internal.h`)
 - `TLB_PTE_ACCESSED`, `TLB_PTE_DIRTY` — `tlb_smmu/include/tlb_smmu/tlb_smmu.h`
 
-*Explanation: Pages have a referenced/accessed bit; the clock hand sweeps the 32 frames, clearing bits and skipping recently used pages until it finds an unreferenced victim to evict.*
+*Explanation: Pages have a referenced/accessed bit; the clock hand sweeps the frames the TLB holds, clearing bits and skipping recently used pages until it finds an unreferenced victim to evict.*
 
 - **CMSIS-DAP / XV-Link:** The USB debug probe (`0416:5951`) providing both SWD flashing/debugging and a USB-to-UART serial bridge (`/dev/ttyACMx`).
 

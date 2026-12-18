@@ -604,8 +604,8 @@ RISC-V 150 pass / 0 fail):
   a slow erase); typed input during a cache fill can be lost.
 - Code in flash or PSRAM is slower than in SRAM when it does not fit in the
   16 KB cache, which it shares with the kernel.
-- The SRAM pool still bounds the sum of all stacks (212 KB on ARM, 164 KB
-  on RISC-V); heaps of native ARM apps can also use the 1 MB PSRAM heap
+- The SRAM pool still bounds the sum of all stacks (up to 276 KB on ARM,
+  228 KB on RISC-V, taken from the TLB frames); heaps of native ARM apps can also use the 1 MB PSRAM heap
   area. A guest's heap grows too: `rv_sup` / `arm_sup` ask Core 0 for
   regions (`RV_RPC_HEAP_GROW`), taken the same way.
 - Code can never run from VRAM.

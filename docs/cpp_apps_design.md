@@ -22,7 +22,7 @@ memory it costs. How to write and build an app step by step is in
 | RISC-V C apps | guests on Core 1 (`rv_sup`) | native |
 | ARM C++ apps (globals, `new`, exceptions, RTTI) | native, runtime in the OS | guests, runtime in `arm_sup` |
 | RISC-V C++ apps (globals, `new`, exceptions, RTTI) | guests, runtime in `rv_sup` (Section 7.3) | native, runtime in the OS (Section 7.3) |
-| Board | `--all`: boot self-test 290 pass / 0 fail (1 skipped on the first boot of an image) | `--all`: boot self-test 283 pass / 0 fail / 4 skipped |
+| Board | `--all`: boot self-test 294 pass / 0 fail (1 skipped on the first boot of an image) | `--all`: boot self-test 287 pass / 0 fail / 4 skipped |
 
 Numbers marked *measured* come from the code or from builds with the
 project's compilers (`xpacks/.bin`).
@@ -404,7 +404,7 @@ unwinder (`libraries.md`, "RISC-V C++ and exceptions").
 | RAM in the linker script | 496 KB (top 16 KB: `rv_sup` 8 KB, mailbox, its stack) | 488 KB (top 24 KB: `arm_sup` 20 KB, mailbox, its stack) |
 | guest supervisor | `rv_sup.bin`, 5,688 B in SRAM (the supervisor and the C core of RISC-V guests: heap, exit, errno, atexit), and `rv_sup_xip.bin`, 33,864 B, in flash at `0x103F0000` (libsupc++, libgcc's DWARF unwinder, their frame tables) | `arm_sup.bin`, 19,008 B: the supervisor and the C++ runtime of ARM guests (libsupc++, the unwinder; built with `-ffunction-sections -Wl,--gc-sections`) |
 | C++ runtime in the kernel | the full libsupc++ and the ARM EHABI unwinder, about 10 KB of flash | the full libsupc++ and libgcc's DWARF unwinder, about 32 KB of flash, with the kernel's frame tables (registered at boot) |
-| what is left | 1,304 B free above the stack (the µOS++ heap is a fixed 32 KB, peak use 27,120 B) | the µOS++ heap: 56,992 B (peak use 41,600 B) |
+| what is left | 1,296 B free above the stack (the µOS++ heap is a fixed 32 KB, peak use 27,120 B) | the µOS++ heap: 56,992 B (peak use 41,600 B) |
 
 The RISC-V root's µOS++ heap is what is left between its `.bss` and
 `arm_sup`: 56,992 B. µOS++ allocates thread stacks from it (2 KB at least
@@ -412,7 +412,7 @@ each on RISC-V). Its peak use over the whole `--all` self-test is 41,600 B
 (the self-test prints `OS heap: peak ...` before its totals); below that
 the boot stops with `bad_alloc`, and `unix_rv.ld` refuses less than 46 KB.
 The PSRAM test at boot borrows 8 KB that are still unused then (the ARM
-root's heap area, the RISC-V root's TLB frames) instead of keeping its own
+root's heap area, the RISC-V root's SRAM arena, before the TLB starts) instead of keeping its own
 buffers: that gave this heap 8 KB, and the ARM pool its 212 KB. So a
 new static SRAM buffer on that root must be weighed against this heap; the
 shell's `rx` / `tx` have no buffer of their own for that reason, they
@@ -445,7 +445,7 @@ The self-test's C++ group (2 checks per app): `exec cppdemo-arm.elf` /
 so exit 0 is a pass.
 
 **Board, 18 December 2026** (`--all`, 52 apps and 34 libraries): ARM root
-290 pass / 0 fail / 1 skipped; RISC-V root 283 pass / 0 fail / 4 skipped. Both include
+294 pass / 0 fail / 1 skipped; RISC-V root 287 pass / 0 fail / 4 skipped. Both include
 a C++ app that ends the hard way (an uncaught exception; out of memory in `new`, after `new (std::nothrow)` returned null), for each ISA: then another app in its slot and the app normally again (6 checks per ISA, plus 1 for the guest: its heap grew from Core 0 and all came back; plus 1 on the RISC-V root: no ended process keeps unwind tables). The RISC-V C++ library apps (`cyc-fmif-c1-c2-cpp3`,
 `eh-cppeh-ehx`: a throw in `cppeh` caught in `ehx`, `sh-cppsh`, `sa`, `sb`,
 `nl`) pass natively on the RISC-V root and as guests with `rv_sup` on the
@@ -474,7 +474,7 @@ library: they need parts of libstdc++ that are not exported.
 | file format | the compiler's relocatable object, `.elf`, long names (`name-arm.elf`, `name-riscv.elf`) |
 | loader | SCL's `scl::reloc`, cloned and patched by `scripts/clone-deps.sh` |
 | program support | on the app side, libunix (`crt0`: `main (argc, argv)`) |
-| process memory | one block of the SRAM pool (212 KB ARM, 164 KB RISC-V): globals, heap, main stack (and the code without PSRAM); sizes from `UNIX_APP_NEEDS` or the defaults |
+| process memory | blocks of the SRAM pool (up to 276 KB ARM, 228 KB RISC-V, shared with the TLB frames): globals + heap, the main stack (one block, with the code, without PSRAM); sizes from `UNIX_APP_NEEDS`, the defaults, or what earlier runs used |
 | app code | the flash app store when cached (steps 4–5); else the PSRAM app area's 256 KB code part at `0x11080000` (in the pool block without PSRAM) |
 | file limit | the largest free gap of the app area; without PSRAM the pool's largest free block; seeded files the root's pool − 1 B; pushed files 164 KB (`xfer.py`) |
 | libgcc soft float for RISC-V | in the app (`-lgcc` with `-r`), so one `.ELF` runs on both roots |

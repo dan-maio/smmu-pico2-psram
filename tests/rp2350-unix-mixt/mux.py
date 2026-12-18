@@ -470,8 +470,10 @@ def run_test(dev: str) -> int:
 
         write_slow(fd, "free\r")
         r3, _, _ = read_mux_until(fd, parser, PROMPT, timeout=6.0, end_only=True)
-        chk("32/32 frames" in r3[0] and "0 err" in r3[0],
-            "free confirms 32/32 SRAM frames free & 0 SD errors", repr(r3[0]))
+        # Every frame of the SRAM arena free (N/N: 85 on the ARM root, 73
+        # on the RISC-V root; docs/dynamic_design.md 5.1).
+        chk(re.search(r"\b(\d+)/\1 frames", r3[0]) is not None and "0 err" in r3[0],
+            "free confirms all SRAM frames free (N/N) & 0 SD errors", repr(r3[0]))
 
         print(f"\n=== Dynamic PTY + Kill + SHM Test Summary: {passed} pass / {failed} fail ===")
         print("RESULT:", "PASS" if failed == 0 else "FAIL")
