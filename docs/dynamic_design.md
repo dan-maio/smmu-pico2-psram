@@ -23,6 +23,11 @@ A really dynamic version would have:
    (stack, heap) and gives it that next time; `UNIX_APP_NEEDS` becomes a
    hint.
 
+**The goal (yours, 18 December 2026): use memory well for processes of
+very different sizes, so a big process can run beside small ones, as many
+as fit.** Section 10 analyses exactly that, with today's numbers; the rest
+of the document is the wider picture it draws from.
+
 This document is an analysis: what is fixed today (measured in this copy's
 code and images), what can become dynamic, what cannot, what it costs, and
 in which order to do it. Nothing here is implemented. Section 9 lists the
@@ -292,3 +297,101 @@ tests, and can be stopped after.
    supervisors and bridges?
 6. **Stack overflow checks** (`PSPLIM` / PMP guard): wanted as part of
    this, or later?
+
+# 10. Big and small processes together
+
+## 10.1 What a process takes today (measured)
+
+At `exec`, a process takes **one contiguous block** of the SRAM pool:
+globals (`.data` + `.bss`) + its first heap + its main stack. Its code is
+elsewhere (the PSRAM app area or the flash code cache). A native app's
+heap then grows by separate regions (up to 7, from the pool, then from
+the PSRAM heap on the ARM root: `heap_grow_take`); a guest's does not grow.
+A second thread's stack is a separate pool block, taken at
+`thread_create`.
+
+The apps of `--all`, read from their files:
+
+| | Value |
+|---|---|
+| globals | 4 to 60 B (all of them) |
+| `UNIX_APP_NEEDS` declared | none (`insram` declares an empty record) |
+| so each takes | 16 KB stack + 8 KB heap + its globals = **about 24 KB** |
+| code (not in the pool) | 1.4 to 47 KB |
+
+So the pool is filled by **defaults, not by need**: a small app reserves
+24 KB, of which it most likely uses a few KB (nobody measures it yet).
+The 212 KB pool holds 8 of them; `max_procs` stops at 6.
+
+## 10.2 Where a big app fails beside small ones
+
+First fit, one block per process. Six small apps start (24 KB each, at
+0, 24, ... 120 KB); the 1st, 3rd and 5th end:
+
+```
+pool 212 KB:  [free 24][app2][free 24][app4][free 24][app6][free 68]
+```
+
+140 KB are free, but the largest free block is 68 KB. A big app whose
+first block is 100 KB (e.g. 80 KB of `.bss` arrays + its stack) is refused,
+although the memory is there: **fragmentation**, which cannot be repaired
+(no compaction, Section 4). A big *heap* is already fine (it grows by
+regions); what fails is anything that must be one block.
+
+## 10.3 What makes the mix work
+
+Five changes, each small, in order of effect:
+
+1. **Right-size the small ones.** Measure each app's stack high-water mark
+   and heap peak at exit (stack filled with a pattern at `exec`), keep it
+   (in RAM, or in its flash code-cache entry), and give the next run that
+   plus a margin (§5.8). A small app goes from 24 KB to a few KB: several
+   times more of them fit, and the space they leave is what a big app needs.
+2. **Start heaps small, grow them.** The first heap region only a little
+   above the measured peak (or 1 KB the first time), then regions as needed,
+   as native heaps already do; the same for guests (a mailbox call,
+   §5.7). The 7-region cap becomes a list (§5.4).
+3. **No single block per process.** Stack, globals and first heap become
+   separate blocks, each placed where it fits. Only the biggest of them
+   must be contiguous, not their sum. In 10.2 the big app's 16 KB stack
+   then fits a 24 KB hole, but its 80 KB `.bss` still needs one 80 KB
+   block, and the largest hole is 68 KB: that is what 4 and 5 are for.
+4. **Place by size, so big holes stay big.** Small blocks (stacks, small
+   heaps, below e.g. 8 KB) are taken from the top of the pool, packed
+   best-fit; big ones from the bottom, first-fit. Small apps then crowd at
+   one end, and their holes do not cut the big free space in the middle.
+   (Size classes of 2 / 4 / 8 KB for stacks make the small end tidy.)
+5. **Big pieces may go to PSRAM.** A block bigger than the largest SRAM
+   hole, or bigger than a threshold (e.g. 32 KB of `.bss`), goes to PSRAM
+   (cached, directly addressable; slower on a cache miss), as heap regions
+   already do. And with one SRAM manager (§5.1) the TLB frames give back
+   SRAM when a big app needs it, down to their floor.
+
+With 1–4 the pool of 10.2 would hold the six small apps in maybe 30 KB
+at its top (to be measured, step 1 of §7), and the big app's 100 KB at the
+bottom, with room left; with 5, a big app is refused only when SRAM *and*
+PSRAM together have no room.
+
+## 10.4 What it changes
+
+| Area | Change |
+|---|---|
+| loader (`exec`) | three blocks instead of one; the sizes from the record kept for the app, else the defaults |
+| exit | measure the stack (pattern) and the heap peak; keep them |
+| `blk_alloc` | a placement by size (two ends); size classes for small blocks |
+| heap | first region small; growth as a list; guests grow too (mailbox call) |
+| big blocks | the PSRAM fallback for globals and stacks (heaps have it) |
+| `free` | the largest free block at each end, the pool's use by small and big |
+| tests | fill the pool with small apps in a sweep of orders, end some, start a big one: it must fit whenever the sum fits within one block's limit; fault injection on every block (`smart-tests`) |
+
+## 10.5 Order for this goal
+
+1. Measure (stack high-water mark, heap peak per app, printed at exit).
+2. Right-size from the measures; small first heap that grows (native).
+3. Separate blocks; placement by size.
+4. PSRAM fallback for big globals / stacks; guest heaps that grow.
+5. One SRAM manager with the frames as the reserve (§5.1), only if 1–4
+   are not enough.
+
+Steps 1–3 are local to `main.cpp` and need no change to `tlb_smmu`, the
+guests or the linker scripts.
