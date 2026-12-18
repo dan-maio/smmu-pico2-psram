@@ -422,7 +422,7 @@ the board, and committed on its own.
 - `os_config.json`: `app_image_kb` is gone; `default_stack_kb` 16,
   `thread_stack_kb` 4, `default_heap_kb` 8; the pool is per root,
   `sram_pool_kb_arm` 184 and `sram_pool_kb_riscv` 164 (so the RISC-V
-  µOS++ heap keeps the rest of RAM: 53,168 B then, 44,976 B after steps
+  µOS++ heap keeps the rest of RAM: 53,168 B then, 44,3,912 B after steps
   3–5). libtlb_smmu's thread binds
   are sized from the file: `TLB_MAX_THREAD_BINDS` = `max_procs × (2 +
   uos_threads_per_proc)` = 24 (configure refuses more than 64).
@@ -605,7 +605,7 @@ RISC-V 150 pass / 0 fail):
 - Code in flash or PSRAM is slower than in SRAM when it does not fit in the
   16 KB cache, which it shares with the kernel.
 - The SRAM pool still bounds the sum of all stacks (up to 324 KB on ARM,
-  276 KB on RISC-V, taken from the TLB frames); heaps of native ARM apps can also use the 1 MB PSRAM heap
+  280 KB on RISC-V, taken from the TLB frames); heaps of native ARM apps can also use the 1 MB PSRAM heap
   area. A guest's heap grows too: `rv_sup` / `arm_sup` ask Core 0 for
   regions (`RV_RPC_HEAP_GROW`), taken the same way.
 - Code can never run from VRAM.

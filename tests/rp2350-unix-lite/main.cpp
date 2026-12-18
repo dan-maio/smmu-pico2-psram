@@ -494,15 +494,26 @@ struct proc_slot_t
   uint32_t       heap_used;
   uint32_t       heap_peak;
   uint32_t       tstack_hw;
-  struct { void (*fn) (void*); void* arg; } atx[16]; /* __aeabi_atexit & co */
-  uint8_t        natx;
+  /* __aeabi_atexit & co: a list (last registered first) whose nodes come
+   * from the process's own heap: no limit, nothing in SRAM when unused. */
+  struct atx_node
+  {
+    void (*fn) (void*);
+    void*     arg;
+    atx_node* next;
+  }*             atx;
   /* C++ exceptions (step 2): libsupc++'s per-thread state (caught list,
    * uncaught count, propagating list: 12 B), one per thread of the app. */
   uint32_t       eh_globals[kMaxThreadsPerProc][3];
   /* RISC-V: the frame tables its modules registered (crtbegin.o's
-   * constructor), dropped when it ends if their destructor did not. */
-  const void*    eh_frames[LIB_HDR_MAX + 2u];
-  uint8_t        neh;
+   * constructor), dropped when it ends if their destructor did not: a
+   * list whose nodes come from the process's heap (no limit). */
+  struct eh_node
+  {
+    const void* begin;
+    eh_node*    next;
+  }*             eh;
+  uint16_t       neh;
   /* Threads made through the µOS++ API (th[2..]): the stack the OS took
    * for each from the slot heap (null: the app gave one), and the order
    * they were made in. */
@@ -992,15 +1003,25 @@ app_pure_virtual (void)
  * (ARM EABI), __cxa_atexit or atexit (-fno-use-cxa-atexit). They run in
  * reverse order when app_entry returns. */
 static int
+app_atexit_push (proc_slot_t* p, void (*fn) (void*), void* arg)
+{
+  if (!p)
+    return -1;
+  scheduler::kernel_critical_section scs;
+  auto* n = static_cast<proc_slot_t::atx_node*> (app_heap_alloc (p, sizeof (proc_slot_t::atx_node)));
+  if (!n)
+    return -1; /* its heap is full */
+  n->fn   = fn;
+  n->arg  = arg;
+  n->next = p->atx;
+  p->atx  = n;
+  return 0;
+}
+
+static int
 app_atexit_add (void (*fn) (void*), void* arg)
 {
-  proc_slot_t* p = app_self ();
-  if (!p || p->natx >= sizeof (p->atx) / sizeof (p->atx[0]))
-    return -1;
-  p->atx[p->natx].fn  = fn;
-  p->atx[p->natx].arg = arg;
-  p->natx++;
-  return 0;
+  return app_atexit_push (app_self (), fn, arg);
 }
 static int
 app_aeabi_atexit (void* arg, void (*fn) (void*), void*)
@@ -1159,33 +1180,49 @@ __wrap__Unwind_Find_FDE (void* pc, dwarf_eh_bases* bases)
 static void
 app_register_frame_info (const void* begin, void* ob)
 {
-  proc_slot_t* p = app_self ();
-  s_eh_mtx.lock ();
-  if (p && p->neh < sizeof (p->eh_frames) / sizeof (p->eh_frames[0]))
+  proc_slot_t*           p = app_self ();
+  proc_slot_t::eh_node* n = nullptr;
+  if (p)
     {
-      p->eh_frames[p->neh++] = begin;
+      scheduler::kernel_critical_section scs;
+      n = static_cast<proc_slot_t::eh_node*> (app_heap_alloc (p, sizeof (proc_slot_t::eh_node)));
+    }
+  s_eh_mtx.lock ();
+  if (n)
+    {
+      n->begin = begin;
+      n->next  = p->eh;
+      p->eh    = n;
+      p->neh++;
       __register_frame_info (begin, ob);
     }
   else if (p)
-    shprintf ("[%s] too many modules with exceptions: frames of %p not registered\n",
-              p->name, begin);
+    shprintf ("[%s] its heap is full: frames of %p not registered\n", p->name, begin);
   s_eh_mtx.unlock ();
 }
 
 static void*
 app_deregister_frame_info (const void* begin)
 {
-  proc_slot_t* p  = app_self ();
-  void*        ob = nullptr;
+  proc_slot_t*           p    = app_self ();
+  void*                  ob   = nullptr;
+  proc_slot_t::eh_node*  gone = nullptr;
   s_eh_mtx.lock ();
-  for (unsigned i = 0u; p && i < p->neh; ++i)
-    if (p->eh_frames[i] == begin)
+  for (proc_slot_t::eh_node** pp = p ? &p->eh : nullptr; pp && *pp; pp = &(*pp)->next)
+    if ((*pp)->begin == begin)
       {
-        ob                = __deregister_frame_info (begin);
-        p->eh_frames[i]   = p->eh_frames[--p->neh];
+        ob   = __deregister_frame_info (begin);
+        gone = *pp;
+        *pp  = gone->next;
+        p->neh--;
         break;
       }
   s_eh_mtx.unlock ();
+  if (gone)
+    {
+      scheduler::kernel_critical_section scs;
+      app_heap_release (p, gone);
+    }
   return ob;
 }
 
@@ -1194,8 +1231,10 @@ static void
 app_eh_frames_drop (proc_slot_t* p)
 {
   s_eh_mtx.lock ();
-  while (p->neh != 0u)
-    (void)__deregister_frame_info (p->eh_frames[--p->neh]);
+  for (proc_slot_t::eh_node* n = p->eh; n != nullptr; n = n->next)
+    (void)__deregister_frame_info (n->begin); /* the nodes go with the heap */
+  p->eh  = nullptr;
+  p->neh = 0u;
   s_eh_mtx.unlock ();
 }
 
@@ -1769,7 +1808,6 @@ app_export_resolve (void*, std::string_view name)
  * ------------------------------------------------------------------------- */
 
 constexpr unsigned kMaxLibs     = 16u; /* in one app's group */
-constexpr unsigned kMaxLibFiles = 24u; /* library files of the ISA looked at */
 constexpr uint32_t kLibWindow   = LIB_WINDOW_KB * 1024u;
 static_assert (kMaxLibs == static_cast<unsigned> (reloc::MAX_SET),
                "kMaxLibs: one scl::reloc module set");
@@ -1963,13 +2001,14 @@ struct lib_file_t
   char           name[FAT32_NAME_MAX];
   uint32_t       size;
   const uint8_t* f; /* read, and of the ISA; else null */
+  bool           taken; /* in the app's group */
 };
 
 struct lib_list_t
 {
-  lib_file_t* v;
+  lib_file_t* v;   /* null: only count them */
   unsigned    n;
-  unsigned    more; /* past kMaxLibFiles */
+  unsigned    cap;  /* entries of v */
   const char* suf;  /* "-arm.lib" or "-riscv.lib" */
 };
 
@@ -1983,14 +2022,17 @@ lib_list_cb (const fat32_dirent_info_t* e, void* ctx)
   const size_t n = std::strlen (e->name), ns = std::strlen (suf);
   if ((e->attr & 0x10u) != 0u || n <= ns || strcasecmp (e->name + n - ns, suf) != 0)
     return;
-  if (l->n == kMaxLibFiles)
+  if (l->v == nullptr)
     {
-      l->more++;
+      l->n++;
       return;
     }
+  if (l->n == l->cap) /* a file added between the two passes */
+    return;
   std::snprintf (l->v[l->n].name, sizeof l->v[l->n].name, "%s", e->name);
   l->v[l->n].size = e->size;
-  l->v[l->n].f    = nullptr;
+  l->v[l->n].f     = nullptr;
+  l->v[l->n].taken = false;
   l->n++;
 }
 
@@ -2047,6 +2089,7 @@ static lib_scan_t s_scan;
 static bool           libfile_store_ok (void);
 static const uint8_t* libfile_get (const char* name, uint32_t size);
 static void           pins_clear (void);
+static void           pins_use (uint32_t* at, unsigned cap);
 
 /* For the app file `app` (alen bytes; `guest`: of the other ISA, run on
  * Core 1): find the libraries it needs, of its ISA. `area` holds the app
@@ -2080,12 +2123,29 @@ lib_scan (const char* filename, const uint8_t* app, uint32_t alen, uint8_t* area
   const uint32_t set_at = (top - 2u * set_bytes) & ~7u;
   s->set[0]             = new (area + set_at) reloc::module_set{};
   s->set[1]             = new (area + set_at + set_bytes) reloc::module_set{};
-  static lib_file_t files[kMaxLibFiles];
-  lib_list_t        ll{ files, 0u, 0u, rv_app ? "-riscv.lib" : "-arm.lib" };
-  uint32_t          lo = set_at;
+  /* The root folder's library files: counted, then listed in the area
+   * below the module sets (no fixed number, no SRAM), with the store
+   * entries the exec pins next to them. */
+  lib_list_t ll{ nullptr, 0u, 0u, rv_app ? "-riscv.lib" : "-arm.lib" };
+  s_fs_mtx.lock ();
+  (void)fat32_list_root (&g_fs, lib_list_cb, &ll);
+  s_fs_mtx.unlock ();
+  const unsigned nfiles   = ll.n;
+  const uint32_t pins_at  = (set_at - (nfiles + kMaxLibs) * 4u) & ~7u;
+  const uint32_t list_at  = (pins_at - nfiles * sizeof (lib_file_t)) & ~7u;
+  if (set_at < (nfiles + kMaxLibs) * 4u + nfiles * sizeof (lib_file_t) + 16u
+      || list_at < code_at + 4096u)
+    {
+      shprintf ("exec: '%s': no room in the app area to list its %u library files\n", filename,
+                nfiles);
+      return -1;
+    }
+  lib_file_t* const files = reinterpret_cast<lib_file_t*> (area + list_at);
+  ll                      = { files, 0u, nfiles, ll.suf };
+  uint32_t lo             = list_at;
   /* With the app store: each file from its copy in flash (made the first
    * time); else read into the app area, below the module sets. */
-  pins_clear ();
+  pins_use (reinterpret_cast<uint32_t*> (area + pins_at), nfiles + kMaxLibs);
   const bool in_flash = libfile_store_ok ();
   s_fs_mtx.lock ();
   (void)fat32_list_root (&g_fs, lib_list_cb, &ll);
@@ -2141,15 +2201,11 @@ lib_scan (const char* filename, const uint8_t* app, uint32_t alen, uint8_t* area
         }
       files[i].f = f;
     }
-  if (ll.more)
-    shprintf ("exec: more than %u library files: %u not looked at\n", kMaxLibFiles, ll.more);
   s->files_lo = lo;
 
   /* The closure: the app's imports, then those of each library taken. */
-  static uint8_t order[kMaxLibs];
-  static bool    taken[kMaxLibFiles];
+  static uint16_t order[kMaxLibs];
   std::memset (s->dep, 0, sizeof (s->dep));
-  std::memset (taken, 0, sizeof (taken));
   unsigned n    = 0u;
   bool     full = false;
   for (int k = -1; k < static_cast<int> (n) && !full; ++k)
@@ -2165,15 +2221,15 @@ lib_scan (const char* filename, const uint8_t* app, uint32_t alen, uint8_t* area
           if (elf_defines (files[order[q]].f, files[order[q]].size, sy))
             j = static_cast<int> (q);
         for (unsigned i = 0u; i < ll.n && j < 0; ++i)
-          if (files[i].f && !taken[i] && elf_defines (files[i].f, files[i].size, sy))
+          if (files[i].f && !files[i].taken && elf_defines (files[i].f, files[i].size, sy))
             {
               if (n == kMaxLibs - 1u) /* the app takes one place of a group */
                 {
                   full = true;
                   return false;
                 }
-              taken[i] = true;
-              order[n] = static_cast<uint8_t> (i);
+              files[i].taken = true;
+              order[n]       = static_cast<uint16_t> (i);
               j        = static_cast<int> (n++);
             }
         if (j >= 0 && k >= 0)
@@ -2195,7 +2251,10 @@ lib_scan (const char* filename, const uint8_t* app, uint32_t alen, uint8_t* area
       s->crc[q] = crc32_ieee (s->f[q], s->size[q]);
     }
   if (n == 0u)
-    return 0;
+    {
+      pins_clear (); /* nothing to keep: the app's code may cover the table */
+      return 0;
+    }
 
   /* What a library imports from the app: neither the OS nor a library of
    * the closure has it, the app defines it. */
@@ -4518,9 +4577,10 @@ cache_note (const char* what)
 
 /* The store entries an exec is using (library files, units): never
  * evicted while it links. lib_scan starts the list. */
-constexpr unsigned kMaxPins = kMaxLibFiles + kMaxLibs;
-static uint32_t    s_pin[kMaxPins];
-static unsigned    s_npin;
+static uint32_t  s_pin0[2u * kMaxLibs]; /* outside lib_scan's */
+static uint32_t* s_pin     = s_pin0;
+static unsigned  s_pin_cap = 2u * kMaxLibs;
+static unsigned  s_npin;
 
 static bool
 unit_pinned (uint32_t extent)
@@ -4729,13 +4789,24 @@ libfile_evict_one (void)
 static void
 pins_clear (void)
 {
-  s_npin = 0u;
+  s_npin    = 0u;
+  s_pin     = s_pin0;
+  s_pin_cap = 2u * kMaxLibs;
+}
+
+/* lib_scan: a table for every library file and unit of this exec. */
+static void
+pins_use (uint32_t* at, unsigned cap)
+{
+  s_npin    = 0u;
+  s_pin     = at;
+  s_pin_cap = cap;
 }
 
 static void
 pin_extent (uint32_t extent)
 {
-  if (!unit_pinned (extent) && s_npin < kMaxPins)
+  if (!unit_pinned (extent) && s_npin < s_pin_cap)
     s_pin[s_npin++] = extent;
 }
 
@@ -5335,6 +5406,12 @@ cache_build (unsigned slot, const char* filename, const uint8_t* file, uint32_t 
   if (!s_flash_ready || !app_area_ok () || s_cache_disabled || flen < 52u)
     return 1;
   lib_scan_t& s = s_scan;
+  /* The pin table lib_scan sets is in the app area: dropped on every way
+   * out. */
+  struct pins_guard_t
+  {
+    ~pins_guard_t () { pins_clear (); }
+  } pins_guard;
   if (lib_scan (filename, file, flen, area, 0u, file_at, guest, &s) != 0)
     {
       cache_note ("library scan failed");
@@ -5348,7 +5425,7 @@ cache_build (unsigned slot, const char* filename, const uint8_t* file, uint32_t 
   unsigned          nu = 0u;
   struct unpin_t
   {
-    ~unpin_t () { s_npin = 0u; }
+    ~unpin_t () { pins_clear (); }
   } unpin;
   for (unsigned k = 0u; k < s.nunits; ++k)
     {
@@ -5661,10 +5738,12 @@ elf_run_init (proc_slot_t* p)
 static void
 elf_run_fini (proc_slot_t* p)
 {
-  while (p->natx > 0u)
+  /* The nodes stay: the heap goes with the process. */
+  while (p->atx != nullptr)
     {
-      p->natx--;
-      p->atx[p->natx].fn (p->atx[p->natx].arg);
+      proc_slot_t::atx_node* const n = p->atx;
+      p->atx                         = n->next;
+      n->fn (n->arg);
     }
   const uint32_t* a = reinterpret_cast<const uint32_t*> (p->fini_base);
   for (uint32_t i = p->fini_count; i > 0u; --i)
@@ -6950,7 +7029,7 @@ proc_spawn (unsigned slot, const char* filename, int nargs, char* const* args)
   p->is_elf     = false;
   p->init_count = 0u;
   p->fini_count = 0u;
-  p->natx       = 0u;
+  p->atx        = nullptr;
   std::memset (p->eh_globals, 0, sizeof (p->eh_globals));
   for (unsigned t = 2u; t < kMaxThreadsPerProc; ++t)
     p->th[t] = nullptr;
@@ -7042,6 +7121,10 @@ proc_spawn (unsigned slot, const char* filename, int nargs, char* const* args)
    * the app are linked with it (its code block, its globals block); the
    * shared ones after its code, their globals in the slot's window. */
   lib_scan_t* ls = nullptr;
+  struct pins_guard_t /* lib_scan's pin table is in the app area */
+  {
+    ~pins_guard_t () { pins_clear (); }
+  } pins_guard;
   if (gap != nullptr)
     {
       if (lib_scan (filename, area + file_at, flen, area, 0u, file_at, is_guest_app, &s_scan) != 0)
@@ -11202,6 +11285,62 @@ os_main (int argc, char* argv[])
         blk_free (pool (), first);
       }
     check (back, "heap: the grown regions go back when free (pool and PSRAM)");
+  }
+  /* Global destructors (docs/dynamic_design.md 5.4): a list from the
+   * process's heap, not a table of 16. 40 handlers on a free slot with a
+   * 4 KB heap: all registered, all run, last registered first. */
+  {
+    proc_slot_t* q = nullptr;
+    for (proc_slot_t& x : s_procs)
+      if (!x.active && q == nullptr)
+        q = &x;
+    uint8_t* const first = q ? blk_alloc (pool (), 4096u) : nullptr;
+    static unsigned s_atx_n, s_atx_bad;
+    s_atx_n = s_atx_bad = 0u;
+    constexpr unsigned kN = 40u;
+    unsigned           added = 0u;
+    uint32_t           used  = 0u;
+    if (first)
+      {
+        {
+          scheduler::kernel_critical_section scs;
+          app_heap_init (q, first, first + 4096u);
+        }
+        q->heap_used  = 0u; /* a free slot: exec sets them again */
+        q->heap_peak  = 0u;
+        q->atx        = nullptr;
+        q->fini_base  = 0u;
+        q->fini_count = 0u;
+        for (unsigned i = 0u; i < kN; ++i)
+          added += app_atexit_push (
+                       q,
+                       [] (void* a) {
+                         /* last registered first: kN-1, kN-2, ... 0 */
+                         if (reinterpret_cast<uintptr_t> (a) != kN - 1u - s_atx_n)
+                           s_atx_bad++;
+                         s_atx_n++;
+                       },
+                       reinterpret_cast<void*> (static_cast<uintptr_t> (i)))
+                           == 0
+                       ? 1u
+                       : 0u;
+        used = q->heap_used;
+      }
+    check (added == kN && used >= kN * sizeof (proc_slot_t::atx_node),
+           "atexit: 40 handlers (a fixed table held 16), their nodes in the process's heap");
+    if (first)
+      elf_run_fini (q);
+    check (first != nullptr && s_atx_n == kN && s_atx_bad == 0u && q->atx == nullptr,
+           "atexit: all 40 run, last registered first; the list is empty after");
+    if (first)
+      {
+        {
+          scheduler::kernel_critical_section scs;
+          q->heap_lo = nullptr;
+          q->heap_hi = nullptr;
+        }
+        blk_free (pool (), first);
+      }
   }
 #endif
   if (need (1, "8+ hot-switches", { G_HELLO, N_PROD, G_CONS, G_PROD, N_CONS, G_CASE, N_CASE, G_VMEM }))

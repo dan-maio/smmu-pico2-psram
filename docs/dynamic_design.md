@@ -193,6 +193,28 @@ process and costs nothing to an app that does not use it. The loader's
 `kMaxLibs` / `kMaxLibFiles` become lists from the OS heap for the time of
 the link.
 
+*Implemented where no other side shares the size:*
+
+- *`atexit` entries (16): a list whose nodes come from the process's heap,
+  run last registered first (`app_atexit_push`, `elf_run_fini`). Self-test
+  (2 checks): 40 handlers on a free slot with a 4 KB heap, all registered
+  and run in reverse order, the list empty after.*
+- *RISC-V unwind tables (18): a list from the process's heap; a module
+  deregistering its table frees its node; the rest go at the process's end
+  (the existing check: no ended process keeps one).*
+- *The library files `exec` looks at (24, a 1,728 B static table): counted
+  first, then listed in the app area below the module sets, with the
+  table of store entries the exec pins (no limit, no SRAM; the pins table
+  goes back to a small one on every way out of the link).*
+
+*Left as they are, because another side uses the same size: threads per
+process and their binds (the guests' mailbox and the TLB port's table,
+sized by the build from `max_procs`), libraries in one app's group
+(`LIB_HDR_MAX` = `scl::reloc`'s `MAX_SET`, the guests' library header),
+heap regions (the guest runtimes' `RT_HEAP_RGNS`), the command line
+(`unix_args_t`, the app ABI). A process-table entry went from 964 to
+768 B (ARM; 916 to 720 B on RISC-V).*
+
 ## 5.5 The TLB space on demand
 
 - The **L1 table** (1.5 KB per space, always) is allocated on the first
@@ -233,8 +255,12 @@ before the TLB starts, `tlb_init` zeroes the bitmap after.*
 (6 entries and the kernel's space) on each root: 48 KB went to the arena
 (`sram_pool_kb_arm` 212 → 260, `sram_pool_kb_riscv` 164 → 212). The arena
 is now 388 KB on the ARM root (97 frames), 340 KB on the RISC-V root (85);
-the pool can hold up to 324 / 276 KB. Left: 976 B above the ARM stack, a
-55,168 B µOS++ heap on RISC-V (peak use 41,600 B).
+the pool can hold up to 324 / 276 KB.
+
+**After §5.4** (about 2.9 KB more per root): on RISC-V 4 KB more went to
+the arena (`sram_pool_kb_riscv` 216: 344 KB, 86 frames, pool up to
+280 KB), its µOS++ heap staying 55,168 B (peak use 41,600 B); on ARM it
+stays free, less than a frame: 3,912 B above the stack.
 
 ## 5.7 Guests
 

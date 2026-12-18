@@ -34,8 +34,8 @@ flash, among them all of newlib (`libc-arm.lib`, `libc-riscv.lib`)
 |---|---|---|
 | Virtual address window | 256 MB (`0x60000000`–`0x6FFFFFFF`), 4 KB pages | 255 MB private / ASID + 1 MB global SHM |
 | Page tables & Soft-TLB | 2-level demand `L1 → L2` (PSRAM) + per-core 32-entry 2-way ASID TLB | `~2.12 µs` TLB hit (`2.13×` vs 1-entry cache), `0 B` SRAM for L2 |
-| 3-tier memory backing | 64–388 KB SRAM cache (ARM; 64–340 KB RISC-V: the frames the process pool leaves) + **5.5 MB (ARM) / 6.5 MB (RISC-V) PSRAM DMA (125 MHz)** + **1 GB microSD** | PSRAM **56.3 / 44.9 MB/s** (ARM), **54.1 / 43.5 MB/s** (RV32); SD **3.44 MB/s** SPI1 (default) / **4.93 MB/s** opt-in PIO 4-bit SDIO |
-| Dual-root SMP + cross-ISA | Unpinned µOS++ IIIe SMP; live `ARCHSEL` Core 1 switch | boot self-test with all 52 apps and 34 libraries: **300 checks** (`--all`, ARM root; 296 on the RISC-V root); `mux.py` and `test-shell.py` pass on both roots |
+| 3-tier memory backing | 64–388 KB SRAM cache (ARM; 64–344 KB RISC-V: the frames the process pool leaves) + **5.5 MB (ARM) / 6.5 MB (RISC-V) PSRAM DMA (125 MHz)** + **1 GB microSD** | PSRAM **56.3 / 44.9 MB/s** (ARM), **54.1 / 43.5 MB/s** (RV32); SD **3.44 MB/s** SPI1 (default) / **4.93 MB/s** opt-in PIO 4-bit SDIO |
+| Dual-root SMP + cross-ISA | Unpinned µOS++ IIIe SMP; live `ARCHSEL` Core 1 switch | boot self-test with all 52 apps and 34 libraries: **302 checks** (`--all`, ARM root; 298 on the RISC-V root); `mux.py` and `test-shell.py` pass on both roots |
 | Real 1000×1000 float solvers | `mat-arm.elf` (6.4 MB, hw FPU) & `mat-riscv.elf` (4.0 MB, soft-float) | **23.6 s** (`mat-arm`) & **13.4 s** (`mat-riscv`), `max\|x-x_true\| < 5e-6 PASS`, `0` SD wear |
 
 # 2. Virtual Memory: Software MMU (`libtlb_smmu`) & Soft-TLB Techniques
@@ -89,7 +89,7 @@ therefore keeps a **32-entry, 2-way set-associative Software TLB** (`16 sets ×
 
 | Tier | Physical Medium | Capacity | Role & Throughput |
 |---|---|---:|---|
-| **Tier 1 (Hot)** | Internal SRAM | the SRAM arena's frames the pool leaves: 388 KB (97 × 4 KB) idle on ARM, 340 KB (85) on RISC-V, at least 64 KB | Resident active pages, Clock-LRU eviction |
+| **Tier 1 (Hot)** | Internal SRAM | the SRAM arena's frames the pool leaves: 388 KB (97 × 4 KB) idle on ARM, 344 KB (86) on RISC-V, at least 64 KB | Resident active pages, Clock-LRU eviction |
 | **Tier 2 (Fast Swap)** | Uncached QSPI PSRAM (`0x15280000` ARM, `0x15180000` RISC-V) | **`5.5 MB`** ARM (`1,408` slots), **`6.5 MB`** RISC-V (`1,664` slots) | Auto-tuned **125.0 MHz** QMI (`CLKDIV=2`, centered `RXDELAY`, 64 KB DMA-verified at boot) + **RP2350 32-bit DMA CH0**: **56.3 MB/s wr (`71 µs`) / 44.9 MB/s rd (`89 µs`)** on ARM; **54.1 / 43.5 MB/s** on RISC-V |
 | **Tier 3 (Cold Swap)** | microSD MBR Partition 2 (`0x82`) | **`1 GB`** (`262,080` slots) | Automatic spill when working sets exceed the PSRAM tier; **SPI1 @ 41.66 MHz** default (**3.44 MB/s rd / ~2.0–2.5 MB/s wr**), or opt-in **PIO0 4-bit SDIO @ 41.66 MHz** (**4.93 MB/s rd / 2.7 MB/s wr**) |
 
@@ -370,7 +370,7 @@ folder, and CMake recompiles only what the change affects:
 | `SYS_KHZ` | `250000` | RP2350 system clock (`250 MHz`); PSRAM QMI auto-tunes to `125 MHz` |
 | `SD_PIO_SDIO` | `OFF` (`--spi`) | `OFF` = hardware `SPI1` (default, zero power-cycle quirks); `ON` = opt-in `PIO0` 4-bit SDIO (`--sdio`) |
 | `SD_SPI_MHZ` | `42` (`41.66 MHz`) | microSD bus clock (`25`, `32`, or `42` MHz) |
-| `INTERACTIVE_SHELL` | `ON` (presets, `shell.sh`) | `ON` = run the boot self-test (300 checks on the ARM root, 296 on the RISC-V root, with all 52 apps and 34 libraries, `--all`) then open interactive board shell; `OFF` = automated exit via `run.sh` |
+| `INTERACTIVE_SHELL` | `ON` (presets, `shell.sh`) | `ON` = run the boot self-test (302 checks on the ARM root, 298 on the RISC-V root, with all 52 apps and 34 libraries, `--all`) then open interactive board shell; `OFF` = automated exit via `run.sh` |
 | `frames_kb` (`os_config.json`, not `-D`) | `128` | TLB frames; with the pool, one SRAM arena the TLB uses except what the pool holds (`frames_min_kb`, 64: the TLB's floor) |
 | `UNIX_SWAP_KIND` | `TLB_SWAP_TIERED` | PSRAM fast swap (5.5 MB ARM, 6.5 MB RISC-V) + 1 GB microSD cold spill (override with `-DEXTRA_DEFS=UNIX_SWAP_KIND=TLB_SWAP_SDCARD` or `TLB_SWAP_PSRAM`) |
 
@@ -486,7 +486,7 @@ the compiler makes with `-r` (`ET_REL`), with no packer and no host tool. At
 - runs it from the flash code cache when it is there; else reads it into
   the PSRAM app area (its 256 KB code part at `0x11080000`; without PSRAM,
   into the largest free block of the **SRAM pool**: up to 324 KB on the ARM
-  root, 276 KB on the RISC-V root);
+  root, 280 KB on the RISC-V root);
 - runs it natively if its `e_machine` is the root's ISA, else as a guest on
   Core 1 — the app source does not need to know which root is booted;
 - places its code in the app area and its globals in **one block of the

@@ -42,7 +42,7 @@
       "doc": "ARM root: the SRAM pool the processes take their blocks from (globals, heap, stacks; and code without PSRAM)"
     },
     "sram_pool_kb_riscv": {
-      "value": 212,
+      "value": 216,
       "doc": "RISC-V root: the same pool, smaller so that its \u00b5OS++ heap (the rest of RAM) stays about 57 KB"
     }
   },
