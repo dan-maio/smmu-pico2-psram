@@ -300,7 +300,15 @@ shprintf (const char* fmt, ...)
  * Kernel state: 128 KB SRAM frame pool, 16 MB linker VRAM buffer, FAT32 vol
  * ------------------------------------------------------------------------- */
 
-static uint8_t s_frames[FRAMES_KB << 10] __attribute__ ((aligned (4096)));
+/* One SRAM arena for the TLB frames and the process pool
+ * (docs/dynamic_design.md 5.1): the TLB uses every 4 KB frame of it that
+ * no pool block covers, and lends the pool the frames under each block it
+ * takes (evicting their pages first); it always keeps FRAMES_MIN_KB. */
+constexpr uint32_t kArenaBytes  = (FRAMES_KB + SRAM_POOL_KB) * 1024u;
+constexpr uint32_t kArenaFrames = kArenaBytes >> 12;
+constexpr uint32_t kFloorFrames = FRAMES_MIN_KB >> 2;
+static_assert (kArenaFrames <= TLB_MAX_FRAMES, "os_config.json: frames_kb + sram_pool_kb above TLB_MAX_FRAMES x 4 KB");
+static uint8_t s_sram[kArenaBytes] __attribute__ ((aligned (4096)));
 
 /* 16 MB linker-placed kernel VRAM scratch array (.vram_bss, 0 B SRAM at boot). */
 TLB_VRAM_BSS static uint32_t g_kbuf_vram[4u << 20];
@@ -2518,7 +2526,17 @@ struct blk_area_t
   blk_t*   v; /* used blocks, sorted by off */
   unsigned n;
   mutex*   mtx; /* null: the µOS++ kernel lock (the pool on the ARM root) */
+  bool     lends = false; /* its 4 KB pages are TLB frames, lent per block */
 };
+
+/* The TLB frames under [off, off + len) of an area that lends (the pool:
+ * its offset 0 is the arena's frame 0). */
+static void
+blk_pages (uint32_t off, uint32_t len, uint32_t* first, uint32_t* n)
+{
+  *first = off >> 12;
+  *n     = ((off + len - 1u) >> 12) - *first + 1u;
+}
 
 /* Holds the area's lock for a scope: its mutex, or the kernel lock (which
  * nests, and may be taken inside the app heaps' kernel lock). */
@@ -2575,6 +2593,13 @@ blk_take_l (blk_area_t& a, uint32_t off, uint32_t len)
 {
   if (a.n >= a.max || len == 0u)
     return nullptr;
+  if (a.lends)
+    {
+      uint32_t f, nf;
+      blk_pages (off, len, &f, &nf);
+      if (tlb_frames_lend (f, nf) != TLB_OK)
+        return nullptr; /* pinned, or the TLB at its floor */
+    }
   unsigned i = 0u;
   while (i < a.n && a.v[i].off < off)
     ++i;
@@ -2616,6 +2641,16 @@ blk_take_largest (blk_area_t& a, uint32_t min, uint32_t* len)
     blk_guard g{ a };
     uint32_t  at = 0u;
     n            = blk_largest_l (a, &at) & ~(a.align - 1u);
+    if (a.lends)
+      {
+        /* No more than the TLB can lend above its floor. */
+        tlb_stats_t st;
+        tlb_stats_get (&st);
+        const uint32_t room = (kArenaFrames - st.lent_frames > kFloorFrames)
+                                  ? (kArenaFrames - st.lent_frames - kFloorFrames) << 12
+                                  : 0u;
+        n = n < room ? n : room;
+      }
     r            = (n >= min && n > 0u) ? blk_take_l (a, at, n) : nullptr;
   }
   *len = r ? n : 0u;
@@ -2675,6 +2710,12 @@ blk_free (blk_area_t& a, const void* blk)
   for (unsigned i = 0u; i < a.n; ++i)
     if (a.v[i].off == off)
       {
+        if (a.lends)
+          {
+            uint32_t f, nf;
+            blk_pages (off, a.v[i].len, &f, &nf);
+            tlb_frames_return (f, nf);
+          }
         for (unsigned j = i + 1u; j < a.n; ++j)
           a.v[j - 1u] = a.v[j];
         a.n--;
@@ -2691,7 +2732,17 @@ blk_shrink (blk_area_t& a, const void* blk, uint32_t len)
   blk_guard      g{ a };
   for (unsigned i = 0u; i < a.n; ++i)
     if (a.v[i].off == off && len <= a.v[i].len)
-      a.v[i].len = len;
+      {
+        if (a.lends && len != 0u)
+          {
+            /* The frames the block no longer covers go back. */
+            const uint32_t keep = (off + len - 1u) >> 12;
+            const uint32_t last = (off + a.v[i].len - 1u) >> 12;
+            if (last > keep)
+              tlb_frames_return (keep + 1u, last - keep);
+          }
+        a.v[i].len = len;
+      }
 }
 
 static uint32_t
@@ -2736,26 +2787,26 @@ app_area_ok (void)
  * second block for its second thread's stack when it calls thread_create.
  * rx / tx borrow a block too. 32-byte blocks (16-byte aligned stacks).
  * ------------------------------------------------------------------------- */
-constexpr uint32_t kPoolBytes  = SRAM_POOL_KB * 1024u;
+/* The most the pool can hold: the arena less the TLB's floor. */
+constexpr uint32_t kPoolBytes  = kArenaBytes - kFloorFrames * 4096u;
 constexpr uint32_t kPoolAlign  = 32u;
 /* Per process: its block, its second thread's stack, the regions its heap
  * grew by; then rx / tx. */
 constexpr unsigned kPoolBlocks = kMaxProcs * (3u + kHeapGrowRegions) + 4u; /* blk, stack, thread stack, heap regions */
 constexpr uint32_t kStackMax   = 64u * 1024u;          /* the loader's cap on a stack */
-static uint8_t     s_pool[kPoolBytes] __attribute__ ((aligned (32)));
 static blk_t       s_pool_v[kPoolBlocks];
 #if ELF_NATIVE_RT
 /* The kernel lock: the app heaps grow from the pool inside it. */
-static blk_area_t s_pool_area{ 0u, kPoolBytes, kPoolAlign, kPoolBlocks, s_pool_v, 0u, nullptr };
+static blk_area_t s_pool_area{ 0u, kArenaBytes, kPoolAlign, kPoolBlocks, s_pool_v, 0u, nullptr, true };
 #else
 static mutex      s_pool_mtx{ "sram-pool" };
-static blk_area_t s_pool_area{ 0u, kPoolBytes, kPoolAlign, kPoolBlocks, s_pool_v, 0u, &s_pool_mtx };
+static blk_area_t s_pool_area{ 0u, kArenaBytes, kPoolAlign, kPoolBlocks, s_pool_v, 0u, &s_pool_mtx, true };
 #endif
 
 static blk_area_t&
 pool (void)
 {
-  s_pool_area.base = static_cast<uint32_t> (reinterpret_cast<uintptr_t> (s_pool));
+  s_pool_area.base = static_cast<uint32_t> (reinterpret_cast<uintptr_t> (s_sram));
   return s_pool_area;
 }
 
@@ -7945,23 +7996,25 @@ cmd_free (void)
   tlb_sd_stats_t sds;
   tlb_stats_get (&st);
   tlb_sd_stats_get (&sds);
-  uint32_t total_f = FRAMES_KB >> 2;
-  uint32_t used_f  = total_f - st.free_frames;
+  const uint32_t total_f = kArenaFrames - st.lent_frames; /* the TLB's now */
+  const uint32_t used_f  = total_f - st.free_frames;
 
   shprintf ("  Memory       Total        Used        Free\n");
-  shprintf ("  TLB Frames : %4lu KB    %4lu KB    %4lu KB  (%lu/%lu frames)\n",
-            static_cast<unsigned long> (FRAMES_KB),
+  shprintf ("  TLB Frames : %4lu KB    %4lu KB    %4lu KB  (%lu/%lu frames; the SRAM arena's %lu KB less the pool's, at least %lu KB)\n",
+            static_cast<unsigned long> (total_f * 4u),
             static_cast<unsigned long> (used_f * 4u),
             static_cast<unsigned long> (st.free_frames * 4u),
             static_cast<unsigned long> (st.free_frames),
-            static_cast<unsigned long> (total_f));
+            static_cast<unsigned long> (total_f),
+            static_cast<unsigned long> (kArenaBytes >> 10),
+            static_cast<unsigned long> (FRAMES_MIN_KB));
   {
     /* The SRAM process pool (step 2): every process's block and second
      * thread stack. */
     uint32_t       at = 0u;
     const uint32_t lg = blk_largest (pool (), &at);
     const uint32_t u  = blk_used (pool ());
-    shprintf ("  Proc Pool  : %4lu KB    %4lu KB    %4lu KB  (SRAM: apps' globals, heaps, stacks; largest free %lu KB)\n",
+    shprintf ("  Proc Pool  : %4lu KB    %4lu KB    %4lu KB  (SRAM arena, at most; apps' globals, heaps, stacks; largest free gap %lu KB)\n",
               static_cast<unsigned long> (kPoolBytes >> 10),
               static_cast<unsigned long> ((u + 1023u) >> 10),
               static_cast<unsigned long> ((kPoolBytes - u) >> 10),
@@ -10156,8 +10209,8 @@ os_main (int argc, char* argv[])
 
   tlb_uos_cfg_t cfg;
   std::memset (&cfg, 0, sizeof (cfg));
-  cfg.frames                = s_frames;
-  cfg.nframes               = FRAMES_KB >> 2;
+  cfg.frames                = s_sram;
+  cfg.nframes               = kArenaFrames;
 #ifndef UNIX_SWAP_KIND
 #define UNIX_SWAP_KIND TLB_SWAP_TIERED
 #endif
@@ -10180,6 +10233,19 @@ os_main (int argc, char* argv[])
   /* µOS++ creates main() pinned to Core 0 (os-main.cpp); with Core 1 up the
    * shell is an ordinary SMP thread like every other one. */
   g_shell_thread->cpu_affinity (0x3u);
+  /* The arena: the TLB's floor, then the frames under the pool blocks
+   * taken before the TLB was up. */
+  tlb_frames_set_min (kFloorFrames);
+  {
+    blk_area_t& a = pool ();
+    blk_guard   g{ a };
+    for (unsigned i = 0u; i < a.n; ++i)
+      {
+        uint32_t f, nf;
+        blk_pages (a.v[i].off, a.v[i].len, &f, &nf);
+        (void)tlb_frames_lend (f, nf);
+      }
+  }
 
   g_sd_info = sd;
   check (rc == TLB_OK, "tlb_uos_smp_init (256 MB VRAM + 1 GB SD swap cleaned)");
@@ -10920,7 +10986,7 @@ os_main (int argc, char* argv[])
         }
       uint32_t       at0 = 1u, at1 = 1u;
       const uint32_t big0 = blk_largest (pool (), &at0);
-      check (all && at0 == 0u && big0 == kPoolBytes - sum,
+      check (all && at0 == 0u && big0 == pool ().bytes - sum,
              "pool: small blocks pack at its top, the rest stays one free block from the bottom");
       for (unsigned i = 0u; i < 12u; i += 2u)
         {
@@ -10930,12 +10996,60 @@ os_main (int argc, char* argv[])
       const uint32_t big1 = blk_largest (pool (), &at1);
       check (at1 == 0u && big1 == big0,
              "pool: small blocks that end leave holes among the small ones, not in the big free block");
-      uint8_t* const big = pool_take (big1);
+      uint8_t* const big = pool_take (2u * kSmallBlk);
       check (big == reinterpret_cast<uint8_t*> (pool ().base) && big1 >= kSmallBlk,
-             "pool: a big block takes all the free space below the small ones");
+             "pool: a big block goes to the bottom of the free space, below the small ones");
       blk_free (pool (), big);
       for (uint8_t* b : sm)
         blk_free (pool (), b);
+    }
+  /* The SRAM arena (docs/dynamic_design.md 5.1), on the empty pool: the
+   * TLB has every frame; a pool block borrows the frames under it and
+   * gives them back when freed; the pool can take all but the TLB's
+   * floor, not a page more; frames in use when the pool takes them have
+   * their pages evicted, and these read back intact. */
+  if (blk_used (pool ()) != 0u)
+    {
+      s_skip += 4;
+      aprintf ("  [SKIP] SRAM arena: the pool is not empty (4 checks)\n");
+    }
+  else
+    {
+      tlb_stats_t st0, st1, st2;
+      tlb_stats_get (&st0);
+      check (st0.lent_frames == 0u && st0.free_frames <= kArenaFrames,
+             "arena: an empty pool borrows nothing: the TLB has every frame of the arena");
+      uint8_t* const b64 = pool_take (64u * 1024u); /* big: from the bottom, frame 0 */
+      tlb_stats_get (&st1);
+      blk_free (pool (), b64);
+      tlb_stats_get (&st2);
+      check (b64 == reinterpret_cast<uint8_t*> (pool ().base) && st1.lent_frames == 16u
+                 && st2.lent_frames == 0u,
+             "arena: a 64 KB pool block borrows the 16 frames under it; freed, they go back");
+      /* Pages of the kernel's VRAM buffer, one word each, so that most
+       * frames hold a page (dirty) when the pool takes them. */
+      constexpr unsigned kPages = kArenaFrames - 4u;
+      for (unsigned i = 0u; i < kPages; ++i)
+        g_kbuf_vram[i * 1024u] = 0xA5000000u + i;
+      uint8_t* const all  = blk_alloc (pool (), kPoolBytes);
+      uint8_t* const more = all ? pool_take (4096u) : nullptr;
+      tlb_stats_t    st3;
+      tlb_stats_get (&st3);
+      check (all != nullptr && more == nullptr && st3.lent_frames == kArenaFrames - kFloorFrames,
+             "arena: the pool takes all but the TLB's floor (FRAMES_MIN_KB), not a page more");
+      if (all != nullptr)
+        std::memset (all, 0x5A, kPoolBytes); /* the borrowed frames are the pool's now */
+      blk_free (pool (), more);
+      blk_free (pool (), all);
+      bool same = true;
+      for (unsigned i = 0u; i < kPages; ++i)
+        same = same && g_kbuf_vram[i * 1024u] == 0xA5000000u + i;
+      tlb_stats_t st4;
+      tlb_stats_get (&st4);
+      /* Its pages go, so the frames are all free again (as vtest does). */
+      tlb_madvise (g_kbuf_vram, kPages * 4096u, TLB_MADV_DONTNEED);
+      check (same && st4.lent_frames == 0u && st4.evictions > st0.evictions,
+             "arena: frames in use under a pool block: their pages evicted, and read back intact");
     }
   /* The PSRAM fallback (ARM root): with only 4 KB of the pool free, a
    * process's 32 KB globals + heap block goes to the PSRAM heap area and
@@ -10957,7 +11071,7 @@ os_main (int argc, char* argv[])
       const uintptr_t b   = took ? reinterpret_cast<uintptr_t> (q->blk) : 0u;
       const uintptr_t st  = took ? reinterpret_cast<uintptr_t> (q->stack_blk) : 0u;
       check (took && b >= kPsramHeapBase && b < kPsramHeapBase + kPsramHeapBytes
-                 && st >= pool ().base && st < pool ().base + kPoolBytes,
+                 && st >= pool ().base && st < pool ().base + pool ().bytes,
              "PSRAM fallback: no pool gap for 32 KB: globals + heap in the PSRAM heap area, the stack in the pool");
       if (took)
         proc_free_sram (q);
@@ -11033,7 +11147,8 @@ os_main (int argc, char* argv[])
   tlb_stats_get (&st);
   tlb_sd_stats_get (&sds);
   check (sds.errors == 0u, "zero microSD I/O errors across FAT32 + swap");
-  check (st.free_frames == (FRAMES_KB >> 2), "zero leaked SRAM frames");
+  check (st.lent_frames == 0u && st.free_frames == kArenaFrames,
+         "zero leaked SRAM frames (and none still lent to the pool)");
   check (blk_used (pool ()) == 0u, "zero leaked SRAM pool blocks (step 2)");
   /* Only the VMEM apps make the swap work (in the 3-app spawn and 4-app
    * mix groups); without them there is nothing to check. */
@@ -11066,7 +11181,7 @@ os_main (int argc, char* argv[])
            static_cast<unsigned long> (sds.write_pages),
            static_cast<unsigned long> (sds.errors),
            static_cast<unsigned long> (st.free_frames),
-           static_cast<unsigned long> (FRAMES_KB >> 2));
+           static_cast<unsigned long> (kArenaFrames));
   aprintf ("RESULT: %s\n", (s_fail == 0) ? "PASS" : "FAIL");
 
 #if INTERACTIVE_SHELL

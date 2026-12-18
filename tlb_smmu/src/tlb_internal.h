@@ -20,7 +20,8 @@ typedef struct tlb_frame_meta
   uint32_t     vpn;
   uint16_t     pin_count;
   uint8_t      used;
-  uint8_t      reserved;
+  uint8_t      lent; /* lent to the OS: the number of its blocks on this
+                      * frame (tlb_frames_lend); never used while > 0 */
 } tlb_frame_meta_t;
 
 /* One entry in a core's 2-way set-associative ASID-tagged Software TLB. */
@@ -57,7 +58,9 @@ typedef struct tlb_state
   uint32_t         nslots;
   uint32_t         swap_hand;
   uint32_t         clock_hand;
-  uint32_t         free_frames;
+  uint32_t         free_frames;  /* free and not lent */
+  uint32_t         lent_frames;  /* lent to the OS (tlb_frames_lend) */
+  uint32_t         min_frames;   /* the floor the TLB always keeps */
   uint32_t         used_swap_slots;
   uint16_t         next_asid;
 

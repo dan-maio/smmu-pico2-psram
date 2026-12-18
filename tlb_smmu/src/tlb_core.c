@@ -364,7 +364,7 @@ frame_alloc_l (uint16_t* out_fidx)
     {
       for (uint32_t i = 0u; i < n; ++i)
         {
-          if (!G.frames[i].used)
+          if (!G.frames[i].used && !G.frames[i].lent)
             {
               G.frames[i].used      = 1u;
               G.frames[i].pin_count = 0u;
@@ -429,6 +429,112 @@ frame_alloc_l (uint16_t* out_fidx)
     }
 
   return TLB_E_NOMEM;
+}
+
+static void frame_release_l (uint16_t fidx);
+
+/* Evict the page in frame idx (used, not pinned), as the clock does: shot
+ * down from every core's TLB, written back if dirty; the frame is then
+ * free. False if it cannot be (no owner yet, dirty without swap, I/O). */
+static bool
+evict_frame_l (uint32_t idx)
+{
+  tlb_frame_meta_t* fm = &G.frames[idx];
+  if (fm->space == NULL || fm->pin_count > 0u)
+    return false;
+  tlb_pte_t* vpte = tlb_pte_get_l (fm->space, fm->vpn, false);
+  if (vpte != NULL)
+    {
+      if ((vpte->flags & TLB_PTE_DIRTY) && !G.cfg.swap)
+        {
+          uint32_t   vva  = G.cfg.window_base + (fm->vpn << TLB_PAGE_SHIFT);
+          tlb_vma_t* vvma = tlb_vma_find_l (fm->space, vva);
+          if (!(vpte->src_kind == TLB_SRC_BACKEND && vvma && vvma->shared
+                && vvma->backend && vvma->backend->write_page))
+            return false;
+        }
+      tlb_shootdown_page_l (fm->space->asid, fm->vpn);
+      if ((vpte->flags & TLB_PTE_DIRTY)
+          && writeback_page_l (fm->space, fm->vpn, vpte, tlb_frame_ptr ((uint16_t)idx)) != TLB_OK)
+        return false;
+      vpte->flags &= (uint8_t)~TLB_PTE_PRESENT;
+      vpte->frame = 0u;
+      G.st.evictions++;
+    }
+  frame_release_l ((uint16_t)idx);
+  return true;
+}
+
+/* Undo one lend of frame i. */
+static void
+frame_unlend_l (uint32_t i)
+{
+  if (G.frames[i].lent == 0u)
+    return;
+  if (--G.frames[i].lent == 0u)
+    {
+      G.lent_frames--;
+      G.free_frames++;
+    }
+}
+
+int
+tlb_frames_lend (uint32_t first, uint32_t n)
+{
+  if (!G.ready || n == 0u)
+    return TLB_OK;
+  uint32_t s = tlb_port_lock ();
+  if (first >= G.cfg.nframes || n > G.cfg.nframes - first)
+    {
+      tlb_port_unlock (s);
+      return TLB_E_INVAL;
+    }
+  uint32_t fresh = 0u;
+  for (uint32_t i = first; i < first + n; ++i)
+    fresh += (G.frames[i].lent == 0u) ? 1u : 0u;
+  if (G.cfg.nframes - G.lent_frames < G.min_frames + fresh)
+    {
+      tlb_port_unlock (s);
+      return TLB_E_NOMEM;
+    }
+  for (uint32_t i = first; i < first + n; ++i)
+    {
+      tlb_frame_meta_t* fm = &G.frames[i];
+      if (fm->lent == 0u)
+        {
+          if (fm->used && !evict_frame_l (i))
+            {
+              while (i-- > first)
+                frame_unlend_l (i);
+              tlb_port_unlock (s);
+              return TLB_E_NOMEM;
+            }
+          G.free_frames--;
+          G.lent_frames++;
+        }
+      fm->lent++;
+    }
+  tlb_port_unlock (s);
+  return TLB_OK;
+}
+
+void
+tlb_frames_return (uint32_t first, uint32_t n)
+{
+  if (!G.ready)
+    return;
+  uint32_t s = tlb_port_lock ();
+  for (uint32_t i = first; i < first + n && i < G.cfg.nframes; ++i)
+    frame_unlend_l (i);
+  tlb_port_unlock (s);
+}
+
+void
+tlb_frames_set_min (uint32_t n)
+{
+  uint32_t s   = tlb_port_lock ();
+  G.min_frames = n;
+  tlb_port_unlock (s);
 }
 
 static void
@@ -1386,6 +1492,7 @@ tlb_stats_get (tlb_stats_t* out)
   uint32_t s = tlb_port_lock ();
   *out                 = G.st;
   out->free_frames     = G.free_frames;
+  out->lent_frames     = G.lent_frames;
   out->used_swap_slots = G.used_swap_slots;
   out->max_swap_slots  = G.nslots;
   tlb_port_unlock (s);

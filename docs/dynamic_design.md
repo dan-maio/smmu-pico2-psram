@@ -444,5 +444,25 @@ PSRAM together have no room.
 5. One SRAM manager with the frames as the reserve (§5.1), only if 1–4
    are not enough.
 
+   *Implemented (first form of §5.1): the TLB frames (`frames_kb`) and
+   the process pool (`sram_pool_kb`) are one SRAM arena, `s_sram`: 340 KB
+   on the ARM root (85 frames), 292 KB on the RISC-V root (73). The TLB
+   uses every frame that no pool block covers. When the pool takes a
+   block, `tlb_frames_lend` takes the frames under it out of the TLB
+   (a frame shared by two blocks is counted twice: `lent` in its
+   metadata); a frame holding a page has it evicted first, as the clock
+   does (shot down on every core, written back if dirty). A pinned frame,
+   or the floor, makes the pool's allocation fail. `blk_free` /
+   `blk_shrink` give back the frames no block covers any more. The TLB
+   always keeps `frames_min_kb` (64 KB, 16 frames), so the pool can hold
+   up to 276 KB (ARM) / 228 KB (RISC-V) instead of 212 / 164 KB, and an
+   idle system gives the VRAM cache 340 / 292 KB instead of 128 KB. No
+   reclaimer thread is needed: the frames are taken back when the pool
+   allocates, under the pool's lock, then the TLB's. `free` shows the
+   TLB's frames now and the pool's maximum. Self-test (4 checks): an
+   empty pool borrows nothing; a 64 KB block borrows its 16 frames and
+   gives them back; the pool takes all but the floor, not a page more;
+   pages in frames the pool takes are evicted and read back intact.*
+
 Steps 1–3 are local to `main.cpp` and need no change to `tlb_smmu`, the
 guests or the linker scripts.

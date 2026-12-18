@@ -55,7 +55,7 @@ foreach (_i RANGE ${_last})
 endforeach ()
 
 # The checks: what the code relies on.
-foreach (_k FRAMES_KB MAX_PROCS DEFAULT_STACK_KB THREAD_STACK_KB UOS_THREADS_PER_PROC DEFAULT_HEAP_KB
+foreach (_k FRAMES_KB FRAMES_MIN_KB MAX_PROCS DEFAULT_STACK_KB THREAD_STACK_KB UOS_THREADS_PER_PROC DEFAULT_HEAP_KB
             SRAM_POOL_KB_ARM SRAM_POOL_KB_RISCV GUEST_MAX_TASKS APP_AREA_BASE APP_AREA_KB APP_AREA_ALIGN
             APP_AREA_BLOCKS LIB_WINDOW_BASE LIB_WINDOW_KB LIB_AREA_KB PSRAM_HEAP_KB FLASH_BASE FLASH_MB
             APP_STORE_BASE APP_STORE_MB)
@@ -73,6 +73,8 @@ _cfg_check ("max_procs must be at least 1" ${CFG_MAX_PROCS} GREATER_EQUAL 1)
 _cfg_check ("guest_max_tasks must be 1 to 11 (the 1 KB mailbox: 72 + 80 per task)" ${CFG_GUEST_MAX_TASKS} GREATER_EQUAL 1 AND ${CFG_GUEST_MAX_TASKS} LESS_EQUAL 11)
 math (EXPR _fr "${CFG_FRAMES_KB} % 4")
 _cfg_check ("frames_kb must be a multiple of 4 (4 KB frames), 4 to 2048 (TLB_MAX_FRAMES 512)" ${CFG_FRAMES_KB} GREATER_EQUAL 4 AND ${CFG_FRAMES_KB} LESS_EQUAL 2048 AND ${_fr} EQUAL 0)
+math (EXPR _fm "${CFG_FRAMES_MIN_KB} % 4")
+_cfg_check ("frames_min_kb must be a multiple of 4, at least 32, at most frames_kb" ${_fm} EQUAL 0 AND ${CFG_FRAMES_MIN_KB} GREATER_EQUAL 32 AND ${CFG_FRAMES_MIN_KB} LESS_EQUAL ${CFG_FRAMES_KB})
 _cfg_check ("guest_max_tasks must be >= max_procs (a guest uses the mailbox task of its slot's index)" ${CFG_GUEST_MAX_TASKS} GREATER_EQUAL ${CFG_MAX_PROCS})
 foreach (_k DEFAULT_STACK_KB THREAD_STACK_KB)
   _cfg_check ("${_k} must be 1 to 64 (the loader caps a stack at 64 KB)" ${CFG_${_k}} GREATER_EQUAL 1 AND ${CFG_${_k}} LESS_EQUAL 64)

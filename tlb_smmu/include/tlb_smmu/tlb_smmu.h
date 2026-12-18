@@ -275,9 +275,10 @@ typedef struct tlb_stats
   uint32_t l2_allocs;
   uint32_t l2_frees;
   uint32_t l2_in_use;
-  uint32_t free_frames;
+  uint32_t free_frames; /* free and not lent */
   uint32_t used_swap_slots;
   uint32_t max_swap_slots;
+  uint32_t lent_frames; /* lent to the OS (tlb_frames_lend) */
 } tlb_stats_t;
 
 /* -------------------------------------------------------------------------
@@ -285,6 +286,18 @@ typedef struct tlb_stats
  * ------------------------------------------------------------------------- */
 
 int          tlb_init (const tlb_config_t* cfg);
+
+/* Frames lent to the OS: the frames may share their SRAM with an allocator
+ * of the OS (docs/dynamic_design.md 5.1). tlb_frames_lend takes frames
+ * [first, first + n) out of the TLB for one more block of the OS (a frame
+ * in use is evicted first, as a fault would); TLB_E_NOMEM, and nothing
+ * lent, if one is pinned or cannot be evicted, or if the TLB would keep
+ * fewer than its floor. tlb_frames_return gives them back when the OS's
+ * last block on them is freed. Both may be called before tlb_init (no-op:
+ * the OS lends what it holds once the TLB is up). */
+int          tlb_frames_lend (uint32_t first, uint32_t n);
+void         tlb_frames_return (uint32_t first, uint32_t n);
+void         tlb_frames_set_min (uint32_t n);
 int          tlb_mpu_install (void); /* call on EACH core! */
 tlb_space_t* tlb_global_space (void);
 

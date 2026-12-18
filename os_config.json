@@ -11,7 +11,11 @@
   "sram": {
     "frames_kb": {
       "value": 128,
-      "doc": "SRAM page frames of the TLB (4 KB each)"
+      "doc": "SRAM page frames of the TLB (4 KB each): with sram_pool_kb, one SRAM arena that the TLB and the process pool share (docs/dynamic_design.md 5.1)"
+    },
+    "frames_min_kb": {
+      "value": 64,
+      "doc": "the TLB's floor in the arena: what it always keeps, however much the process pool takes (a multiple of 4, at least 32)"
     },
     "max_procs": {
       "value": 6,
