@@ -404,6 +404,9 @@ struct proc_slot_t
    * the biggest piece must be contiguous); null: the stack is the end of
    * blk (an app without PSRAM, whose code is in blk too). */
   uint8_t*       stack_blk;
+  /* Where blk came from: the SRAM pool, or (ARM root, when the pool has no
+   * gap for it) the PSRAM heap area. */
+  struct blk_area_t* blk_area;
   uint8_t*       stack_lo; /* the main stack: [stack_lo, stack_lo + stack_sz) */
   uint32_t       stack_sz;
   /* The second thread's stack (thread_create): a pool block taken then,
@@ -2780,7 +2783,7 @@ struct pool_tmp
  * VRAM. */
 constexpr uint32_t kPsramHeapBase   = PSRAM_HEAP_BASE;
 constexpr uint32_t kPsramHeapBytes  = PSRAM_HEAP_ROOT_KB * 1024u;
-constexpr unsigned kPsramHeapBlocks = kMaxProcs * kHeapGrowRegions;
+constexpr unsigned kPsramHeapBlocks = kMaxProcs * (kHeapGrowRegions + 1u); /* heap regions, blk */
 static_assert (kPsramHeapBase - 0x11000000u + kPsramHeapBytes == TLB_PSRAM_SWAP_OFF,
                "the PSRAM heap area ends where the swap tier starts");
 static blk_t      s_pheap_v[kPsramHeapBlocks];
@@ -2804,6 +2807,22 @@ pool_take (uint32_t len)
   return len < kSmallBlk ? blk_alloc_top (pool (), len) : blk_alloc (pool (), len);
 }
 
+/* The globals + heap block: the pool, else (ARM root) the PSRAM heap
+ * area, as the heap's grown regions (docs/dynamic_design.md 10.3, 5). A
+ * stack never goes to PSRAM: the flash writer runs on its caller's stack
+ * (an app may exec) while PSRAM cannot be reached. */
+static uint8_t*
+proc_take_data (proc_slot_t* p, uint32_t len)
+{
+  p->blk_area = &pool ();
+  if (uint8_t* b = pool_take (len))
+    return b;
+  if (!psram_heap_ok ())
+    return nullptr;
+  p->blk_area = &s_pheap;
+  return blk_alloc (s_pheap, len);
+}
+
 /* A process's globals + heap block and its stack block (both null on
  * failure: nothing kept). The bigger first, while the pool is least cut. */
 static bool
@@ -2812,19 +2831,21 @@ proc_take_sram (proc_slot_t* p, uint32_t data_len, uint32_t stack_len)
   const uint32_t d = data_len ? data_len : 32u;
   if (d >= stack_len)
     {
-      p->blk       = pool_take (d);
+      p->blk       = proc_take_data (p, d);
       p->stack_blk = p->blk ? pool_take (stack_len) : nullptr;
     }
   else
     {
       p->stack_blk = pool_take (stack_len);
-      p->blk       = p->stack_blk ? pool_take (d) : nullptr;
+      p->blk       = p->stack_blk ? proc_take_data (p, d) : nullptr;
     }
   if (p->blk == nullptr || p->stack_blk == nullptr)
     {
-      blk_free (pool (), p->blk);
+      if (p->blk != nullptr)
+        blk_free (*p->blk_area, p->blk);
       blk_free (pool (), p->stack_blk);
       p->blk = p->stack_blk = nullptr;
+      p->blk_area           = nullptr;
       return false;
     }
   p->blk_len = data_len;
@@ -2834,9 +2855,11 @@ proc_take_sram (proc_slot_t* p, uint32_t data_len, uint32_t stack_len)
 static void
 proc_free_sram (proc_slot_t* p)
 {
-  blk_free (pool (), p->blk);
+  if (p->blk != nullptr)
+    blk_free (p->blk_area ? *p->blk_area : pool (), p->blk);
   blk_free (pool (), p->stack_blk);
   p->blk = p->stack_blk = nullptr;
+  p->blk_area           = nullptr;
 }
 
 /* A native app's heap grows from the SRAM pool, then from PSRAM: `len`
@@ -6772,6 +6795,7 @@ proc_spawn (unsigned slot, const char* filename, int nargs, char* const* args)
   p->nlibs         = 0u;
   p->blk           = nullptr;
   p->stack_blk     = nullptr;
+  p->blk_area      = nullptr;
   p->blk_len       = 0u;
   p->stack_lo      = nullptr;
   p->stack_sz      = 0u;
@@ -10860,6 +10884,34 @@ os_main (int argc, char* argv[])
       blk_free (pool (), big);
       for (uint8_t* b : sm)
         blk_free (pool (), b);
+    }
+  /* The PSRAM fallback (ARM root): with only 4 KB of the pool free, a
+   * process's 32 KB globals + heap block goes to the PSRAM heap area and
+   * its stack still to the pool; freed, both areas are as before. */
+  if (!psram_heap_ok () || blk_used (pool ()) != 0u)
+    {
+      s_skip += 2;
+      aprintf ("  [SKIP] PSRAM fallback: %s (2 checks)\n",
+               psram_heap_ok () ? "the pool is not empty" : "no PSRAM heap area on this root");
+    }
+  else
+    {
+      proc_slot_t* q = nullptr;
+      for (proc_slot_t& x : s_procs)
+        if (!x.active && q == nullptr)
+          q = &x;
+      uint8_t* const hold = blk_alloc (pool (), kPoolBytes - 4096u);
+      const bool     took = q && hold && proc_take_sram (q, 32768u, 2304u);
+      const uintptr_t b   = took ? reinterpret_cast<uintptr_t> (q->blk) : 0u;
+      const uintptr_t st  = took ? reinterpret_cast<uintptr_t> (q->stack_blk) : 0u;
+      check (took && b >= kPsramHeapBase && b < kPsramHeapBase + kPsramHeapBytes
+                 && st >= pool ().base && st < pool ().base + kPoolBytes,
+             "PSRAM fallback: no pool gap for 32 KB: globals + heap in the PSRAM heap area, the stack in the pool");
+      if (took)
+        proc_free_sram (q);
+      check (took && blk_used (s_pheap) == 0u && blk_used (pool ()) == kPoolBytes - 4096u,
+             "PSRAM fallback: freed, the PSRAM heap area is empty and the pool as before");
+      blk_free (pool (), hold);
     }
 #if ELF_NATIVE_RT
   /* The growing heap, on a free process slot (no app needed): a 4 KB

@@ -421,6 +421,14 @@ PSRAM together have no room.
    every other one freed, that block is unchanged; a big block takes all
    of it.*
 4. PSRAM fallback for big globals / stacks; guest heaps that grow.
+   *PSRAM fallback implemented (ARM root, the only one with a PSRAM heap
+   area): when the pool has no gap for a process's globals + heap block,
+   it comes from the PSRAM heap area, as the heap's grown regions do.
+   Stacks never go there: the flash writer runs on its caller's stack (an
+   app may `exec`) while the QMI is in direct mode and PSRAM cannot be
+   reached. Learned stacks are small and pack at the pool's top. The
+   self-test checks it (2 checks; skipped on the RISC-V root). Guest heaps
+   that grow need the mailbox format changed (decision 5): not done.*
 5. One SRAM manager with the frames as the reserve (§5.1), only if 1–4
    are not enough.
 
