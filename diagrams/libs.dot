@@ -1,0 +1,39 @@
+digraph libs {
+  graph [rankdir=TB, fontname="DejaVu Sans", fontsize=9, bgcolor="white",
+         pad=0.10, nodesep=0.18, ranksep=0.24, compound=true,
+         labelloc="t", label="Figure 11 - exec flow with libraries and flash app store"];
+  node [shape=box, style="rounded,filled", fontname="DejaVu Sans", fontsize=8.4,
+        color="#475569", penwidth=1.0, margin="0.07,0.04"];
+  edge [fontname="DejaVu Sans", fontsize=7.5, color="#4a5560", penwidth=1.0, arrowsize=0.55];
+
+  files [label="FAT32: name-arm.elf / name-riscv.elf\nname-isa.lib + data files", fillcolor="#ffedd5"];
+  e1 [label="1. read app into PSRAM app area\n(no PSRAM: SRAM pool); parse ELF,\n.unix_needs (stack/heap/flags)", fillcolor="#dbeafe"];
+  e2 [label="2. library closure by symbols\nshared units vs per-app libs", fillcolor="#dbeafe"];
+  e3 [label="3. cache lookup for slot\nHIT: copy globals, run from flash", fillcolor="#bbf7d0"];
+  e4 [label="4. MISS: link for flash code +\nPSRAM globals; write extent + dir", fillcolor="#fde68a"];
+  dir [label="Directory: 2 x 16 KB copies\n256 entries, CRC32, last commit", fillcolor="#ede9fe"];
+  app [label="FK_APP: app + per-app libs\ncode flash / globals Cache Data", fillcolor="#ddd6fe"];
+  unit [label="FK_LIBUNIT per slot: shared lib\ncode flash / globals 64 KB window", fillcolor="#ddd6fe"];
+  libf [label="FK_LIBFILE / FK_DATA copies\ndata files for flash_map/mmap", fillcolor="#ede9fe"];
+  pool [label="SRAM pool block per process\nheap + stack (+ 2nd stack block)", fillcolor="#bfdbfe"];
+  run [label="running: flash/PSRAM/SRAM code\nnative threads or Core 1 guest", fillcolor="#dcfce7"];
+
+  files -> e1 [label="read"];
+  e1 -> e2;
+  e2 -> e3;
+  e3 -> e4 [label="miss"];
+  e3 -> run [label="hit", color="#047857"];
+  e4 -> dir [label="commit"];
+  e4 -> app [label="write"];
+  e4 -> unit [label="write"];
+  e2 -> unit [label="link"];
+  files -> libf [label="copy"];
+  e1 -> pool [label="alloc"];
+  e3 -> pool [label="alloc"];
+  app -> run;
+  unit -> run;
+  pool -> run;
+  dir -> app [style=invis];
+  app -> unit [style=invis];
+  unit -> libf [style=invis];
+}

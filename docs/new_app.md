@@ -77,8 +77,8 @@ unless a step says otherwise.
 | Plain code: `-fno-pic`; on ARM `-mlong-calls`; on RISC-V `-mcmodel=medany -mno-relax -msmall-data-limit=0` | the loader writes the real addresses into the code; RISC-V code must reach everything PC-relative, and the loader does not relax |
 | No C library (`-ffreestanding -nostdlib`): libunix gives `printf`, the string functions and the calls into the OS | there is no newlib on the board for apps |
 | Global and static variables are fine | `.data` and `.bss` are placed in the process's block of the SRAM pool |
-| C or C++. C++ without a runtime on RISC-V: no `new`, no exceptions, no RTTI, no global objects with constructors | the C++ runtime (`new`, `__cxa_*`, the unwinder) is in the ARM root's OS, for native ARM apps only (Section 12) |
-| With PSRAM: the file fits in the largest free gap of the 512 KB PSRAM app area (`free`), and globals + heap + main stack in a free block of the **SRAM pool** (184 KB ARM, 164 KB RISC-V, shared by up to 6 apps). Without PSRAM: the file, and what the loader places + heap + stack, must fit in the pool's largest free block. Built-in apps: at most the root's pool − 1 B; pushed: 164 KB | `exec` reads the file into the app area (or the pool) and places the sections from the start (Section 7) |
+| C or C++, on both ISAs: global objects, `new` / `delete`, exceptions and RTTI when the app is built for them | the C++ runtime (`new`, `__cxa_*`, the unwinder) is not in the app: it is in each root's OS for native apps, in `arm_sup` / `rv_sup` for guests (Section 12) |
+| With PSRAM: the file fits in the largest free gap of the 512 KB PSRAM app area (`free`), and globals + heap + main stack in a free block of the **SRAM pool** (204 KB ARM, 164 KB RISC-V, shared by up to 6 apps). Without PSRAM: the file, and what the loader places + heap + stack, must fit in the pool's largest free block. Built-in apps: at most the root's pool − 1 B; pushed: 164 KB | `exec` reads the file into the app area (or the pool) and places the sections from the start (Section 7) |
 | Stack 16 KB, heap 8 KB, second-thread stack 4 KB, unless the app declares other sizes with `UNIX_APP_NEEDS` (Section 13) | `exec` sizes the app's pool block from the declaration |
 | A file name `name-arm.elf` / `name-riscv.elf` (at most 63 characters; with libraries `name-lib1-lib2-arm.elf`), e.g. `tpc-riscv.elf` | the convention for every app (`libraries.md`); the board's FAT32 code reads long names in the root folder |
 | Check `sys_should_stop()` in long loops | that is how `kill` and Ctrl-C stop an app |
@@ -522,18 +522,18 @@ threads, and `tpc-arm.elf` runs as the guest with one thread.
    `RVC_BRANCH`, `RVC_JUMP`, `ADD32` / `SUB32`, ...). Either root loads
    either kind: it is data work.
 5. **Imports:** what runs the app first, then the exports of its
-   libraries (`libraries.md`). An ARM app may import the C++ runtime (`new`, `delete`, `__cxa_*`,
-   ...; Section 12): on the ARM root from the OS (`g_app_exports[]`), on
-   the RISC-V root from `arm_sup`, which runs it on Core 1 (the names in
-   `tests/rp2350-unix-mixt/shared/arm_sup_exports.h`). A native app may
-   also import 5 math functions of the OS (`sinf`, `cosf`, `logf`,
-   `sqrtf`, `log`); a RISC-V guest only its libraries. libunix itself
-   imports nothing.
+   libraries (`libraries.md`). An app may import the C++ runtime (`new`,
+   `delete`, `__cxa_*`, ...; Section 12): natively from the OS
+   (`g_app_exports[]`), as a guest from its supervisor on Core 1 (the
+   names in `tests/rp2350-unix-mixt/shared/arm_sup_exports.h` and
+   `rv_sup_exports.h`). A native app may also import 5 math functions of
+   the OS (`sinf`, `cosf`, `logf`, `sqrtf`, `log`); a guest takes them from
+   `m-ISA.lib`. libunix itself imports nothing.
 6. **Record:** the address of `app_entry`, the `.init_array` /
-   `.fini_array`, and for an ARM app the heap (after the globals, or after
+   `.fini_array`, the heap (after the globals, or after
    everything without PSRAM, up to the main stack) and
-   its sorted unwind table. libunix's `__unix_sys` is set to the OS table
-   (to `arm_sup`'s for an ARM guest) before the constructors run, so a C++
+   its sorted unwind table (ARM). libunix's `__unix_sys` is set to the OS
+   table (to the supervisor's for a guest) before the constructors run, so a C++
    constructor may already call `printf`.
 7. **Run:** natively, in the process's µOS++ thread: the constructors,
    then `app_entry` (crt0: `main (argc, argv)`), then the destructors. As
@@ -852,19 +852,21 @@ CALC PID=5 CPU=0 ASID=1 SUM=340 OK
 
 (from the source; the boot self-test runs `calc-arm.elf` on both roots, `--all`).
 
-# 12. C++ with a runtime: CPPDEMO and CPPEH (ARM apps, both roots)
+# 12. C++ with a runtime: CPPDEMO and CPPEH (both roots)
 
-An ARM app may use C++ that needs a runtime. The runtime exists once per
-root, for all apps, and the app imports it by name (the only case where an
-app has imports): on the ARM root it is in the OS; on the RISC-V root, where
-an ARM app is a guest on Core 1, it is in `arm_sup` (Section 12.3).
+An app may use C++ that needs a runtime. The runtime is not in the app:
+the app imports it by name. For a native app it is in the OS (on both
+roots); for a guest on Core 1 it is in the guest supervisor, `arm_sup`
+for ARM apps and `rv_sup` for RISC-V apps (Section 12.3). CPPDEMO and
+CPPEH are ARM apps; the RISC-V library test apps (`libs/`: `cpp3`,
+`cppsh`, `cppeh`, `ehx`, `shp`) use the same runtime from RISC-V.
 
-| | C++ in any app | C++ in an ARM app (either root) |
+| | C++ built without a runtime | C++ with the runtime (both ISAs, either root) |
 |---|---|---|
 | templates, classes, virtual functions | yes | yes |
 | global variables (`.data`, `.bss`) | yes | yes |
 | global objects with constructors / destructors | no | yes, run by the process's own thread |
-| `new` / `delete`, `malloc` / `free` | no | yes, on the process heap (it starts at 8 KB in its pool block and grows; on the RISC-V root, as a guest, it stays at its starting size) |
+| `new` / `delete`, `malloc` / `free` | no | yes, on the process heap (it starts at 8 KB in its pool block and grows; as a guest, it stays at its starting size) |
 | function-local statics (guarded) | no | yes |
 | exceptions, RTTI | no | yes |
 
@@ -935,17 +937,19 @@ the OS on the ARM root, and in `arm_sup` on the RISC-V root:
 - Apps link `libgcc-app-arm.a` (libunix): libgcc without its unwinder, so
   the app does not carry a second copy (CPPEH would be 17 KB).
 
-## 12.3 ARM C++ apps on both roots; RISC-V C++ apps without the runtime
+## 12.3 C++ apps on both roots
 
-The C++ runtime is ARM code, and it exists twice: in the ARM root's kernel
+The ARM C++ runtime exists twice: in the ARM root's kernel
 for native apps, and in `arm_sup` for ARM apps run as guests on Core 1 of
 the RISC-V root (`arm_sup/arm_rt.c`: the heap, `new`/`delete`,
 constructors and destructors, `atexit`, exceptions and RTTI, with the same
 names; `docs/cpp_apps_design.md` Sections 7 and 9). So an ARM C++ app such as
 CPPDEMO or CPPEH runs on either root without being rebuilt.
 
-A RISC-V app has the same C++ runtime behind it, natively on the RISC-V
-root (the kernel's) or as a guest on the ARM root (`rv_sup`'s): heap,
+The RISC-V one exists twice too: a RISC-V app has the same C++ runtime
+behind it, natively on the RISC-V root (the kernel's) or as a guest on the
+ARM root (`rv_sup`'s; its libsupc++ and unwinder run from flash at
+`0x103F0000`): heap,
 `new`/`delete`, `atexit`, guards, exceptions and RTTI. RISC-V unwinds with
 DWARF frame tables: an app or library built with exceptions links the
 toolchain's crtbegin/crtend and keeps `.eh_frame` (`docs/libraries.md`,

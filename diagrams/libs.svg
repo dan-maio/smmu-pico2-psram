@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="820" height="650" viewBox="0 0 820 650">
+<defs><marker id="a" markerWidth="9" markerHeight="9" refX="8" refY="4.5" orient="auto"><path d="M0,0 L9,4.5 L0,9 z" fill="#475569"/></marker></defs>
+<rect width="820" height="650" fill="white"/>
+<text x="410.0" y="32" text-anchor="middle" font-family="DejaVu Sans" font-size="18" font-weight="bold" fill="#0f172a">Figure 11 - exec flow with libraries and flash app store</text>
+<text x="410.0" y="54" text-anchor="middle" font-family="DejaVu Sans" font-size="12" fill="#475569">From FAT32 .elf/.lib files to a running process: closure, cache hit/miss, placement</text>
+<rect x="25" y="75" width="400" height="70" rx="7" fill="#dbeafe" stroke="#3b82f6" stroke-width="1.1"/>
+<text x="225" y="98" text-anchor="middle" font-family="DejaVu Sans" font-size="12.4" font-weight="bold" fill="#1e3a8a">1. Read app file (exec)</text>
+<text x="225" y="117" text-anchor="middle" font-family="DejaVu Sans" font-size="10.4" font-weight="normal" fill="#1e3a8a">FAT32 -&gt; top of PSRAM app area gap (or SRAM pool without PSRAM)</text>
+<text x="225" y="133" text-anchor="middle" font-family="DejaVu Sans" font-size="10.4" font-weight="normal" fill="#1e3a8a">check ELF e_machine (ARM 40 / RISC-V 243), parse .unix_needs</text>
+<rect x="25" y="160" width="400" height="88" rx="7" fill="#dbeafe" stroke="#3b82f6" stroke-width="1.1"/>
+<text x="225" y="183" text-anchor="middle" font-family="DejaVu Sans" font-size="12.4" font-weight="bold" fill="#1e3a8a">2. Library closure</text>
+<text x="225" y="202" text-anchor="middle" font-family="DejaVu Sans" font-size="10.4" font-weight="normal" fill="#1e3a8a">scan ISA .lib files on FAT32 (&lt;=24 files, &lt;=15 libs)</text>
+<text x="225" y="218" text-anchor="middle" font-family="DejaVu Sans" font-size="10.4" font-weight="normal" fill="#1e3a8a">follow undefined symbols; cycles are one unit</text>
+<text x="225" y="234" text-anchor="middle" font-family="DejaVu Sans" font-size="10.4" font-weight="normal" fill="#1e3a8a">split: shared units vs per-app libraries</text>
+<line x1="225" y1="150" x2="225" y2="159" stroke="#475569" stroke-width="1.4" marker-end="url(#a)"/>
+<rect x="25" y="263" width="400" height="94" rx="7" fill="#dbeafe" stroke="#3b82f6" stroke-width="1.1"/>
+<text x="225" y="286" text-anchor="middle" font-family="DejaVu Sans" font-size="12.4" font-weight="bold" fill="#1e3a8a">3. Cache lookup for this slot</text>
+<text x="225" y="305" text-anchor="middle" font-family="DejaVu Sans" font-size="10.4" font-weight="normal" fill="#1e3a8a">key: size + CRC32 + ISA + build id (+ library files/units)</text>
+<text x="225" y="321" text-anchor="middle" font-family="DejaVu Sans" font-size="10.4" font-weight="normal" fill="#1e3a8a">HIT: copy initial globals, zero BSS, alloc pool block,</text>
+<text x="225" y="337" text-anchor="middle" font-family="DejaVu Sans" font-size="10.4" font-weight="normal" fill="#1e3a8a">run from flash (XIP) - no relocation, no flash write</text>
+<line x1="225" y1="253" x2="225" y2="262" stroke="#475569" stroke-width="1.4" marker-end="url(#a)"/>
+<rect x="25" y="372" width="400" height="110" rx="7" fill="#dbeafe" stroke="#3b82f6" stroke-width="1.1"/>
+<text x="225" y="395" text-anchor="middle" font-family="DejaVu Sans" font-size="12.4" font-weight="bold" fill="#1e3a8a">4. MISS: link, write, run</text>
+<text x="225" y="414" text-anchor="middle" font-family="DejaVu Sans" font-size="10.4" font-weight="normal" fill="#1e3a8a">link shared units per slot: code flash, globals slot window</text>
+<text x="225" y="430" text-anchor="middle" font-family="DejaVu Sans" font-size="10.4" font-weight="normal" fill="#1e3a8a">link app + per-app libs: code flash, globals Cache Data</text>
+<text x="225" y="446" text-anchor="middle" font-family="DejaVu Sans" font-size="10.4" font-weight="normal" fill="#1e3a8a">write extents via mu_flash_run; commit directory copy last</text>
+<text x="225" y="462" text-anchor="middle" font-family="DejaVu Sans" font-size="10.4" font-weight="normal" fill="#1e3a8a">then start as on a hit (or fall back without cache/PSRAM)</text>
+<line x1="225" y1="362" x2="225" y2="371" stroke="#475569" stroke-width="1.4" marker-end="url(#a)"/>
+<rect x="455" y="75" width="340" height="160" rx="7" fill="#ecfdf5" stroke="#10b981" stroke-width="1.1"/>
+<text x="625" y="97" text-anchor="middle" font-family="DejaVu Sans" font-size="12.0" font-weight="bold" fill="#065f46">PSRAM 8 MB (cached alias)</text>
+<text x="625" y="116" text-anchor="middle" font-family="DejaVu Sans" font-size="10.3" font-weight="normal" fill="#065f46">App area 512 KB: 256 KB loaded code + 256 KB Cache Data</text>
+<text x="625" y="133" text-anchor="middle" font-family="DejaVu Sans" font-size="10.3" font-weight="normal" fill="#065f46">Cache Data: globals of cached apps + per-app libs</text>
+<text x="625" y="150" text-anchor="middle" font-family="DejaVu Sans" font-size="10.3" font-weight="normal" fill="#065f46">Library window 64 KB/slot @0x11100000 + k*64K</text>
+<text x="625" y="167" text-anchor="middle" font-family="DejaVu Sans" font-size="10.3" font-weight="normal" fill="#065f46">header + shared unit globals (fresh per process)</text>
+<text x="625" y="184" text-anchor="middle" font-family="DejaVu Sans" font-size="10.3" font-weight="normal" fill="#065f46">L2 page tables 512 KB | ARM heap 1 MB | swap 5.5/6.5 MB</text>
+<line x1="430" y1="205" x2="451" y2="175" stroke="#10b981" stroke-width="1.4" marker-end="url(#a)"/>
+<line x1="430" y1="215" x2="451" y2="200" stroke="#10b981" stroke-width="1.4" marker-end="url(#a)"/>
+<rect x="455" y="245" width="340" height="160" rx="7" fill="#f5f3ff" stroke="#8b5cf6" stroke-width="1.1"/>
+<text x="625" y="267" text-anchor="middle" font-family="DejaVu Sans" font-size="12.0" font-weight="bold" fill="#4c1d95">Flash 16 MB: app store @0x10400000</text>
+<text x="625" y="286" text-anchor="middle" font-family="DejaVu Sans" font-size="10.3" font-weight="normal" fill="#4c1d95">Directory: 2 x 16 KB copies, 256 x 64 B entries, CRC32</text>
+<text x="625" y="303" text-anchor="middle" font-family="DejaVu Sans" font-size="10.3" font-weight="normal" fill="#4c1d95">superblock last; power-cut safe; newer copy wins</text>
+<text x="625" y="320" text-anchor="middle" font-family="DejaVu Sans" font-size="10.3" font-weight="bold" fill="#4c1d95">Extents 4 KB aligned, first fit:</text>
+<text x="625" y="337" text-anchor="middle" font-family="DejaVu Sans" font-size="10.3" font-weight="normal" fill="#4c1d95">FK_APP (app + per-app libs) | FK_LIBUNIT (per slot)</text>
+<text x="625" y="354" text-anchor="middle" font-family="DejaVu Sans" font-size="10.3" font-weight="normal" fill="#4c1d95">FK_LIBFILE (raw .lib copies) | FK_DATA (data files)</text>
+<text x="625" y="371" text-anchor="middle" font-family="DejaVu Sans" font-size="10.3" font-weight="normal" fill="#4c1d95">keyed; oldest unused entries evicted when full</text>
+<line x1="430" y1="315" x2="451" y2="315" stroke="#8b5cf6" stroke-width="1.4" marker-end="url(#a)"/>
+<line x1="430" y1="405" x2="451" y2="345" stroke="#8b5cf6" stroke-width="1.4" marker-end="url(#a)"/>
+<rect x="455" y="425" width="340" height="92" rx="7" fill="#eff6ff" stroke="#3b82f6" stroke-width="1.1"/>
+<text x="625" y="447" text-anchor="middle" font-family="DejaVu Sans" font-size="12.0" font-weight="bold" fill="#1e3a8a">SRAM pool block (per process)</text>
+<text x="625" y="466" text-anchor="middle" font-family="DejaVu Sans" font-size="10.3" font-weight="normal" fill="#1e3a8a">globals (uncached / no PSRAM) + heap + main stack</text>
+<text x="625" y="483" text-anchor="middle" font-family="DejaVu Sans" font-size="10.3" font-weight="normal" fill="#1e3a8a">second-thread stack: separate block on thread_create</text>
+<text x="625" y="500" text-anchor="middle" font-family="DejaVu Sans" font-size="10.3" font-weight="normal" fill="#1e3a8a">process-table entry: space/ASID/L1, state (~3.2 KB)</text>
+<line x1="430" y1="100" x2="451" y2="120" stroke="#3b82f6" stroke-width="1.4" marker-end="url(#a)"/>
+<rect x="455" y="530" width="340" height="82" rx="7" fill="#fff7ed" stroke="#f59e0b" stroke-width="1.1"/>
+<text x="625" y="551" text-anchor="middle" font-family="DejaVu Sans" font-size="11.6" font-weight="bold" fill="#7c2d12">Fallbacks and special cases</text>
+<text x="625" y="569" text-anchor="middle" font-family="DejaVu Sans" font-size="10.0" font-weight="normal" fill="#7c2d12">no cache/store/PSRAM: link in PSRAM app area + pool data</text>
+<text x="625" y="585" text-anchor="middle" font-family="DejaVu Sans" font-size="10.0" font-weight="normal" fill="#7c2d12">no PSRAM at all: whole app in largest pool block</text>
+<text x="625" y="601" text-anchor="middle" font-family="DejaVu Sans" font-size="10.0" font-weight="normal" fill="#7c2d12">UNIX_CODE_IN_SRAM: app code in pool, never cached</text>
+</svg>

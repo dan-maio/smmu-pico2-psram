@@ -24,15 +24,18 @@ memory** (`0x6FF00000`–`0x6FFFFFFF`), a **FAT32 filesystem**, and its own
 Every app is an **`.ELF` file**, the compiler's relocatable object, written
 as a normal C or C++ program (`main (argc, argv)`, `printf`) with the small
 C library libunix. The OS places and links it at `exec` (SCL's
-`scl::reloc`). ARM C++ apps get global objects, `new` / `delete`,
-exceptions and RTTI on both roots (Section 6).
+`scl::reloc`). C++ apps of both ISAs get global objects, `new` / `delete`,
+exceptions and RTTI on both roots. Apps share libraries (`.lib` files)
+that `exec` finds from their symbols and links once per process slot into
+flash, among them all of newlib (`libc-arm.lib`, `libc-riscv.lib`)
+(Section 6).
 
 | Capability | Design | Hardware-Verified Result (250 MHz) |
 |---|---|---|
 | Virtual address window | 256 MB (`0x60000000`–`0x6FFFFFFF`), 4 KB pages | 255 MB private / ASID + 1 MB global SHM |
 | Page tables & Soft-TLB | 2-level demand `L1 → L2` (PSRAM) + per-core 32-entry 2-way ASID TLB | `~2.12 µs` TLB hit (`2.13×` vs 1-entry cache), `0 B` SRAM for L2 |
 | 3-tier memory backing | 128 KB SRAM cache + **5.5 MB (ARM) / 6.5 MB (RISC-V) PSRAM DMA (125 MHz)** + **1 GB microSD** | PSRAM **56.3 / 44.9 MB/s** (ARM), **54.1 / 43.5 MB/s** (RV32); SD **3.44 MB/s** SPI1 (default) / **4.93 MB/s** opt-in PIO 4-bit SDIO |
-| Dual-root SMP + cross-ISA | Unpinned µOS++ IIIe SMP; live `ARCHSEL` Core 1 switch | boot self-test with all 41 apps and 18 libraries: **187 checks** (`--all`, ARM root; 179 on the RISC-V root); `mux.py` and `test-shell.py` pass on both roots |
+| Dual-root SMP + cross-ISA | Unpinned µOS++ IIIe SMP; live `ARCHSEL` Core 1 switch | boot self-test with all 52 apps and 34 libraries: **273 checks** (`--all`, ARM root; 268 on the RISC-V root); `mux.py` and `test-shell.py` pass on both roots |
 | Real 1000×1000 float solvers | `mat-arm.elf` (6.4 MB, hw FPU) & `mat-riscv.elf` (4.0 MB, soft-float) | **23.6 s** (`mat-arm`) & **13.4 s** (`mat-riscv`), `max\|x-x_true\| < 5e-6 PASS`, `0` SD wear |
 
 # 2. Virtual Memory: Software MMU (`libtlb_smmu`) & Soft-TLB Techniques
@@ -367,7 +370,7 @@ folder, and CMake recompiles only what the change affects:
 | `SYS_KHZ` | `250000` | RP2350 system clock (`250 MHz`); PSRAM QMI auto-tunes to `125 MHz` |
 | `SD_PIO_SDIO` | `OFF` (`--spi`) | `OFF` = hardware `SPI1` (default, zero power-cycle quirks); `ON` = opt-in `PIO0` 4-bit SDIO (`--sdio`) |
 | `SD_SPI_MHZ` | `42` (`41.66 MHz`) | microSD bus clock (`25`, `32`, or `42` MHz) |
-| `INTERACTIVE_SHELL` | `ON` (presets, `shell.sh`) | `ON` = run the boot self-test (187 checks on the ARM root, 179 on the RISC-V root, with all 41 apps and 18 libraries, `--all`) then open interactive board shell; `OFF` = automated exit via `run.sh` |
+| `INTERACTIVE_SHELL` | `ON` (presets, `shell.sh`) | `ON` = run the boot self-test (273 checks on the ARM root, 268 on the RISC-V root, with all 52 apps and 34 libraries, `--all`) then open interactive board shell; `OFF` = automated exit via `run.sh` |
 | `frames_kb` (`os_config.json`, not `-D`) | `128` | Resident SRAM frame pool (`32 × 4 KB` frames) |
 | `UNIX_SWAP_KIND` | `TLB_SWAP_TIERED` | PSRAM fast swap (5.5 MB ARM, 6.5 MB RISC-V) + 1 GB microSD cold spill (override with `-DEXTRA_DEFS=UNIX_SWAP_KIND=TLB_SWAP_SDCARD` or `TLB_SWAP_PSRAM`) |
 
@@ -397,7 +400,7 @@ folder, and CMake recompiles only what the change affects:
    Then `cmake/seed-apps.py` packs them into `build/<root>/gen/seed_apps.h`
    (`seed_apps_rv.h` for the RISC-V root), so the board seeds FAT32
    Partition 1 at boot. Only the apps chosen with `APPS` / `EXTRA_APPS` are
-   built in (`shell.sh`: none by default; `--all`: all 41 apps and 18 libraries).
+   built in (`shell.sh`: none by default; `--all`: all 52 apps and 34 libraries).
 
 5. **Board OS & shell ELF:** compiles `main.cpp` and `fat32.cpp` together
    with the libraries above. The result is `build/arm/rp2350-unix-lite.elf`
@@ -487,7 +490,7 @@ the compiler makes with `-r` (`ET_REL`), with no packer and no host tool. At
 - runs it natively if its `e_machine` is the root's ISA, else as a guest on
   Core 1 — the app source does not need to know which root is booted;
 - places its code in the app area and its globals in **one block of the
-  SRAM pool**, followed by its heap (8 KB, ARM apps) and its main stack
+  SRAM pool**, followed by its heap (8 KB) and its main stack
   (sizes from `UNIX_APP_NEEDS`, or the defaults; without PSRAM the code
   goes in the block too); up to 6 apps run at once; it resolves its imports by name and
   applies its relocations (SCL's `scl::reloc`; ARM `SHT_REL`, RISC-V
@@ -501,11 +504,14 @@ other sizes with `UNIX_APP_NEEDS`). Arm apps use the hardware single-precision F
 -mfpu=fpv5-sp-d16`); Hazard3 has no FPU, so RISC-V apps link libgcc's soft
 float into the app (`-lgcc`).
 
-**C++:** ARM apps may use global objects, `new` / `delete`, exceptions and
-RTTI. The runtime is not in the app: it is in the ARM root's OS for native
-apps and in `arm_sup` for ARM guests on the RISC-V root (98 exported names,
-`arm_sup_exports.h`). RISC-V apps get C++ without a runtime (classes,
-templates, virtual functions).
+**C++:** apps of both ISAs may use global objects, `new` / `delete`,
+exceptions and RTTI. The runtime is not in the app. It is in the OS of
+each root for native apps, in `arm_sup` for ARM guests on the RISC-V root
+(100 exported names, `arm_sup_exports.h`) and in `rv_sup` for RISC-V
+guests on the ARM root (85 names, `rv_sup_exports.h`; its libsupc++ and
+unwinder run from flash at `0x103F0000`). RISC-V unwinds with DWARF frame
+tables: RISC-V code built with exceptions links the toolchain's
+crtbegin/crtend, which register the module's tables at start.
 
 ## 6.2 How an App Is Built (`elf-app.mk`, `apps/app_elf.ld`)
 
@@ -526,7 +532,8 @@ ISAs; CMake builds the built-in apps the same way. The main points:
 - **`apps/app_elf.ld`** merges the sections into a few (SCL loads at most 48
   per object, and C++ makes one per inline function), puts RISC-V's
   small-data sections into `.data` / `.bss` (apps do not own `gp`) and drops
-  `.eh_frame`.
+  `.eh_frame`; `apps/app_elf_eh.ld` keeps it, for RISC-V code built with
+  exceptions.
 - **libunix** calls the OS only through `sys`, so a C app imports nothing.
 
 ## 6.3 The 27-Entry System-Call ABI (`unix_abi.h`)
@@ -553,7 +560,7 @@ cd ../../..                        # back to micro-os-tlb-smmu-elf-opt
 A new app: copy the folder, rename, and change the source and the Makefile's
 names; step by step in `docs/new_app.md`.
 
-## 6.5 Built-In Apps and Libraries (35 `.elf` and 18 `.lib` files)
+## 6.5 Built-In Apps and Libraries (52 `.elf` and 34 `.lib` files)
 
 When built in (`shell.sh --all`, or `--apps`), every boot seeds these apps
 onto FAT32 Partition 1:
@@ -569,9 +576,44 @@ onto FAT32 Partition 1:
   `tpc-arm`/`tpc-riscv` (two threads), `tsnd-arm`+`trcv-arm` / `tsnd-riscv`+`trcv-riscv` (two
   processes over shared memory), `calc-arm` (FPU sum over 8 MB of virtual
   memory), `cppdemo-arm` (global objects, `new`) and `cppeh-arm` (exceptions, RTTI);
-- `uosapi-arm` (the µOS++ API), the 7 library test apps and the 18
-  libraries of `libs/` (`docs/libraries.md`): each app finds its libraries
-  by symbol at `exec`, natively or as a guest on Core 1.
+- 7 more from `rp2350-unix-mixt`: `uosapi-arm` (the µOS++ API),
+  `fmap-arm`/`fmap-riscv` (data files of the flash app store),
+  `insram-arm`/`insram-riscv` (code in SRAM, `UNIX_CODE_IN_SRAM`),
+  `big-arm`/`big-riscv` (1,000 functions, over 40 KB);
+- the 18 library test apps and the 34 libraries of `libs/` (9 apps and 17
+  libraries per ISA, Section 6.6).
+
+## 6.6 Shared Libraries (`.lib` files)
+
+A library (`name-arm.lib`, `name-riscv.lib`) is built like an app, an ELF
+relocatable object with libunix and libgcc linked in and made local, but
+without crt0. Its defined globals are its exports, its undefined ones its
+imports. Nothing is declared ahead of time:
+
+- **Finding:** `exec` takes the app's imports that the OS (or the guest
+  supervisor) doesn't give, and looks for them in the card's library files
+  of the app's ISA; each library found brings its own imports, until
+  nothing more is missing (at most 15 libraries per app). Links go every
+  way: app → library, library → library, library → app.
+- **Sharing:** a library that imports nothing from the app is **shared**:
+  linked once per process slot into the flash app store, its code run from
+  flash, its globals in the slot's PSRAM window (64 KB), fresh for each
+  process. One that imports from the app (a callback) is linked with that
+  app. A cycle of libraries is linked as one unit.
+- **Running:** the libraries' constructors run before the app's, a library
+  after those it imports from; destructors in reverse at exit. C++
+  exceptions cross libraries on both ISAs.
+- **newlib:** `libc-arm.lib` and `libc-riscv.lib` are all of newlib-nano's
+  libc, with system calls on libunix's API: an app built with crt0 and
+  libgcc only gets `printf`, `fopen`, `strtod` and the rest from them.
+- **Shell:** `lib ls` lists the files and what is linked per slot;
+  `lib rm` drops a library with what was linked against it.
+
+The fixtures (`tests/rp2350-unix-mixt/libs/`): a cycle (`c1`, `c2`,
+`cpp3`), exceptions thrown in one library and caught in another (`cppeh`,
+`ehx`), a library shared by two apps (`shp`, used by `sa` and `sb`), one
+that calls back into its app (`cbk`), libm (`m-arm.lib`, `m-riscv.lib`)
+and newlib. Details: `docs/libraries.md`.
 
 # 7. Performance Optimizations & Measured Impact
 
@@ -614,6 +656,11 @@ optimized step by step:
 | `mmu/docs/TLB-SMMU.md` | Full `libtlb_smmu` architecture: 2-level tables, 32-entry ASID Soft-TLB, POSIX VM/SHM API, SMP shootdown, and branch roadmap |
 | `docs/TLB-SMMU-MIXT.md` | Complete plain-English handbook for `RP2350-UnixMixt`: ARM/RISC-V roots, `mux.py`, XV-Link probe notes, storage benchmarks, OpenOCD scripts, and writing apps |
 | `mmu/docs/RP2350-PIZERO-SDSWAP.md` | microSD MBR Partition 1 (FAT32) + Partition 2 (1 GB swap) formatting and hardware wiring |
+| `docs/new_app.md` | Writing, building and pushing an app: rules, `UNIX_APP_NEEDS`, the flash code cache and data files |
+| `docs/libraries.md` | Libraries: building them, finding and sharing them per slot, newlib, the fixtures |
+| `docs/cpp_apps_design.md` | The C++ runtime of apps on both roots and in the guest supervisors |
+| `docs/elf_combinations.md` | Every app/root combination (native, guest, C, C++) and what it needs |
+| `docs/psram_flash_apps_design.md` | Design record: apps in PSRAM, the flash code cache, the SRAM pool |
 
 # 9. Glossary
 

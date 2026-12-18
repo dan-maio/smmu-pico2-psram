@@ -1,0 +1,27 @@
+digraph tiers {
+  graph [rankdir=TB, fontname="DejaVu Sans", fontsize=10, bgcolor="white",
+         pad=0.12, nodesep=0.35, ranksep=0.42, splines=true,
+         labelloc="t", label="Figure 9 - Three-tier VRAM backing in elf-opt"];
+  node [shape=box, style="rounded,filled", fontname="DejaVu Sans", fontsize=8.8,
+        color="#475569", penwidth=1.0, margin="0.08,0.05"];
+  edge [fontname="DejaVu Sans", fontsize=8, color="#4a5560", penwidth=1.2, arrowsize=0.6];
+
+  cpu [label="CPU load/store to 0x60000000+", fillcolor="#e2e8f0"];
+  trap [label="MPU / PMP trap -> software MMU handler", fillcolor="#ede9fe"];
+  tlb [label="Soft-TLB (32 entries/core, tag ASID+VPN)", fillcolor="#dbeafe"];
+  frames [label="SRAM frames - Tier 1\n32 x 4 KB = 128 KB, hot cache", fillcolor="#bfdbfe"];
+  bitmap [label="Swap bitmap 32 KB\nPSRAM slots first", fillcolor="#dbeafe"];
+  pswap [label="PSRAM fast swap - Tier 2\nARM: 5.5 MB slots 0..1407\nRISC-V: 6.5 MB slots 0..1663", fillcolor="#a7f3d0"];
+  sswap [label="SD Partition 2 - Tier 3\nslots 1408+ (ARM) / 1664+ (RV)\nto 262,143 (~1 GB total)", fillcolor="#fed7aa"];
+
+  cpu -> trap;
+  trap -> tlb [label="lookup"];
+  tlb -> frames [label="HIT: frame ptr + offset", color="#2563eb", fontcolor="#1d4ed8"];
+  trap -> bitmap [label="MISS + dirty victim", style=dashed];
+  frames -> pswap [dir=both, label="write ~71 us / read ~89 us"];
+  frames -> sswap [dir=both, label="write ~2 ms / read ~1.16 ms", color="#c2410c", fontcolor="#9a3412"];
+  bitmap -> pswap [style=dotted, label="alloc first"];
+  bitmap -> sswap [style=dotted, label="spill when full"];
+  { rank=same; frames; bitmap; }
+  { rank=same; pswap; sswap; }
+}

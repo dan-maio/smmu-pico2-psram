@@ -1,0 +1,60 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="840" height="660" viewBox="0 0 840 660">
+<rect width="840" height="660" fill="white"/>
+<text x="420.0" y="32" text-anchor="middle" font-family="DejaVu Sans" font-size="18" font-weight="bold" fill="#0f172a">Figure 1 - Process table, variable-size SRAM pool and heap growth (elf-opt)</text>
+<text x="420.0" y="54" text-anchor="middle" font-family="DejaVu Sans" font-size="12" font-weight="normal" fill="#475569">No fixed 24+16+4 KB slots: each process takes one block from s_pool sized by UNIX_APP_NEEDS (or defaults)</text>
+<text x="50" y="92" text-anchor="start" font-family="DejaVu Sans" font-size="13" font-weight="bold" fill="#0f172a">Process table: s_procs[6] (one entry per slot, ~3.2 KB SRAM each)</text>
+<rect x="50.00" y="104.00" width="113.00" height="54.00" rx="4" fill="#e0e7ff" stroke="#6366f1" stroke-width="1"/>
+<text x="106" y="126" text-anchor="middle" font-family="DejaVu Sans" font-size="12" font-weight="bold" fill="#1e1b4b">slot 0</text>
+<text x="106" y="144" text-anchor="middle" font-family="DejaVu Sans" font-size="9.8" font-weight="normal" fill="#312e81">pid, ASID, space</text>
+<rect x="173.00" y="104.00" width="113.00" height="54.00" rx="4" fill="#e0e7ff" stroke="#6366f1" stroke-width="1"/>
+<text x="229" y="126" text-anchor="middle" font-family="DejaVu Sans" font-size="12" font-weight="bold" fill="#1e1b4b">slot 1</text>
+<text x="229" y="144" text-anchor="middle" font-family="DejaVu Sans" font-size="9.8" font-weight="normal" fill="#312e81">pid, ASID, space</text>
+<rect x="296.00" y="104.00" width="113.00" height="54.00" rx="4" fill="#e0e7ff" stroke="#6366f1" stroke-width="1"/>
+<text x="352" y="126" text-anchor="middle" font-family="DejaVu Sans" font-size="12" font-weight="bold" fill="#1e1b4b">slot 2</text>
+<text x="352" y="144" text-anchor="middle" font-family="DejaVu Sans" font-size="9.8" font-weight="normal" fill="#312e81">pid, ASID, space</text>
+<rect x="419.00" y="104.00" width="113.00" height="54.00" rx="4" fill="#e0e7ff" stroke="#6366f1" stroke-width="1"/>
+<text x="475" y="126" text-anchor="middle" font-family="DejaVu Sans" font-size="12" font-weight="bold" fill="#1e1b4b">slot 3</text>
+<text x="475" y="144" text-anchor="middle" font-family="DejaVu Sans" font-size="9.8" font-weight="normal" fill="#312e81">pid, ASID, space</text>
+<rect x="542.00" y="104.00" width="113.00" height="54.00" rx="4" fill="#e0e7ff" stroke="#6366f1" stroke-width="1"/>
+<text x="598" y="126" text-anchor="middle" font-family="DejaVu Sans" font-size="12" font-weight="bold" fill="#1e1b4b">slot 4</text>
+<text x="598" y="144" text-anchor="middle" font-family="DejaVu Sans" font-size="9.8" font-weight="normal" fill="#312e81">pid, ASID, space</text>
+<rect x="665.00" y="104.00" width="113.00" height="54.00" rx="4" fill="#e0e7ff" stroke="#6366f1" stroke-width="1"/>
+<text x="721" y="126" text-anchor="middle" font-family="DejaVu Sans" font-size="12" font-weight="bold" fill="#1e1b4b">slot 5</text>
+<text x="721" y="144" text-anchor="middle" font-family="DejaVu Sans" font-size="9.8" font-weight="normal" fill="#312e81">pid, ASID, space</text>
+<text x="50" y="195" text-anchor="start" font-family="DejaVu Sans" font-size="12.5" font-weight="bold" fill="#0f172a">SRAM pool s_pool: 204 KB (ARM) / 164 KB (RISC-V), first fit, 32-byte aligned, blocks merged on free</text>
+<rect x="50.00" y="215.00" width="740.00" height="95.00" rx="4" fill="#f8fafc" stroke="#94a3b8" stroke-width="1"/>
+<rect x="50.00" y="215.00" width="88.51" height="95.00" rx="3" fill="#bfdbfe" stroke="#64748b" stroke-width="1"/>
+<text x="94.25490196078431" y="258.5" text-anchor="middle" font-family="DejaVu Sans" font-size="11.2" font-weight="bold" fill="#0f172a">App A</text>
+<text x="94.25490196078431" y="274.5" text-anchor="middle" font-family="DejaVu Sans" font-size="9.8" font-weight="normal" fill="#334155">24.4 KB</text>
+<rect x="138.51" y="215.00" width="88.51" height="95.00" rx="3" fill="#93c5fd" stroke="#64748b" stroke-width="1"/>
+<text x="182.76470588235293" y="258.5" text-anchor="middle" font-family="DejaVu Sans" font-size="11.2" font-weight="bold" fill="#0f172a">App B</text>
+<text x="182.76470588235293" y="274.5" text-anchor="middle" font-family="DejaVu Sans" font-size="9.8" font-weight="normal" fill="#334155">24.4 KB</text>
+<rect x="227.02" y="215.00" width="88.51" height="95.00" rx="3" fill="#a5b4fc" stroke="#64748b" stroke-width="1"/>
+<text x="271.27450980392155" y="258.5" text-anchor="middle" font-family="DejaVu Sans" font-size="11.2" font-weight="bold" fill="#0f172a">App C</text>
+<text x="271.27450980392155" y="274.5" text-anchor="middle" font-family="DejaVu Sans" font-size="9.8" font-weight="normal" fill="#334155">24.4 KB</text>
+<rect x="315.53" y="215.00" width="14.51" height="95.00" rx="3" fill="#fcd34d" stroke="#64748b" stroke-width="1"/>
+<rect x="330.04" y="215.00" width="14.51" height="95.00" rx="3" fill="#fcd34d" stroke="#64748b" stroke-width="1"/>
+<rect x="344.55" y="215.00" width="43.53" height="95.00" rx="3" fill="#fde68a" stroke="#64748b" stroke-width="1"/>
+<text x="366.313725490196" y="258.5" text-anchor="middle" font-family="DejaVu Sans" font-size="11.2" font-weight="bold" fill="#0f172a">rx</text>
+<text x="366.313725490196" y="274.5" text-anchor="middle" font-family="DejaVu Sans" font-size="9.8" font-weight="normal" fill="#334155">12.0 KB</text>
+<rect x="388.08" y="215.00" width="401.92" height="95.00" rx="3" fill="#f1f5f9" stroke="#64748b" stroke-width="1"/>
+<text x="589.0392156862745" y="258.5" text-anchor="middle" font-family="DejaVu Sans" font-size="11.2" font-weight="bold" fill="#0f172a">free</text>
+<text x="589.0392156862745" y="274.5" text-anchor="middle" font-family="DejaVu Sans" font-size="9.8" font-weight="normal" fill="#334155">110.8 KB</text>
+<text x="50" y="360" text-anchor="start" font-family="DejaVu Sans" font-size="13" font-weight="bold" fill="#0f172a">One app block (example App A, with PSRAM; code in flash/PSRAM, not here)</text>
+<rect x="50.00" y="375.00" width="133.20" height="85.00" rx="3" fill="#e9d5ff" stroke="#64748b" stroke-width="1"/>
+<text x="116.6" y="420" text-anchor="middle" font-family="DejaVu Sans" font-size="11.3" font-weight="bold" fill="#0f172a">globals (.data+.bss)</text>
+<rect x="183.20" y="375.00" width="296.00" height="85.00" rx="3" fill="#fde68a" stroke="#64748b" stroke-width="1"/>
+<text x="331.2" y="420" text-anchor="middle" font-family="DejaVu Sans" font-size="11.3" font-weight="bold" fill="#0f172a">heap starts at 8 KB (grows by regions)</text>
+<rect x="479.20" y="375.00" width="310.80" height="85.00" rx="3" fill="#bfdbfe" stroke="#64748b" stroke-width="1"/>
+<text x="634.6" y="420" text-anchor="middle" font-family="DejaVu Sans" font-size="11.3" font-weight="bold" fill="#0f172a">main stack 16 KB at top</text>
+<text x="50" y="482" text-anchor="start" font-family="DejaVu Sans" font-size="10.8" font-weight="normal" fill="#334155">UNIX_APP_NEEDS defaults: .stack = 16 KB, .heap = 8 KB, .thread_stack = 4 KB; omitted field = os_config.json default.</text>
+<rect x="50.00" y="505.00" width="350.00" height="55.00" rx="4" fill="#fef3c7" stroke="#d97706" stroke-width="1"/>
+<text x="225" y="527" text-anchor="middle" font-family="DejaVu Sans" font-size="11.5" font-weight="bold" fill="#78350f">Heap grows when malloc/new is full</text>
+<text x="225" y="546" text-anchor="middle" font-family="DejaVu Sans" font-size="10.2" font-weight="normal" fill="#78350f">SRAM pool first -&gt; 1 MB PSRAM heap (ARM, 0x11180000)</text>
+<rect x="440.00" y="505.00" width="350.00" height="55.00" rx="4" fill="#d1fae5" stroke="#059669" stroke-width="1"/>
+<text x="615" y="527" text-anchor="middle" font-family="DejaVu Sans" font-size="11.5" font-weight="bold" fill="#064e3b">thread_create / second thread</text>
+<text x="615" y="546" text-anchor="middle" font-family="DejaVu Sans" font-size="10.2" font-weight="normal" fill="#064e3b">takes a separate 4 KB stack block from s_pool</text>
+<text x="50" y="590" text-anchor="start" font-family="DejaVu Sans" font-size="10.8" font-weight="normal" fill="#475569">Code placement: cached app runs from flash (XIP); uncached app code in PSRAM app area;</text>
+<text x="50" y="608" text-anchor="start" font-family="DejaVu Sans" font-size="10.8" font-weight="normal" fill="#475569">UNIX_CODE_IN_SRAM puts the whole app in its pool block; without PSRAM the whole app is in one pool block.</text>
+<text x="50" y="626" text-anchor="start" font-family="DejaVu Sans" font-size="10.8" font-weight="normal" fill="#475569">Partial block: globals in SRAM pool, code in PSRAM/flash; heap and stack from pool.</text>
+</svg>

@@ -1,0 +1,21 @@
+digraph va {
+  graph [rankdir=TB, fontname="DejaVu Sans", fontsize=10, bgcolor="white",
+         pad=0.12, nodesep=0.22, ranksep=0.28,
+         labelloc="t", label="Figure 6 - Virtual address decoding and the 256 MB VRAM window"];
+  node [shape=box, style="rounded,filled", fontname="DejaVu Sans", fontsize=8.8,
+        color="#475569", penwidth=1.0, margin="0.08,0.05"];
+  edge [fontname="DejaVu Sans", fontsize=8, color="#4a5560", penwidth=1.1, arrowsize=0.6];
+
+  va [label="32-bit virtual address\n[31:28] 0x6 | [27:20] L1 | [19:12] L2 | [11:0] offset\nVPN = (VA - 0x60000000) >> 12", fillcolor="#f8fafc"];
+  win [label="VRAM window - 4 KB pages\n0x60000000..0x6FEFFFFF: 255 MB private per process\n0x6FF00000..0x6FFFFFFF: 1 MB global SHM", fillcolor="#f8fafc"];
+  l1 [label="L1 directory - 1 KB in SRAM\n256 entries (inside process table entry)", fillcolor="#dbeafe"];
+  l2 [label="L2 page table - 2 KB in PSRAM\n256 PTEs, allocated lazily (pool 512 KB)", fillcolor="#d1fae5"];
+  pte [label="PTE (8 bytes)\nflags: PRESENT / R / W / DIRTY / ACCESSED / SWAPPED / COW\nframe: SRAM frame 0..31 | backing: swap slot 0..262143", fillcolor="#f8fafc"];
+  states [label="PTE states / page sources\nANON -> zero on first touch\nPRESENT -> resident in SRAM frame\nSWAPPED slot < fast_n -> PSRAM swap\nSWAPPED slot >= fast_n -> SD swap\nDIRECT -> .vram_data or flash data file (clean, dropped on evict)\nBACKEND -> library/file-backed mapping (shared writes back)", fillcolor="#f8fafc"];
+
+  va -> win [label="MPU/PMP trap"];
+  win -> l1 [label="VPN >> 8"];
+  l1 -> l2 [label="VPN & 0xFF"];
+  l2 -> pte [label="PTE"];
+  pte -> states [style=dashed];
+}

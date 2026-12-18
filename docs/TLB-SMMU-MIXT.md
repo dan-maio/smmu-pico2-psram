@@ -112,7 +112,7 @@ reset the probe's internal UART ring buffer automatically on open (Section 6.5.8
 | CMake preset → build folder | `arm` → `build/arm/` | `riscv` → `build/riscv/` |
 | ELF | `rp2350-unix-lite.elf` | `rp2350-unix-mixt-rv.elf` |
 | Boot self-test with the 16 built-in apps (board, 250 MHz) | **71/71 PASS** before steps 3–5 (`0` SD err, `32/32` frames free); steps 3–5 add 3 checks that need no other app | **71/71 PASS** before steps 3–5 (`0` SD err, `32/32` frames free); the same 3 checks added |
-| Boot self-test with all 41 apps and 18 libraries, `--all` (board, 250 MHz) | **187 checks** (with uosapi-arm, the growing heap, the flash code cache and data files, the µOS++ API, and the 7 library test apps, 2 as guests) | **179 checks** (cppdemo-arm and cppeh-arm as ARM guests; the flash code cache and data files; the 7 library test apps, 5 as guests) |
+| Boot self-test with all 52 apps and 34 libraries, `--all` (board, 250 MHz) | **273 checks** (272 pass and 1 skipped on the first boot of an image: uosapi-arm, the growing heap, the flash code cache and data files, the µOS++ API, the 18 library test apps, the RISC-V ones as guests with `rv_sup`'s C++ runtime) | **268 checks** (266 pass and 2 skipped: cppdemo-arm, cppeh-arm and the ARM library test apps as guests with `arm_sup`'s C++ runtime; the native RISC-V C++ apps with the kernel's; the flash code cache and data files) |
 | `mux.py --test` / `test-shell.py` (board) | PASS / 26 of 26 | PASS / 26 of 26 |
 
 Both roots share the guest mailbox at `0x2007F000` (1 KB) and the guest
@@ -413,9 +413,9 @@ build the apps into the image, and `main.cpp` writes them at every boot:
   standalone examples CALC (`calc-arm.elf`), OPER (`oper-arm.elf`, `oper-riscv.elf`),
   TPC (`tpc-arm.elf`, `tpc-riscv.elf`) and TPC-SPLIT (`tsnd-arm.elf`, `trcv-arm.elf`,
   `tsnd-riscv.elf`, `trcv-riscv.elf`), and the C++ `.ELF` apps CPPDEMO and CPPEH
-  (`cppdemo-arm.elf`, `cppeh-arm.elf`: native on the ARM root, guests with `arm_sup`'s C++ runtime on the RISC-V root), `uosapi-arm.elf` (the µOS++ API, ARM root), FMAP (`fmap-arm.elf`, `fmap-riscv.elf`), INSRAM (`insram-arm.elf`, `insram-riscv.elf`: `UNIX_CODE_IN_SRAM`), and BIG (`big-arm.elf`, `big-riscv.elf`: a big app): 34 in all. `shell.sh`
+  (`cppdemo-arm.elf`, `cppeh-arm.elf`: native on the ARM root, guests with `arm_sup`'s C++ runtime on the RISC-V root), `uosapi-arm.elf` (the µOS++ API, ARM root), FMAP (`fmap-arm.elf`, `fmap-riscv.elf`), INSRAM (`insram-arm.elf`, `insram-riscv.elf`: `UNIX_CODE_IN_SRAM`), and BIG (`big-arm.elf`, `big-riscv.elf`: a big app): 34, plus the libraries of `libs/` and their test apps (34 `.lib` files and 18 `.elf` files, `docs/libraries.md`). `shell.sh`
   runs `make` in `tests/rp2350-unix-mixt/calc/`, `oper/`, `tpc/`,
-  `tpc-split/`, `cppdemo/`, `cppeh/`, `uosapi/`, `fmap/`, `insram/` and `big/` first, then adds their `.ELF` files as with `--app`. Combined with `--app`, a file of the
+  `tpc-split/`, `cppdemo/`, `cppeh/`, `uosapi/`, `fmap/`, `insram/`, `big/` and `libs/` first, then adds their `.ELF` files as with `--app`. Combined with `--app`, a file of the
   same name is refused as given twice.
 - **`--test` with `--root` implies `--all`**: the board tests run the
   built-in apps. `--test` without `--root` builds nothing; it tests the
@@ -497,8 +497,9 @@ in `run.log` next to the ELF. Two things to know:
 The RISC-V root has no `run.sh`: the xPack OpenOCD cannot debug the Hazard3
 cores over the Arm debug port. Use `./shell.sh --root riscv --apps all` and
 read the self-test result on the UART (the last lines are `Totals: checks ...
-pass / 0 fail ...` and `RESULT: PASS`; with `--all`, CPPDEMO and CPPEH run
-as ARM guests on Core 1, with `arm_sup`'s C++ runtime).
+pass / 0 fail ...` and `RESULT: PASS`; with `--all`, CPPDEMO, CPPEH and the
+ARM library test apps run as ARM guests on Core 1, with `arm_sup`'s C++
+runtime).
 
 ## 6.4 The shell
 
@@ -1055,8 +1056,10 @@ from `exec NAME args`).
 
 - **Global and static variables are fine:** `.data` and `.bss` are placed
   in the process's block of the SRAM pool.
-- **No C library** from the toolchain: libunix gives `printf`, the string
-  functions and the calls into the OS (`new_app.md` §4).
+- **No C library** from the toolchain linked in: libunix gives `printf`,
+  the string functions and the calls into the OS (`new_app.md` §4). All of
+  newlib is available as a library instead (`libc-arm.lib`,
+  `libc-riscv.lib`, `docs/libraries.md`).
 - **Size limit:** with PSRAM, the file fits in the largest free gap of the
   512 KB PSRAM app area, where the code goes, and globals + heap + main
   stack in a block of the SRAM pool. Without PSRAM, the file and what the
@@ -1138,6 +1141,7 @@ memory, the same ASID and the same swap.
 | `tpc-split/` | `tsnd-arm.elf`, `trcv-arm.elf`, `tsnd-riscv.elf`, `trcv-riscv.elf` | two apps, any ISA pair, two mailboxes in named shared memory |
 | `calc/` | `calc-arm.elf` | ARM build only: a C program with `main` and `printf` (libunix); an FPU sum over 8 MB of virtual memory |
 | `cppdemo/`, `cppeh/` | `cppdemo-arm.elf`, `cppeh-arm.elf` | ARM C++ with a runtime: global objects, `new` / `delete`; exceptions and RTTI (both roots) |
+| `libs/` | 17 libraries per ISA (`*-arm.lib`, `*-riscv.lib`) and 9 test apps per ISA | shared libraries, C++ with exceptions on both ISAs, newlib (`docs/libraries.md`) |
 
 In short: copy a folder, rename the source and the names in the Makefile,
 run `make` there (it uses the compilers in `xpacks/.bin`, libunix and
@@ -1151,6 +1155,9 @@ the flags of `elf-app.mk`), then `./shell.sh --push myapp-arm.elf` and
   RISC-V's small-data sections (`.sdata`, `.sbss`, `.srodata`) with the
   others (apps do not own `gp`) and drops `.eh_frame`. The output stays
   relocatable: the loader places it and applies its relocations.
+- **`apps/app_elf_eh.ld`**: the same, but keeps `.eh_frame`, for RISC-V
+  code built with exceptions (its DWARF frame tables, registered by
+  crtbegin at start).
 
 ## 8.7 Native and guest: what changes for your app
 
@@ -1159,7 +1166,8 @@ the flags of `elf-app.mk`), then `./shell.sh --push myapp-arm.elf` and
 | Runs on | either core, moves between them | Core 1 only |
 | Scheduling | µOS++ threads, preemptive | guest supervisor, cooperative round-robin (up to `guest_max_tasks` guest apps, 6) |
 | `thread_create` | works (1 extra thread) | returns `-1` |
-| C++ runtime (constructors, `new`, exceptions) | ARM apps: from the ARM root's OS; RISC-V apps: constructors only | ARM guests: from `arm_sup`; RISC-V guests: constructors only (`rv_sup`) |
+| C++ runtime (constructors, `new`, exceptions) | from the root's OS (both ISAs) | ARM guests: from `arm_sup`; RISC-V guests: from `rv_sup` |
+| Heap | grows from the SRAM pool (ARM root: then the PSRAM heap area) | fixed: what the app declares (8 KB by default) |
 | VRAM access | trapped locally | trapped on Core 1, served by `guest-proxy` on Core 0 (slower) |
 | Everything else | identical | identical |
 

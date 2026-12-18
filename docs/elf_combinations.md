@@ -21,10 +21,9 @@ the same or the other ISA. It describes the current tree (branch
   - `arm_sup` for ARM guests on the RISC-V root.
 - **Slot.** One of the 6 entries of the process table (`max_procs`,
   `os_config.json`): bookkeeping only. A process's memory is **one block
-  of the SRAM pool** (184 KB on the ARM root, 164 KB on the RISC-V root):
+  of the SRAM pool** (204 KB on the ARM root, 164 KB on the RISC-V root):
   its globals, heap and main stack (its code too without PSRAM), sized
-  from its `UNIX_APP_NEEDS` record or the defaults (16 KB stack, 8 KB heap
-  for ARM apps, none for RISC-V apps).
+  from its `UNIX_APP_NEEDS` record or the defaults (16 KB stack, 8 KB heap).
 
 ## 2. The four combinations at a glance
 
@@ -43,9 +42,10 @@ If it matches the root's ISA, the app is native; otherwise it is a guest
 (`main.cpp`: `is_guest_app = (machine == 243) != ROOT_RV`).
 
 By convention, the ARM build of an app is `name-arm.elf` and the RISC-V
-build is `name-riscv.elf`. Both come from the same source. An app that uses
-libraries lists them before the ISA: `name-lib1-lib2-arm.elf`
-(`libraries.md`).
+build is `name-riscv.elf`. Both come from the same source. The older
+library test apps list their libraries before the ISA
+(`name-lib1-lib2-arm.elf`), but the name is only a label: `exec` finds an
+app's libraries from its undefined symbols (`sa-arm.elf`, `libraries.md`).
 
 ## 3. What is the same in all four cases
 
@@ -158,17 +158,18 @@ is slower. `sys_vread` / `sys_vwrite` (one call per block) help most there.
   app. They can run on both cores at once.
 - **Floating point:** the hardware FPU (`-mfloat-abi=hard`,
   `fpv5-sp-d16`).
-- **Imports:** the only combination with a full C++ runtime in the OS. An
-  app may import, by name, from the OS export table (`g_app_exports` in
-  `main.cpp`):
+- **Imports:** a full C++ runtime in the OS (the RISC-V root gives its
+  native RISC-V apps the same, 4.2). An app may import, by name, from the
+  OS export table (`g_app_exports` in `main.cpp`):
   - `new`/`delete` and `malloc`/`free`, on the slot heap;
   - `atexit`, `__aeabi_atexit` and `__cxa_atexit`;
   - `__cxa_guard_*`;
   - the memory helpers;
   - exceptions and RTTI: the OS links libsupc++ and the ARM EHABI unwinder
-    once.
+    once;
+  - and the exports of its libraries (`libraries.md`).
 
-  An unknown import is refused at load.
+  An import that neither the OS nor a library gives is refused at load.
 - **Constructors and destructors:** run in the app's own thread, before
   and after `app_entry`. Destructors run in reverse order: the atexit list
   first, then `.fini_array`.
@@ -185,18 +186,32 @@ is slower. `sys_vread` / `sys_vwrite` (one call per block) help most there.
   libgcc, linked into each app. That is about 7 KB per app when `printf`
   with `%f` is used, so RISC-V apps are bigger: 20–30 KB against 5–9 KB
   for ARM.
-- **Imports:** **none**. On this root the OS has no C++ runtime for its
-  native apps (`ELF_NATIVE_RT` is only on the ARM root). An app with an
-  undefined symbol is refused.
-  - So a RISC-V C++ app can't use `new`, exceptions or RTTI.
-  - It is built with `-fno-exceptions -fno-rtti -fno-threadsafe-statics
-    -fno-use-cxa-atexit` (`elf-app.mk`, `CXX_FLAGS`).
-  - Templates, classes and plain code work (`oper-riscv.elf`).
-- **Constructors:** `.init_array` / `.fini_array` entries run as in 4.1
-  (`elf_run_init` / `elf_run_fini` exist on both roots). But with no
-  imports, a global with a destructor (which needs `atexit`) can't link.
-- **Heap:** no slot heap. Use `sys_vmalloc` (virtual memory) or static
-  buffers.
+- **Imports:** the same runtime as 4.1, from the RISC-V root's OS
+  (`ELF_NATIVE_RT` is on both roots): `new`/`delete` and
+  `malloc`/`free`/`calloc`/`realloc` on the slot heap, `atexit` and
+  `__cxa_atexit`, `__cxa_guard_*`, the memory helpers, 5 math functions
+  (`sinf`, `cosf`, `logf`, `sqrtf`, `log`), exceptions and RTTI (the full
+  libsupc++ and libgcc's DWARF unwinder, linked into the kernel once,
+  about 32 KB of flash), `__register_frame_info` /
+  `__deregister_frame_info`; and the exports of its libraries.
+- **Exceptions:** RISC-V unwinds with DWARF frame tables (`.eh_frame`),
+  not ARM's sorted `.ARM.exidx`.
+  - A module (app or library) built with exceptions links the toolchain's
+    `crtbegin.o` first and `crtend.o` last (`libunix/build-rv/crtbegin-rv.o`,
+    `crtend-rv.o`) and keeps `.eh_frame` (`apps/app_elf_eh.ld`).
+    crtbegin's constructor registers the module's tables, its destructor
+    drops them.
+  - The OS keeps the list of each process's tables (up to 18) and drops
+    what is left when the process ends (killed, a fault, an uncaught
+    exception), before its memory is reused.
+  - The kernel registers its own tables at boot; the two cores' lookups
+    are serialised (`_Unwind_Find_FDE`, wrapped at link time).
+  - An uncaught exception ends the app, not the OS.
+- **Constructors and destructors:** as in 4.1, in the app's own thread.
+- **Heap:** the slot heap (8 KB by default), which grows from the SRAM
+  pool (this root has no PSRAM heap area).
+- **Examples:** `cyc-fmif-c1-c2-cpp3-riscv.elf`, `eh-cppeh-ehx-riscv.elf`,
+  `sh-cppsh-riscv.elf`, `sa-riscv.elf` (`libraries.md`).
 
 ### 4.3 RISC-V app on the ARM root (guest, Core 1, `rv_sup`)
 
@@ -209,13 +224,33 @@ is slower. `sys_vread` / `sys_vwrite` (one call per block) help most there.
   read. Long loops must sleep or yield.
 - **Threads:** none: `thread_create` returns -1.
 - **Floating point:** software (libgcc), as in 4.2.
-- **Imports:** none from the OS (`rv_sup` has no exports); its libraries'
-  symbols (`*-riscv.lib`, `libraries.md`).
-- **Constructors/destructors:** run by `rv_sup` on Core 1, its libraries'
-  first (C constructors: `rv_sup` has no C++ runtime).
-- **OS calls:** `rv_sup`'s table, through the mailbox. `__unix_sys` is set
-  by `crt0` from `app_entry`'s argument (the OS doesn't set it at load for
-  guests on this root).
+- **Imports:** `rv_sup`'s table (85 names, `shared/rv_sup_exports.h`): the
+  same runtime as 4.2 (heap, `new`/`delete`, `atexit`, guards, exceptions,
+  RTTI, the frame-table functions), `__unix_exit` and `__errno` (one per
+  task); and its libraries' exports (`*-riscv.lib`). Math comes from
+  `m-riscv.lib`.
+- **Where the runtime is:** `rv_sup` has two parts.
+  - 8 KB of SRAM at `0x2007C000`: the supervisor and the C core (heap,
+    exit, errno, atexit; `rv_rt.c`).
+  - libsupc++, libgcc's DWARF unwinder and their own frame tables, 33.8 KB,
+    in flash at `0x103F0000` (`rv_sup_xip.bin`, part of the ARM root's
+    image). Core 1 is parked in SRAM while flash is written, as for the
+    cached guest apps that already run from flash.
+- **Constructors/destructors:** run by `rv_sup` on Core 1
+  (`rv_task_run`): the libraries' constructors, the app's, `app_entry`,
+  then the atexit list and the destructors in reverse.
+- **Exceptions:** per-task state; exception objects on the slot heap.
+  Each module registers its frame tables from its crtbegin constructor;
+  `rv_sup` keeps each task's list and drops what is left when the task
+  ends. The lookup is linear: libgcc would sort the tables with `malloc`
+  on the first throw, which `rv_sup` refuses (a heap of one task would
+  hold a table shared by all). An uncaught exception or
+  `std::terminate` ends only that task (`[RISC-V guest] fatal: ...`).
+- **Heap:** the slot heap, fixed: what the app declares (8 KB by
+  default). It doesn't grow.
+- **OS calls:** `rv_sup`'s table, through the mailbox. Core 0 writes it
+  into the app's `__unix_sys` at load (the table's address is the word at
+  `0x2007C1FC`), so constructors can already print.
 
 ### 4.4 ARM app on the RISC-V root (guest, Core 1, `arm_sup`)
 
@@ -265,8 +300,8 @@ is slower. `sys_vread` / `sys_vwrite` (one call per block) help most there.
 - **Memory cost:** `arm_sup` moved to `0x2007A000` and is now 20 KB
   (18,256 bytes used, built with `--gc-sections`).
   - The RISC-V root's RAM in `unix_rv.ld` went from 496 KB to 488 KB.
-  - Its µOS++ heap is now 48 KB (`0x2006df70`–`0x2007a000`). That is
-    still well above the 16.5 KB at which the root stopped booting.
+  - Its µOS++ heap is 48,784 B now (`0x2006E170`–`0x2007A000`). The boot
+    needs about 45 KB of it (9.17).
 - **QEMU results:**
   - `cppdemo-arm.elf` reports 0 failed checks, and its heap is fully freed at
     the end.
@@ -284,9 +319,10 @@ is slower. `sys_vread` / `sys_vwrite` (one call per block) help most there.
 | Scheduling | µOS++, preemptive | µOS++, preemptive | cooperative | cooperative |
 | Relocations | `SHT_REL` | `SHT_RELA` | `SHT_RELA` | `SHT_REL` |
 | Floats | hardware FPU | libgcc (software) | libgcc (software) | hardware FPU |
-| Imports | full C++ runtime (with exceptions), in the OS; its libraries | its libraries; 5 math functions of the OS | its libraries only | full C++ runtime (with exceptions), in `arm_sup` on Core 1; its libraries |
-| Constructors / destructors | yes | yes (but no `atexit` import) | yes, run by `rv_sup` (no `atexit` import) | yes |
-| Slot heap (`new`, `malloc`) | yes | no | no | yes |
+| Imports | full C++ runtime (with exceptions), in the OS; its libraries | full C++ runtime (with exceptions), in the OS; 5 math functions; its libraries | full C++ runtime (with exceptions), in `rv_sup` on Core 1; its libraries | full C++ runtime (with exceptions), in `arm_sup` on Core 1; its libraries |
+| Unwind tables | `.ARM.exidx`, sorted, in SCL's registry | DWARF `.eh_frame`, registered by each module | DWARF `.eh_frame`, registered by each module (linear lookup) | `.ARM.exidx`, passed in the task slot |
+| Constructors / destructors | yes | yes | yes, run by `rv_sup` | yes, run by `arm_sup` |
+| Slot heap (`new`, `malloc`) | yes, grows (SRAM pool, then PSRAM) | yes, grows (SRAM pool) | yes, fixed | yes, fixed |
 | OS calls | direct | direct | mailbox `0x2007F000` | mailbox `0x2007F000` |
 | VRAM traps | MPU, local | PMP, local | PMP on Core 1, served by Core 0 | MPU on Core 1, served by Core 0 |
 
@@ -304,14 +340,19 @@ is slower. `sys_vread` / `sys_vwrite` (one call per block) help most there.
   - `libgcc-app-arm.a` (libgcc without its unwinder: the unwinder lives in
     the OS).
 - **RISC-V:** `-march=rv32imac_zicsr_zifencei_zba_zbb_zbs -mabi=ilp32
-  -mcmodel=medany -mno-relax -msmall-data-limit=0` and no unwind tables. It
-  links with `libunix/build-rv/`: `crt0-rv.o`, `libunix-rv.a`, and the
-  normal `-lgcc` (it carries the soft-float code).
+  -mcmodel=medany -mno-relax -msmall-data-limit=0`, no unwind tables
+  unless built with exceptions. It links with `libunix/build-rv/`:
+  `crt0-rv.o`, `libunix-rv.a`, and `-lgcc` (it carries the soft-float
+  code); the libraries link `libgcc-app-rv.a` instead (libgcc without its
+  unwinder, which lives in the OS and in `rv_sup`).
 - **C++:**
+  - Without exceptions (both ISAs): `CXX_FLAGS`: no exceptions, no RTTI,
+    no guarded statics, no `__cxa_atexit`.
+  - With exceptions and RTTI: `EH_FLAGS`. On RISC-V also `crtbegin-rv.o`
+    first, `crtend-rv.o` last and `-T apps/app_elf_eh.ld`, which keeps
+    `.eh_frame` (`RV_EH_FLAGS` in `libs/Makefile`, `libraries.md`).
   - ARM apps that use the OS runtime (`cppdemo/`, `cppeh/`) use their own
     flags.
-  - Apps for both ISAs use `CXX_FLAGS`: no exceptions, no RTTI, no guarded
-    statics, no `__cxa_atexit`.
 - The OS's built-in apps are built the same way by CMake
   (`cmake/guest-apps.cmake`: `app_elf`, and `libunix-arm` / `libunix-rv`
   in the build folder).
@@ -322,7 +363,9 @@ is slower. `sys_vread` / `sys_vwrite` (one call per block) help most there.
   `--all` takes the `*.elf` and `*.lib` files of the example folders.
 - **`./shell.sh --push FILE`** sends one file over the serial line. The
   limit is 164 KB per file (`xfer.py`: the smaller root's pool; a library
-  built in with `--app` / `--all` may be up to 256 KB).
+  built in with `--app` / `--all` may be up to 1 MB, its linked code at
+  most the app area's 256 KB code part: `libc-riscv.lib` is a 560 KB file,
+  176 KB linked).
   - The board has no fixed transfer buffer: `rx` / `tx` borrow the largest
     free block of the SRAM pool, shrunk to the file.
   - So the transfer fails when running apps leave no block big enough.
@@ -332,18 +375,22 @@ is slower. `sys_vread` / `sys_vwrite` (one call per block) help most there.
 
 ## 8. What the self-test covers on each root
 
-- **ARM root: 187 checks** with `--all`. They
-  include `cppdemo-arm.elf` and `cppeh-arm.elf` (native), `oper-arm.elf` +
-  `oper-riscv.elf` (one native, one guest), `uosapi-arm.elf`, the µOS++ API
-  (4 checks: the app, its exit, the OS heap unchanged, no thread left),
-  the 5 ARM library test apps natively and the 2 RISC-V ones as guests
-  (3 checks each, `libraries.md`).
-- **RISC-V root: 179 checks** with `--all` (0 skipped; 1 on the first boot
-  of an image). `cppdemo-arm.elf` and
-  `cppeh-arm.elf` run as guests on Core 1. `uosapi-arm.elf` is only installed
-  (1 check): the RISC-V root has no µOS++ API for apps. The 2 RISC-V
-  library test apps run natively, the 5 ARM ones as guests with their ARM
-  libraries (3 checks each).
+- **ARM root: 273 checks** with `--all` (272 and 1 skipped on the first
+  boot of an image). They include `cppdemo-arm.elf` and `cppeh-arm.elf`
+  (native), `oper-arm.elf` + `oper-riscv.elf` (one native, one guest),
+  `uosapi-arm.elf`, the µOS++ API (4 checks: the app, its exit, the OS
+  heap unchanged, no thread left), the 9 ARM library test apps natively
+  and the 9 RISC-V ones as guests with `rv_sup`'s C++ runtime (3 checks
+  per run; `sa`, `sb`, `cb`, `nl` run twice, `libraries.md`), one copy of
+  `shp` per slot for each ISA, and `rv_sup`'s flash part at the address
+  it was linked for.
+- **RISC-V root: 268 checks** with `--all` (266 and 2 skipped: the PSRAM
+  heap, which this root doesn't have, and on the first boot of an image
+  the flash-cache hit). `cppdemo-arm.elf`, `cppeh-arm.elf` and the 9 ARM
+  library test apps run as guests on Core 1 with `arm_sup`'s runtime; the
+  9 RISC-V ones natively, with the kernel's (exceptions included).
+  `uosapi-arm.elf` is only installed (1 check): the RISC-V root has no
+  µOS++ API for apps.
 - Both roots, the flash app store (steps 3–5):
   - the flash writer on the store's scratch sector; the chip's JEDEC id
     (read at boot, a known size that holds the store, the same id twice);
@@ -391,9 +438,10 @@ the cost.
 - **How to relax:** raise `max_procs` and `guest_max_tasks` together (up
   to 11). **ARM root:** 8 is built and tested on the board: 8 `case` apps
   take 164,352 B of the pool with PSRAM. **RISC-V root:** with 8, the two
-  extra process entries take 8 KB from its µOS++ heap (44,976 to 36,720 B)
-  and the boot runs out of heap (`bad_alloc`); lower `sram_pool_kb_riscv`
-  to about 156 KB, and then 7 `case` apps fit at once (the self-test
+  extra process entries take about 8 KB from its µOS++ heap (48,784 B
+  now, and the boot needs about 45 KB), so the link refuses it (less than
+  43 KB left); lower `sram_pool_kb_riscv` by about 8 KB, and then 7 `case`
+  apps fit at once (the self-test
   spawns as many as the pool holds, up to `max_procs`). Without PSRAM,
   each block also holds the app's code, so only about 6 fit. More processes share the same pool; only 8 terminal
   channels exist (a 9th app runs without a `mux` terminal).
@@ -404,7 +452,7 @@ With PSRAM (step 1 of `psram_flash_apps_design.md`) the code goes to the
 PSRAM app area and only the globals, the heap and the stack use the pool.
 
 - **What:**
-  - the sum of all running apps' blocks must fit in the pool (184 KB on
+  - the sum of all running apps' blocks must fit in the pool (204 KB on
     the ARM root, 164 KB on the RISC-V root);
   - without PSRAM, what the loader places (code, data, bss, unwind table)
     + heap + stack must fit in one free block, and so must the file.
@@ -414,8 +462,8 @@ PSRAM app area and only the globals, the heap and the stack use the pool.
   - No other buffer is used, so loading costs no extra SRAM.
 - **How to relax:**
   - `sram_pool_kb_arm` / `sram_pool_kb_riscv` in `os_config.json`: the ARM
-    root has about 51 KB of SRAM left; on the RISC-V root every KB comes
-    off its µOS++ heap.
+    root has 1.5 KB of SRAM left (the rest went to the pool); on the
+    RISC-V root every KB comes off its µOS++ heap.
   - Reading the file in pieces (section by section from the SD card) would
     drop the file limit, but the loader needs the whole file in memory
     today.
@@ -524,46 +572,51 @@ PSRAM app area and only the globals, the heap and the stack use the pool.
   uses `printf` with `%f` carries about 7 KB of libgcc code, so RISC-V
   apps are 20–30 KB against 5–9 KB for ARM.
 - **Why:** Hazard3 has no FPU, and each app links its own libgcc (apps
-  share no code).
+  share code only through libraries).
 - **How to relax:**
   - A `printf` without `%f` (a libunix option) would save most of the
     7 KB.
-  - Exporting the soft-float routines from the OS, as the ARM root exports
-    its C++ runtime, would remove them from every app.
+  - Exporting the soft-float routines from the OS, as both roots export
+    their C++ runtime, or from a shared library, would remove them from
+    every app.
 
-### 9.11 RISC-V apps: no C++ runtime
+### 9.11 RISC-V guests: a fixed heap, a linear frame lookup
 
 - **What:**
-  - native RISC-V apps import only their libraries and 5 math functions
-    of the OS (`sinf`, `cosf`, `logf`, `sqrtf`, `log`); RISC-V guests on
-    the ARM root only their libraries (`m-riscv.lib` for math). No `new`,
-    no `malloc`, no exceptions, no `atexit`;
-  - constructors and `.fini_array` destructors run (natively, and in
-    `rv_sup` for guests), but a global object with a destructor needs
-    `atexit`, so such an app is refused at load.
+  - a RISC-V guest's heap is what it declares (8 KB by default); it
+    doesn't grow, where a native app's grows from the pool;
+  - a throw in a RISC-V guest searches the frame tables of all modules
+    in turn, not a sorted table.
 - **Why:**
-  - Only the ARM root has a C++ runtime for its native apps
-    (`ELF_NATIVE_RT`), and now `arm_sup` for ARM guests.
-  - Neither the RISC-V root nor `rv_sup` has one yet.
-- **How to relax:** the same work as for `arm_sup`:
-  - a heap, `atexit` and guards in the RISC-V root and in `rv_sup`, and
-    an export table;
-  - exceptions would also need RISC-V unwind tables (`.eh_frame`), which
-    the apps drop today.
+  - `rv_sup` runs in 8 KB of SRAM and allocates nothing of its own: a
+    growing heap would need Core 0 to hand it pool blocks while the guest
+    runs.
+  - libgcc sorts the tables with `malloc` on the first lookup; in `rv_sup`
+    that memory would come from the heap of the task that throws first,
+    and stay in use by the others. So `rv_sup` makes that `malloc` fail,
+    and libgcc falls back to its linear search.
+- **How to relax:**
+  - Heap: declare a bigger one (`UNIX_APP_NEEDS`); or a mailbox call to
+    grow it, Core 0 giving a pool block as for native apps.
+  - Lookup: a small static area in `rv_sup` for the sorted tables, or
+    each module's table sorted at link time by Core 0 (as SCL does for
+    ARM's `.ARM.exidx`). It only matters for code that throws often.
 
 ### 9.12 Imports are limited to the export list
 
 - **What:** an app can import only the names in the OS's export table (or
-  `arm_sup_exports.h` for ARM guests) and those of its libraries
-  (`libraries.md`). Anything else is refused at load.
-- **Why:** there is no full libc or libstdc++ behind the apps on purpose.
+  `arm_sup_exports.h` / `rv_sup_exports.h` for guests) and those of its
+  libraries (`libraries.md`). Anything else is refused at load.
+- **Why:** there is no libstdc++ behind the apps on purpose (newlib's
+  libc is there as a library: `libc-arm.lib`, `libc-riscv.lib`).
   Each name exported is code kept in the OS, and each must behave per app
   (heap per slot, exception state per thread).
 - **What it means:** header-only C++ works (templates, `<algorithm>`-style
   code). `std::string`, `std::vector` with its out-of-line parts, iostreams
   and the like need library code that isn't exported.
 - **How to relax:** export more names, one by one, as apps need them. The
-  cost is code size in the OS (or in `arm_sup`, whose area would grow).
+  cost is code size in the OS (or in the supervisors, whose areas would
+  grow); or put the code in a library.
 
 ### 9.13 At most 16 atexit entries per app
 
@@ -572,14 +625,20 @@ PSRAM app area and only the globals, the heap and the stack use the pool.
 - **How to relax:** a bigger array (8 bytes per entry per slot), or a list
   on the slot heap.
 
-### 9.14 No shared libraries, no shared code between apps
+### 9.14 Shared libraries: one copy per slot
 
-- **What:** each app carries all its code (libunix, libgcc). Two apps
-  never share code.
-- **Why:** `scl::reloc` links one object at a time against the OS only.
-- **How to relax:** SCL has a module-set loader (`load_set`) and other
-  loaders for shared objects; using them would need a place for shared
-  code outside the slots.
+- **What:** a shared library has up to one copy per process slot in the
+  flash app store (6 slots: up to 6 copies), each linked for its slot's
+  window; a library that imports from its app is linked again with each
+  app that uses it. At most 24 library files per ISA on the card and 15
+  libraries per app.
+- **Why:** a library's globals sit at a fixed address in its slot's PSRAM
+  window, and its code is linked to those addresses: two slots can't
+  share one copy of the code without a register base for the globals
+  (no GOT, `-fno-pic`).
+- **How to relax:** position-independent libraries (`-fPIC` with a
+  per-process data base) would allow one copy in flash for all slots, at
+  the cost of a slower access to every global.
 
 ### 9.15 First-fit slot heap, and no memory protection between apps
 
@@ -615,20 +674,26 @@ PSRAM app area and only the globals, the heap and the stack use the pool.
 ### 9.17 The RISC-V root's heap budget
 
 - **What:** the RISC-V root's µOS++ heap is what's left between its
-  `.bss` + stacks and `arm_sup`. It is 44,976 B now (with `max_procs` 6,
-  after steps 3–5; before them 53,168 B, and 44,912 B with 8).
+  `.bss` + stacks and `arm_sup`. It is 48,784 B now (with `max_procs` 6),
+  and the boot uses about 45 KB of it.
 - **Why:**
   - Every static buffer, and the `arm_sup` area, comes out of it.
-  - µOS++ allocates its 8 KB thread stacks from it before `main`.
-  - When it fell to 16.5 KB, the root printed nothing at all.
-- **How to relax:** check the heap (`nm`: `_Heap_Limit - _Heap_Begin`)
-  after any new static buffer. Smaller default stacks (the ARM root uses
-  4 KB) would give some back.
+  - µOS++ allocates thread stacks from it, 2 KB at least each on RISC-V
+    (the port's minimum; a smaller static stack is replaced by one from
+    the heap).
+  - At about 40 KB the boot stops with `bad_alloc`; at 16.5 KB the root
+    printed nothing at all.
+- **How to relax:** `unix_rv.ld` refuses a link with less than 43 KB
+  left, so a new static buffer fails at build time. Big temporaries
+  borrow a pool block while in use (`pool_tmp`, as `sdbench` does).
 
 ### 9.18 A bounded number of unwind tables
 
-- **What:** SCL's registry holds at most `DL_EXIDX_MAX` loaded images'
-  unwind tables: `2 × max_procs`, at least 16 (the build sets it).
+- **What:** ARM: SCL's registry holds at most `DL_EXIDX_MAX` loaded
+  images' unwind tables: `2 × max_procs`, at least 16 (the build sets
+  it). RISC-V: each process registers at most 18 modules' frame tables
+  (`LIB_HDR_MAX` + 2), natively and in `rv_sup`; one more is not
+  registered, with a message.
 - **Why:** a fixed array in `unwind-find-exidx.c`; a full registry drops a
   table without an error.
 - **How to relax:** it already follows `max_procs` (an app's code block
@@ -651,14 +716,13 @@ PSRAM app area and only the globals, the heap and the stack use the pool.
 
 ## 10. Open questions
 
-1. **Global destructors in native RISC-V C++ apps.** With `CXX_FLAGS` the
-   compiler registers them with `atexit`. That is an import, and the
-   RISC-V root has none, so such an app would fail to load. Should the
-   RISC-V root get the same small runtime (heap, `atexit`) as `arm_sup`?
+1. **Global destructors in native RISC-V C++ apps (answered).** The
+   RISC-V root now has the full runtime (heap, `atexit`, exceptions,
+   RTTI), as the ARM root; `rv_sup` too for RISC-V guests.
 2. **Constructors in RISC-V guests on the ARM root (answered).** `rv_sup`
    runs them now (`rv_task_run`: the libraries' constructors, the app's,
    `app_entry`, then the destructors), since the libraries.
 3. **Step 2 memory (answered).** `arm_sup` grew to 18,256 bytes used in a
    20 KB area at `0x2007A000`. The RISC-V root's RAM went from 496 KB to
-   488 KB, and its µOS++ heap is now 48 KB (`0x2006df70`–`0x2007a000`):
+   488 KB, and its µOS++ heap is 48,784 B now (`0x2006E170`–`0x2007A000`):
    enough to boot, but static buffers must stay small (9.17).

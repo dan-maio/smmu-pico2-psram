@@ -14,15 +14,15 @@ memory it costs. How to write and build an app step by step is in
 `new_app.md`; the four ARM / RISC-V cases side by side, and the limits, in
 `elf_combinations.md`.
 
-**State (16 December 2026):**
+**State (18 December 2026):**
 
 | | ARM root | RISC-V root |
 |---|---|---|
 | ARM C apps | native | guests on Core 1 (`arm_sup`) |
 | RISC-V C apps | guests on Core 1 (`rv_sup`) | native |
 | ARM C++ apps (globals, `new`, exceptions, RTTI) | native, runtime in the OS | guests, runtime in `arm_sup` |
-| RISC-V C++ apps | only C++ that needs no runtime (templates, classes, virtual functions) | same |
-| Board | `--all`: boot self-test 89 pass / 0 fail; `mux.py` 19/0; `test-shell.py` 26/0 | `mux.py` and `test-shell.py` pass; the boot self-test with the C++ guests: see Section 13 |
+| RISC-V C++ apps (globals, `new`, exceptions, RTTI) | guests, runtime in `rv_sup` (Section 7.3) | native, runtime in the OS (Section 7.3) |
+| Board | `--all`: boot self-test 272 pass / 0 fail / 1 skipped | `--all`: boot self-test 266 pass / 0 fail / 2 skipped |
 
 Numbers marked *measured* come from the code or from builds with the
 project's compilers (`xpacks/.bin`).
@@ -204,9 +204,9 @@ that prints carries libgcc's soft float (about 7 KB placed) for `printf`'s
    kind, it is data work). The resolver (Section 7):
    - native ARM app on the ARM root: the OS's export table;
    - ARM guest on the RISC-V root: `arm_sup`'s export table;
-   - native RISC-V app on the RISC-V root: the 5 math functions of the OS
-     (`sinf`, `cosf`, `logf`, `sqrtf`, `log`);
-   - RISC-V guest on the ARM root: none;
+   - native RISC-V app on the RISC-V root: the OS's export table (the same
+     runtime, with the frame-table functions; Section 7.3);
+   - RISC-V guest on the ARM root: `rv_sup`'s export table;
    - every app: also the exports of its libraries (`libraries.md`).
 5. **Record**, while the file is still there (`reloc::sym` reads its
    symbol table): `app_entry`, the `.init_array` / `.fini_array` ranges,
@@ -215,8 +215,8 @@ that prints carries libgcc's soft float (about 7 KB placed) for `printf`'s
    (its app-area block: the gap shrinks to the code; without PSRAM the pool
    block shrinks to placed + heap + stack; the blocks are freed, and the
    unwind table unregistered, when the process is reaped).
-   libunix's `__unix_sys` is set now (the OS's table, or `arm_sup`'s for an
-   ARM guest), so a constructor may already call `printf`.
+   libunix's `__unix_sys` is set now (the OS's table, or the supervisor's
+   for a guest), so a constructor may already call `printf`.
 6. **Run:**
    - native: the process thread (`proc_trampoline`) runs the constructors,
      `app_entry`, then the destructors (the `atexit` list, then
@@ -225,8 +225,8 @@ that prints carries libgcc's soft float (about 7 KB placed) for `printf`'s
      argument block, stack, heap, `.init_array` / `.fini_array`, the unwind
      table) and Core 1's `arm_sup` does the same in `arm_task_run`;
    - RISC-V guest on the ARM root: Core 0 fills the task slot the same way
-     and `rv_sup` runs the constructors, `app_entry`, then the destructors
-     (`rv_task_run`; no `atexit` list).
+     and `rv_sup` runs the constructors, `app_entry`, then the `atexit`
+     list and the destructors (`rv_task_run`).
    - With libraries, their constructors run first and their destructors
      last (the slot's `lib_hdr_t`).
 7. **End:** every block of the process goes back to the pool whole, so a
@@ -259,15 +259,15 @@ do not use a system heap:
 - the terminate handler: an uncaught exception ends only the app thread
   (`fatal: uncaught C++ exception (std::terminate)`), not the system.
 
-## 7.2 Two copies: the ARM root's OS, and `arm_sup`
+## 7.2 The ARM runtime: the ARM root's OS, and `arm_sup`
 
-The runtime is ARM code, so it can serve only ARM apps, and it must run on
+The ARM runtime is ARM code, so it can serve only ARM apps, and it must run on
 the core that runs the app.
 
 | | ARM root (native ARM apps) | RISC-V root (ARM guests on Core 1) |
 |---|---|---|
 | where | `main.cpp`, `ELF_NATIVE_RT` | `tests/rp2350-unix-mixt/arm_sup/arm_rt.c` |
-| export table | `g_app_exports[]` + `APP_RT_SYMBOLS` (97 names) | `shared/arm_sup_exports.h` (the same 97 names), table built by `arm_exports.c` |
+| export table | `g_app_exports[]` + `APP_RT_SYMBOLS` | `shared/arm_sup_exports.h` (100 names), table built by `arm_exports.c` |
 | heap lock, guards | µOS++ mutexes (2 cores, 2 threads per app) | none: Core 1 switches tasks only when a task yields |
 | exception state | per app thread (`proc_slot_t::eh_globals`) | per task |
 | unwind tables | SCL's registry and `__gnu_Unwind_Find_exidx` (SCL) | the app's table from the task slot, else `arm_sup`'s own (`__exidx_start` / `__exidx_end`) |
@@ -282,22 +282,45 @@ each call to the RISC-V OS would make every `new` a round trip between the
 cores; and the unwinder cannot run on Core 0 at all, since it walks the ARM
 app's registers and stack and Core 0 is a RISC-V core.
 
+## 7.3 The RISC-V runtime: the RISC-V root's OS, and `rv_sup`
+
+The same parts, for RISC-V apps, built from the RISC-V toolchain's full
+libsupc++ and libgcc's DWARF unwinder (`unwind-dw2.o`, `unwind-dw2-fde.o`).
+
+| | RISC-V root (native RISC-V apps) | ARM root (RISC-V guests on Core 1) |
+|---|---|---|
+| where | `main.cpp`, `ELF_NATIVE_RT` (the kernel links libsupc++ of the `rv32imc/ilp32` multilib) | `tests/rp2350-unix-lite/rv_sup/rv_rt.c`: 8 KB of SRAM at `0x2007C000`; libsupc++ and the unwinder in flash at `0x103F0000` (`rv_sup_xip.bin`, 33.8 KB, in the ARM root's image) |
+| export table | `g_app_exports[]` + `APP_RT_SYMBOLS` (the ARM-only names left out) | `shared/rv_sup_exports.h` (85 names), table built by `rv_exports.c` |
+| heap | per slot, grows from the SRAM pool | per slot, fixed |
+| heap lock, guards | µOS++ mutexes | none: cooperative |
+| exception state | per app thread | per task |
+| exception object header | 96 B (`__cxa_refcounted_exception` on RISC-V) | 96 B |
+| unwind tables | DWARF `.eh_frame`: each module registers its own (crtbegin's constructor calls `__register_frame_info`); the OS keeps each process's list (18 at most) and drops what is left at its end; the kernel's own registered at boot (`__eh_frame_start`, `unix_rv.ld`); lookups serialised across the two cores (`--wrap=_Unwind_Find_FDE`) | the same, per task (`--wrap=__register_frame_info`); `rv_sup`'s own tables registered at its start; libgcc's sort `malloc` fails (`rt_fde_malloc`), so lookups are linear |
+| uncaught exception, `abort` | `fatal: ...`, the thread ends | `[RISC-V guest] fatal: ...`, the task ends |
+
+A RISC-V module built with exceptions links the toolchain's `crtbegin.o`
+first and `crtend.o` last (`libunix/build-rv/crtbegin-rv.o`, `crtend-rv.o`)
+and `-T apps/app_elf_eh.ld`, which keeps `.eh_frame`; it links
+`libgcc-app-rv.a` (libgcc without the unwinder), so it carries no second
+unwinder (`libraries.md`, "RISC-V C++ and exceptions").
+
 # 8. A process: code, data, heap and stacks
 
 ![Where an app lives: with PSRAM, its code is in the app area; without, everything is in its pool block](figures/slot-layout.svg){width=100%}
 
 - `s_procs` is bookkeeping only: 6 entries of 3,088 B on ARM, 3,040 B on
-  RISC-V *(measured after steps 3–5)*. The memory is one block of the SRAM pool per
+  RISC-V *(measured after steps 3–5; on RISC-V the frame-table list
+  of the C++ runtime later added 76 B to each)*. The memory is one block of the SRAM pool per
   process (globals, heap, main stack; the code too without PSRAM), and a
   second block for the second thread's stack while that thread exists.
-- The heap follows the globals in the block: 8 KB by default (ARM apps;
-  RISC-V apps have none), or what the app declares with `UNIX_APP_NEEDS`. `operator new` finds the process
+- The heap follows the globals in the block: 8 KB by default, or what the
+  app declares with `UNIX_APP_NEEDS`. `operator new` finds the process
   from the calling thread (`current_proc()`, native) or the running task
-  (`g_cur_slot`, `arm_sup`).
+  (`g_cur_slot`, `arm_sup` and `rv_sup`).
 - Big data belongs in virtual memory (`mmap`, `sys_vmalloc`), not in the
   process heap.
 - The sizes are in `os_config.json`: `default_stack_kb` (16),
-  `thread_stack_kb` (4), `default_heap_kb` (8), `sram_pool_kb_arm` (184),
+  `thread_stack_kb` (4), `default_heap_kb` (8), `sram_pool_kb_arm` (204),
   `sram_pool_kb_riscv` (164), `max_procs` (6) (README §6.6).
 
 # 9. Guest apps (the other ISA, on Core 1)
@@ -383,8 +406,9 @@ app's registers and stack and Core 0 is a RISC-V core.
 | what is left | 26,208 B free above the stack (the µOS++ heap is a fixed 32 KB) | the µOS++ heap: 44,976 B |
 
 The RISC-V root's µOS++ heap is what is left between its `.bss` and
-`arm_sup`. µOS++ allocates the 8 KB main and idle stacks from it before
-`main`: below about 17 KB the root does not boot at all (no output). So a
+`arm_sup`: 48,784 B. µOS++ allocates thread stacks from it (2 KB at least
+each on RISC-V): at about 40 KB the boot stops with `bad_alloc`, below
+about 17 KB it prints nothing; `unix_rv.ld` refuses less than 43 KB. So a
 new static SRAM buffer on that root must be weighed against this heap; the
 shell's `rx` / `tx` have no buffer of their own for that reason, they
 borrow the SRAM pool's largest free block.
@@ -415,18 +439,25 @@ The self-test's C++ group (2 checks per app): `exec cppdemo-arm.elf` /
 `cppeh-arm.elf`, then `wait`; the app returns the number of its failed checks,
 so exit 0 is a pass.
 
+**Board, 18 December 2026** (`--all`, 52 apps and 34 libraries): ARM root
+272 pass / 0 fail / 1 skipped; RISC-V root 266 pass / 0 fail / 2
+skipped. The RISC-V C++ library apps (`cyc-fmif-c1-c2-cpp3`,
+`eh-cppeh-ehx`: a throw in `cppeh` caught in `ehx`, `sh-cppsh`, `sa`, `sb`,
+`nl`) pass natively on the RISC-V root and as guests with `rv_sup` on the
+ARM root.
+
 # 14. What C++ allows
 
-| Feature | ARM apps (both roots) | RISC-V apps |
+| Feature | ARM apps (both roots) | RISC-V apps (both roots) |
 |---|---|---|
 | templates, classes, virtual functions | yes | yes |
 | global variables (`.data`, `.bss`) | yes | yes |
-| global objects with constructors / destructors | yes | constructors yes; a destructor needs `atexit`, which is refused at load |
-| `new` / `delete`, `malloc` / `free` | yes, on the slot heap | no |
-| function-local statics (guarded) | yes | only with `-fno-threadsafe-statics` and no destructor |
-| exceptions, RTTI | yes (`-fexceptions -frtti`) | no |
+| global objects with constructors / destructors | yes | yes |
+| `new` / `delete`, `malloc` / `free` | yes, on the slot heap | yes, on the slot heap |
+| function-local statics (guarded) | yes | yes |
+| exceptions, RTTI | yes (`-fexceptions -frtti`) | yes (`-fexceptions -frtti`, with crtbegin/crtend and `app_elf_eh.ld`) |
 | `thread_local` | no | no |
-| standard library | header-only parts, and what the export list has | header-only parts |
+| standard library | header-only parts, what the export list has, newlib (`libc-arm.lib`) | header-only parts, what the export list has, newlib (`libc-riscv.lib`) |
 
 No `iostream`, `std::string` or containers that allocate through the
 library: they need parts of libstdc++ that are not exported.
@@ -438,18 +469,21 @@ library: they need parts of libstdc++ that are not exported.
 | file format | the compiler's relocatable object, `.elf`, long names (`name-arm.elf`, `name-riscv.elf`) |
 | loader | SCL's `scl::reloc`, cloned and patched by `scripts/clone-deps.sh` |
 | program support | on the app side, libunix (`crt0`: `main (argc, argv)`) |
-| process memory | one block of the SRAM pool (184 KB ARM, 164 KB RISC-V): globals, heap, main stack (and the code without PSRAM); sizes from `UNIX_APP_NEEDS` or the defaults |
+| process memory | one block of the SRAM pool (204 KB ARM, 164 KB RISC-V): globals, heap, main stack (and the code without PSRAM); sizes from `UNIX_APP_NEEDS` or the defaults |
 | app code | the flash app store when cached (steps 4–5); else the PSRAM app area's 256 KB code part at `0x11080000` (in the pool block without PSRAM) |
 | file limit | the largest free gap of the app area; without PSRAM the pool's largest free block; seeded files the root's pool − 1 B; pushed files 164 KB (`xfer.py`) |
 | libgcc soft float for RISC-V | in the app (`-lgcc` with `-r`), so one `.ELF` runs on both roots |
 | C++ runtime for ARM guests | in `arm_sup` on Core 1, with the same names as the ARM root's OS |
+| C++ runtime for RISC-V apps | in the RISC-V root's OS (native) and in `rv_sup` (guests); `rv_sup`'s libsupc++ and unwinder in flash at `0x103F0000`, its core in 8 KB of SRAM |
+| RISC-V unwind tables | DWARF `.eh_frame`, registered per module by crtbegin; per-process lists, dropped at the process's end |
 | guest `new` / `delete` | in the supervisor, on the slot heap; nothing goes to Core 0 |
 
 # 16. Not done
 
-- **A C++ runtime for RISC-V apps** (natively on the RISC-V root, and in
-  `rv_sup` for RISC-V guests): RISC-V C++ would need its own unwinder
-  (DWARF `.eh_frame`) and a much larger `rv_sup` area.
+- **A growing heap for guests:** a guest's heap stays at its starting
+  size (`elf_combinations.md` 9.11).
+- **A sorted frame-table lookup in `rv_sup`:** throws in RISC-V guests
+  search linearly (9.11).
 - **Smaller RISC-V files:** libgcc's soft float built without relaxation
   (about a third of the file), or a `printf` without `%f` for apps that do
   not need it.

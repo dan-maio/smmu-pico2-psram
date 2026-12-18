@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="820" height="465" viewBox="0 0 820 465">
+<defs><marker id="a" markerWidth="9" markerHeight="9" refX="8" refY="4.5" orient="auto"><path d="M0,0 L9,4.5 L0,9 z" fill="#475569"/></marker></defs>
+<rect width="820" height="465" fill="white"/>
+<text x="410.0" y="32" text-anchor="middle" font-family="DejaVu Sans" font-size="18" font-weight="bold" fill="#0f172a">Figure 2 - Each medium's role (elf-opt)</text>
+<text x="410.0" y="54" text-anchor="middle" font-family="DejaVu Sans" font-size="12" fill="#475569">How Flash, SRAM, PSRAM and the SD card cooperate for apps and VRAM</text>
+<rect x="220" y="66" width="380" height="46" rx="7" fill="#e2e8f0" stroke="#64748b" stroke-width="1.1"/>
+<text x="410" y="85" text-anchor="middle" font-family="DejaVu Sans" font-size="11.7" font-weight="bold" fill="#1e293b">RP2350 - 2 cores</text>
+<text x="410" y="101" text-anchor="middle" font-family="DejaVu Sans" font-size="10.8" font-weight="normal" fill="#334155">Core 0: native uOS++ + shell + proxy  |  Core 1: native SMP or guest ISA</text>
+<rect x="25" y="128" width="370" height="91" rx="7" fill="#f3e8ff" stroke="#8b5cf6" stroke-width="1.1"/>
+<text x="210.0" y="152" text-anchor="middle" font-family="DejaVu Sans" font-size="11.8" font-weight="bold" fill="#4c1d95">16 MB Flash (XIP @0x10000000)</text>
+<text x="210.0" y="169" text-anchor="middle" font-family="DejaVu Sans" font-size="10.6" font-weight="normal" fill="#4c1d95">Kernel XIP + rv_sup_xip @0x103F0000 (ARM)</text>
+<text x="210.0" y="186" text-anchor="middle" font-family="DejaVu Sans" font-size="10.6" font-weight="normal" fill="#4c1d95">App store 12 MB: code cache (apps + libs),</text>
+<text x="210.0" y="203" text-anchor="middle" font-family="DejaVu Sans" font-size="10.6" font-weight="normal" fill="#4c1d95">library copies + data files; written on miss/put</text>
+<rect x="425" y="128" width="370" height="91" rx="7" fill="#ecfdf5" stroke="#10b981" stroke-width="1.1"/>
+<text x="610.0" y="152" text-anchor="middle" font-family="DejaVu Sans" font-size="11.3" font-weight="bold" fill="#065f46">8 MB PSRAM: cached 0x11000000, uncached 0x15000000</text>
+<text x="610.0" y="169" text-anchor="middle" font-family="DejaVu Sans" font-size="10.6" font-weight="normal" fill="#065f46">0-0.5 MB L2 tables | 0.5-1 MB app area</text>
+<text x="610.0" y="186" text-anchor="middle" font-family="DejaVu Sans" font-size="10.6" font-weight="normal" fill="#065f46">1-1.5 MB lib windows (64 KB/slot)</text>
+<text x="610.0" y="203" text-anchor="middle" font-family="DejaVu Sans" font-size="10.6" font-weight="normal" fill="#065f46">1.5-2.5 MB ARM heap | swap 5.5/6.5 MB (DMA)</text>
+<rect x="25" y="250" width="370" height="91" rx="7" fill="#eff6ff" stroke="#3b82f6" stroke-width="1.1"/>
+<text x="210.0" y="274" text-anchor="middle" font-family="DejaVu Sans" font-size="12.0" font-weight="bold" fill="#1e3a8a">520 KB Internal SRAM</text>
+<text x="210.0" y="291" text-anchor="middle" font-family="DejaVu Sans" font-size="10.7" font-weight="normal" fill="#1e3a8a">Process table 6 (~3.2 KB each) + s_pool 204 KB ARM / 164 KB RV</text>
+<text x="210.0" y="308" text-anchor="middle" font-family="DejaVu Sans" font-size="10.7" font-weight="normal" fill="#1e3a8a">32 VRAM frames x 4 KB = 128 KB live page cache</text>
+<text x="210.0" y="325" text-anchor="middle" font-family="DejaVu Sans" font-size="10.7" font-weight="normal" fill="#1e3a8a">soft-TLBs, L1 dirs, 32 KB swap bitmap, guest sup + mailbox</text>
+<rect x="425" y="250" width="370" height="91" rx="7" fill="#fff7ed" stroke="#f59e0b" stroke-width="1.1"/>
+<text x="610.0" y="274" text-anchor="middle" font-family="DejaVu Sans" font-size="12.0" font-weight="bold" fill="#7c2d12">microSD card</text>
+<text x="610.0" y="291" text-anchor="middle" font-family="DejaVu Sans" font-size="10.7" font-weight="normal" fill="#7c2d12">Part 1 FAT32: .elf apps, .lib libraries, data files, user files</text>
+<text x="610.0" y="308" text-anchor="middle" font-family="DejaVu Sans" font-size="10.7" font-weight="normal" fill="#7c2d12">Part 2 raw swap (type 0x82, up to 1 GB): cold VRAM slots</text>
+<text x="610.0" y="325" text-anchor="middle" font-family="DejaVu Sans" font-size="10.7" font-weight="normal" fill="#7c2d12">4 KB page = 8 sectors; SPI1 default or opt-in PIO SDIO</text>
+<text x="24" y="374" text-anchor="start" font-family="DejaVu Sans" font-size="10.9" font-weight="normal" fill="#475569">exec: FAT32 .elf/.lib -&gt; PSRAM app area -&gt; cache miss links &amp; writes flash store;</text>
+<text x="24" y="392" text-anchor="start" font-family="DejaVu Sans" font-size="10.9" font-weight="normal" fill="#475569">globals -&gt; PSRAM Cache Data / library window; heap + stack -&gt; SRAM pool block.</text>
+<text x="24" y="410" text-anchor="start" font-family="DejaVu Sans" font-size="10.9" font-weight="normal" fill="#475569">VRAM trap: MPU/PMP -&gt; soft-TLB -&gt; SRAM frames; L2 page tables in PSRAM;</text>
+<text x="24" y="428" text-anchor="start" font-family="DejaVu Sans" font-size="10.9" font-weight="normal" fill="#475569">dirty eviction -&gt; PSRAM swap -&gt; SD cold swap; code runs from flash/PSRAM/SRAM, never VRAM.</text>
+</svg>

@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="820" height="620" viewBox="0 0 820 620">
+<defs><marker id="a" markerWidth="9" markerHeight="9" refX="8" refY="4.5" orient="auto"><path d="M0,0 L9,4.5 L0,9 z" fill="#475569"/></marker></defs>
+<rect width="820" height="620" fill="white"/>
+<text x="410.0" y="32" text-anchor="middle" font-family="DejaVu Sans" font-size="18" font-weight="bold" fill="#0f172a">Figure 3 - Native + guest apps together (Arm root, elf-opt)</text>
+<text x="410.0" y="54" text-anchor="middle" font-family="DejaVu Sans" font-size="12" fill="#475569">Core 0 keeps the root ISA and OS; Core 1 runs the guest ISA supervisor on demand</text>
+<rect x="25" y="72" width="380" height="168" rx="7" fill="#eff6ff" stroke="#3b82f6" stroke-width="1.2"/>
+<text x="215" y="94" text-anchor="middle" font-family="DejaVu Sans" font-size="12.5" font-weight="bold" fill="#1e3a8a">Core 0 - Cortex-M33 (ARM root example)</text>
+<rect x="40" y="104" width="350" height="38" rx="7" fill="#dbeafe" stroke="#3b82f6" stroke-width="1.1"/>
+<text x="215" y="120" text-anchor="middle" font-family="DejaVu Sans" font-size="10.6" font-weight="bold" fill="#1e3a8a">uOS++ IIIe SMP + shell + FAT32 + app store + libs</text>
+<text x="215" y="136" text-anchor="middle" font-family="DejaVu Sans" font-size="10.0" font-weight="normal" fill="#1e3a8a">interface: exec/spawn, free, flash, lib, ps, wait, kill...</text>
+<rect x="40" y="150" width="170" height="78" rx="7" fill="#bfdbfe" stroke="#3b82f6" stroke-width="1.1"/>
+<text x="125" y="169" text-anchor="middle" font-family="DejaVu Sans" font-size="11.0" font-weight="bold" fill="#1e3a8a">Native ARM app(s)</text>
+<text x="125" y="186" text-anchor="middle" font-family="DejaVu Sans" font-size="9.9" font-weight="normal" fill="#1e3a8a">uOS++ threads (unpinned)</text>
+<text x="125" y="201" text-anchor="middle" font-family="DejaVu Sans" font-size="9.9" font-weight="normal" fill="#1e3a8a">code flash/PSRAM/SRAM</text>
+<text x="125" y="216" text-anchor="middle" font-family="DejaVu Sans" font-size="9.9" font-weight="normal" fill="#1e3a8a">pool block for heap+stack</text>
+<rect x="220" y="150" width="170" height="78" rx="7" fill="#bfdbfe" stroke="#3b82f6" stroke-width="1.1"/>
+<text x="305" y="169" text-anchor="middle" font-family="DejaVu Sans" font-size="11.0" font-weight="bold" fill="#1e3a8a">guest_proxy_func</text>
+<text x="305" y="186" text-anchor="middle" font-family="DejaVu Sans" font-size="9.9" font-weight="normal" fill="#1e3a8a">RPC server (&lt;=16 burst)</text>
+<text x="305" y="201" text-anchor="middle" font-family="DejaVu Sans" font-size="9.9" font-weight="normal" fill="#1e3a8a">validates slot, resolves</text>
+<text x="305" y="216" text-anchor="middle" font-family="DejaVu Sans" font-size="9.9" font-weight="normal" fill="#1e3a8a">guest traps + syscalls</text>
+<rect x="425" y="72" width="370" height="168" rx="7" fill="#f5f3ff" stroke="#8b5cf6" stroke-width="1.2"/>
+<text x="610" y="94" text-anchor="middle" font-family="DejaVu Sans" font-size="12.5" font-weight="bold" fill="#4c1d95">Core 1 - Hazard3 RV32 guest when active</text>
+<rect x="440" y="104" width="340" height="46" rx="7" fill="#ede9fe" stroke="#8b5cf6" stroke-width="1.1"/>
+<text x="610" y="122" text-anchor="middle" font-family="DejaVu Sans" font-size="10.4" font-weight="bold" fill="#4c1d95">rv_sup 8 KB SRAM @0x2007C000 (entry 0x2007C200)</text>
+<text x="610" y="139" text-anchor="middle" font-family="DejaVu Sans" font-size="10.4" font-weight="normal" fill="#4c1d95">rv_sup_xip 33,864 B @0x103F0000 flash (C++/DWARF)</text>
+<rect x="440" y="158" width="340" height="70" rx="7" fill="#ddd6fe" stroke="#8b5cf6" stroke-width="1.1"/>
+<text x="610" y="177" text-anchor="middle" font-family="DejaVu Sans" font-size="10.8" font-weight="bold" fill="#4c1d95">RISC-V guest tasks &lt;= 6 (guest_max_tasks)</text>
+<text x="610" y="194" text-anchor="middle" font-family="DejaVu Sans" font-size="10.2" font-weight="normal" fill="#4c1d95">cooperative round-robin scheduler</text>
+<text x="610" y="210" text-anchor="middle" font-family="DejaVu Sans" font-size="10.2" font-weight="normal" fill="#4c1d95">code flash/PSRAM/SRAM; pool block; no uOS++ threads</text>
+<rect x="240" y="262" width="340" height="62" rx="7" fill="#fef3c7" stroke="#d97706" stroke-width="1.1"/>
+<text x="410" y="282" text-anchor="middle" font-family="DejaVu Sans" font-size="11.3" font-weight="bold" fill="#78350f">Shared SRAM mailbox 0x2007F000 (1 KB)</text>
+<text x="410" y="299" text-anchor="middle" font-family="DejaVu Sans" font-size="10.1" font-weight="normal" fill="#78350f">single-outstanding RPC (req_seq/ack_seq)</text>
+<text x="410" y="315" text-anchor="middle" font-family="DejaVu Sans" font-size="10.1" font-weight="normal" fill="#78350f">syscalls + VRAM traps + flash park handshake</text>
+<line x1="220" y1="230" x2="300" y2="260" stroke="#475569" stroke-width="1.4" marker-end="url(#a)"/>
+<line x1="420" y1="262" x2="370" y2="232" stroke="#475569" stroke-width="1.4" marker-end="url(#a)"/>
+<text x="247" y="247" text-anchor="middle" font-family="DejaVu Sans" font-size="9.6" font-weight="normal" fill="#475569">RPC</text>
+<text x="330" y="247" text-anchor="middle" font-family="DejaVu Sans" font-size="9.6" font-weight="normal" fill="#475569">RPC</text>
+<line x1="580" y1="242" x2="470" y2="260" stroke="#475569" stroke-width="1.4" marker-end="url(#a)"/>
+<text x="565" y="247" text-anchor="middle" font-family="DejaVu Sans" font-size="9.6" font-weight="normal" fill="#475569">RPC</text>
+<rect x="25" y="348" width="380" height="104" rx="7" fill="#eff6ff" stroke="#3b82f6" stroke-width="1.1"/>
+<text x="215" y="370" text-anchor="middle" font-family="DejaVu Sans" font-size="11.6" font-weight="bold" fill="#1e3a8a">SRAM 520 KB</text>
+<text x="215" y="388" text-anchor="middle" font-family="DejaVu Sans" font-size="10.4" font-weight="normal" fill="#1e3a8a">Process table 6 x ~3.2 KB + s_pool 204 KB (ARM) / 164 KB (RV)</text>
+<text x="215" y="405" text-anchor="middle" font-family="DejaVu Sans" font-size="10.4" font-weight="normal" fill="#1e3a8a">32 VRAM frames 128 KB | soft-TLB, L1 dirs, 32 KB swap bitmap</text>
+<text x="215" y="422" text-anchor="middle" font-family="DejaVu Sans" font-size="10.4" font-weight="normal" fill="#1e3a8a">rv_sup/arm_sup SRAM part + mailbox + guest stack</text>
+<rect x="425" y="348" width="370" height="104" rx="7" fill="#ecfdf5" stroke="#10b981" stroke-width="1.1"/>
+<text x="610" y="370" text-anchor="middle" font-family="DejaVu Sans" font-size="11.6" font-weight="bold" fill="#065f46">PSRAM 8 MB</text>
+<text x="610" y="388" text-anchor="middle" font-family="DejaVu Sans" font-size="10.4" font-weight="normal" fill="#065f46">L2 tables 512 KB | app area 512 KB | library windows 512 KB</text>
+<text x="610" y="405" text-anchor="middle" font-family="DejaVu Sans" font-size="10.4" font-weight="normal" fill="#065f46">ARM heap area 1 MB | swap 5.5 MB ARM / 6.5 MB RISC-V</text>
+<text x="610" y="422" text-anchor="middle" font-family="DejaVu Sans" font-size="10.4" font-weight="normal" fill="#065f46">shared by all apps; private globals per slot/process</text>
+<rect x="25" y="466" width="380" height="104" rx="7" fill="#f5f3ff" stroke="#8b5cf6" stroke-width="1.1"/>
+<text x="215" y="488" text-anchor="middle" font-family="DejaVu Sans" font-size="11.6" font-weight="bold" fill="#4c1d95">Flash 16 MB</text>
+<text x="215" y="506" text-anchor="middle" font-family="DejaVu Sans" font-size="10.4" font-weight="normal" fill="#4c1d95">Kernel XIP @0x10000000 + rv_sup_xip @0x103F0000</text>
+<text x="215" y="523" text-anchor="middle" font-family="DejaVu Sans" font-size="10.4" font-weight="normal" fill="#4c1d95">App store 12 MB @0x10400000: code cache (apps + libraries)</text>
+<text x="215" y="540" text-anchor="middle" font-family="DejaVu Sans" font-size="10.4" font-weight="normal" fill="#4c1d95">library file copies + data files; written only on miss/put</text>
+<rect x="425" y="466" width="370" height="104" rx="7" fill="#fff7ed" stroke="#f59e0b" stroke-width="1.1"/>
+<text x="610" y="488" text-anchor="middle" font-family="DejaVu Sans" font-size="11.6" font-weight="bold" fill="#7c2d12">microSD + UART</text>
+<text x="610" y="506" text-anchor="middle" font-family="DejaVu Sans" font-size="10.4" font-weight="normal" fill="#7c2d12">FAT32: apps, .lib files, data files, user files</text>
+<text x="610" y="523" text-anchor="middle" font-family="DejaVu Sans" font-size="10.4" font-weight="normal" fill="#7c2d12">raw swap part 2: cold VRAM slots after PSRAM swap</text>
+<text x="610" y="540" text-anchor="middle" font-family="DejaVu Sans" font-size="10.4" font-weight="normal" fill="#7c2d12">UART0 mux: shell channel + up to 8 app windows</text>
+<text x="24" y="592" text-anchor="start" font-family="DejaVu Sans" font-size="11.0" font-weight="normal" fill="#475569">Native + guest run at the same time: Core 0 runs shell/native/proxy; Core 1 runs guest tasks; both share frames, swap, FAT32 and SHM.</text>
+<text x="24" y="610" text-anchor="start" font-family="DejaVu Sans" font-size="11.1" font-weight="normal" fill="#475569">Flash write parks Core 1 per XIP-off sector via sup_halt_req; last guest exit restores native SMP on Core 1 (no reboot).</text>
+</svg>

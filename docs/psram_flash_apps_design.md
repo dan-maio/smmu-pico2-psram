@@ -642,7 +642,7 @@ image. Everything `flash_op` needs, the OS reads on the board itself:
 | App store location and size | **done:** `0x10400000`, 12 MB, shared by all apps |
 | Directory | **decided:** 256 entries (apps and data files) |
 | Default needs of an app | **decided:** main stack 16 KB, heap 8 KB, second-thread stack 4 KB |
-| Pool size | **decided:** 184 KB on ARM, 164 KB on RISC-V (its µOS++ heap keeps the rest) |
+| Pool size | **decided:** 184 KB on ARM, 164 KB on RISC-V (its µOS++ heap keeps the rest); the ARM pool went to 204 KB on 18 December 2026, with the SRAM left free |
 | Max processes | **decided:** 6 (8 was proposed) |
 
 

@@ -29,9 +29,12 @@ is an `.ELF`**: an ELF relocatable object, a normal
 C or C++ program with `main (argc, argv)` and `printf` (libunix), placed and
 linked at `exec` by SCL's `scl::reloc`. ARM and RISC-V apps run on both
 roots: natively when the app is of the root's ISA, else as a guest on
-Core 1. ARM C++ apps (globals, `new`/`delete`, exceptions, RTTI) run on
-both roots: the C++ runtime is in the ARM root's kernel, and in `arm_sup`
-on the RISC-V root (`docs/cpp_apps_design.md`, `docs/elf_combinations.md`).
+Core 1. C++ apps of both ISAs (globals, `new`/`delete`, exceptions, RTTI)
+run on both roots: the C++ runtime is in each root's kernel for native
+apps, in `arm_sup` for ARM guests and in `rv_sup` for RISC-V guests
+(`docs/cpp_apps_design.md`, `docs/elf_combinations.md`). Libraries are
+shared per process slot from flash, and all of newlib is one library per
+ISA (`libc-arm.lib`, `libc-riscv.lib`; `docs/libraries.md`).
 It is a self-contained, portable copy of **RP2350-UnixMixt**, the OS of
 `mmu/tlb_smmu/tests/rp2350-unix-mixt` in the original tree. It runs on µOS++ IIIe SMP with
 the software MMU library `libtlb_smmu`, and is built with CMake. One set of
@@ -366,7 +369,8 @@ then packs them into `build/arm/gen/seed_apps.h`
 (`build/riscv/gen/seed_apps_rv.h` for the RISC-V root): one array per app,
 plus a table `g_seed_apps[]` of names, data and sizes (`SEED_NAPPS` rows).
 The guest supervisor gets its own array (`g_seed_rv_sup_bin[]` /
-`g_seed_arm_sup_bin[]`). `main.cpp` includes the header, so the apps are
+`g_seed_arm_sup_bin[]`; `rv_sup`'s flash part, `g_seed_rv_sup_xip_bin[]`,
+is placed at `0x103F0000` by `unix.ld`). `main.cpp` includes the header, so the apps are
 inside the firmware. At every boot, `main.cpp` writes every app in the table
 to the FAT32 partition of the SD card.
 
@@ -480,7 +484,7 @@ is tested with about 45 KB. Spend that margin with care.
 | `lib_area_kb` | yes, at most 4096 | must hold `max_procs × lib_window_kb`. Every KB comes off the PSRAM swap tier (8 MB − 1 MB − `lib_area_kb`). `main.cpp` names the swap size for 512 only (`PSRAM_SWAP_MB_STR`): another value stops the build there, add its text |
 | `flash_base` | **no** | the hardware's XIP address |
 | `flash_mb` | only to match the chip | 16 MB on this board. `free` and the flash writer (steps 3–5) use it; a value bigger than the chip would write past it. The build does not know the chip |
-| `app_store_base`, `app_store_mb` | with care | must stay above the kernel image (the link checks it): the image ends at 820 KB (ARM, with the µOS++ export table) and 775 KB (RISC-V) with `--all` (35 apps and 18 libraries), so the 4 MB base leaves room. Moving or shrinking it loses what is stored there: cached code is rebuilt at the next `exec`, data files are gone |
+| `app_store_base`, `app_store_mb` | with care | must stay above the kernel image (the link checks it): the image ends at 2,025 KB (ARM, with the µOS++ export table) and 2,097 KB (RISC-V) with `--all` (52 apps and 34 libraries; `libc-riscv.lib` alone is 548 KB), and on the ARM root `rv_sup`'s flash part takes the 64 KB at `0x103F0000`, so the 4 MB base leaves room. Moving or shrinking it loses what is stored there: cached code is rebuilt at the next `exec`, data files are gone |
 
 **What the file does not set.** These are fixed in the code and the
 linker scripts, not in `os_config.json`: the PSRAM map (L2 tables
@@ -490,7 +494,7 @@ the mailbox (`0x2007A000` / `0x2007C000` up; `rv_sup`'s flash part at `0x103F000
 
 **After a change:** build both roots (`cmake --build --preset arm`,
 `--preset riscv`), which runs the three checks, then the boot self-test
-(`./shell.sh --root arm --all`: 187 checks, 0 fail; `--root riscv`: 179) and `--test` on the board.
+(`./shell.sh --root arm --all`: 273 checks, 0 fail; `--root riscv`: 268) and `--test` on the board.
 
 ## 6.7 What a build leaves
 
@@ -575,7 +579,7 @@ image is byte-identical whatever folder the project is in.
 
   | Image | ARM root | RISC-V root |
   |---|---|---|
-  | `--all` (41 apps + 18 libraries; `--test` implies it) | 187 (186 and 1 skipped on the first boot of an image) | 179 (178 and 1 skipped) |
+  | `--all` (52 apps + 34 libraries; `--test` implies it) | 273 (272 and 1 skipped on the first boot of an image) | 268 (266 and 2 skipped: the PSRAM heap, which the RISC-V root doesn't have, and on the first boot the flash-cache hit) |
   | 16 built-in apps (`--apps all`) | 80, 31 skipped (expected) | 77, 27 skipped |
   | no apps (the default) | 20, 75 skipped | 17, 71 skipped |
 
@@ -585,9 +589,10 @@ image is byte-identical whatever folder the project is in.
   `--all` (`calc-arm.elf`, the `pc-prov-cons` libraries, `fmap-ISA.elf`,
   `insram-ISA.elf`, `big-ISA.elf`).
 
-  Each app or library file adds one install check. Each of the 7 library
-  test apps (`docs/libraries.md`; on both roots, the other ISA's as
-  guests) has 3 checks, skipped when the app or one of its `.lib` files
+  Each app or library file adds one install check. Each of the 18 library
+  test apps (9 per ISA, `docs/libraries.md`; on both roots, the other
+  ISA's as guests) has 3 checks per run; `sa`, `sb`, `cb` and `nl` run
+  twice (the second time from what the first linked into flash), skipped when the app or one of its `.lib` files
   (a guest's math: `m-ISA.lib`) is not in the image. The 2 CPPDEMO checks and the 2 CPPEH
   checks are skipped when the `.ELF` file is not in the image; so are the
   4 UOSAPI checks of the ARM root (the app; the OS heap unchanged and no

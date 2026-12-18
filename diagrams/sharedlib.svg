@@ -1,0 +1,98 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="840" height="800" viewBox="0 0 840 800">
+<defs><marker id="arr" markerWidth="9" markerHeight="9" refX="8" refY="4.5" orient="auto"><path d="M0,0 L9,4.5 L0,9 z" fill="#475569"/></marker></defs>
+<rect width="840" height="800" fill="white"/>
+<text x="420" y="32" text-anchor="middle" font-family="DejaVu Sans" font-size="18" font-weight="bold" fill="#0f172a">Figure 12 - How shared libraries (.lib) work (elf-opt)</text>
+<text x="420" y="54" text-anchor="middle" font-family="DejaVu Sans" font-size="12" fill="#475569">Code lives once per slot in flash (XIP); globals are fresh per process in PSRAM; libraries are found by symbol, not by a list</text>
+<rect x="25" y="74" width="190" height="124" rx="7" fill="#ffedd5" stroke="#f59e0b" stroke-width="1.1"/>
+<text x="120" y="95" text-anchor="middle" font-family="DejaVu Sans" font-size="12.5" font-weight="bold" fill="#7c2d12">FAT32 on microSD</text>
+<text x="120" y="117" text-anchor="middle" font-family="DejaVu Sans" font-size="10.5" font-weight="normal" fill="#7c2d12">name-arm.elf / name-riscv.elf</text>
+<text x="120" y="135" text-anchor="middle" font-family="DejaVu Sans" font-size="10.5" font-weight="normal" fill="#7c2d12">name-arm.lib / name-riscv.lib</text>
+<text x="120" y="153" text-anchor="middle" font-family="DejaVu Sans" font-size="10.5" font-weight="normal" fill="#7c2d12">data files, user files</text>
+<text x="120" y="177" text-anchor="middle" font-family="DejaVu Sans" font-size="9.8" font-weight="normal" fill="#9a3412">file name says ISA; ELF says</text>
+<text x="120" y="191" text-anchor="middle" font-family="DejaVu Sans" font-size="9.8" font-weight="normal" fill="#9a3412">ARM (40) or RISC-V (243)</text>
+<line x1="218" y1="136" x2="245" y2="136" stroke="#475569" stroke-width="1.4" marker-end="url(#arr)"/>
+<rect x="250" y="74" width="270" height="124" rx="7" fill="#dbeafe" stroke="#3b82f6" stroke-width="1.1"/>
+<text x="385" y="95" text-anchor="middle" font-family="DejaVu Sans" font-size="12.5" font-weight="bold" fill="#1e3a8a">1. exec: symbol closure</text>
+<text x="385" y="116" text-anchor="middle" font-family="DejaVu Sans" font-size="10.5" font-weight="normal" fill="#1e3a8a">app imports = symbols OS/supervisor</text>
+<text x="385" y="132" text-anchor="middle" font-family="DejaVu Sans" font-size="10.5" font-weight="normal" fill="#1e3a8a">does not give -&gt; scan ISA .lib files</text>
+<text x="385" y="148" text-anchor="middle" font-family="DejaVu Sans" font-size="10.5" font-weight="normal" fill="#1e3a8a">(&lt;=24 files, &lt;=15 libs)</text>
+<text x="385" y="164" text-anchor="middle" font-family="DejaVu Sans" font-size="10.5" font-weight="normal" fill="#1e3a8a">follow each library imports recursively</text>
+<text x="385" y="180" text-anchor="middle" font-family="DejaVu Sans" font-size="10.5" font-weight="normal" fill="#1e3a8a">cycle = one linked unit</text>
+<line x1="523" y1="136" x2="550" y2="136" stroke="#475569" stroke-width="1.4" marker-end="url(#arr)"/>
+<rect x="555" y="74" width="260" height="124" rx="7" fill="#dcfce7" stroke="#059669" stroke-width="1.1"/>
+<text x="685" y="93" text-anchor="middle" font-family="DejaVu Sans" font-size="12.5" font-weight="bold" fill="#064e3b">2. split into link groups</text>
+<rect x="565" y="102" width="240" height="40" rx="7" fill="#d1fae5" stroke="#10b981" stroke-width="1.1"/>
+<text x="685" y="117" text-anchor="middle" font-family="DejaVu Sans" font-size="10.5" font-weight="bold" fill="#065f46">Shared unit: no import from app</text>
+<text x="685" y="133" text-anchor="middle" font-family="DejaVu Sans" font-size="9.8" font-weight="normal" fill="#065f46">one copy per process slot, any app uses it</text>
+<rect x="565" y="148" width="240" height="42" rx="7" fill="#fef3c7" stroke="#d97706" stroke-width="1.1"/>
+<text x="685" y="163" text-anchor="middle" font-family="DejaVu Sans" font-size="10.5" font-weight="bold" fill="#78350f">Per-app library: imports app symbol</text>
+<text x="685" y="179" text-anchor="middle" font-family="DejaVu Sans" font-size="9.8" font-weight="normal" fill="#78350f">or depends on one that does -&gt; linked in app</text>
+<rect x="25" y="222" width="390" height="205" rx="7" fill="#f5f3ff" stroke="#8b5cf6" stroke-width="1.1"/>
+<text x="220" y="245" text-anchor="middle" font-family="DejaVu Sans" font-size="12.5" font-weight="bold" fill="#4c1d95">FLASH app store @0x10400000 (12 MB, XIP)</text>
+<rect x="38" y="256" width="364" height="34" rx="7" fill="#ede9fe" stroke="#8b5cf6" stroke-width="1.1"/>
+<text x="220" y="271" text-anchor="middle" font-family="DejaVu Sans" font-size="10.3" font-weight="normal" fill="#4c1d95">FK_LIBFILE: raw .lib copy in flash (XIP, read to link)</text>
+<text x="220" y="285" text-anchor="middle" font-family="DejaVu Sans" font-size="9.4" font-weight="normal" fill="#5b21b6">keyed by name+size+CRC32; one per library file</text>
+<rect x="38" y="297" width="364" height="62" rx="7" fill="#ddd6fe" stroke="#7c3aed" stroke-width="1.1"/>
+<text x="220" y="314" text-anchor="middle" font-family="DejaVu Sans" font-size="10.5" font-weight="bold" fill="#4c1d95">FK_LIBUNIT (one per slot index): shared library unit</text>
+<text x="220" y="331" text-anchor="middle" font-family="DejaVu Sans" font-size="9.8" font-weight="normal" fill="#4c1d95">code + export table + sorted unwind table</text>
+<text x="220" y="346" text-anchor="middle" font-family="DejaVu Sans" font-size="9.8" font-weight="normal" fill="#4c1d95">initial globals image in extent; run globals in slot window</text>
+<rect x="38" y="366" width="364" height="50" rx="7" fill="#fce7f3" stroke="#db2777" stroke-width="1.1"/>
+<text x="220" y="382" text-anchor="middle" font-family="DejaVu Sans" font-size="10.5" font-weight="bold" fill="#831843">FK_APP: app + its per-app libraries linked together</text>
+<text x="220" y="398" text-anchor="middle" font-family="DejaVu Sans" font-size="9.8" font-weight="normal" fill="#831843">code/rodata/exidx in extent; initial globals image</text>
+<text x="220" y="412" text-anchor="middle" font-family="DejaVu Sans" font-size="9.8" font-weight="normal" fill="#831843">globals run in app Cache Data block (PSRAM)</text>
+<rect x="425" y="222" width="390" height="205" rx="7" fill="#ecfdf5" stroke="#10b981" stroke-width="1.1"/>
+<text x="620" y="245" text-anchor="middle" font-family="DejaVu Sans" font-size="12.5" font-weight="bold" fill="#065f46">PSRAM (cached alias, per process slot)</text>
+<rect x="438" y="256" width="364" height="76" rx="7" fill="#d1fae5" stroke="#10b981" stroke-width="1.1"/>
+<text x="620" y="273" text-anchor="middle" font-family="DejaVu Sans" font-size="10.5" font-weight="bold" fill="#064e3b">Slot k library window: 64 KB @0x11100000 + k*64K</text>
+<text x="620" y="290" text-anchor="middle" font-family="DejaVu Sans" font-size="9.6" font-weight="normal" fill="#065f46">lib_hdr_t header: __unix_sys, ctor/dtor arrays, unwind</text>
+<text x="620" y="306" text-anchor="middle" font-family="DejaVu Sans" font-size="9.6" font-weight="normal" fill="#065f46">globals of the slot shared unit(s), fixed ranges</text>
+<text x="620" y="322" text-anchor="middle" font-family="DejaVu Sans" font-size="9.6" font-weight="normal" fill="#065f46">fresh copy of initial globals on every exec</text>
+<rect x="438" y="340" width="364" height="58" rx="7" fill="#a7f3d0" stroke="#059669" stroke-width="1.1"/>
+<text x="620" y="357" text-anchor="middle" font-family="DejaVu Sans" font-size="10.5" font-weight="bold" fill="#064e3b">Cache Data block (last 256 KB of app area)</text>
+<text x="620" y="374" text-anchor="middle" font-family="DejaVu Sans" font-size="9.6" font-weight="normal" fill="#065f46">globals of cached app + its per-app libraries</text>
+<text x="620" y="389" text-anchor="middle" font-family="DejaVu Sans" font-size="9.6" font-weight="normal" fill="#065f46">reserved for each cache entry; copied on a cache hit</text>
+<text x="620" y="417" text-anchor="middle" font-family="DejaVu Sans" font-size="9.8" font-weight="bold" fill="#047857">BSS is zeroed; each process has private library state</text>
+<rect x="25" y="446" width="790" height="208" rx="7" fill="#f8fafc" stroke="#475569" stroke-width="1.2"/>
+<text x="420" y="471" text-anchor="middle" font-family="DejaVu Sans" font-size="12.5" font-weight="bold" fill="#1e293b">3. Running process in slot k (same mechanism for native apps and Core 1 guests)</text>
+<rect x="42" y="486" width="175" height="88" rx="7" fill="#fce7f3" stroke="#db2777" stroke-width="1.1"/>
+<text x="129" y="506" text-anchor="middle" font-family="DejaVu Sans" font-size="11" font-weight="bold" fill="#831843">App + per-app libs</text>
+<text x="129" y="524" text-anchor="middle" font-family="DejaVu Sans" font-size="9.8" font-weight="normal" fill="#831843">code in flash (XIP)</text>
+<text x="129" y="540" text-anchor="middle" font-family="DejaVu Sans" font-size="9.8" font-weight="normal" fill="#831843">globals in Cache Data</text>
+<text x="129" y="556" text-anchor="middle" font-family="DejaVu Sans" font-size="9.2" font-weight="normal" fill="#9d174d">code/rodata shared by instances</text>
+<line x1="219" y1="530" x2="246" y2="530" stroke="#475569" stroke-width="1.4" marker-end="url(#arr)"/>
+<rect x="250" y="486" width="175" height="88" rx="7" fill="#ede9fe" stroke="#7c3aed" stroke-width="1.1"/>
+<text x="337" y="506" text-anchor="middle" font-family="DejaVu Sans" font-size="11" font-weight="bold" fill="#4c1d95">Shared unit code</text>
+<text x="337" y="524" text-anchor="middle" font-family="DejaVu Sans" font-size="9.8" font-weight="normal" fill="#4c1d95">FK_LIBUNIT: flash (XIP)</text>
+<text x="337" y="540" text-anchor="middle" font-family="DejaVu Sans" font-size="9.8" font-weight="normal" fill="#4c1d95">export table to resolve calls</text>
+<text x="337" y="556" text-anchor="middle" font-family="DejaVu Sans" font-size="9.2" font-weight="normal" fill="#5b21b6">one copy per slot, reused</text>
+<text x="233" y="576" text-anchor="middle" font-family="DejaVu Sans" font-size="9.4" font-weight="normal" fill="#475569">calls</text>
+<line x1="427" y1="530" x2="454" y2="530" stroke="#475569" stroke-width="1.4" marker-end="url(#arr)"/>
+<rect x="458" y="486" width="175" height="88" rx="7" fill="#d1fae5" stroke="#10b981" stroke-width="1.1"/>
+<text x="545" y="506" text-anchor="middle" font-family="DejaVu Sans" font-size="11" font-weight="bold" fill="#065f46">Slot library window</text>
+<text x="545" y="524" text-anchor="middle" font-family="DejaVu Sans" font-size="9.8" font-weight="normal" fill="#065f46">PSRAM, 64 KB per slot</text>
+<text x="545" y="540" text-anchor="middle" font-family="DejaVu Sans" font-size="9.8" font-weight="normal" fill="#065f46">header __unix_sys +</text>
+<text x="545" y="556" text-anchor="middle" font-family="DejaVu Sans" font-size="9.8" font-weight="normal" fill="#065f46">shared lib globals (fresh)</text>
+<rect x="652" y="486" width="145" height="88" rx="7" fill="#dbeafe" stroke="#3b82f6" stroke-width="1.1"/>
+<text x="724" y="506" text-anchor="middle" font-family="DejaVu Sans" font-size="11" font-weight="bold" fill="#1e3a8a">SRAM pool block</text>
+<text x="724" y="524" text-anchor="middle" font-family="DejaVu Sans" font-size="9.8" font-weight="normal" fill="#1e3a8a">heap + stacks</text>
+<text x="724" y="540" text-anchor="middle" font-family="DejaVu Sans" font-size="9.4" font-weight="normal" fill="#1e3a8a">(+ app globals/code if</text>
+<text x="724" y="556" text-anchor="middle" font-family="DejaVu Sans" font-size="9.4" font-weight="normal" fill="#1e3a8a">uncached / in SRAM)</text>
+<text x="42" y="598" text-anchor="start" font-family="DejaVu Sans" font-size="10.1" font-weight="normal" fill="#334155">exec / cache hit: copy initial globals into the window and app block, zero BSS; write __unix_sys; run library ctors (dependencies first), then app ctors.</text>
+<text x="42" y="616" text-anchor="start" font-family="DejaVu Sans" font-size="10.1" font-weight="normal" fill="#334155">Exit / kill: run app destructors, then library destructors in reverse; free pool blocks and clear the slot window. One app runs at a time in a slot.</text>
+<text x="42" y="634" text-anchor="start" font-family="DejaVu Sans" font-size="10.1" font-weight="normal" fill="#334155">Lookup order: __unix_sys -&gt; OS / guest supervisor -&gt; shared unit export tables -&gt; linked group (app last). Cycles of libs = one unit of FK_LIBFILE/FK_LIBUNIT.</text>
+<rect x="25" y="674" width="250" height="78" rx="7" fill="#fff7ed" stroke="#f59e0b" stroke-width="1.1"/>
+<text x="150" y="694" text-anchor="middle" font-family="DejaVu Sans" font-size="11" font-weight="bold" fill="#7c2d12">Store management</text>
+<text x="150" y="712" text-anchor="middle" font-family="DejaVu Sans" font-size="9.7" font-weight="normal" fill="#7c2d12">lib ls: files, units per slot, apps</text>
+<text x="150" y="727" text-anchor="middle" font-family="DejaVu Sans" font-size="9.7" font-weight="normal" fill="#7c2d12">lib rm NAME: drop units + linked apps</text>
+<text x="150" y="742" text-anchor="middle" font-family="DejaVu Sans" font-size="9.7" font-weight="normal" fill="#7c2d12">oldest unused entries evicted when full</text>
+<rect x="295" y="674" width="250" height="78" rx="7" fill="#eff6ff" stroke="#3b82f6" stroke-width="1.1"/>
+<text x="420" y="694" text-anchor="middle" font-family="DejaVu Sans" font-size="11" font-weight="bold" fill="#1e3a8a">Native vs guest</text>
+<text x="420" y="712" text-anchor="middle" font-family="DejaVu Sans" font-size="9.7" font-weight="normal" fill="#1e3a8a">native: OS API table __unix_sys</text>
+<text x="420" y="727" text-anchor="middle" font-family="DejaVu Sans" font-size="9.7" font-weight="normal" fill="#1e3a8a">guest (Core 1): rv_sup/arm_sup writes its table</text>
+<text x="420" y="742" text-anchor="middle" font-family="DejaVu Sans" font-size="9.7" font-weight="normal" fill="#1e3a8a">its own unwind/ctor handling in header</text>
+<rect x="565" y="674" width="250" height="78" rx="7" fill="#f0fdf4" stroke="#059669" stroke-width="1.1"/>
+<text x="690" y="694" text-anchor="middle" font-family="DejaVu Sans" font-size="11" font-weight="bold" fill="#064e3b">C++ / newlib libraries</text>
+<text x="690" y="712" text-anchor="middle" font-family="DejaVu Sans" font-size="9.7" font-weight="normal" fill="#064e3b">C++ exceptions cross libs (ARM exidx,</text>
+<text x="690" y="727" text-anchor="middle" font-family="DejaVu Sans" font-size="9.7" font-weight="normal" fill="#064e3b">RISC-V DWARF .eh_frame registered per module)</text>
+<text x="690" y="742" text-anchor="middle" font-family="DejaVu Sans" font-size="9.7" font-weight="normal" fill="#064e3b">libc-arm.lib / libc-riscv.lib (newlib)</text>
+</svg>

@@ -173,7 +173,7 @@ xpacks/.bin/riscv-none-elf-nm x-riscv.lib
   helpers `static` too: every global is an export.
 - `U __unix_sys` is normal: the loader gives each library group its own
   pointer to the API table.
-- Each `U` must be given by what runs the app (OS, `arm_sup`) or by
+- Each `U` must be given by what runs the app (OS, `arm_sup`, `rv_sup`) or by
   another library of the same ISA on the card; else `exec` names it
   (`unresolved import: ...`).
 
@@ -250,13 +250,14 @@ Every ELF relocatable file (app or library) has global symbols. A
 - An app exports its own globals too: a library can import them (`cb.c`'s
   `app_cb` and `app_tag`, used by `cbk`).
 - What runs the app exports a fixed set: the OS for a native app, or
-  `arm_sup` for an ARM guest (the table in "Names").
+  `arm_sup` for an ARM guest, or `rv_sup` for a RISC-V guest (the table
+  in "Names").
 
 **Lookup order** of an import, for apps and libraries alike:
 
 1. `__unix_sys`: the window header's word, set to the API table when the
    process starts;
-2. what runs the app (the OS, `arm_sup`);
+2. what runs the app (the OS, `arm_sup`, `rv_sup`);
 3. the shared libraries the app uses (their export tables in flash);
 4. the library group being linked, the app last.
 

@@ -1,0 +1,51 @@
+digraph overview {
+  graph [rankdir=TB, fontname="DejaVu Sans", fontsize=9, bgcolor="white",
+         pad=0.10, nodesep=0.16, ranksep=0.24, compound=true, splines=true,
+         labelloc="t", label="Figure 2 - Each medium's role (elf-opt)"];
+  node  [shape=box, style="rounded,filled", fontname="DejaVu Sans", fontsize=8.5,
+         color="#5b6770", penwidth=1.0, margin="0.07,0.04"];
+  edge  [fontname="DejaVu Sans", fontsize=7.5, color="#4a5560", penwidth=1.1,
+         arrowsize=0.55];
+
+  subgraph cluster_flash {
+    label="16 MB Flash (XIP)"; style="rounded,filled"; fillcolor="#f3e8ff"; color="#8b5cf6";
+    flash [label="Kernel + rv_sup_xip", fillcolor="#ede9fe"];
+    store [label="App store 12 MB\ncode cache + data", fillcolor="#ede9fe"];
+  }
+  subgraph cluster_cpu {
+    label="RP2350 - 2 cores"; style="rounded,filled"; fillcolor="#f8fafc"; color="#64748b";
+    cpu0 [label="Core 0: uOS++\nshell + proxy", fillcolor="#e2e8f0"];
+    cpu1 [label="Core 1: SMP or\nguest sup", fillcolor="#e2e8f0"];
+  }
+  subgraph cluster_sram {
+    label="SRAM 520 KB"; style="rounded,filled"; fillcolor="#eff6ff"; color="#3b82f6";
+    tbl [label="Process table 6\n+ pool 204 KB", fillcolor="#dbeafe"];
+    frames [label="Frames 32 x 4 KB\nlive VRAM pages", fillcolor="#bfdbfe"];
+    mmu [label="MMU state: TLB,\nL1, swap bitmap", fillcolor="#dbeafe"];
+  }
+  subgraph cluster_psram {
+    label="8 MB PSRAM"; style="rounded,filled"; fillcolor="#ecfdf5"; color="#10b981";
+    l2 [label="L2 tables 512 KB", fillcolor="#d1fae5"];
+    appa [label="App area 512 KB", fillcolor="#d1fae5"];
+    libw [label="Lib windows 512 KB", fillcolor="#d1fae5"];
+    pheap [label="Heap 1 MB (ARM)", fillcolor="#d1fae5"];
+    pswap [label="Swap 5.5/6.5 MB", fillcolor="#a7f3d0"];
+  }
+  subgraph cluster_sd {
+    label="microSD"; style="rounded,filled"; fillcolor="#fff7ed"; color="#f59e0b";
+    fat32 [label="FAT32: apps/.lib/files", fillcolor="#ffedd5"];
+    sswap [label="Cold swap", fillcolor="#fed7aa"];
+  }
+  cpu0 -> cpu1 [style=dashed, color="#94a3b8", label="SMP", constraint=false];
+  flash -> fat32 [label="seed"];
+  fat32 -> appa [label="exec read"];
+  appa -> store [label="cache miss"];
+  store -> cpu0 [label="run XIP", style=dashed];
+  tbl -> frames [label="trap"];
+  mmu -> l2 [label="walk"];
+  frames -> pswap [label="swap"];
+  pswap -> sswap [label="spill", style=dashed];
+  frames -> sswap [label="cold", style=dashed];
+  appa -> libw [style=dotted];
+  appa -> pheap [style=dotted];
+}
