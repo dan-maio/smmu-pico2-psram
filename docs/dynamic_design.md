@@ -386,7 +386,14 @@ PSRAM together have no room.
 
 ## 10.5 Order for this goal
 
-1. Measure (stack high-water mark, heap peak per app, printed at exit).
+1. Measure (stack high-water mark, heap peak per app). *Implemented
+   (branch `micro-os-tlb-smmu-elf-opt-dyn`): `memstat`, also printed at the
+   end of the self-test. Each run is measured when it is reaped and kept
+   per app as the most over its runs: the main stack and the second
+   thread's (the µOS++ magic words left untouched), the native heap
+   counted exactly (blocks with headers, all regions), a guest's stack and
+   heap filled with the magic word by Core 0 before it starts and measured
+   as how far they were touched. What an app is given does not change.*
 2. Right-size from the measures; small first heap that grows (native).
 3. Separate blocks; placement by size.
 4. PSRAM fallback for big globals / stacks; guest heaps that grow.

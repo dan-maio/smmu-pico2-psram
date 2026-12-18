@@ -473,6 +473,12 @@ struct proc_slot_t
     struct blk_area_t*        area; /* where the block came from */
   }              xheap[kHeapGrowRegions];
   uint8_t        nxheap;
+  /* Measured (memstat, docs/dynamic_design.md 10.5): the heap's bytes in
+   * use (blocks with their headers) and their peak, native .ELF apps; the
+   * most of its second thread's stack used. */
+  uint32_t       heap_used;
+  uint32_t       heap_peak;
+  uint32_t       tstack_hw;
   struct { void (*fn) (void*); void* arg; } atx[16]; /* __aeabi_atexit & co */
   uint8_t        natx;
   /* C++ exceptions (step 2): libsupc++'s per-thread state (caught list,
@@ -494,6 +500,8 @@ struct proc_slot_t
 };
 
 static proc_slot_t      s_procs[kMaxProcs];
+static void memstat_fill (void* lo, uint32_t len);  /* memstat, below */
+static void memstat_tstack (proc_slot_t* p);
 static uint32_t         s_next_pid          = 1u;
 static thread*          g_shell_thread      = nullptr;
 static thread*          g_guest_proxy_thread   = nullptr;
@@ -651,7 +659,7 @@ static void     heap_grow_give (blk_area_t* area, void* blk);
 
 /* Called with the kernel lock held (app_malloc, the µOS++ resource). */
 static void*
-app_heap_alloc (proc_slot_t* p, size_t n)
+app_heap_alloc_raw (proc_slot_t* p, size_t n)
 {
   if (n > (16u << 20)) /* more than any area */
     return nullptr;
@@ -680,6 +688,22 @@ app_heap_alloc (proc_slot_t* p, size_t n)
   app_rgn_init (blk, blk + len);
   p->xheap[p->nxheap++] = proc_slot_t::heap_rgn_t{ blk, blk + len, area };
   return app_rgn_alloc (blk, blk + len, want);
+}
+
+/* app_heap_alloc_raw, counted: the bytes in use and their peak. */
+static void*
+app_heap_alloc (proc_slot_t* p, size_t n)
+{
+  void* q = app_heap_alloc_raw (p, n);
+  if (q != nullptr)
+    {
+      const app_blk_t* b = reinterpret_cast<const app_blk_t*> (static_cast<uint8_t*> (q)
+                                                               - sizeof (app_blk_t));
+      p->heap_used += b->size + sizeof (app_blk_t);
+      if (p->heap_used > p->heap_peak)
+        p->heap_peak = p->heap_used;
+    }
+  return q;
 }
 
 /* The region of the heap that holds ptr: 0 = the first, i + 1 = xheap[i];
@@ -718,6 +742,8 @@ app_heap_release (proc_slot_t* p, void* ptr)
   app_blk_t* b = app_heap_block (p, ptr);
   if (b == nullptr)
     return;
+  const uint32_t nb = b->size + sizeof (app_blk_t);
+  p->heap_used      = p->heap_used > nb ? p->heap_used - nb : 0u;
   b->used     = 0u;
   const int r = app_heap_rgn (p, ptr);
   if (r <= 0)
@@ -6055,6 +6081,7 @@ sys_thread_join (int tid)
   delete p->th[1];
   p->th[1]         = nullptr;
   p->worker_active = false;
+  memstat_tstack (p);
   blk_free (pool (), p->tstack);
   p->tstack = nullptr;
   return rc;
@@ -6988,6 +7015,9 @@ proc_launch (unsigned slot, const char* filename, int nargs, char* const* args,
   p->t_run1        = p->t_run0;
   p->stop_req      = false;
   p->exit_code     = -999;
+  p->heap_used     = 0u;
+  p->heap_peak     = 0u;
+  p->tstack_hw     = 0u;
   p->rx_head       = 0u;
   p->rx_tail       = 0u;
   p->worker_fn     = nullptr;
@@ -7019,6 +7049,10 @@ proc_launch (unsigned slot, const char* filename, int nargs, char* const* args,
           return -5;
         }
       g_guest_active_count++;
+      /* memstat: what the guest touches of its stack and heap. */
+      memstat_fill (p->stack_lo, p->stack_sz);
+      if (p->heap_hi > p->heap_lo)
+        memstat_fill (p->heap_lo, static_cast<uint32_t> (p->heap_hi - p->heap_lo));
       rv_task_slot_t* rt = &GUEST_BRIDGE->tasks[slot];
       rt->code_addr = p->code_base;
       rt->entry_off = p->entry_off;
@@ -7084,12 +7118,161 @@ proc_launch (unsigned slot, const char* filename, int nargs, char* const* args,
 
 
 
+/* ---- memstat: what each app really used (docs/dynamic_design.md 10.5).
+ * Measured at the end of each run, kept per app name as the most over its
+ * runs; `memstat` and the end of the self-test print it. Nothing changes
+ * what an app is given. Stacks: µOS++ fills a thread's stack with its
+ * magic word (thread::stack::initialize); a guest's stack and heap are
+ * filled with the same word by Core 0 before it starts (memstat_fill).
+ * The words still there at the bottom were never touched. A native heap
+ * is counted exactly (app_heap_alloc); a guest's (rv_sup / arm_sup) is
+ * measured as how far up it was touched. The table comes from the OS heap
+ * on first use (the ARM root has no static SRAM to spare). */
+constexpr uint32_t kStackMagic   = os::rtos::thread::stack::magic;
+constexpr unsigned kMemstatApps  = 72u;
+constexpr unsigned kMemstatName  = 32u;
+struct memstat_t
+{
+  char     name[kMemstatName];
+  uint16_t runs;
+  bool     guest;
+  bool     heap_exact; /* counted (native) or high-water (guest) */
+  uint32_t stack_sz, stack_max;
+  uint32_t tstack_sz, tstack_max;
+  uint32_t heap_sz, heap_max; /* the first region; peak (or reach), all regions */
+};
+static memstat_t* s_memstat;
+static unsigned   s_nmemstat;
+static mutex      s_memstat_mtx{ "memstat" };
+
+static void
+memstat_fill (void* lo, uint32_t len)
+{
+  uint32_t* w = reinterpret_cast<uint32_t*> ((reinterpret_cast<uintptr_t> (lo) + 3u) & ~uintptr_t (3u));
+  for (uint32_t i = 0u; i + 1u < len / 4u; ++i)
+    w[i] = kStackMagic;
+}
+
+/* Bytes of a stack [lo, lo + sz) used: its size less the magic words left
+ * at its bottom. */
+static uint32_t
+memstat_stack_used (const uint8_t* lo, uint32_t sz)
+{
+  if (lo == nullptr || sz < 16u)
+    return 0u;
+  const uintptr_t a = (reinterpret_cast<uintptr_t> (lo) + 7u) & ~uintptr_t (7u);
+  const uint32_t* w = reinterpret_cast<const uint32_t*> (a);
+  const uint32_t  n = (sz - static_cast<uint32_t> (a - reinterpret_cast<uintptr_t> (lo))) / 4u;
+  uint32_t        k = 0u;
+  while (k < n && w[k] == kStackMagic)
+    ++k;
+  return sz - k * 4u;
+}
+
+/* Bytes of [lo, hi) touched from its bottom: up to the last word that is
+ * not the magic word. */
+static uint32_t
+memstat_reach (const uint8_t* lo, const uint8_t* hi)
+{
+  if (lo == nullptr || hi <= lo + 8)
+    return 0u;
+  const uint32_t* b = reinterpret_cast<const uint32_t*> ((reinterpret_cast<uintptr_t> (lo) + 3u) & ~uintptr_t (3u));
+  const uint32_t* w = reinterpret_cast<const uint32_t*> (reinterpret_cast<uintptr_t> (hi) & ~uintptr_t (3u));
+  while (w > b && w[-1] == kStackMagic)
+    --w;
+  return static_cast<uint32_t> (reinterpret_cast<const uint8_t*> (w) - lo);
+}
+
+/* The second thread's stack, before its block is freed. */
+static void
+memstat_tstack (proc_slot_t* p)
+{
+  if (p->tstack == nullptr || p->is_guest)
+    return;
+  const uint32_t u = memstat_stack_used (p->tstack, p->tstack_sz);
+  if (u > p->tstack_hw)
+    p->tstack_hw = u;
+}
+
+/* At the end of a run, before its blocks are freed. */
+static void
+memstat_note (proc_slot_t* p)
+{
+  if (!p->is_elf || p->stack_lo == nullptr)
+    return;
+  memstat_tstack (p);
+  const uint32_t stack_used = memstat_stack_used (p->stack_lo, p->stack_sz);
+  const uint32_t heap_sz    = static_cast<uint32_t> (p->heap_hi - p->heap_lo);
+  const uint32_t heap_max   = p->is_guest ? memstat_reach (p->heap_lo, p->heap_hi) : p->heap_peak;
+  s_memstat_mtx.lock ();
+  if (s_memstat == nullptr)
+    {
+      os_alloc_scope oas; /* the OS heap, also from an app's thread */
+      s_memstat = new (std::nothrow) memstat_t[kMemstatApps];
+    }
+  memstat_t* e = nullptr;
+  for (unsigned i = 0u; s_memstat && i < s_nmemstat && !e; ++i)
+    if (std::strncmp (s_memstat[i].name, p->name, kMemstatName - 1u) == 0
+        && s_memstat[i].guest == p->is_guest)
+      e = &s_memstat[i];
+  if (e == nullptr && s_memstat && s_nmemstat < kMemstatApps)
+    {
+      e = &s_memstat[s_nmemstat++];
+      std::memset (e, 0, sizeof *e);
+      std::snprintf (e->name, sizeof e->name, "%s", p->name);
+      e->guest      = p->is_guest;
+      e->heap_exact = !p->is_guest;
+    }
+  if (e != nullptr)
+    {
+      auto mx = [] (uint32_t& a, uint32_t b) { a = b > a ? b : a; };
+      e->runs++;
+      mx (e->stack_sz, p->stack_sz);
+      mx (e->stack_max, stack_used);
+      mx (e->tstack_sz, p->tstack_hw ? p->tstack_sz : 0u);
+      mx (e->tstack_max, p->tstack_hw);
+      mx (e->heap_sz, heap_sz);
+      mx (e->heap_max, heap_max);
+    }
+  s_memstat_mtx.unlock ();
+}
+
+static void
+memstat_print (void)
+{
+  s_memstat_mtx.lock ();
+  shprintf ("  Memory each app used (the most over its runs; B):\n"
+            "  %-30s %4s %13s %13s %15s\n", "app", "runs", "stack used/of",
+            "thread st.", "heap peak/first");
+  uint32_t given = 0u, used = 0u;
+  for (unsigned i = 0u; s_memstat && i < s_nmemstat; ++i)
+    {
+      const memstat_t& e = s_memstat[i];
+      char ts[16];
+      if (e.tstack_sz)
+        std::snprintf (ts, sizeof ts, "%lu/%lu", static_cast<unsigned long> (e.tstack_max),
+                       static_cast<unsigned long> (e.tstack_sz));
+      else
+        std::snprintf (ts, sizeof ts, "-");
+      shprintf ("  %-30s %4u %6lu/%-6lu %13s %7lu/%-6lu%s\n", e.name, e.runs,
+                static_cast<unsigned long> (e.stack_max), static_cast<unsigned long> (e.stack_sz), ts,
+                static_cast<unsigned long> (e.heap_max), static_cast<unsigned long> (e.heap_sz),
+                e.guest ? " guest (heap: reach)" : "");
+      given += e.stack_sz + e.heap_sz;
+      used += e.stack_max + (e.heap_max < e.heap_sz ? e.heap_max : e.heap_sz);
+    }
+  shprintf ("  %u apps: stack + first heap given %lu B, used at most %lu B\n", s_nmemstat,
+            static_cast<unsigned long> (given), static_cast<unsigned long> (used));
+  s_memstat_mtx.unlock ();
+}
+
 /* Reap a single finished process slot (caller ensures p->done == true). */
 static int
 proc_reap_slot (unsigned slot, uint8_t* out_cpu_mask = nullptr,
                 bool killed = false)
 {
   proc_slot_t* p = &s_procs[slot];
+  memstat_note (p);
   if (p->is_guest)
     {
       if (out_cpu_mask)
@@ -9099,7 +9282,12 @@ run_shell_cmd (const char* line, bool echo_prompt)
                 "            wait, mux [on|off], vtest, sdbench, exit,\n"
                 "            flash [ls|test|check|put <f> [name]|rm <name>|clear|evtest|pctest],\n"
                 "            bench <app> [runs],\n"
-                "            lib [ls|rm <name.lib>]\n");
+                "            lib [ls|rm <name.lib>], memstat\n");
+      return 0;
+    }
+  if (std::strcmp (argv[0], "memstat") == 0)
+    {
+      memstat_print ();
       return 0;
     }
   if (std::strcmp (argv[0], "arch") == 0)
@@ -10538,6 +10726,8 @@ os_main (int argc, char* argv[])
       aprintf ("  [SKIP] microSD swap: no VMEM app ran (3-app spawn / 4-app mix) (1 check)\n");
     }
 
+  aprintf ("\n");
+  memstat_print ();
   {
     /* The µOS++ heap (the RAM after the image): its peak use since boot,
      * the number the link's floor stands for (unix_rv.ld: 43 KB). */
