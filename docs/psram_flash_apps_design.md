@@ -217,7 +217,7 @@ UNIX_APP_NEEDS (.stack = 8192, .heap = 32768, .thread_stack = 4096);
 
 A typical app today uses well under its 44 KB: HELLO places 8 KB of code
 and data and needs no heap. With its code in flash and the defaults, it
-takes about 24 KB from the pool (16 KB stack, 8 KB heap), so the 204 KB pool holds the 6
+takes about 24 KB from the pool (16 KB stack, 8 KB heap), so the 212 KB pool holds the 6
 processes the table allows (8 in this proposal), with room left; an app that needs 100 KB of
 heap can have it, alone.
 
@@ -600,7 +600,7 @@ RISC-V 150 pass / 0 fail):
   a slow erase); typed input during a cache fill can be lost.
 - Code in flash or PSRAM is slower than in SRAM when it does not fit in the
   16 KB cache, which it shares with the kernel.
-- The SRAM pool still bounds the sum of all stacks (204 KB on ARM, 164 KB
+- The SRAM pool still bounds the sum of all stacks (212 KB on ARM, 164 KB
   on RISC-V); heaps of native ARM apps can also use the 1 MB PSRAM heap
   area. An ARM guest's heap (RISC-V root) does not grow.
 - Code can never run from VRAM.
@@ -642,7 +642,7 @@ image. Everything `flash_op` needs, the OS reads on the board itself:
 | App store location and size | **done:** `0x10400000`, 12 MB, shared by all apps |
 | Directory | **decided:** 256 entries (apps and data files) |
 | Default needs of an app | **decided:** main stack 16 KB, heap 8 KB, second-thread stack 4 KB |
-| Pool size | **decided:** 184 KB on ARM, 164 KB on RISC-V (its µOS++ heap keeps the rest); the ARM pool went to 204 KB on 18 December 2026, with the SRAM left free |
+| Pool size | **decided:** 184 KB on ARM, 164 KB on RISC-V (its µOS++ heap keeps the rest); the ARM pool went to 204 KB on 18 December 2026, with the SRAM left free, then to 212 KB the same day, when the PSRAM test at boot stopped keeping 8 KB of its own |
 | Max processes | **decided:** 6 (8 was proposed) |
 
 

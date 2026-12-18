@@ -546,7 +546,7 @@ The test apps (`check.h`: each returns its number of failed checks):
 | `myl-fmif-myl1-myl2-arm.elf`, `-riscv.elf` | `myl.c` | 8 |
 | `pc-prov-cons-arm.elf`, `-riscv.elf` | `pc.c` | 1 |
 | `cyc-fmif-c1-c2-cpp3-arm.elf`, `-riscv.elf` | `cyc.c` | 10 |
-| `eh-cppeh-ehx-arm.elf`, `-riscv.elf` | `eh.c` | 3 |
+| `eh-cppeh-ehx-arm.elf`, `-riscv.elf` | `eh.c` (also `uncaught`, `oom`) | 3 |
 | `sh-cppsh-arm.elf`, `-riscv.elf` | `sh.c` | 3 |
 | `sa-arm.elf`, `-riscv.elf` | `sa.cpp` (shp, shq) | 6 |
 | `sb-arm.elf`, `-riscv.elf` | `sb.cpp` (shp, shc) | 5 |
@@ -558,7 +558,18 @@ were checked by building the same sources for the PC and running them. The
 boot self-test runs every test app on both roots, the root's natively and
 the other's as guests (3 checks each: exec, its checks pass, the app area
 is as before). The shared-library apps run twice each (linked, then a
-hit), and a check counts `shp`'s copies: at most one per slot. `shell.sh --all` builds
+hit), and a check counts `shp`'s copies: at most one per slot.
+
+The C++ app's hard end (6 checks per ISA): `eh-cppeh-ehx-ISA.elf uncaught`
+throws from `cppeh` with no handler, `eh-cppeh-ehx-ISA.elf oom` takes
+`new (std::nothrow)` blocks until one is null (1 check in the app), then a
+plain `new` until the runtime ends the app. Each must end with -1, not
+stop the system. The modules' unwind tables are still registered then
+(RISC-V: libgcc keeps its record of each in the module's globals), so
+after each one `sh-cppsh-ISA.elf` runs in the same slot, overwriting
+them, and then `eh-cppeh-ehx-ISA.elf` normally: it throws and catches
+again only if the OS (or `rv_sup`) dropped the old tables. On the RISC-V
+root one more check: no ended process keeps unwind tables. `shell.sh --all` builds
 `libs/` and puts its `.lib` and `.elf` files on the card.
 
 **Testing `m-riscv.lib` by hand** (ARM root, flashed with `--all`). On the

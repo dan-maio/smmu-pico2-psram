@@ -177,11 +177,18 @@ namespace
   }
 
   /* Thorough multi-region 4 KB DMA burst + pattern stress check for QMI M1. */
+  /* The 8 KB the PSRAM test copies through (16-byte aligned). It is only
+   * used while PSRAM is tuned at boot, so it borrows memory that is free
+   * then, instead of keeping 8 KB of SRAM for it: the ARM root's heap area
+   * (tuned in a constructor, before the free store exists), the RISC-V
+   * root's TLB frames (tuned in tlb_uos_smp_init, before tlb_init). */
+  uint32_t* g_psram_scratch;
+
   bool
   psram_stress_dma (uint32_t pages)
   {
-    static uint32_t s_w[1024] __attribute__ ((aligned (16)));
-    static uint32_t s_r[1024] __attribute__ ((aligned (16)));
+    uint32_t* const s_w = g_psram_scratch;        /* 4 KB written */
+    uint32_t* const s_r = g_psram_scratch + 1024; /* 4 KB read back */
     static const uint32_t kOffs[4]
         = { 0x000E0000u, 0x00100000u, 0x00400000u, 0x007E0000u };
 
@@ -424,10 +431,16 @@ extern "C"
     led::init ();
     core_enable_dwt ();
 
+    /* This is the first constructor (.init_array), and the free store is
+     * set up only below (this platform's startup does not do it; µOS++'s
+     * default resource is still its null one): the heap area is unused. */
+    g_psram_scratch = reinterpret_cast<uint32_t*> (
+        (reinterpret_cast<uintptr_t> (&_Heap_Begin) + 15u) & ~uintptr_t (15u));
     bool ok = psram::init ();
     if (ok)
       ok = psram_tune_qmi (PICO2_SYS_CLK_KHZ);
     g_psram_ok = ok;
+    g_psram_scratch = nullptr; /* the heap area becomes the free store */
 
     os_startup_initialize_free_store (
         &_Heap_Begin,

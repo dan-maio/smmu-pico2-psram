@@ -8214,10 +8214,10 @@ static int run_shell_cmd (const char* line, bool echo_prompt = true);
 
 /* Run an app to its end; its exit code (-999: it did not start). */
 static int
-app_run_rc (const char* app)
+app_run_rc (const char* app, const char* args = nullptr)
 {
-  char cmd[80];
-  std::snprintf (cmd, sizeof cmd, "exec %s", app);
+  char cmd[96];
+  std::snprintf (cmd, sizeof cmd, "exec %s%s%s", app, args ? " " : "", args ? args : "");
   if (run_shell_cmd (cmd) != 0)
     return -999;
   proc_slot_t* lp = nullptr; /* the running one of that name */
@@ -9881,6 +9881,7 @@ os_main (int argc, char* argv[])
   }
   /* Run an app to its end; its exit code (-999: it did not start). */
   auto app_rc     = [] (const char* app) { return app_run_rc (app); };
+  auto app_rc_args = [] (const char* app, const char* args) { return app_run_rc (app, args); };
   auto file_load  = [] (const char* name, uint32_t extra, uint32_t* n) {
     return file_load_blk (name, extra, n);
   };
@@ -10210,6 +10211,48 @@ os_main (int argc, char* argv[])
   lib_test ("cyc-fmif-c1-c2-cpp3-riscv.elf");
   lib_test ("eh-cppeh-ehx-riscv.elf");
   lib_test ("sh-cppsh-riscv.elf");
+  /* An app with exceptions that ends the hard way, without its
+   * destructors: an uncaught exception, then out of memory in new. Its
+   * modules' unwind tables are still registered (RISC-V: by crtbegin, in
+   * the OS's per-process list or rv_sup's per-task one), and libgcc's
+   * record of each lies in the module's globals: the OS / rv_sup must drop
+   * them before the memory is reused, or the next throw walks a broken
+   * list. So: the hard end, then another app in the same slot (its
+   * globals over the old ones), then the app normally (it throws). */
+  auto eh_hard_end = [&] (const char* app, const char* other) {
+    char what[80], msg[160];
+    std::snprintf (what, sizeof what, "C++ hard end %s", app);
+    if (!need (6, what, { app, other }))
+      return;
+    for (const char* mode : { "uncaught", "oom" })
+      {
+        int rc = app_rc_args (app, mode);
+        std::snprintf (msg, sizeof msg,
+                       "%s %s: the runtime ends the app (exit -1), not the system", app, mode);
+        check (rc == -1, msg);
+        rc = app_rc (other);
+        std::snprintf (msg, sizeof msg, "%s after %s %s: runs in the slot (exit 0)", other, app, mode);
+        check (rc == 0, msg);
+        rc = app_rc (app);
+        std::snprintf (msg, sizeof msg,
+                       "%s after its %s end: throws and catches again (the old tables dropped)", app,
+                       mode);
+        check (rc == 0, msg);
+      }
+  };
+  eh_hard_end ("eh-cppeh-ehx-riscv.elf", "sh-cppsh-riscv.elf");
+  eh_hard_end ("eh-cppeh-ehx-arm.elf", "sh-cppsh-arm.elf");
+#if ROOT_RV
+  {
+    /* Native RISC-V: every process's list of registered tables is empty
+     * once it has ended, whatever the way. */
+    unsigned left = 0u;
+    for (const proc_slot_t& q : s_procs)
+      if (!q.active)
+        left += q.neh;
+    check (left == 0u, "C++ hard end: no ended process has unwind tables still registered");
+  }
+#endif
   /* Shared libraries (docs/libraries.md, "Shared libraries"): two C++
    * apps share shp; shq imports from shp; cbk imports from the app (it is
    * linked with it, shc stays shared); newlib as libc-arm.lib. Each runs
@@ -10495,7 +10538,20 @@ os_main (int argc, char* argv[])
       aprintf ("  [SKIP] microSD swap: no VMEM app ran (3-app spawn / 4-app mix) (1 check)\n");
     }
 
-  aprintf ("\nTotals: checks %d pass / %d fail / %d skipped | SD %lu rd / %lu wr (%lu err) | frames %lu/%lu free\n",
+  {
+    /* The µOS++ heap (the RAM after the image): its peak use since boot,
+     * the number the link's floor stands for (unix_rv.ld: 43 KB). */
+    extern char _Heap_Begin, _Heap_Limit;
+    os::rtos::memory::memory_resource* r = os::rtos::memory::get_default_resource ();
+#if ELF_NATIVE_RT
+    r = s_app_uos_res.os_res; /* the default is the apps' wrapper (uos_api_init) */
+#endif
+    aprintf ("\nOS heap: peak %lu of %lu B used (now %lu)\n",
+             static_cast<unsigned long> (r->max_allocated_bytes ()),
+             static_cast<unsigned long> (&_Heap_Limit - &_Heap_Begin),
+             static_cast<unsigned long> (r->allocated_bytes ()));
+  }
+  aprintf ("Totals: checks %d pass / %d fail / %d skipped | SD %lu rd / %lu wr (%lu err) | frames %lu/%lu free\n",
            s_pass, s_fail, s_skip, static_cast<unsigned long> (sds.read_pages),
            static_cast<unsigned long> (sds.write_pages),
            static_cast<unsigned long> (sds.errors),

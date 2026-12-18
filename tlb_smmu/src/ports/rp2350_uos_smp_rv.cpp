@@ -173,11 +173,18 @@ namespace
     return true;
   }
 
+  /* The 8 KB the PSRAM test copies through (16-byte aligned). It is only
+   * used while PSRAM is tuned at boot, so it borrows memory that is free
+   * then, instead of keeping 8 KB of SRAM for it: the ARM root's heap area
+   * (tuned in a constructor, before the free store exists), the RISC-V
+   * root's TLB frames (tuned in tlb_uos_smp_init, before tlb_init). */
+  uint32_t* g_psram_scratch;
+
   bool
   psram_stress_dma (uint32_t pages)
   {
-    static uint32_t s_w[1024] __attribute__ ((aligned (16)));
-    static uint32_t s_r[1024] __attribute__ ((aligned (16)));
+    uint32_t* const s_w = g_psram_scratch;        /* 4 KB written */
+    uint32_t* const s_r = g_psram_scratch + 1024; /* 4 KB read back */
     static const uint32_t kOffs[4]
         = { 0x000E0000u, 0x00100000u, 0x00400000u, 0x007E0000u };
 
@@ -498,7 +505,11 @@ extern "C"
     rv_counters_on (); /* hart 0 */
     led::init ();
     led::off ();
+    if (cfg->nframes < 2u)
+      return TLB_E_INVAL; /* the PSRAM test borrows the first 8 KB */
+    g_psram_scratch = static_cast<uint32_t*> (cfg->frames);
     psram_bringup ();
+    g_psram_scratch = nullptr; /* the frames go to the TLB */
 
     tlb_config_t tc;
     std::memset (&tc, 0, sizeof (tc));

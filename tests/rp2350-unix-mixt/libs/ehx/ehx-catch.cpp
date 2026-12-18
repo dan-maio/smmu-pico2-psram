@@ -37,3 +37,38 @@ extern "C" std::uint32_t ehx_catch_cross(std::uint32_t x) {
         return 1000u + e.code();           // unwound back THROUGH dl_cross_call
     }
 }
+
+#include <new>
+
+/// Where each block's address goes, so the compiler keeps the allocations
+/// (C++ allows a new whose result is never used to be left out).
+static char* volatile g_ehx_sink;
+
+/// @brief Out of memory, the nothrow way (the self-test's `eh ... oom`):
+///        `new (std::nothrow)` 1 KB blocks until one returns null. The blocks
+///        are left to the process's end, which frees its whole heap.
+/// @return how many blocks were given before the null (at most @p cap).
+extern "C" std::uint32_t ehx_nothrow_full(std::uint32_t cap) {
+    std::uint32_t n = 0;
+    while (n < cap) {
+        char* p = new (std::nothrow) char[1024];
+        if (p == nullptr)
+            break;
+        p[0] = static_cast<char>(n);
+        g_ehx_sink = p;
+        ++n;
+    }
+    return n;
+}
+
+/// @brief Out of memory with a plain `new`: never returns. The runtime ends
+///        the app (`fatal: out of memory in operator new`), without its
+///        destructors, so the frame tables its modules registered are left
+///        to the OS (or rv_sup) to drop.
+extern "C" void ehx_new_forever(void) {
+    for (;;) {
+        char* p = new char[1024];
+        p[0] = 1;
+        g_ehx_sink = p;
+    }
+}

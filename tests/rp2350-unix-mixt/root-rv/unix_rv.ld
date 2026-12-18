@@ -143,12 +143,14 @@ SECTIONS
   } > RAM
   _Heap_Limit = ORIGIN(RAM) + LENGTH(RAM);
   end = _Heap_Begin;
-  /* The heap is what is left of RAM, and the boot takes most of it (its
-   * threads' stacks, 2 KB at least each on RISC-V): it ran with 44,976 B
-   * and stopped with bad_alloc at 40,720 B. Keep 43 KB (os_config.json:
-   * max_procs, app_image_kb, the stacks, frames_kb). */
-  ASSERT(_Heap_Begin + 43K <= _Heap_Limit,
-         "RISC-V root: less than 43 KB of heap left (the boot stops with bad_alloc): lower max_procs / app_image_kb / stacks / frames_kb in os_config.json")
+  /* The heap is what is left of RAM (56,992 B on the board, 18 December
+   * 2026). Its peak use over the whole --all self-test is 41,600 B (the
+   * self-test prints "OS heap: peak ..."): the threads' stacks, 2 KB at
+   * least each on RISC-V. Below the peak the boot stops with bad_alloc.
+   * Keep 46 KB, about 5 KB above it (os_config.json: max_procs,
+   * app_image_kb, the stacks, frames_kb, sram_pool_kb_riscv). */
+  ASSERT(_Heap_Begin + 46K <= _Heap_Limit,
+         "RISC-V root: less than 46 KB of heap left (the boot needs about 41 KB, then stops with bad_alloc): lower max_procs / app_image_kb / stacks / frames_kb / sram_pool_kb_riscv in os_config.json")
 
   /* Virtual memory sections in 256 MB trap window (auto-mapped by tlb_uos_smp_init). */
   .vram_data : ALIGN(4096)

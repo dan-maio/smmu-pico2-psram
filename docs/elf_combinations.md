@@ -21,7 +21,7 @@ the same or the other ISA. It describes the current tree (branch
   - `arm_sup` for ARM guests on the RISC-V root.
 - **Slot.** One of the 6 entries of the process table (`max_procs`,
   `os_config.json`): bookkeeping only. A process's memory is **one block
-  of the SRAM pool** (204 KB on the ARM root, 164 KB on the RISC-V root):
+  of the SRAM pool** (212 KB on the ARM root, 164 KB on the RISC-V root):
   its globals, heap and main stack (its code too without PSRAM), sized
   from its `UNIX_APP_NEEDS` record or the defaults (16 KB stack, 8 KB heap).
 
@@ -300,8 +300,8 @@ is slower. `sys_vread` / `sys_vwrite` (one call per block) help most there.
 - **Memory cost:** `arm_sup` moved to `0x2007A000` and is now 20 KB
   (18,256 bytes used, built with `--gc-sections`).
   - The RISC-V root's RAM in `unix_rv.ld` went from 496 KB to 488 KB.
-  - Its µOS++ heap is 48,784 B now (`0x2006E170`–`0x2007A000`). The boot
-    needs about 45 KB of it (9.17).
+  - Its µOS++ heap is 56,992 B now (up to `0x2007A000`). The boot
+    and the self-test use at most 41,600 B of it (9.17).
 - **QEMU results:**
   - `cppdemo-arm.elf` reports 0 failed checks, and its heap is fully freed at
     the end.
@@ -375,16 +375,16 @@ is slower. `sys_vread` / `sys_vwrite` (one call per block) help most there.
 
 ## 8. What the self-test covers on each root
 
-- **ARM root: 273 checks** with `--all` (272 and 1 skipped on the first
+- **ARM root: 285 checks** with `--all` (284 and 1 skipped on the first
   boot of an image). They include `cppdemo-arm.elf` and `cppeh-arm.elf`
   (native), `oper-arm.elf` + `oper-riscv.elf` (one native, one guest),
   `uosapi-arm.elf`, the µOS++ API (4 checks: the app, its exit, the OS
   heap unchanged, no thread left), the 9 ARM library test apps natively
   and the 9 RISC-V ones as guests with `rv_sup`'s C++ runtime (3 checks
   per run; `sa`, `sb`, `cb`, `nl` run twice, `libraries.md`), one copy of
-  `shp` per slot for each ISA, and `rv_sup`'s flash part at the address
-  it was linked for.
-- **RISC-V root: 268 checks** with `--all` (266 and 2 skipped: the PSRAM
+  `shp` per slot for each ISA, `rv_sup`'s flash part at the address
+  it was linked for, and a C++ app that ends the hard way (an uncaught exception; out of memory in `new`, after `new (std::nothrow)` returned null), for each ISA: then another app in its slot and the app normally again (6 checks per ISA, plus 1 on the RISC-V root: no ended process keeps unwind tables).
+- **RISC-V root: 281 checks** with `--all` (279 and 2 skipped: the PSRAM
   heap, which this root doesn't have, and on the first boot of an image
   the flash-cache hit). `cppdemo-arm.elf`, `cppeh-arm.elf` and the 9 ARM
   library test apps run as guests on Core 1 with `arm_sup`'s runtime; the
@@ -438,9 +438,9 @@ the cost.
 - **How to relax:** raise `max_procs` and `guest_max_tasks` together (up
   to 11). **ARM root:** 8 is built and tested on the board: 8 `case` apps
   take 164,352 B of the pool with PSRAM. **RISC-V root:** with 8, the two
-  extra process entries take about 8 KB from its µOS++ heap (48,784 B
-  now, and the boot needs about 45 KB), so the link refuses it (less than
-  43 KB left); lower `sram_pool_kb_riscv` by about 8 KB, and then 7 `case`
+  extra process entries take about 8 KB from its µOS++ heap (56,992 B
+  now, peak use 41,600 B), so it is left with about 49 KB: above the
+  link's 46 KB floor, not tested on the board; 7 `case`
   apps fit at once (the self-test
   spawns as many as the pool holds, up to `max_procs`). Without PSRAM,
   each block also holds the app's code, so only about 6 fit. More processes share the same pool; only 8 terminal
@@ -452,7 +452,7 @@ With PSRAM (step 1 of `psram_flash_apps_design.md`) the code goes to the
 PSRAM app area and only the globals, the heap and the stack use the pool.
 
 - **What:**
-  - the sum of all running apps' blocks must fit in the pool (204 KB on
+  - the sum of all running apps' blocks must fit in the pool (212 KB on
     the ARM root, 164 KB on the RISC-V root);
   - without PSRAM, what the loader places (code, data, bss, unwind table)
     + heap + stack must fit in one free block, and so must the file.
@@ -674,18 +674,21 @@ PSRAM app area and only the globals, the heap and the stack use the pool.
 ### 9.17 The RISC-V root's heap budget
 
 - **What:** the RISC-V root's µOS++ heap is what's left between its
-  `.bss` + stacks and `arm_sup`. It is 48,784 B now (with `max_procs` 6),
-  and the boot uses about 45 KB of it.
+  `.bss` + stacks and `arm_sup`. It is 56,992 B now (with `max_procs` 6),
+  and its peak use over the whole `--all` self-test is 41,600 B (printed
+  as `OS heap: peak ...` before the totals).
 - **Why:**
   - Every static buffer, and the `arm_sup` area, comes out of it.
   - µOS++ allocates thread stacks from it, 2 KB at least each on RISC-V
     (the port's minimum; a smaller static stack is replaced by one from
     the heap).
-  - At about 40 KB the boot stops with `bad_alloc`; at 16.5 KB the root
-    printed nothing at all.
-- **How to relax:** `unix_rv.ld` refuses a link with less than 43 KB
+  - Below the peak the boot stops with `bad_alloc` (it did at 40,592 B);
+    at 16.5 KB the root printed nothing at all.
+- **How to relax:** `unix_rv.ld` refuses a link with less than 46 KB
   left, so a new static buffer fails at build time. Big temporaries
-  borrow a pool block while in use (`pool_tmp`, as `sdbench` does).
+  borrow memory that is free while they are used: a pool block
+  (`pool_tmp`, as `sdbench` does), or, for the PSRAM test at boot, the
+  TLB frames before the TLB starts (8 KB).
 
 ### 9.18 A bounded number of unwind tables
 
@@ -724,5 +727,5 @@ PSRAM app area and only the globals, the heap and the stack use the pool.
    `app_entry`, then the destructors), since the libraries.
 3. **Step 2 memory (answered).** `arm_sup` grew to 18,256 bytes used in a
    20 KB area at `0x2007A000`. The RISC-V root's RAM went from 496 KB to
-   488 KB, and its µOS++ heap is 48,784 B now (`0x2006E170`–`0x2007A000`):
+   488 KB, and its µOS++ heap is 56,992 B now (up to `0x2007A000`):
    enough to boot, but static buffers must stay small (9.17).
