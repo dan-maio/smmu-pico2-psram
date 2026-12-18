@@ -408,7 +408,11 @@ PSRAM together have no room.
    Measured on the board before this step (`--all`): RISC-V root, 42 apps
    given 1,032,244 B of stack + first heap, used at most 71,660 B. Learned
    from every run that ended by itself: not killed or stopped, and not -1
-   (a fatal error in the OS, `rv_sup` and `arm_sup` alike).*
+   (a fatal error in the OS, `rv_sup` and `arm_sup` alike). A killed or
+   stopped run counts too, with a bigger margin (what it used + at least
+   2 KB, twice past 2 KB, before the +50%), so apps that are only ever
+   killed (`case`, `smp`, `prod`, `cons`, `vmem`) learn as well; what is
+   learned only grows. 2 self-test checks: `case` native and guest.*
 3. Separate blocks; placement by size. *Implemented: the main stack is
    a pool block of its own (`stack_blk`) beside the globals + heap block,
    on every path with PSRAM (code-cache hit, cache build, load into the

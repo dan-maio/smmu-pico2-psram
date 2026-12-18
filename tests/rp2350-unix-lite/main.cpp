@@ -7417,7 +7417,8 @@ memstat_stack_for (uint32_t used, bool guest)
 
 /* A native heap's first region: its peak, rounded, at most the default
  * (it grows by regions past that: no big contiguous block for it). A
- * guest's heap does not grow: its peak with a stack's margin. */
+ * guest's: its peak with a stack's margin (it grows too, through Core 0,
+ * but each region costs a mailbox call). */
 static uint32_t
 memstat_heap_for (uint32_t peak, bool guest)
 {
@@ -7504,6 +7505,20 @@ memstat_note (proc_slot_t* p, bool killed)
           mx (e->learn_stack, stack_used);
           mx (e->learn_tstack, p->tstack_hw);
           mx (e->learn_heap, heap_max);
+        }
+      /* Killed or stopped: it may not have reached its deepest path yet.
+       * Learn from it too, with a bigger margin: what it used plus at
+       * least 2 KB (twice what it used past 2 KB), before the usual +50%.
+       * What is learned only grows: a later, deeper run raises it. */
+      else if (p->exit_code != -1)
+        {
+          auto pad   = [] (uint32_t u) { return u + (u > 2048u ? u : 2048u); };
+          e->learned = true;
+          mx (e->learn_stack, pad (stack_used));
+          if (p->tstack_hw != 0u)
+            mx (e->learn_tstack, pad (p->tstack_hw));
+          if (heap_max != 0u)
+            mx (e->learn_heap, pad (heap_max));
         }
       if (over)
         shprintf ("  memstat: %s used all of its %lu-byte stack (it may have overflowed); "
@@ -10942,7 +10957,7 @@ os_main (int argc, char* argv[])
    * max_procs 8 every slot is filled on the ARM root (184 KB pool) and on
    * a RISC-V root with the default 164 KB pool. Without PSRAM each block holds the app's code too
    * (about 25 KB each): 6 take 154,560 B, so at most 6 are spawned. */
-  if (need (4, "max_procs apps at once", { N_CASE, G_CASE }))
+  if (need (6, "max_procs apps at once", { N_CASE, G_CASE }))
     {
       /* With PSRAM a case app takes 20,544 B of the pool on average (8
        * take 164,352 B): as many as the pool holds, up to max_procs (a
@@ -10968,6 +10983,27 @@ os_main (int argc, char* argv[])
              "step 2: ps: all of them running at once");
       check (run_shell_cmd ("kill all") == 0, "step 2: kill all (every app reaped)");
       check (blk_used (pool ()) == 0u, "step 2: the SRAM pool is empty again (every block freed)");
+      /* The case apps never end by themselves (always killed): they learn
+       * from their killed runs, with the bigger margin, so their next run
+       * gets less than the declared stack and at least 2 KB more than they
+       * ever used. */
+      for (int k = 0; k < 2; ++k)
+        {
+          const char* const a = k ? G_CASE : N_CASE;
+          const bool        g = k != 0;
+          s_memstat_mtx.lock ();
+          const memstat_t* e  = memstat_find_l (a, g);
+          const bool       ok = e != nullptr && e->learned && e->learn_stack >= e->stack_max + 2048u
+                          && memstat_stack_for (e->learn_stack, g) < e->stack_sz;
+          const uint32_t   nx = ok ? memstat_stack_for (e->learn_stack, g) : 0u;
+          s_memstat_mtx.unlock ();
+          char msg[160];
+          std::snprintf (msg, sizeof msg,
+                         "memstat: %s, only ever killed, learns from it: next stack %lu B, "
+                         "below the declared one, 2 KB+ over its use",
+                         a, static_cast<unsigned long> (nx));
+          check (ok, msg);
+        }
     }
   /* Placement by size (docs/dynamic_design.md 10.3), on the empty pool:
    * small blocks (as learned stacks and heaps are) pack at its top, so the

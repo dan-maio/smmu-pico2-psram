@@ -497,7 +497,7 @@ the mailbox (`0x2007A000` / `0x2007C000` up; `rv_sup`'s flash part at `0x103F000
 
 **After a change:** build both roots (`cmake --build --preset arm`,
 `--preset riscv`), which runs the three checks, then the boot self-test
-(`./shell.sh --root arm --all`: 295 checks, 0 fail; `--root riscv`: 291) and `--test` on the board.
+(`./shell.sh --root arm --all`: 297 checks, 0 fail; `--root riscv`: 293) and `--test` on the board.
 
 ## 6.7 What a build leaves
 
@@ -582,7 +582,7 @@ image is byte-identical whatever folder the project is in.
 
   | Image | ARM root | RISC-V root |
   |---|---|---|
-  | `--all` (52 apps + 34 libraries; `--test` implies it) | 295 (294 and 1 skipped on the first boot of an image) | 291 (287 and 4 skipped: the PSRAM heap and the PSRAM fallback, which the RISC-V root doesn't have, and on the first boot the flash-cache hit) |
+  | `--all` (52 apps + 34 libraries; `--test` implies it) | 297 (296 and 1 skipped on the first boot of an image) | 293 (289 and 4 skipped: the PSRAM heap and the PSRAM fallback, which the RISC-V root doesn't have, and on the first boot the flash-cache hit) |
   | 16 built-in apps (`--apps all`) | 80, 31 skipped (expected) | 77, 27 skipped |
   | no apps (the default) | 20, 75 skipped | 17, 71 skipped |
 

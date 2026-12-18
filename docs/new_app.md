@@ -1041,7 +1041,7 @@ and it cannot use libraries. Example: `tests/rp2350-unix-mixt/insram/`.
   takes each back once it is entirely free. So `.heap` is only the
   starting size: worth raising only to keep a known amount in the app's
   own block. A guest's heap grows too, by up to 4 regions its supervisor
-  asks Core 0 for (`RV_RPC_HEAP_GROW`). After a first run, the OS gives
+  asks Core 0 for (`RV_RPC_HEAP_GROW`). After a first run (a killed one too, with a bigger margin), the OS gives
   the next runs what the app used + 50% instead of what it declares
   (`memstat`, `dynamic_design.md` §10).
 - Example: `uosapi-arm.elf` declares nothing, and its µOS++ threads'
