@@ -58,8 +58,11 @@ enum
   RV_RPC_VREAD         = 25u, /* a0=va, a1=dst (SRAM), a2=len */
   RV_RPC_VWRITE        = 26u, /* a0=va, a1=src (SRAM), a2=len */
   RV_RPC_FLASH_MAP     = 27u, /* a0=name -> rpc_out=XIP address, rpc_ret=size */
-  RV_RPC_FLASH_MMAP    = 28u  /* a0=name, a1=1: writable (copy-on-write)
+  RV_RPC_FLASH_MMAP    = 28u, /* a0=name, a1=1: writable (copy-on-write)
                                  -> rpc_out=VA, rpc_ret=size */
+  RV_RPC_HEAP_GROW     = 29u  /* a0=bytes needed -> rpc_out=a new heap region
+                                 for the task, rpc_ret=its size (<= 0: none);
+                                 the OS frees it when the process ends */
 };
 
 enum

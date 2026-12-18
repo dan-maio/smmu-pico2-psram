@@ -664,6 +664,7 @@ app_rgn_alloc (uint8_t* lo, uint8_t* hi, uint32_t want)
  * else at least `need`; the SRAM pool first, then the PSRAM heap area.
  * *got: the size taken; *area: where to give it back. Null: no room. */
 static uint8_t* heap_grow_take (uint32_t len, uint32_t need, uint32_t* got, blk_area_t** area);
+static uint32_t g_guest_heap_grows; /* regions given to guests' heaps (RV_RPC_HEAP_GROW) */
 static void     heap_grow_give (blk_area_t* area, void* blk);
 
 /* Called with the kernel lock held (app_malloc, the µOS++ resource). */
@@ -6613,6 +6614,34 @@ guest_proxy_func (void*)
                       }
                     break;
                   }
+                case RV_RPC_HEAP_GROW:
+                  {
+                    /* The guest's heap is full: one more region, as a
+                     * native app's heap grows (twice the previous one, at
+                     * least what it needs; the pool, then the PSRAM heap
+                     * area). Kept until the process ends (app_heap_drop). */
+                    out = 0u;
+                    ret = -1;
+                    scheduler::kernel_critical_section scs;
+                    const uint32_t need = (b->rpc_a0 + 7u) & ~7u;
+                    if (p->nxheap < kHeapGrowRegions && b->rpc_a0 <= (16u << 20))
+                      {
+                        uint32_t len = kHeapGrowMin << p->nxheap;
+                        if (len < need)
+                          len = need;
+                        blk_area_t* area = nullptr;
+                        uint8_t*    blk  = heap_grow_take (len, need, &len, &area);
+                        if (blk != nullptr)
+                          {
+                            len                   = len & ~7u;
+                            p->xheap[p->nxheap++] = proc_slot_t::heap_rgn_t{ blk, blk + len, area };
+                            out = static_cast<uint32_t> (reinterpret_cast<uintptr_t> (blk));
+                            ret = static_cast<int32_t> (len);
+                            g_guest_heap_grows++;
+                          }
+                      }
+                    break;
+                  }
                 case RV_RPC_GETPID:
                   out = p->pid;
                   ret = 0;
@@ -7371,7 +7400,12 @@ memstat_note (proc_slot_t* p, bool killed)
   memstat_tstack (p);
   const uint32_t stack_used = memstat_stack_used (p->stack_lo, p->stack_sz);
   const uint32_t heap_sz    = static_cast<uint32_t> (p->heap_hi - p->heap_lo);
-  const uint32_t heap_max   = p->is_guest ? memstat_reach (p->heap_lo, p->heap_hi) : p->heap_peak;
+  /* A guest: what it reached of its first region, plus the regions it
+   * grew by (no count of the bytes in use: they are rv_sup's/arm_sup's). */
+  uint32_t heap_max = p->is_guest ? memstat_reach (p->heap_lo, p->heap_hi) : p->heap_peak;
+  if (p->is_guest)
+    for (unsigned i = 0u; i < p->nxheap; ++i)
+      heap_max += static_cast<uint32_t> (p->xheap[i].hi - p->xheap[i].lo);
   s_memstat_mtx.lock ();
   if (s_memstat == nullptr)
     {
@@ -10609,14 +10643,27 @@ os_main (int argc, char* argv[])
   auto eh_hard_end = [&] (const char* app, const char* other) {
     char what[80], msg[160];
     std::snprintf (what, sizeof what, "C++ hard end %s", app);
-    if (!need (6, what, { app, other }))
+    if (!need (std::strstr (app, ROOT_RV ? "-arm.elf" : "-riscv.elf") ? 7 : 6, what,
+               { app, other }))
       return;
+    const bool guest = std::strstr (app, ROOT_RV ? "-arm.elf" : "-riscv.elf") != nullptr;
     for (const char* mode : { "uncaught", "oom" })
       {
+        const uint32_t g0 = g_guest_heap_grows, used0 = blk_used (pool ());
         int rc = app_rc_args (app, mode);
         std::snprintf (msg, sizeof msg,
                        "%s %s: the runtime ends the app (exit -1), not the system", app, mode);
         check (rc == -1, msg);
+        if (guest && std::strcmp (mode, "oom") == 0)
+          {
+            /* Its heap grew from Core 0 until none was left, then new
+             * ended it; the OS took the regions back with the process. */
+            std::snprintf (msg, sizeof msg,
+                           "%s oom: the guest heap grew (%lu regions from Core 0), "
+                           "all back at its end",
+                           app, static_cast<unsigned long> (g_guest_heap_grows - g0));
+            check (g_guest_heap_grows - g0 >= 2u && blk_used (pool ()) == used0, msg);
+          }
         rc = app_rc (other);
         std::snprintf (msg, sizeof msg, "%s after %s %s: runs in the slot (exit 0)", other, app, mode);
         check (rc == 0, msg);

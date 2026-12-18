@@ -64,6 +64,19 @@ rv_rpc (uint32_t op, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3,
   return b->rpc_ret;
 }
 
+/* A new heap region for the current task (rv_rt.c's malloc, its heap
+ * full): at least `need` bytes; null if Core 0 has none. */
+uint8_t*
+rv_heap_grow (uint32_t need, uint32_t* got)
+{
+  uint32_t      at = 0u;
+  const int32_t n  = rv_rpc (RV_RPC_HEAP_GROW, need, 0u, 0u, 0u, &at);
+  if (n <= 0 || at == 0u)
+    return NULL;
+  *got = (uint32_t)n;
+  return (uint8_t*)(uintptr_t)at;
+}
+
 static void
 rv_yield_to_sched (void)
 {

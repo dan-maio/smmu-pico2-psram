@@ -427,8 +427,20 @@ PSRAM together have no room.
    Stacks never go there: the flash writer runs on its caller's stack (an
    app may `exec`) while the QMI is in direct mode and PSRAM cannot be
    reached. Learned stacks are small and pack at the pool's top. The
-   self-test checks it (2 checks; skipped on the RISC-V root). Guest heaps
-   that grow need the mailbox format changed (decision 5): not done.*
+   self-test checks it (2 checks; skipped on the RISC-V root).*
+
+   *Guest heaps that grow, implemented: one more mailbox request,
+   `RV_RPC_HEAP_GROW = 29` (a0 = bytes needed; rpc_out = the region,
+   rpc_ret = its size), in both bridge headers; no field added or moved.
+   When `malloc` in `rv_sup` / `arm_sup` finds no room in the first region
+   or the grown ones, it asks Core 0, up to 4 regions per task. Core 0
+   takes them as for a native heap (8 KB, then twice the previous one, at
+   least what is needed; the pool, then the PSRAM heap area on the ARM
+   root) and keeps them in the process's list of grown regions, freed when
+   the process ends. A guest's memstat heap counts its grown regions. The
+   self-test's guest `oom` run checks that the heap grew (at least 2
+   regions) and that the pool is as before once the app has ended (1 check
+   per root).*
 5. One SRAM manager with the frames as the reserve (§5.1), only if 1–4
    are not enough.
 

@@ -34,10 +34,21 @@ void                    rv_task_finish (uint32_t slot, int32_t rc);
 
 /* Per task: the heap bounds, the atexit list, errno, the C++ exception
  * state, the frame tables its modules registered. */
+#define RT_HEAP_RGNS 4u /* the heap grows by up to 4 regions */
+uint8_t* rv_heap_grow (uint32_t need, uint32_t* got);
+
 typedef struct
 {
   uint8_t* heap_lo;
   uint8_t* heap_hi;
+  /* The regions the heap grew by (RV_RPC_HEAP_GROW): Core 0 frees them
+   * when the process ends. */
+  uint32_t nrgn;
+  struct
+  {
+    uint8_t* lo;
+    uint8_t* hi;
+  } rgn[RT_HEAP_RGNS];
   uint32_t natx;
   struct
   {
@@ -76,43 +87,50 @@ typedef struct
   uint32_t used;
 } blk_t;
 
-static void
-heap_init (rv_rt_task_t* r, uint32_t lo_addr, uint32_t hi_addr)
+/* A region [lo, hi) as one free block; its usable end (lo if too small). */
+static uint8_t*
+rgn_init (uint8_t* lo, uint8_t* hi)
 {
-  uint8_t* lo = (uint8_t*)(uintptr_t)((lo_addr + 7u) & ~7u);
-  uint8_t* hi = (uint8_t*)(uintptr_t)hi_addr;
-  r->heap_lo  = lo;
-  r->heap_hi  = hi;
   if (hi > lo && (uint32_t)(hi - lo) >= 2u * sizeof (blk_t))
     {
       blk_t* b = (blk_t*)lo;
       b->size  = ((uint32_t)(hi - lo) - sizeof (blk_t)) & ~7u;
       b->used  = 0u;
+      return hi;
     }
-  else
-    r->heap_hi = lo; /* no heap */
+  return lo; /* no heap */
 }
 
+static void
+heap_init (rv_rt_task_t* r, uint32_t lo_addr, uint32_t hi_addr)
+{
+  uint8_t* lo = (uint8_t*)(uintptr_t)((lo_addr + 7u) & ~7u);
+  r->heap_lo  = lo;
+  r->heap_hi  = rgn_init (lo, (uint8_t*)(uintptr_t)hi_addr);
+  r->nrgn     = 0u; /* an earlier task's regions went with its process */
+}
+
+/* The block of ptr: in the first region or a grown one; null if none. */
 static blk_t*
 heap_block (rv_rt_task_t* r, void* ptr)
 {
   uint8_t* q = (uint8_t*)ptr;
-  if (!ptr || q < r->heap_lo + sizeof (blk_t) || q >= r->heap_hi)
+  if (!ptr)
     return NULL;
-  return (blk_t*)(q - sizeof (blk_t));
+  if (q >= r->heap_lo + sizeof (blk_t) && q < r->heap_hi)
+    return (blk_t*)(q - sizeof (blk_t));
+  for (uint32_t i = 0u; i < r->nrgn; ++i)
+    if (q >= r->rgn[i].lo + sizeof (blk_t) && q < r->rgn[i].hi)
+      return (blk_t*)(q - sizeof (blk_t));
+  return NULL;
 }
 
-void*
-malloc (size_t n)
+/* First fit in [lo, hi), merging the free blocks it walks over. */
+static void*
+rgn_alloc (uint8_t* lo, uint8_t* hi, uint32_t want)
 {
-  rv_rt_task_t* r    = &g_rt[g_cur_slot];
-  uint32_t      want = ((uint32_t)n + 7u) & ~7u;
-  if (want == 0u)
-    want = 8u;
-  if (n > (size_t)(r->heap_hi - r->heap_lo))
-    return NULL;
-  uint8_t* at = r->heap_lo;
-  while (at + sizeof (blk_t) <= r->heap_hi)
+  uint8_t* at = lo;
+  while (at + sizeof (blk_t) <= hi)
     {
       blk_t* b = (blk_t*)at;
       if (!b->used)
@@ -120,7 +138,7 @@ malloc (size_t n)
           for (;;) /* merge the free blocks that follow */
             {
               uint8_t* nx = at + sizeof (blk_t) + b->size;
-              if (nx + sizeof (blk_t) > r->heap_hi)
+              if (nx + sizeof (blk_t) > hi)
                 break;
               blk_t* nb = (blk_t*)nx;
               if (nb->used)
@@ -143,6 +161,34 @@ malloc (size_t n)
       at += sizeof (blk_t) + b->size;
     }
   return NULL;
+}
+
+/* The first region, then the grown ones; none with room: one more region
+ * from Core 0 (the SRAM pool, else the PSRAM heap area), as a native
+ * app's heap grows (docs/dynamic_design.md 10.5, step 4). */
+void*
+malloc (size_t n)
+{
+  rv_rt_task_t* r = &g_rt[g_cur_slot];
+  if (n > (16u << 20)) /* more than any area */
+    return NULL;
+  uint32_t want = ((uint32_t)n + 7u) & ~7u;
+  if (want == 0u)
+    want = 8u;
+  void* q = rgn_alloc (r->heap_lo, r->heap_hi, want);
+  for (uint32_t i = 0u; q == NULL && i < r->nrgn; ++i)
+    q = rgn_alloc (r->rgn[i].lo, r->rgn[i].hi, want);
+  if (q != NULL || r->nrgn >= RT_HEAP_RGNS)
+    return q;
+  uint32_t got = 0u;
+  uint8_t* lo  = rv_heap_grow (want + 2u * (uint32_t)sizeof (blk_t), &got);
+  if (lo == NULL)
+    return NULL;
+  uint8_t* hi = rgn_init (lo, lo + (got & ~7u));
+  r->rgn[r->nrgn].lo = lo;
+  r->rgn[r->nrgn].hi = hi;
+  r->nrgn++;
+  return rgn_alloc (lo, hi, want);
 }
 
 void
@@ -212,7 +258,7 @@ _Znwj (size_t n) /* operator new */
 {
   void* q = malloc (n);
   if (!q)
-    rt_fatal ("out of memory in operator new (the slot heap is full)");
+    rt_fatal ("out of memory in operator new (the heap is full and cannot grow)");
   return q;
 }
 void*
