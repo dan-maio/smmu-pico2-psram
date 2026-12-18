@@ -21,7 +21,7 @@ the same or the other ISA. It describes the current tree (branch
   - `arm_sup` for ARM guests on the RISC-V root.
 - **Slot.** One of the 6 entries of the process table (`max_procs`,
   `os_config.json`): bookkeeping only. A process's memory is **one block
-  of the SRAM pool** (up to 276 KB on the ARM root, 228 KB on the RISC-V
+  of the SRAM pool** (up to 324 KB on the ARM root, 276 KB on the RISC-V
   root: it shares the SRAM arena with the TLB frames, `dynamic_design.md` §5.1):
   its globals, heap and main stack (its code too without PSRAM), sized
   from its `UNIX_APP_NEEDS` record or the defaults (16 KB stack, 8 KB heap).
@@ -302,7 +302,7 @@ is slower. `sys_vread` / `sys_vwrite` (one call per block) help most there.
 - **Memory cost:** `arm_sup` moved to `0x2007A000` and is now 20 KB
   (18,256 bytes used, built with `--gc-sections`).
   - The RISC-V root's RAM in `unix_rv.ld` went from 496 KB to 488 KB.
-  - Its µOS++ heap is 56,992 B now (up to `0x2007A000`). The boot
+  - Its µOS++ heap is 55,168 B now (up to `0x2007A000`). The boot
     and the self-test use at most 41,600 B of it (9.17).
 - **QEMU results:**
   - `cppdemo-arm.elf` reports 0 failed checks, and its heap is fully freed at
@@ -377,7 +377,7 @@ is slower. `sys_vread` / `sys_vwrite` (one call per block) help most there.
 
 ## 8. What the self-test covers on each root
 
-- **ARM root: 297 checks** with `--all` (296 and 1 skipped on the first
+- **ARM root: 300 checks** with `--all` (299 and 1 skipped on the first
   boot of an image). They include `cppdemo-arm.elf` and `cppeh-arm.elf`
   (native), `oper-arm.elf` + `oper-riscv.elf` (one native, one guest),
   `uosapi-arm.elf`, the µOS++ API (4 checks: the app, its exit, the OS
@@ -386,7 +386,7 @@ is slower. `sys_vread` / `sys_vwrite` (one call per block) help most there.
   per run; `sa`, `sb`, `cb`, `nl` run twice, `libraries.md`), one copy of
   `shp` per slot for each ISA, `rv_sup`'s flash part at the address
   it was linked for, and a C++ app that ends the hard way (an uncaught exception; out of memory in `new`, after `new (std::nothrow)` returned null), for each ISA: then another app in its slot and the app normally again (6 checks per ISA, plus 1 for the guest: its heap grew from Core 0 and all came back; plus 1 on the RISC-V root: no ended process keeps unwind tables). Memory placement (`dynamic_design.md` §10): 3 checks on the SRAM pool (small blocks at its top, a big block below them), 4 on the SRAM arena the pool shares with the TLB frames (§5.1) and 2 on the PSRAM fallback (ARM root).
-- **RISC-V root: 293 checks** with `--all` (289 and 4 skipped: the PSRAM
+- **RISC-V root: 296 checks** with `--all` (292 and 4 skipped: the PSRAM
   heap and the PSRAM fallback (3), which this root doesn't have, and on
   the first boot of an image the flash-cache hit). `cppdemo-arm.elf`, `cppeh-arm.elf` and the 9 ARM
   library test apps run as guests on Core 1 with `arm_sup`'s runtime; the
@@ -440,7 +440,7 @@ the cost.
 - **How to relax:** raise `max_procs` and `guest_max_tasks` together (up
   to 11). **ARM root:** 8 is built and tested on the board: 8 `case` apps
   take 164,352 B of the pool with PSRAM. **RISC-V root:** with 8, the two
-  extra process entries take about 8 KB from its µOS++ heap (56,992 B
+  extra process entries took about 8 KB from its µOS++ heap before their VRAM tables moved to PSRAM (§5.5 of `dynamic_design.md`; now about 2 KB) (56,992 B
   now, peak use 41,600 B), so it is left with about 49 KB: above the
   link's 46 KB floor, not tested on the board; 7 `case`
   apps fit at once (the self-test
@@ -455,7 +455,7 @@ PSRAM app area and only the globals, the heap and the stack use the pool.
 
 - **What:**
   - the sum of all running apps' blocks must fit in the pool (up to
-    276 KB on the ARM root, 228 KB on the RISC-V root);
+    324 KB on the ARM root, 276 KB on the RISC-V root);
   - without PSRAM, what the loader places (code, data, bss, unwind table)
     + heap + stack must fit in one free block, and so must the file.
 - **Why:**
@@ -671,7 +671,7 @@ PSRAM app area and only the globals, the heap and the stack use the pool.
 ### 9.17 The RISC-V root's heap budget
 
 - **What:** the RISC-V root's µOS++ heap is what's left between its
-  `.bss` + stacks and `arm_sup`. It is 56,992 B now (with `max_procs` 6),
+  `.bss` + stacks and `arm_sup`. It is 55,168 B now (with `max_procs` 6),
   and its peak use over the whole `--all` self-test is 41,600 B (printed
   as `OS heap: peak ...` before the totals).
 - **Why:**
@@ -724,5 +724,5 @@ PSRAM app area and only the globals, the heap and the stack use the pool.
    `app_entry`, then the destructors), since the libraries.
 3. **Step 2 memory (answered).** `arm_sup` grew to 18,256 bytes used in a
    20 KB area at `0x2007A000`. The RISC-V root's RAM went from 496 KB to
-   488 KB, and its µOS++ heap is 56,992 B now (up to `0x2007A000`):
+   488 KB, and its µOS++ heap is 55,168 B now (up to `0x2007A000`):
    enough to boot, but static buffers must stay small (9.17).

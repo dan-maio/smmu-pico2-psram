@@ -90,7 +90,27 @@ namespace
   volatile bool g_core1_mpu_done = false;
 
   /* 32 KB swap bitmap in SRAM: supports up to 262,144 x 4 KB = 1 GB swap! */
-  uint32_t g_swap_bitmap[TLB_MAX_SWAP_SLOTS / 32u];
+  /* The swap bitmap (one bit per 4 KB swap slot) is not in SRAM: it sits at
+   * the top of PSRAM, sized at init from the swap found (the PSRAM tier +
+   * the card's partition: 32 KB for 1 GB), and the PSRAM swap tier ends
+   * below it. It is touched once per swap-out / free, under the TLB lock,
+   * like the L2 tables (also in PSRAM). */
+  uint32_t* g_swap_bitmap       = nullptr;
+  uint32_t  g_swap_bitmap_words = 0u;
+
+  /* Reserve the bitmap for `slots` slots at the top of PSRAM; returns its
+   * size in bytes (a multiple of 4 KB: the PSRAM swap gives it up). */
+  uint32_t
+  swap_bitmap_reserve (uint32_t slots)
+  {
+    if (slots > TLB_MAX_SWAP_SLOTS)
+      slots = TLB_MAX_SWAP_SLOTS;
+    g_swap_bitmap_words = (slots + 31u) / 32u;
+    const uint32_t bytes
+        = (g_swap_bitmap_words * 4u + TLB_PAGE_SIZE - 1u) & ~(TLB_PAGE_SIZE - 1u);
+    g_swap_bitmap = reinterpret_cast<uint32_t*> (kPsramCached + (8u << 20) - bytes);
+    return bytes;
+  }
 
   tlb_backend_t       g_swap_be;
   tlb_backend_t       g_fast_be;
@@ -576,13 +596,16 @@ extern "C"
                                              : kPsramSwapBytes;
         if (bytes > kPsramSwapBytes)
           bytes = kPsramSwapBytes;
+        const uint32_t bm = swap_bitmap_reserve (kPsramSwapBytes >> TLB_PAGE_SHIFT);
+        if (bytes > kPsramSwapBytes - bm)
+          bytes = kPsramSwapBytes - bm;
         tlb_backend_memory_init (
             &g_swap_be, &g_psram_ctx,
             reinterpret_cast<void*> (kPsramUncached + kPsramSwapOff), bytes,
             false);
         tc.swap              = &g_swap_be;
         tc.swap_bitmap       = g_swap_bitmap;
-        tc.swap_bitmap_words = sizeof (g_swap_bitmap) / sizeof (g_swap_bitmap[0]);
+        tc.swap_bitmap_words = g_swap_bitmap_words;
       }
     else if (cfg->swap_kind == TLB_SWAP_SDCARD)
       {
@@ -605,9 +628,12 @@ extern "C"
                                : sd.swap_bytes;
         tlb_backend_sdcard_init (&g_swap_be, &g_sd_ctx, sd.swap_lba, swap_sz,
                                  0u);
+        if (!g_psram_ok)
+          return TLB_E_NOMEM; /* the swap bitmap is in PSRAM */
+        (void) swap_bitmap_reserve (swap_sz >> TLB_PAGE_SHIFT);
         tc.swap              = &g_swap_be;
         tc.swap_bitmap       = g_swap_bitmap;
-        tc.swap_bitmap_words = sizeof (g_swap_bitmap) / sizeof (g_swap_bitmap[0]);
+        tc.swap_bitmap_words = g_swap_bitmap_words;
         if (sd_out)
           *sd_out = sd;
       }
@@ -634,23 +660,22 @@ extern "C"
                                  0u);
         if (g_psram_ok)
           {
+            const uint32_t bm = swap_bitmap_reserve (
+                (kPsramSwapBytes >> TLB_PAGE_SHIFT) + (swap_sz >> TLB_PAGE_SHIFT));
             tlb_backend_memory_init (
                 &g_fast_be, &g_psram_ctx,
                 reinterpret_cast<void*> (kPsramUncached + kPsramSwapOff),
-                kPsramSwapBytes, false);
+                kPsramSwapBytes - bm, false);
             tlb_backend_tiered_init (&g_swap_be, &g_tiered_ctx, &g_fast_be,
                                      &g_slow_be);
             tc.fast_swap_slots = g_tiered_ctx.fast_size >> TLB_PAGE_SHIFT;
             g_tiered_active    = true;
           }
         else
-          {
-            g_swap_be       = g_slow_be;
-            g_tiered_active = false;
-          }
+          return TLB_E_NOMEM; /* the swap bitmap and the L2 tables need PSRAM */
         tc.swap              = &g_swap_be;
         tc.swap_bitmap       = g_swap_bitmap;
-        tc.swap_bitmap_words = sizeof (g_swap_bitmap) / sizeof (g_swap_bitmap[0]);
+        tc.swap_bitmap_words = g_swap_bitmap_words;
         if (sd_out)
           *sd_out = sd;
       }

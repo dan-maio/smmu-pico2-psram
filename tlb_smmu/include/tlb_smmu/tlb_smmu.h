@@ -70,10 +70,6 @@ extern "C" {
 #define TLB_MAX_SWAP_SLOTS 262144u /* 262,144 x 4 KB = 1 GB */
 #endif
 
-#ifndef TLB_MAX_VMAS
-#define TLB_MAX_VMAS 32u /* per address space */
-#endif
-
 #ifndef TLB_MAX_SPACES
 #define TLB_MAX_SPACES 16u
 #endif
@@ -174,18 +170,32 @@ typedef struct tlb_vma
   uint32_t             be_off;   /* byte offset in backend at start */
 } tlb_vma_t;
 
+/* VMAs per address space: as many as fit in one 2 KB table of the PSRAM
+ * table pool (85), taken at the space's first mapping. */
+#define TLB_MAX_VMAS ((uint32_t) (sizeof (tlb_l2_table_t) / sizeof (tlb_vma_t)))
+
+/* A space's L1 table (1.5 KB): taken from the PSRAM table pool (one 2 KB
+ * L2-table slot) at its first page-table entry; a space that never maps
+ * VRAM has none. */
+typedef struct tlb_l1
+{
+  tlb_l2_table_t* l2[TLB_L1_ENTRIES];    /* 256 x 4 B pointers -> 256 MB */
+  uint16_t        valid[TLB_L1_ENTRIES]; /* count of valid PTEs per L2 */
+} tlb_l1_t;
+
 /* -------------------------------------------------------------------------
  * Address Space (1 KB L1 directory + VMA table + unique ASID)
  * ------------------------------------------------------------------------- */
 
 typedef struct tlb_space
 {
-  tlb_l2_table_t* l1[TLB_L1_ENTRIES];  /* 1 KB: 256 x 4 B pointers -> 256 MB! */
-  uint16_t        l1_valid[TLB_L1_ENTRIES]; /* count of valid PTEs per L2 */
-  tlb_vma_t       vmas[TLB_MAX_VMAS];
+  /* Both in the PSRAM table pool, taken on first use (docs/dynamic_design.md
+   * 5.5): a space costs 16 B of SRAM, not 2.3 KB. */
+  tlb_l1_t*       l1t;                 /* null: no page-table entry yet */
+  tlb_vma_t*      vmas;                /* TLB_MAX_VMAS entries; null: no VMA yet */
   uint16_t        asid;                /* 0 = global kernel space; 1..65535 = private */
   uint8_t         in_use;
-  uint8_t         reserved;
+  uint8_t         vma_hw;              /* 1 + the highest VMA index in use: scans stop there */
   const char*     name;
   uint32_t        next_mmap_va;        /* bump hint for addr==NULL tlb_mmap */
 } tlb_space_t;

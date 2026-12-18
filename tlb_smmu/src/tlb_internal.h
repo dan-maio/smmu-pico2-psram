@@ -11,6 +11,11 @@
 
 #include <stdbool.h>
 
+/* A 2 KB table of the PSRAM table pool (an L2 table, a space's L1 table or
+ * its VMA table), zeroed; null when the pool is empty. Lock held. */
+void* tlb_table_alloc_l (void);
+void  tlb_table_free_l (void* t);
+
 #define TLB_TAG_INVALID 0xFFFFFFFFu
 
 /* Per-frame physical SRAM metadata. */

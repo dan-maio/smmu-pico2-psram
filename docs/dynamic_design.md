@@ -200,11 +200,41 @@ the link.
 - **VMAs** (32 × 24 B per space, always) become a list of blocks of 8.
 - **SHM regions** (16) become a list.
 
+*Implemented (L1 and VMAs): `tlb_space_t` keeps two pointers. Its L1
+table (256 L2 pointers + their counts, 1.5 KB, `tlb_l1_t`) is one 2 KB
+table of the PSRAM table pool, taken at the space's first page-table entry
+(under the TLB lock, like an L2 table: no allocator call in the fault
+path). Its VMA table is another, taken at its first mapping: up to 85
+VMAs instead of 32 (`TLB_MAX_VMAS` = what fits in one table), scanned only
+up to the highest one in use (`vma_hw`). `tlb_space_destroy` gives all of
+them back (and any L2 table left without a counted entry). A space costs
+16 B of SRAM, not 2.3 KB: a process-table entry went from 3,088 to 964 B
+on the ARM root (3,040 to 916 B on RISC-V), and the kernel's own space in
+`tlb_g` shrank too. A page walk now reads its L1 entry from PSRAM (cached,
+like the L2 tables). Self-test (3 checks): a new space holds no table; its
+first mapping takes the VMA table, its first page the L1 table and an L2
+table; destroyed, the 3 tables go back and its frame is free. The SHM
+regions are global (`tlb_shm.c`), not per space: left as they are.*
+
 ## 5.6 The swap bitmap sized from the card
 
 `g_swap_bitmap` is 32 KB of SRAM for a 1 GB partition, whatever the card.
 It becomes a block sized from the partition found at boot, in PSRAM (it is
 touched once per swap-out, not per access).
+
+*Implemented: the port reserves the bitmap at the top of PSRAM at init,
+sized from the swap it found (the PSRAM tier + the card's partition, at
+most `TLB_MAX_SWAP_SLOTS`: 32 KB for 1 GB, rounded up to 4 KB), and the
+PSRAM swap tier ends below it (32 KB less of it). Without PSRAM there is
+no swap, as there are no L2 tables. The PSRAM test at boot writes there
+before the TLB starts, `tlb_init` zeroes the bitmap after.*
+
+**Where the SRAM went (§5.5 + §5.6).** 32 KB (the bitmap) + about 15 KB
+(6 entries and the kernel's space) on each root: 48 KB went to the arena
+(`sram_pool_kb_arm` 212 → 260, `sram_pool_kb_riscv` 164 → 212). The arena
+is now 388 KB on the ARM root (97 frames), 340 KB on the RISC-V root (85);
+the pool can hold up to 324 / 276 KB. Left: 976 B above the ARM stack, a
+55,168 B µOS++ heap on RISC-V (peak use 41,600 B).
 
 ## 5.7 Guests
 

@@ -200,7 +200,15 @@ tlb_pte_get_l (tlb_space_t* sp, uint32_t vpn, bool create)
   if (l1_i >= TLB_L1_ENTRIES)
     return NULL;
 
-  tlb_l2_table_t* l2 = sp->l1[l1_i];
+  if (!sp->l1t)
+    {
+      if (!create)
+        return NULL;
+      sp->l1t = (tlb_l1_t*)l2_alloc_l ();
+      if (!sp->l1t)
+        return NULL;
+    }
+  tlb_l2_table_t* l2 = sp->l1t->l2[l1_i];
   if (!l2)
     {
       if (!create)
@@ -208,24 +216,40 @@ tlb_pte_get_l (tlb_space_t* sp, uint32_t vpn, bool create)
       l2 = l2_alloc_l ();
       if (!l2)
         return NULL;
-      sp->l1[l1_i]       = l2;
-      sp->l1_valid[l1_i] = 0u;
+      sp->l1t->l2[l1_i]    = l2;
+      sp->l1t->valid[l1_i] = 0u;
     }
   return &l2->pte[l2_i];
+}
+
+_Static_assert (sizeof (tlb_l1_t) <= sizeof (tlb_l2_table_t),
+                "a space's L1 table fits in one table of the PSRAM pool");
+_Static_assert (TLB_MAX_VMAS <= 255u, "vma_hw is a uint8_t");
+
+void*
+tlb_table_alloc_l (void)
+{
+  return l2_alloc_l ();
+}
+
+void
+tlb_table_free_l (void* t)
+{
+  l2_free_l ((tlb_l2_table_t*)t);
 }
 
 void
 tlb_pte_release_l (tlb_space_t* sp, uint32_t vpn)
 {
   uint32_t l1_i = vpn >> TLB_L2_BITS;
-  if (l1_i >= TLB_L1_ENTRIES || !sp->l1[l1_i])
+  if (l1_i >= TLB_L1_ENTRIES || !sp->l1t || !sp->l1t->l2[l1_i])
     return;
-  if (sp->l1_valid[l1_i] > 0u)
-    sp->l1_valid[l1_i]--;
-  if (sp->l1_valid[l1_i] == 0u)
+  if (sp->l1t->valid[l1_i] > 0u)
+    sp->l1t->valid[l1_i]--;
+  if (sp->l1t->valid[l1_i] == 0u)
     {
-      l2_free_l (sp->l1[l1_i]);
-      sp->l1[l1_i] = NULL;
+      l2_free_l (sp->l1t->l2[l1_i]);
+      sp->l1t->l2[l1_i] = NULL;
     }
 }
 
@@ -628,7 +652,7 @@ tlb_touch_l (tlb_space_t* sp_hint, uint32_t va, bool write,
           pte->src_kind = vma->src_kind;
           pte->frame    = 0u;
           pte->backing  = 0u;
-          owner->l1_valid[vpn >> TLB_L2_BITS]++;
+          owner->l1t->valid[vpn >> TLB_L2_BITS]++;
         }
       else
         {
@@ -655,7 +679,7 @@ tlb_touch_l (tlb_space_t* sp_hint, uint32_t va, bool write,
               pte->src_kind = gvma->src_kind;
               pte->frame    = 0u;
               pte->backing  = 0u;
-              G.global.l1_valid[vpn >> TLB_L2_BITS]++;
+              G.global.l1t->valid[vpn >> TLB_L2_BITS]++;
             }
         }
     }
@@ -1013,12 +1037,12 @@ tlb_map_range_l (tlb_space_t* sp, uint32_t va, uint32_t len, uint32_t prot,
   while (vpn < end_vpn)
     {
       uint32_t l1_i = vpn >> TLB_L2_BITS;
-      if (!sp->l1[l1_i])
+      if (!sp->l1t || !sp->l1t->l2[l1_i])
         {
           vpn = (l1_i + 1u) << TLB_L2_BITS;
           continue;
         }
-      tlb_pte_t* pte = &sp->l1[l1_i]->pte[vpn & TLB_L2_MASK];
+      tlb_pte_t* pte = &sp->l1t->l2[l1_i]->pte[vpn & TLB_L2_MASK];
       if (pte->flags & TLB_PTE_VALID)
         {
           tlb_shootdown_page_l (sp->asid, vpn);
@@ -1048,12 +1072,12 @@ tlb_unmap_range_l (tlb_space_t* sp, uint32_t va, uint32_t len)
   while (vpn < end_vpn)
     {
       uint32_t l1_i = vpn >> TLB_L2_BITS;
-      if (!sp->l1[l1_i])
+      if (!sp->l1t || !sp->l1t->l2[l1_i])
         {
           vpn = (l1_i + 1u) << TLB_L2_BITS;
           continue;
         }
-      tlb_pte_t* pte = &sp->l1[l1_i]->pte[vpn & TLB_L2_MASK];
+      tlb_pte_t* pte = &sp->l1t->l2[l1_i]->pte[vpn & TLB_L2_MASK];
       if (pte->flags & TLB_PTE_VALID)
         {
           tlb_shootdown_page_l (sp->asid, vpn);
@@ -1084,7 +1108,7 @@ tlb_protect_range_l (tlb_space_t* sp, uint32_t va, uint32_t len, uint32_t prot)
     return TLB_E_INVAL;
 
   /* Update VMA protections for any untouched lazy pages in [va, va + len). */
-  for (uint32_t i = 0u; i < TLB_MAX_VMAS; ++i)
+  for (uint32_t i = 0u; i < sp->vma_hw; ++i)
     {
       tlb_vma_t* v = &sp->vmas[i];
       if (v->in_use && va <= v->start && (va + len) >= v->end)
@@ -1097,12 +1121,12 @@ tlb_protect_range_l (tlb_space_t* sp, uint32_t va, uint32_t len, uint32_t prot)
   while (vpn < end_vpn)
     {
       uint32_t l1_i = vpn >> TLB_L2_BITS;
-      if (!sp->l1[l1_i])
+      if (!sp->l1t || !sp->l1t->l2[l1_i])
         {
           vpn = (l1_i + 1u) << TLB_L2_BITS;
           continue;
         }
-      tlb_pte_t* pte = &sp->l1[l1_i]->pte[vpn & TLB_L2_MASK];
+      tlb_pte_t* pte = &sp->l1t->l2[l1_i]->pte[vpn & TLB_L2_MASK];
       if (pte->flags & TLB_PTE_VALID)
         {
           pte->flags &= (uint8_t)~(TLB_PTE_READ | TLB_PTE_WRITE);
@@ -1262,13 +1286,29 @@ tlb_space_destroy (tlb_space_t* sp)
   if (!sp || sp == &G.global || !G.ready)
     return;
   uint32_t s = tlb_port_lock ();
-  for (uint32_t l1 = 0u; l1 < TLB_L1_ENTRIES; ++l1)
+  for (uint32_t l1 = 0u; sp->l1t && l1 < TLB_L1_ENTRIES; ++l1)
     {
-      if (!sp->l1[l1])
+      if (!sp->l1t->l2[l1])
         continue;
       uint32_t base_va = G.cfg.window_base
                          + ((l1 << TLB_L2_BITS) << TLB_PAGE_SHIFT);
       tlb_unmap_range_l (sp, base_va, TLB_L2_ENTRIES << TLB_PAGE_SHIFT);
+    }
+  /* Its tables back to the PSRAM pool: an L2 table left without a counted
+   * entry, the L1 table, the VMA table. */
+  if (sp->l1t)
+    {
+      for (uint32_t l1 = 0u; l1 < TLB_L1_ENTRIES; ++l1)
+        if (sp->l1t->l2[l1])
+          l2_free_l (sp->l1t->l2[l1]);
+      l2_free_l ((tlb_l2_table_t*)sp->l1t);
+      sp->l1t = NULL;
+    }
+  if (sp->vmas)
+    {
+      l2_free_l ((tlb_l2_table_t*)sp->vmas);
+      sp->vmas   = NULL;
+      sp->vma_hw = 0u;
     }
   tlb_flush_asid_l (sp->asid);
   for (unsigned c = 0u; c < TLB_MAX_CPUS; ++c)

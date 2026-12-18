@@ -15,7 +15,7 @@ the 512 KB **PSRAM app area** at `0x11080000` (256 KB for loaded code,
 limited by SRAM (Section 6.4); `free` shows the flash (kernel image, app
 store) and the app area. **Step 2 is implemented**: up to 6 apps at once,
 each taking what it needs (globals, heap, stacks) from an **SRAM pool**
-(up to 276 KB on ARM, 228 KB on RISC-V: one SRAM arena it shares with the
+(up to 324 KB on ARM, 276 KB on RISC-V: one SRAM arena it shares with the
 TLB frames, `docs/dynamic_design.md`) instead of a fixed slot; an app may
 declare its needs with `UNIX_APP_NEEDS` (`docs/new_app.md`). Also new on this branch: **libraries** (`.lib`
 files found by symbol at `exec`, `docs/libraries.md`), the **µOS++ API**
@@ -350,7 +350,7 @@ else it reads it into the PSRAM app area (its 256 KB code part at `0x11080000`),
 code there and its globals, heap and main stack in a block of the SRAM pool;
 without PSRAM it reads it into the pool's largest free block and places
 everything there, so the file must fit in that block (at most the pool:
-276 KB on ARM, 228 KB on RISC-V). The build refuses a seeded app bigger
+324 KB on ARM, 276 KB on RISC-V). The build refuses a seeded app bigger
 than the root's pool − 1 byte. Half of them are for the other ISA, so they are built with custom
 commands that call both compilers from `xpacks/.bin`: `app_elf()` builds
 libunix for both ISAs, links each app with it (`gcc -r`, `apps/app_elf.ld`)
@@ -419,12 +419,12 @@ string; each key has a `doc` line.
 |---|---|---|
 | `frames_kb` | `128` | SRAM page frames of the TLB (4 KB each); with the pool, one SRAM arena |
 | `frames_min_kb` | `64` | the TLB's floor in the arena: what it keeps however much the pool takes |
-| `max_procs` | `6` | apps running at once: each has a process-table entry (3,088 B on ARM, 3,040 B on RISC-V) and takes its memory from the SRAM pool |
+| `max_procs` | `6` | apps running at once: each has a process-table entry (964 B on ARM, 916 B on RISC-V: its VRAM tables are in PSRAM, taken when it maps something) and takes its memory from the SRAM pool |
 | `default_stack_kb` | `16` | main-thread stack of an app that declares none (`UNIX_APP_NEEDS`, `docs/new_app.md`) |
 | `thread_stack_kb` | `4` | second-thread stack of an app that declares none; taken from the pool at `thread_create` |
 | `default_heap_kb` | `8` | heap of an app that declares none (both ISAs) |
 | `uos_threads_per_proc` | `2` | threads an app may create through the µOS++ API (ARM root), besides its main and second threads; their stacks come from its heap (`docs/psram_flash_apps_design.md`, "The µOS++ API for apps"). libtlb_smmu gets `max_procs × (2 + this)` thread binds: 24 |
-| `sram_pool_kb_arm`, `sram_pool_kb_riscv` | `212`, `164` | the SRAM pool of each root: every app's block (globals, heap, main stack; its code too without PSRAM), second-thread stacks, and the `rx` / `tx` buffer. Smaller on RISC-V, which keeps the rest of RAM for its µOS++ heap |
+| `sram_pool_kb_arm`, `sram_pool_kb_riscv` | `260`, `212` | the SRAM pool of each root: every app's block (globals, heap, main stack; its code too without PSRAM), second-thread stacks, and the `rx` / `tx` buffer. Smaller on RISC-V, which keeps the rest of RAM for its µOS++ heap |
 | `guest_max_tasks` | `6` | mailbox task slots for guests on Core 1: a guest uses the one of its process's table index, so at least `max_procs`; at most 11 (the 1 KB mailbox) |
 | `app_area_base`, `app_area_kb` | `"0x11080000"`, `512` | the PSRAM app area (inside PSRAM's free gap `0x11080000`–`0x110FFFFF`): its last 256 KB hold the globals of the apps cached in flash (`Cache Data`), the rest the code of loaded apps |
 | `app_area_align`, `app_area_blocks` | `32`, `96` | app-area block alignment, blocks in use at once |
@@ -449,7 +449,7 @@ run time that a value suits the apps:
 
 **The SRAM budget.** The fixed costs are the SRAM arena (`frames_kb` + the
 pool of the root: the TLB uses what the pool does not hold, at least
-`frames_min_kb`), and `max_procs` table entries (3,088 B each on ARM, 3,040 B on
+`frames_min_kb`), and `max_procs` table entries (964 B each on ARM, 916 B on
 RISC-V). The pool is shared at run time: an app takes one block of
 what it places (its globals; its code too without PSRAM) + its heap + its
 main stack, and one more block for its second thread's stack while that
@@ -460,8 +460,8 @@ largest free block. What is left with today's values (the `--all` build):
 
 | Root | Spare SRAM | So |
 |---|---|---|
-| ARM | 1,296 B above the stack top (RAM ends at `0x2007C000`; the µOS++ heap is 32 KB, the boot stack 8 KB, `unix.ld`; its peak use over the self-test is 27,120 B) | nothing more: the rest went to the arena (340 KB) |
-| RISC-V | the µOS++ heap is the rest of RAM: 56,976 B; its peak use over the self-test is 41,600 B (its threads' stacks; below that it stops with `bad_alloc`), and the link refuses less than 46 KB | about 10 KB to spend on pool or frames |
+| ARM | 976 B above the stack top (RAM ends at `0x2007C000`; the µOS++ heap is 32 KB, the boot stack 8 KB, `unix.ld`; its peak use over the self-test is 27,120 B) | nothing more: the rest went to the arena (388 KB) |
+| RISC-V | the µOS++ heap is the rest of RAM: 55,168 B; its peak use over the self-test is 41,600 B (its threads' stacks; below that it stops with `bad_alloc`), and the link refuses less than 46 KB | about 10 KB to spend on pool or frames |
 
 The RISC-V heap is used at run time (µOS++, `new`). The ARM root runs
 with 32 KB (its shell thread has a 16 KB stack from it); the RISC-V root
@@ -472,7 +472,7 @@ is tested with about 45 KB. Spend that margin with care.
 | Key | Change freely? | What a change does |
 |---|---|---|
 | `frames_kb` | yes, within the SRAM budget | fewer frames: more VRAM pages swapped to PSRAM/SD (slower); more: less SRAM for the rest. The boot self-test, `mux.py --test` and `test-shell.py` follow the value (they check that all frames are free, `N/N`) |
-| `max_procs` | yes, 3 to 11 | set `guest_max_tasks` to the same value (configure stops if it is smaller; at most 11, the mailbox). Each process costs a table entry (about 3 KB of SRAM; on RISC-V it comes off the µOS++ heap), `2 + uos_threads_per_proc` thread binds and 2 unwind-table entries (`DL_EXIDX_MAX`, sized by the build). More processes do not make the pool bigger: they share it. **8, ARM root:** tested on the board (`--all`: 186 pass, 8 apps at once; with PSRAM 8 `case` apps take 164,352 B of the pool). **8, RISC-V root:** the two extra entries take 8 KB of its µOS++ heap (44,976 to 36,720 B) and the boot stops with `bad_alloc`; lower `sram_pool_kb_riscv` to about 156 KB, and the self-test then spawns the 7 `case` apps the pool holds (it spawns as many as fit, up to `max_procs`). Without PSRAM an app's code is in its block too, so it spawns 6. Above 8, an app gets no `mux` terminal (8 channels). Below 3 the tests fail. 6 is the default, tested on both roots |
+| `max_procs` | yes, 3 to 11 | set `guest_max_tasks` to the same value (configure stops if it is smaller; at most 11, the mailbox). Each process costs a table entry (about 1 KB of SRAM; on RISC-V it comes off the µOS++ heap), `2 + uos_threads_per_proc` thread binds and 2 unwind-table entries (`DL_EXIDX_MAX`, sized by the build). More processes do not make the pool bigger: they share it. **8, ARM root:** tested on the board (`--all`: 186 pass, 8 apps at once; with PSRAM 8 `case` apps take 164,352 B of the pool). **8, RISC-V root** (measured when an entry was about 3 KB, before its VRAM tables moved to PSRAM; now the two extra entries take about 2 KB, not tested): the two extra entries took 8 KB of its µOS++ heap (44,976 to 36,720 B) and the boot stopped with `bad_alloc`; lower `sram_pool_kb_riscv` to about 156 KB, and the self-test then spawns the 7 `case` apps the pool holds (it spawns as many as fit, up to `max_procs`). Without PSRAM an app's code is in its block too, so it spawns 6. Above 8, an app gets no `mux` terminal (8 channels). Below 3 the tests fail. 6 is the default, tested on both roots |
 | `default_stack_kb` | with care | the main-thread stack of every app that declares none, native or guest. The built-in apps are tested with 16 KB; a stack overflow is not caught at build time and can corrupt memory at run time |
 | `thread_stack_kb` | with care | the second thread of a native app that declares none (`tpc-arm`, the two-thread tests); tested with 4 KB, same risk |
 | `default_heap_kb` | with care | the heap of an ARM app that declares none: `new` / `malloc` fail when it is full. The built-in apps are tested with 8 KB (`uosapi-arm.elf` declares 16 KB) |
@@ -497,7 +497,7 @@ the mailbox (`0x2007A000` / `0x2007C000` up; `rv_sup`'s flash part at `0x103F000
 
 **After a change:** build both roots (`cmake --build --preset arm`,
 `--preset riscv`), which runs the three checks, then the boot self-test
-(`./shell.sh --root arm --all`: 297 checks, 0 fail; `--root riscv`: 293) and `--test` on the board.
+(`./shell.sh --root arm --all`: 300 checks, 0 fail; `--root riscv`: 296) and `--test` on the board.
 
 ## 6.7 What a build leaves
 
@@ -582,7 +582,7 @@ image is byte-identical whatever folder the project is in.
 
   | Image | ARM root | RISC-V root |
   |---|---|---|
-  | `--all` (52 apps + 34 libraries; `--test` implies it) | 297 (296 and 1 skipped on the first boot of an image) | 293 (289 and 4 skipped: the PSRAM heap and the PSRAM fallback, which the RISC-V root doesn't have, and on the first boot the flash-cache hit) |
+  | `--all` (52 apps + 34 libraries; `--test` implies it) | 300 (299 and 1 skipped on the first boot of an image) | 296 (292 and 4 skipped: the PSRAM heap and the PSRAM fallback, which the RISC-V root doesn't have, and on the first boot the flash-cache hit) |
   | 16 built-in apps (`--apps all`) | 80, 31 skipped (expected) | 77, 27 skipped |
   | no apps (the default) | 20, 75 skipped | 17, 71 skipped |
 
@@ -681,7 +681,7 @@ The result is printed as `[PASS]` / `[FAIL]` lines per check, then a summary.
 
 | Order | Test | What it checks |
 |---|---|---|
-| 1 | `mux.py --test` | It waits for the idle prompt (after a flash or a reset, the boot self-test runs first), then switches to framed mode (`mux on`). It checks that `exec` of the two-thread app returns at once, that `ps` and `kill` work (`cpus=0+1`), and that three apps at once (`spawn hello-arm.elf vmem-arm.elf <smp>`) each open and close a window. It also checks the cross-ISA shared-memory ring of `prod-arm.elf` / `cons-arm.elf` on `ipc0`, and `shm rm`. It checks that the headless `quiet-arm.elf` opens no window and writes `/XXX.TXT`, then the keyboard input of a window (`case-arm.elf`), and that `free` shows all frames free (`N/N`: 85/85 on ARM, 73/73 on RISC-V) and 0 SD errors. At the end it switches back with `mux off`. |
+| 1 | `mux.py --test` | It waits for the idle prompt (after a flash or a reset, the boot self-test runs first), then switches to framed mode (`mux on`). It checks that `exec` of the two-thread app returns at once, that `ps` and `kill` work (`cpus=0+1`), and that three apps at once (`spawn hello-arm.elf vmem-arm.elf <smp>`) each open and close a window. It also checks the cross-ISA shared-memory ring of `prod-arm.elf` / `cons-arm.elf` on `ipc0`, and `shm rm`. It checks that the headless `quiet-arm.elf` opens no window and writes `/XXX.TXT`, then the keyboard input of a window (`case-arm.elf`), and that `free` shows all frames free (`N/N`: 97/97 on ARM, 85/85 on RISC-V) and 0 SD errors. At the end it switches back with `mux off`. |
 | 2 | `test-shell.py` | Plain mode. It checks the shell commands: `help`, `uname`, `echo`, `ls`, then `write` / `cat` / `rm` on FAT32. Then the apps: `exec hello-arm.elf` and `wait` (exit `0x100` + ASID, `/HELLO.LOG`), `kill <smp>` (both cores), `spawn prod-arm.elf cons-arm.elf` with `shm` and `kill`, three apps with `kill all`. Then `vtest` (16 MiB `new[]` / `delete[]` + 16 MiB `.vram_bss`), `ps`, `free`, an unknown command, and line editing (backspace, Left arrow, Up-arrow history). |
 
 Both tests use the ARM apps `hello-arm vmem-arm prod-arm cons-arm quiet-arm case-arm`, and the

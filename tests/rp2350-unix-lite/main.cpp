@@ -6655,7 +6655,7 @@ guest_proxy_func (void*)
                   {
                     uint32_t va = b->rpc_a0;
                     ret         = 0;
-                    for (unsigned v = 0u; v < TLB_MAX_VMAS; ++v)
+                    for (unsigned v = 0u; v < p->space.vma_hw; ++v)
                       {
                         if (p->space.vmas[v].in_use
                             && p->space.vmas[v].start == va)
@@ -11094,6 +11094,38 @@ os_main (int argc, char* argv[])
       check (same && st4.lent_frames == 0u && st4.evictions > st0.evictions,
              "arena: frames in use under a pool block: their pages evicted, and read back intact");
     }
+  /* An address space's tables (docs/dynamic_design.md 5.5): none until it
+   * maps something; its VMA table at its first mapping, its L1 table and
+   * an L2 table at its first page; all back to the PSRAM table pool, and
+   * its frame free, when it is destroyed. */
+  {
+    tlb_space_t sp;
+    tlb_stats_t t0, t1, t2, t3, t4;
+    tlb_stats_get (&t0);
+    const bool ok0 = tlb_space_init (&sp, "tabletest") == TLB_OK;
+    tlb_stats_get (&t1);
+    check (ok0 && sp.l1t == nullptr && sp.vmas == nullptr && t1.l2_in_use == t0.l2_in_use,
+           "tables: a new address space holds no PSRAM table (16 B of SRAM, not 2.3 KB)");
+    void* const va = ok0 ? tlb_mmap_in (&sp, nullptr, 4096u, TLB_PROT_RW,
+                                        TLB_MAP_ANON | TLB_MAP_PRIVATE, nullptr, 0u)
+                         : TLB_MAP_FAILED;
+    tlb_stats_get (&t2);
+    const uint32_t vin = 0x7AB1E5u;
+    uint32_t       vout = 0u;
+    const bool     rw   = va != TLB_MAP_FAILED
+                    && tlb_write (&sp, reinterpret_cast<uint32_t> (va), &vin, 4u) == TLB_OK
+                    && tlb_read (&sp, reinterpret_cast<uint32_t> (va), &vout, 4u) == TLB_OK;
+    tlb_stats_get (&t3);
+    check (va != TLB_MAP_FAILED && sp.vmas != nullptr && t2.l2_in_use == t0.l2_in_use + 1u && rw
+               && vout == vin && sp.l1t != nullptr && t3.l2_in_use == t0.l2_in_use + 3u,
+           "tables: first mapping takes the VMA table; first page its L1 + an L2 table");
+    if (ok0)
+      tlb_space_destroy (&sp);
+    tlb_stats_get (&t4);
+    check (ok0 && sp.l1t == nullptr && sp.vmas == nullptr && t4.l2_in_use == t0.l2_in_use
+               && t4.free_frames == t0.free_frames,
+           "tables: destroyed, its 3 tables go back to the PSRAM pool and its frame is free");
+  }
   /* The PSRAM fallback (ARM root): with only 4 KB of the pool free, a
    * process's 32 KB globals + heap block goes to the PSRAM heap area and
    * its stack still to the pool; freed, both areas are as before. */

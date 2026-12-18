@@ -49,7 +49,7 @@ What every app gets, whichever ISA it is written for and whichever root is
 running:
 
 - its own private **255 MB virtual address space** at `0x60000000`, backed
-  by the SRAM frames the processes leave (one arena with the process pool: 340 KB idle on ARM, 292 KB on RISC-V, at least 64 KB), a **QSPI PSRAM fast swap tier** (5.5 MB on the ARM root, 6.5 MB on the RISC-V root; auto-tuned to
+  by the SRAM frames the processes leave (one arena with the process pool: 388 KB idle on ARM, 340 KB on RISC-V, at least 64 KB), a **QSPI PSRAM fast swap tier** (5.5 MB on the ARM root, 6.5 MB on the RISC-V root; auto-tuned to
   **125.0 MHz** with 32-bit RP2350 DMA: **56 MB/s wr / 45 MB/s rd**), and
   **1 GB of cold swap on the microSD card** (SPI1 @ 41.66 MHz default, or
   opt-in PIO0 4-bit SDIO @ 41.66 MHz), provided by the software MMU library
@@ -112,7 +112,7 @@ reset the probe's internal UART ring buffer automatically on open (Section 6.5.8
 | CMake preset → build folder | `arm` → `build/arm/` | `riscv` → `build/riscv/` |
 | ELF | `rp2350-unix-lite.elf` | `rp2350-unix-mixt-rv.elf` |
 | Boot self-test with the 16 built-in apps (board, 250 MHz) | **71/71 PASS** before steps 3–5 (`0` SD err, `32/32` frames free); steps 3–5 add 3 checks that need no other app | **71/71 PASS** before steps 3–5 (`0` SD err, `32/32` frames free); the same 3 checks added |
-| Boot self-test with all 52 apps and 34 libraries, `--all` (board, 250 MHz) | **297 checks** (296 pass and 1 skipped on the first boot of an image: the SRAM pool placement, the SRAM arena shared with the TLB frames and the PSRAM fallback, uosapi-arm, the growing heap, the flash code cache and data files, the µOS++ API, the 18 library test apps, the RISC-V ones as guests with `rv_sup`'s C++ runtime, a C++ app's hard end) | **293 checks** (289 pass and 4 skipped (no PSRAM heap area; the first-boot cache hit): cppdemo-arm, cppeh-arm and the ARM library test apps as guests with `arm_sup`'s C++ runtime; the native RISC-V C++ apps with the kernel's; the flash code cache and data files) |
+| Boot self-test with all 52 apps and 34 libraries, `--all` (board, 250 MHz) | **300 checks** (299 pass and 1 skipped on the first boot of an image: the SRAM pool placement, the SRAM arena shared with the TLB frames and the PSRAM fallback, uosapi-arm, the growing heap, the flash code cache and data files, the µOS++ API, the 18 library test apps, the RISC-V ones as guests with `rv_sup`'s C++ runtime, a C++ app's hard end) | **296 checks** (292 pass and 4 skipped (no PSRAM heap area; the first-boot cache hit): cppdemo-arm, cppeh-arm and the ARM library test apps as guests with `arm_sup`'s C++ runtime; the native RISC-V C++ apps with the kernel's; the flash code cache and data files) |
 | `mux.py --test` / `test-shell.py` (board) | PASS / 26 of 26 | PASS / 26 of 26 |
 
 Both roots share the guest mailbox at `0x2007F000` (1 KB) and the guest
@@ -127,14 +127,14 @@ The CMake images of this folder were flashed and used on the board with
 **SRAM use** (the CMake builds, `--all`). ARM root: RAM is 496 KB
 (`0x20000000`–`0x2007C000`; the top 16 KB are for the RISC-V guest
 supervisor, 8 KB, the mailbox and its stack). `.data` + `.bss` end at
-`0x20071AF0`, then the 32 KB µOS++ heap and the 8 KB stack, top
-`0x2007BAF0`: 1,296 B stay free. RISC-V root: RAM is 488 KB
+`0x20071C30`, then the 32 KB µOS++ heap and the 8 KB stack, top
+`0x2007BC30`: 976 B stay free. RISC-V root: RAM is 488 KB
 (`0x20000000`–`0x2007A000`; the top 24 KB are `arm_sup`, 20 KB with the C++
 runtime of ARM guests, the mailbox and its stack). `.data` + `.bss` end,
 then the irq and boot stacks (16 KB), and the rest is the
-µOS++ heap: 56,992 B (up to `0x2007A000`; peak use 41,600 B). The kernel code stays in
+µOS++ heap: 55,168 B (up to `0x2007A000`; peak use 41,600 B). The kernel code stays in
 flash on both. The apps' memory is the SRAM pool inside `.bss`: one arena with the TLB
-frames (`s_sram`, 340 KB on ARM, 292 KB on RISC-V), of which the pool may
+frames (`s_sram`, 388 KB on ARM, 340 KB on RISC-V), of which the pool may
 take all but the TLB's 64 KB floor; per process a globals + heap block and
 a main-stack block (one block with its code without PSRAM) and the
 second-thread stacks; the process

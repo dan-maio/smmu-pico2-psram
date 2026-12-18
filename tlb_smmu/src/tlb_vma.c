@@ -27,7 +27,7 @@ tlb_vma_find_l (tlb_space_t* sp, uint32_t va)
 {
   if (!sp)
     return NULL;
-  for (uint32_t i = 0u; i < TLB_MAX_VMAS; ++i)
+  for (uint32_t i = 0u; i < sp->vma_hw; ++i)
     {
       tlb_vma_t* v = &sp->vmas[i];
       if (v->in_use && va >= v->start && va < v->end)
@@ -39,7 +39,7 @@ tlb_vma_find_l (tlb_space_t* sp, uint32_t va)
 static bool
 vma_overlaps_l (const tlb_space_t* sp, uint32_t start, uint32_t end)
 {
-  for (uint32_t i = 0u; i < TLB_MAX_VMAS; ++i)
+  for (uint32_t i = 0u; i < sp->vma_hw; ++i)
     {
       const tlb_vma_t* v = &sp->vmas[i];
       if (v->in_use && start < v->end && v->start < end)
@@ -53,9 +53,18 @@ tlb_vma_add_l (tlb_space_t* sp, uint32_t start, uint32_t end, uint8_t prot,
                uint8_t src_kind, bool shared, const void* direct,
                const tlb_backend_t* backend, uint32_t be_off)
 {
-  /* Replace exact-matching slot or claim first free slot. */
+  /* Its VMA table: from the PSRAM table pool at its first VMA. */
+  if (!sp->vmas)
+    {
+      sp->vmas   = (tlb_vma_t*)tlb_table_alloc_l ();
+      sp->vma_hw = 0u;
+      if (!sp->vmas)
+        return TLB_E_NOMEM;
+    }
+  /* Replace exact-matching slot or claim first free slot (past the last
+   * one in use, if none below it is free). */
   tlb_vma_t* free_slot = NULL;
-  for (uint32_t i = 0u; i < TLB_MAX_VMAS; ++i)
+  for (uint32_t i = 0u; i < sp->vma_hw; ++i)
     {
       tlb_vma_t* v = &sp->vmas[i];
       if (!v->in_use && !free_slot)
@@ -67,7 +76,13 @@ tlb_vma_add_l (tlb_space_t* sp, uint32_t start, uint32_t end, uint8_t prot,
         }
     }
   if (!free_slot)
-    return TLB_E_NOMEM;
+    {
+      if (sp->vma_hw >= TLB_MAX_VMAS)
+        return TLB_E_NOMEM;
+      free_slot = &sp->vmas[sp->vma_hw];
+    }
+  if ((uint32_t)(free_slot - sp->vmas) >= sp->vma_hw)
+    sp->vma_hw = (uint8_t)(free_slot - sp->vmas + 1);
 
   free_slot->start    = start;
   free_slot->end      = end;
@@ -84,7 +99,7 @@ tlb_vma_add_l (tlb_space_t* sp, uint32_t start, uint32_t end, uint8_t prot,
 void
 tlb_vma_remove_l (tlb_space_t* sp, uint32_t start, uint32_t end)
 {
-  for (uint32_t i = 0u; i < TLB_MAX_VMAS; ++i)
+  for (uint32_t i = 0u; i < sp->vma_hw; ++i)
     {
       tlb_vma_t* v = &sp->vmas[i];
       if (!v->in_use)
@@ -102,6 +117,9 @@ tlb_vma_remove_l (tlb_space_t* sp, uint32_t start, uint32_t end)
       else if (start > v->start && start < v->end && end >= v->end)
         v->end = start;
     }
+  /* The table stays (freed with the space); scans stop sooner. */
+  while (sp->vma_hw > 0u && !sp->vmas[sp->vma_hw - 1u].in_use)
+    sp->vma_hw--;
 }
 
 /* First-fit virtual hole search in [window_base, window_base + window_size).
@@ -130,7 +148,7 @@ find_free_va_l (tlb_space_t* sp, uint32_t need_len)
         {
           /* Find highest overlapping VMA end to skip past it in O(VMAS). */
           uint32_t next_jump = 0u;
-          for (uint32_t i = 0u; i < TLB_MAX_VMAS; ++i)
+          for (uint32_t i = 0u; i < sp->vma_hw; ++i)
             {
               const tlb_vma_t* v = &sp->vmas[i];
               /* Keep at least 1 guard page after every VMA when auto-placing. */
