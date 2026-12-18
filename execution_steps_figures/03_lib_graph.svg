@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1180" height="580" viewBox="0 0 1180 580">
+<defs><marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#475569"/></marker><marker id="arrred" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#C94A46"/></marker><marker id="arrgreen" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#2E8B57"/></marker></defs>
+<rect width="100%" height="100%" fill="#FFFFFF"/>
+<text x="590.0" y="34" font-family="DejaVu Sans,sans-serif" font-size="22" font-weight="bold" fill="#111827" text-anchor="middle">Step 3 — Libraries: discovery, closure, shared vs per-app, cycles</text>
+<rect x="30" y="70" width="340" height="120" rx="12" ry="12" fill="#E8F1FB" stroke="#2F6FAB" stroke-width="2"/>
+<text x="200.0" y="98" font-family="DejaVu Sans,sans-serif" font-size="16" font-weight="bold" fill="#2F6FAB" text-anchor="middle">lib_scan inputs</text>
+<text x="200.0" y="122" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1F2937" text-anchor="middle">app undefined symbols</text>
+<text x="200.0" y="139" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1F2937" text-anchor="middle">minus OS/supervisor exports</text>
+<text x="200.0" y="156" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1F2937" text-anchor="middle">card files *-arm.lib / *-riscv.lib (≤24)</text>
+<rect x="420" y="70" width="340" height="120" rx="12" ry="12" fill="#FFF4DD" stroke="#C98A1B" stroke-width="2"/>
+<text x="590.0" y="98" font-family="DejaVu Sans,sans-serif" font-size="16" font-weight="bold" fill="#C98A1B" text-anchor="middle">closure graph</text>
+<text x="590.0" y="122" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1F2937" text-anchor="middle">for each missing symbol: first lib defines it</text>
+<text x="590.0" y="139" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1F2937" text-anchor="middle">add edge dep[A][B]</text>
+<text x="590.0" y="156" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1F2937" text-anchor="middle">repeat lib imports; max 15 libs</text>
+<rect x="810" y="70" width="340" height="120" rx="12" ry="12" fill="#F2ECFB" stroke="#7A4FB5" stroke-width="2"/>
+<text x="980.0" y="98" font-family="DejaVu Sans,sans-serif" font-size="16" font-weight="bold" fill="#7A4FB5" text-anchor="middle">classify</text>
+<text x="980.0" y="122" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1F2937" text-anchor="middle">app_dep[q]: lib imports app</text>
+<text x="980.0" y="139" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1F2937" text-anchor="middle">per-app = app_dep or reaches one</text>
+<text x="980.0" y="156" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1F2937" text-anchor="middle">shared = all others</text>
+<path d="M 370 130 L 420 130" fill="none" stroke="#475569" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<path d="M 760 130 L 810 130" fill="none" stroke="#475569" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<rect x="60" y="250" width="229.60000000000002" height="38" rx="8" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.5"/>
+<text x="74" y="272" font-family="DejaVu Sans,sans-serif" font-size="15" font-weight="normal" fill="#334155" text-anchor="start">Example dependency graph</text>
+<rect x="80" y="300" width="150" height="54" rx="27.0" ry="27.0" fill="#EAF7EE" stroke="#2E8B57" stroke-width="2"/>
+<text x="155.0" y="332.4" font-family="DejaVu Sans,sans-serif" font-size="15" font-weight="bold" fill="#2E8B57" text-anchor="middle">APP</text>
+<rect x="330" y="290" width="150" height="54" rx="27.0" ry="27.0" fill="#E8F1FB" stroke="#2F6FAB" stroke-width="2"/>
+<text x="405.0" y="322.04" font-family="DejaVu Sans,sans-serif" font-size="14" font-weight="bold" fill="#2F6FAB" text-anchor="middle">shp (shared)</text>
+<rect x="560" y="290" width="150" height="54" rx="27.0" ry="27.0" fill="#E8F1FB" stroke="#2F6FAB" stroke-width="2"/>
+<text x="635.0" y="322.04" font-family="DejaVu Sans,sans-serif" font-size="14" font-weight="bold" fill="#2F6FAB" text-anchor="middle">shq (shared)</text>
+<rect x="330" y="400" width="150" height="54" rx="27.0" ry="27.0" fill="#FFF4DD" stroke="#C98A1B" stroke-width="2"/>
+<text x="405.0" y="432.04" font-family="DejaVu Sans,sans-serif" font-size="14" font-weight="bold" fill="#C98A1B" text-anchor="middle">cbk (per-app)</text>
+<rect x="560" y="400" width="150" height="54" rx="27.0" ry="27.0" fill="#E8F1FB" stroke="#2F6FAB" stroke-width="2"/>
+<text x="635.0" y="432.04" font-family="DejaVu Sans,sans-serif" font-size="14" font-weight="bold" fill="#2F6FAB" text-anchor="middle">shc (shared)</text>
+<path d="M 230 320 L 330 317" fill="none" stroke="#475569" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<text x="280" y="305" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#475569" text-anchor="middle">imports</text>
+<path d="M 480 317 L 560 317" fill="none" stroke="#475569" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<path d="M 155 354 L 155 427" fill="none" stroke="#475569" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<path d="M 155 427 L 330 427" fill="none" stroke="#475569" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<text x="240" y="415" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#475569" text-anchor="middle">app exports app_cb</text>
+<path d="M 405 344 L 405 400" fill="none" stroke="#475569" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<path d="M 480 427 L 560 427" fill="none" stroke="#475569" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<path d="M 635 400 L 635 344" fill="none" stroke="#475569" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<path d="M 635 400 L 635 400" fill="none" stroke="#475569" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<rect x="60" y="490" width="710.08" height="37" rx="8" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.5"/>
+<text x="74" y="512" font-family="DejaVu Sans,sans-serif" font-size="14" font-weight="normal" fill="#334155" text-anchor="start">Cycle example: c1 → c2 → cpp3 → c2  becomes ONE unit (linked together, stored together)</text>
+<rect x="800" y="300" width="231.84000000000003" height="126" rx="8" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.5"/>
+<text x="814" y="322" font-family="DejaVu Sans,sans-serif" font-size="13" font-weight="normal" fill="#334155" text-anchor="start">Outputs in lib_scan_t:</text>
+<text x="814" y="340" font-family="DejaVu Sans,sans-serif" font-size="13" font-weight="normal" fill="#334155" text-anchor="start">- f[], size[], name[], crc[]</text>
+<text x="814" y="358" font-family="DejaVu Sans,sans-serif" font-size="13" font-weight="normal" fill="#334155" text-anchor="start">- dep[q][d], reach[q][d]</text>
+<text x="814" y="376" font-family="DejaVu Sans,sans-serif" font-size="13" font-weight="normal" fill="#334155" text-anchor="start">- app_dep[], shared[], napp</text>
+<text x="814" y="394" font-family="DejaVu Sans,sans-serif" font-size="13" font-weight="normal" fill="#334155" text-anchor="start">- unit[], nunits, uorder[]</text>
+<text x="814" y="412" font-family="DejaVu Sans,sans-serif" font-size="13" font-weight="normal" fill="#334155" text-anchor="start">- files_lo</text>
+</svg>

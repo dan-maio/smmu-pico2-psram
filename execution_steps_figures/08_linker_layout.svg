@@ -1,0 +1,68 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1180" height="660" viewBox="0 0 1180 660">
+<defs><marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#475569"/></marker></defs><rect width="100%" height="100%" fill="#fff"/>
+<text x="590.0" y="30" font-family="DejaVu Sans,sans-serif" font-size="20" font-weight="bold" fill="#111827" text-anchor="middle">Linker script app_elf.ld — app, library, app + libraries</text>
+<rect x="30" y="65" width="300" height="125" rx="10" fill="#E8F1FB" stroke="#2F6FAB" stroke-width="2"/>
+<text x="180.0" y="89" font-family="DejaVu Sans,sans-serif" font-size="15" font-weight="bold" fill="#2F6FAB" text-anchor="middle">Compiler sections (example)</text>
+<text x="180.0" y="108" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1f2937" text-anchor="middle">.text.app_entry / .text.*</text>
+<text x="180.0" y="124" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1f2937" text-anchor="middle">.rodata / .srodata</text>
+<text x="180.0" y="140" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1f2937" text-anchor="middle">.ARM.extab / .ARM.exidx (ARM)</text>
+<text x="180.0" y="156" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1f2937" text-anchor="middle">.init_array / .fini_array</text>
+<text x="180.0" y="172" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1f2937" text-anchor="middle">.data / .sdata / .bss / .sbss / COMMON</text>
+<rect x="390" y="65" width="320" height="125" rx="10" fill="#FFF4DD" stroke="#C98A1B" stroke-width="2"/>
+<text x="550.0" y="89" font-family="DejaVu Sans,sans-serif" font-size="15" font-weight="bold" fill="#C98A1B" text-anchor="middle">app_elf.ld (SECTIONS merge)</text>
+<text x="550.0" y="108" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1f2937" text-anchor="middle">.text  ← app_entry first + .text*</text>
+<text x="550.0" y="124" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1f2937" text-anchor="middle">.rodata ← .rodata* + .srodata*</text>
+<text x="550.0" y="140" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1f2937" text-anchor="middle">.data ← .data* + .sdata*</text>
+<text x="550.0" y="156" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1f2937" text-anchor="middle">.bss ← .bss* + .sbss* + COMMON</text>
+<text x="550.0" y="172" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1f2937" text-anchor="middle">/DISCARD/ .eh_frame</text>
+<rect x="770" y="65" width="360" height="125" rx="10" fill="#EAF7EE" stroke="#2E8B57" stroke-width="2"/>
+<text x="950.0" y="89" font-family="DejaVu Sans,sans-serif" font-size="15" font-weight="bold" fill="#2E8B57" text-anchor="middle">output: one ET_REL object</text>
+<text x="950.0" y="108" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1f2937" text-anchor="middle">sections: .text .rodata .ARM.extab .ARM.exidx</text>
+<text x="950.0" y="124" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1f2937" text-anchor="middle">.init_array .fini_array .data .bss</text>
+<text x="950.0" y="140" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1f2937" text-anchor="middle">+ symtab + .rel text/rodata/data</text>
+<text x="950.0" y="156" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1f2937" text-anchor="middle">&lt;= 48 sections (C++ merged via --force-group-allocation)</text>
+<text x="950.0" y="172" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1f2937" text-anchor="middle">no fixed load addresses; loader relocates</text>
+<path d="M 330 127 L 390 127" fill="none" stroke="#475569" stroke-width="2.2" marker-end="url(#arr)"/>
+<path d="M 710 127 L 770 127" fill="none" stroke="#475569" stroke-width="2.2" marker-end="url(#arr)"/>
+<rect x="30" y="235" width="540" height="180" rx="10" fill="#E8F1FB" stroke="#2F6FAB" stroke-width="2"/>
+<text x="300.0" y="259" font-family="DejaVu Sans,sans-serif" font-size="15" font-weight="bold" fill="#2F6FAB" text-anchor="middle">CODE arena (SHF_ALLOC, not writable)</text>
+<text x="300.0" y="278" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1f2937" text-anchor="middle">PLACED BY loader / cache:</text>
+<text x="300.0" y="294" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1f2937" text-anchor="middle">.text + .rodata + .ARM.exidx sorted (ARM) or .eh_frame (RV EH)</text>
+<text x="300.0" y="310" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1f2937" text-anchor="middle">module order: per-app libs, then APP last</text>
+<text x="300.0" y="326" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1f2937" text-anchor="middle">shared unit: its libs together + export table after code</text>
+<text x="300.0" y="342" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1f2937" text-anchor="middle">run address can differ from link buffer (Flash XIP)</text>
+<rect x="610" y="235" width="540" height="180" rx="10" fill="#F2ECFB" stroke="#7A4FB5" stroke-width="2"/>
+<text x="880.0" y="259" font-family="DejaVu Sans,sans-serif" font-size="15" font-weight="bold" fill="#7A4FB5" text-anchor="middle">DATA arena (SHF_ALLOC + SHF_WRITE)</text>
+<text x="880.0" y="278" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1f2937" text-anchor="middle">PLACED BY loader / cache:</text>
+<text x="880.0" y="294" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1f2937" text-anchor="middle">.data initial image copied; .bss zeroed (not stored)</text>
+<text x="880.0" y="310" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1f2937" text-anchor="middle">.init_array / .fini_array run before/after app_entry</text>
+<text x="880.0" y="326" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1f2937" text-anchor="middle">app + per-app libs: PSRAM Cache Data block (or SRAM pool)</text>
+<text x="880.0" y="342" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1f2937" text-anchor="middle">shared libs: slot 64 KB PSRAM window (after 528 B header)</text>
+<path d="M 1030 190 L 1030 235" fill="none" stroke="#475569" stroke-width="2.2" marker-end="url(#arr)"/>
+<text x="1030.0" y="205.5" font-family="DejaVu Sans,sans-serif" font-size="11" font-weight="normal" fill="#475569" text-anchor="middle">code sections</text>
+<path d="M 820 190 L 820 235" fill="none" stroke="#475569" stroke-width="2.2" marker-end="url(#arr)"/>
+<text x="820.0" y="205.5" font-family="DejaVu Sans,sans-serif" font-size="11" font-weight="normal" fill="#475569" text-anchor="middle">data sections</text>
+<rect x="30" y="450" width="350" height="130" rx="10" fill="#EAF7EE" stroke="#2E8B57" stroke-width="2"/>
+<text x="205.0" y="474" font-family="DejaVu Sans,sans-serif" font-size="14" font-weight="bold" fill="#2E8B57" text-anchor="middle">Build: APP</text>
+<text x="205.0" y="493" font-family="DejaVu Sans,sans-serif" font-size="11" font-weight="normal" fill="#1f2937" text-anchor="middle">gcc/g++ ... -r -T apps/app_elf.ld</text>
+<text x="205.0" y="508" font-family="DejaVu Sans,sans-serif" font-size="11" font-weight="normal" fill="#1f2937" text-anchor="middle">  -Wl,--force-group-allocation</text>
+<text x="205.0" y="523" font-family="DejaVu Sans,sans-serif" font-size="11" font-weight="normal" fill="#1f2937" text-anchor="middle">  myapp.c crt0.o libunix.a libgcc-app.a</text>
+<text x="205.0" y="538" font-family="DejaVu Sans,sans-serif" font-size="11" font-weight="normal" fill="#1f2937" text-anchor="middle">  -o myapp-arm.elf</text>
+<text x="205.0" y="553" font-family="DejaVu Sans,sans-serif" font-size="11" font-weight="normal" fill="#1f2937" text-anchor="middle">then objcopy strip-unneeded; name-arm.elf</text>
+<rect x="410" y="450" width="360" height="130" rx="10" fill="#F2ECFB" stroke="#7A4FB5" stroke-width="2"/>
+<text x="590.0" y="474" font-family="DejaVu Sans,sans-serif" font-size="14" font-weight="bold" fill="#7A4FB5" text-anchor="middle">Build: LIBRARY</text>
+<text x="590.0" y="493" font-family="DejaVu Sans,sans-serif" font-size="11" font-weight="normal" fill="#1f2937" text-anchor="middle">same script, -r, NO crt0</text>
+<text x="590.0" y="508" font-family="DejaVu Sans,sans-serif" font-size="11" font-weight="normal" fill="#1f2937" text-anchor="middle">x.c libunix.a libgcc-app.a</text>
+<text x="590.0" y="523" font-family="DejaVu Sans,sans-serif" font-size="11" font-weight="normal" fill="#1f2937" text-anchor="middle">strip + localize libunix/libgcc symbols</text>
+<text x="590.0" y="538" font-family="DejaVu Sans,sans-serif" font-size="11" font-weight="normal" fill="#1f2937" text-anchor="middle">name-arm.lib / name-riscv.lib</text>
+<text x="590.0" y="553" font-family="DejaVu Sans,sans-serif" font-size="11" font-weight="normal" fill="#1f2937" text-anchor="middle">RISC-V C++ EH: app_elf_eh.ld + crtbegin/crtend</text>
+<rect x="800" y="450" width="330" height="130" rx="10" fill="#FFF4DD" stroke="#C98A1B" stroke-width="2"/>
+<text x="965.0" y="474" font-family="DejaVu Sans,sans-serif" font-size="14" font-weight="bold" fill="#C98A1B" text-anchor="middle">Build: APP + LIBS at exec</text>
+<text x="965.0" y="493" font-family="DejaVu Sans,sans-serif" font-size="11" font-weight="normal" fill="#1f2937" text-anchor="middle">app + per-app libs = one module_set</text>
+<text x="965.0" y="508" font-family="DejaVu Sans,sans-serif" font-size="11" font-weight="normal" fill="#1f2937" text-anchor="middle">load_split_set_no_init (code+data)</text>
+<text x="965.0" y="523" font-family="DejaVu Sans,sans-serif" font-size="11" font-weight="normal" fill="#1f2937" text-anchor="middle">resolve: __unix_sys → OS/sup → units → group</text>
+<text x="965.0" y="538" font-family="DejaVu Sans,sans-serif" font-size="11" font-weight="normal" fill="#1f2937" text-anchor="middle">app last; shared units separate FK_LIBUNIT</text>
+<text x="965.0" y="553" font-family="DejaVu Sans,sans-serif" font-size="11" font-weight="normal" fill="#1f2937" text-anchor="middle">fresh globals copied each exec</text>
+<text x="30" y="620" font-family="DejaVu Sans,sans-serif" font-size="12.5" font-weight="normal" fill="#1f2937" text-anchor="start">Example: sa-arm.elf imports shp/shq (shared) → one app ext + FK_LIBUNITs; cb-arm.elf imports cbk which imports app globals → cbk linked inside app extent.</text>
+<text x="30" y="642" font-family="DejaVu Sans,sans-serif" font-size="12.5" font-weight="normal" fill="#1f2937" text-anchor="start">Kernel/supervisor scripts (unix.ld, unix_rv.ld, arm_sup.ld, rv_sup.ld) do use fixed MEMORY addresses; app/library script app_elf.ld deliberately does not.</text>
+</svg>

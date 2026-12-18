@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1180" height="620" viewBox="0 0 1180 620">
+<defs><marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#475569"/></marker><marker id="arrred" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#C94A46"/></marker><marker id="arrgreen" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#2E8B57"/></marker></defs>
+<rect width="100%" height="100%" fill="#FFFFFF"/>
+<text x="590.0" y="34" font-family="DejaVu Sans,sans-serif" font-size="22" font-weight="bold" fill="#111827" text-anchor="middle">Step 2 — exec APP.elf: read, validate, discover memory needs</text>
+<rect x="30" y="70" width="190" height="100" rx="12" ry="12" fill="#F4F6F8" stroke="#64748B" stroke-width="2"/>
+<text x="125.0" y="98" font-family="DejaVu Sans,sans-serif" font-size="16" font-weight="bold" fill="#64748B" text-anchor="middle">shell command</text>
+<text x="125.0" y="122" font-family="DejaVu Sans,sans-serif" font-size="13" font-weight="normal" fill="#1F2937" text-anchor="middle">exec NAME [args]</text>
+<text x="125.0" y="140" font-family="DejaVu Sans,sans-serif" font-size="13" font-weight="normal" fill="#1F2937" text-anchor="middle">or spawn A B C</text>
+<rect x="270" y="70" width="200" height="100" rx="12" ry="12" fill="#F4F6F8" stroke="#64748B" stroke-width="2"/>
+<text x="370.0" y="98" font-family="DejaVu Sans,sans-serif" font-size="16" font-weight="bold" fill="#64748B" text-anchor="middle">free slot</text>
+<text x="370.0" y="122" font-family="DejaVu Sans,sans-serif" font-size="13" font-weight="normal" fill="#1F2937" text-anchor="middle">proc_find_free_slot</text>
+<text x="370.0" y="140" font-family="DejaVu Sans,sans-serif" font-size="13" font-weight="normal" fill="#1F2937" text-anchor="middle">max_procs = 6</text>
+<rect x="520" y="70" width="260" height="100" rx="12" ry="12" fill="#E8F1FB" stroke="#2F6FAB" stroke-width="2"/>
+<text x="650.0" y="98" font-family="DejaVu Sans,sans-serif" font-size="16" font-weight="bold" fill="#2F6FAB" text-anchor="middle">reserve temporary buffer</text>
+<text x="650.0" y="122" font-family="DejaVu Sans,sans-serif" font-size="13" font-weight="normal" fill="#1F2937" text-anchor="middle">PSRAM app-area gap</text>
+<text x="650.0" y="140" font-family="DejaVu Sans,sans-serif" font-size="13" font-weight="normal" fill="#1F2937" text-anchor="middle">or SRAM pool block</text>
+<rect x="830" y="70" width="320" height="100" rx="12" ry="12" fill="#E7F8F7" stroke="#1C8C86" stroke-width="2"/>
+<text x="990.0" y="98" font-family="DejaVu Sans,sans-serif" font-size="16" font-weight="bold" fill="#1C8C86" text-anchor="middle">fat32_read_file</text>
+<text x="990.0" y="122" font-family="DejaVu Sans,sans-serif" font-size="13" font-weight="normal" fill="#1F2937" text-anchor="middle">read .elf from SD Partition 1</text>
+<text x="990.0" y="140" font-family="DejaVu Sans,sans-serif" font-size="13" font-weight="normal" fill="#1F2937" text-anchor="middle">max = area size - 1</text>
+<path d="M 220 120 L 270 120" fill="none" stroke="#475569" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<path d="M 470 120 L 520 120" fill="none" stroke="#475569" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<rect x="520" y="220" width="300" height="110" rx="12" ry="12" fill="#FFF4DD" stroke="#C98A1B" stroke-width="2"/>
+<text x="670.0" y="248" font-family="DejaVu Sans,sans-serif" font-size="16" font-weight="bold" fill="#C98A1B" text-anchor="middle">ELF validation</text>
+<text x="670.0" y="272" font-family="DejaVu Sans,sans-serif" font-size="13" font-weight="normal" fill="#1F2937" text-anchor="middle">magic 7F ELF</text>
+<text x="670.0" y="290" font-family="DejaVu Sans,sans-serif" font-size="13" font-weight="normal" fill="#1F2937" text-anchor="middle">e_machine 40=ARM / 243=RISCV</text>
+<text x="670.0" y="308" font-family="DejaVu Sans,sans-serif" font-size="13" font-weight="normal" fill="#1F2937" text-anchor="middle">native or guest vs root</text>
+<path d="M 700 170 L 700 220" fill="none" stroke="#475569" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<rect x="880" y="220" width="250" height="110" rx="12" ry="12" fill="#E8F1FB" stroke="#2F6FAB" stroke-width="2"/>
+<text x="1005.0" y="248" font-family="DejaVu Sans,sans-serif" font-size="15" font-weight="bold" fill="#2F6FAB" text-anchor="middle">move file to top</text>
+<text x="1005.0" y="272" font-family="DejaVu Sans,sans-serif" font-size="13" font-weight="normal" fill="#1F2937" text-anchor="middle">memmove to end (4-byte aligned)</text>
+<text x="1005.0" y="290" font-family="DejaVu Sans,sans-serif" font-size="13" font-weight="normal" fill="#1F2937" text-anchor="middle">space below for code</text>
+<path d="M 820 275 L 880 275" fill="none" stroke="#475569" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<rect x="520" y="380" width="360" height="110" rx="12" ry="12" fill="#EAF7EE" stroke="#2E8B57" stroke-width="2"/>
+<text x="700.0" y="408" font-family="DejaVu Sans,sans-serif" font-size="16" font-weight="bold" fill="#2E8B57" text-anchor="middle">elf_needs: .unix_needs</text>
+<text x="700.0" y="432" font-family="DejaVu Sans,sans-serif" font-size="13" font-weight="normal" fill="#1F2937" text-anchor="middle">stack / heap / thread_stack / flags</text>
+<text x="700.0" y="450" font-family="DejaVu Sans,sans-serif" font-size="13" font-weight="normal" fill="#1F2937" text-anchor="middle">defaults from os_config.json</text>
+<text x="700.0" y="468" font-family="DejaVu Sans,sans-serif" font-size="13" font-weight="normal" fill="#1F2937" text-anchor="middle">round up 32 B; cap stack 64 KB</text>
+<path d="M 700 330 L 700 380" fill="none" stroke="#475569" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<rect x="930" y="380" width="210" height="110" rx="12" ry="12" fill="#FDECEC" stroke="#C94A46" stroke-width="2"/>
+<text x="1035.0" y="408" font-family="DejaVu Sans,sans-serif" font-size="14" font-weight="bold" fill="#C94A46" text-anchor="middle">UNIX_CODE_IN_SRAM?</text>
+<text x="1035.0" y="432" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1F2937" text-anchor="middle">YES → whole app</text>
+<text x="1035.0" y="449" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1F2937" text-anchor="middle">in SRAM pool block</text>
+<text x="1035.0" y="466" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1F2937" text-anchor="middle">no libs/cache</text>
+<path d="M 880 435 L 930 435" fill="none" stroke="#475569" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<rect x="30" y="530" width="1266.72" height="37" rx="8" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.5"/>
+<text x="44" y="552" font-family="DejaVu Sans,sans-serif" font-size="14" font-weight="normal" fill="#334155" text-anchor="start">After Step 2: file is in RAM; ISA (native/guest) known; needs known; code area above file; next: lib_scan (shared/per-app/cycles) → cache/build → proc_launch.</text>
+</svg>

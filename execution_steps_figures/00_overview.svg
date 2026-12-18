@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1180" height="360" viewBox="0 0 1180 360">
+<defs><marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#475569"/></marker><marker id="arrred" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#C94A46"/></marker><marker id="arrgreen" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#2E8B57"/></marker></defs>
+<rect width="100%" height="100%" fill="#FFFFFF"/>
+<text x="590.0" y="34" font-family="DejaVu Sans,sans-serif" font-size="22" font-weight="bold" fill="#111827" text-anchor="middle">execution_steps — full lifecycle of an app</text>
+<rect x="77" y="82" width="48" height="30" rx="15.0" ry="15.0" fill="#FFFFFF" stroke="#94A3B8" stroke-width="2"/>
+<text x="101.0" y="101.68" font-family="DejaVu Sans,sans-serif" font-size="13" font-weight="bold" fill="#94A3B8" text-anchor="middle">Step 1</text>
+<rect x="30" y="112" width="142" height="150" rx="12" ry="12" fill="#F4F6F8" stroke="#64748B" stroke-width="2"/>
+<text x="101.0" y="140" font-family="DejaVu Sans,sans-serif" font-size="15" font-weight="bold" fill="#64748B" text-anchor="middle">Flash / boot</text>
+<text x="101.0" y="164" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1F2937" text-anchor="middle">IMAGE_DEF, kernel</text>
+<text x="101.0" y="181" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1F2937" text-anchor="middle">XIP, SD, app store</text>
+<path d="M 172 187.0 L 190 187.0" fill="none" stroke="#475569" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<rect x="237" y="82" width="48" height="30" rx="15.0" ry="15.0" fill="#FFFFFF" stroke="#94A3B8" stroke-width="2"/>
+<text x="261.0" y="101.68" font-family="DejaVu Sans,sans-serif" font-size="13" font-weight="bold" fill="#94A3B8" text-anchor="middle">Step 2</text>
+<rect x="190" y="112" width="142" height="150" rx="12" ry="12" fill="#E8F1FB" stroke="#2F6FAB" stroke-width="2"/>
+<text x="261.0" y="140" font-family="DejaVu Sans,sans-serif" font-size="15" font-weight="bold" fill="#2F6FAB" text-anchor="middle">exec APP.elf</text>
+<text x="261.0" y="164" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1F2937" text-anchor="middle">read FAT32 file</text>
+<text x="261.0" y="181" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1F2937" text-anchor="middle">validate ELF + needs</text>
+<path d="M 332 187.0 L 350 187.0" fill="none" stroke="#475569" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<rect x="397" y="82" width="48" height="30" rx="15.0" ry="15.0" fill="#FFFFFF" stroke="#94A3B8" stroke-width="2"/>
+<text x="421.0" y="101.68" font-family="DejaVu Sans,sans-serif" font-size="13" font-weight="bold" fill="#94A3B8" text-anchor="middle">Step 3</text>
+<rect x="350" y="112" width="142" height="150" rx="12" ry="12" fill="#E8F1FB" stroke="#2F6FAB" stroke-width="2"/>
+<text x="421.0" y="140" font-family="DejaVu Sans,sans-serif" font-size="15" font-weight="bold" fill="#2F6FAB" text-anchor="middle">Library scan</text>
+<text x="421.0" y="164" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1F2937" text-anchor="middle">undefined symbols</text>
+<text x="421.0" y="181" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1F2937" text-anchor="middle">closure, shared/per-app</text>
+<path d="M 492 187.0 L 510 187.0" fill="none" stroke="#475569" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<rect x="557" y="82" width="48" height="30" rx="15.0" ry="15.0" fill="#FFFFFF" stroke="#94A3B8" stroke-width="2"/>
+<text x="581.0" y="101.68" font-family="DejaVu Sans,sans-serif" font-size="13" font-weight="bold" fill="#94A3B8" text-anchor="middle">Step 4</text>
+<rect x="510" y="112" width="142" height="150" rx="12" ry="12" fill="#FFF4DD" stroke="#C98A1B" stroke-width="2"/>
+<text x="581.0" y="140" font-family="DejaVu Sans,sans-serif" font-size="15" font-weight="bold" fill="#C98A1B" text-anchor="middle">Link / cache</text>
+<text x="581.0" y="164" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1F2937" text-anchor="middle">Flash XIP or PSRAM</text>
+<text x="581.0" y="181" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1F2937" text-anchor="middle">relocate + globals</text>
+<path d="M 652 187.0 L 670 187.0" fill="none" stroke="#475569" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<rect x="717" y="82" width="48" height="30" rx="15.0" ry="15.0" fill="#FFFFFF" stroke="#94A3B8" stroke-width="2"/>
+<text x="741.0" y="101.68" font-family="DejaVu Sans,sans-serif" font-size="13" font-weight="bold" fill="#94A3B8" text-anchor="middle">Step 5</text>
+<rect x="670" y="112" width="142" height="150" rx="12" ry="12" fill="#EAF7EE" stroke="#2E8B57" stroke-width="2"/>
+<text x="741.0" y="140" font-family="DejaVu Sans,sans-serif" font-size="15" font-weight="bold" fill="#2E8B57" text-anchor="middle">Launch</text>
+<text x="741.0" y="164" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1F2937" text-anchor="middle">ASID + thread/guest</text>
+<text x="741.0" y="181" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1F2937" text-anchor="middle">constructors → main</text>
+<path d="M 812 187.0 L 830 187.0" fill="none" stroke="#475569" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<rect x="877" y="82" width="48" height="30" rx="15.0" ry="15.0" fill="#FFFFFF" stroke="#94A3B8" stroke-width="2"/>
+<text x="901.0" y="101.68" font-family="DejaVu Sans,sans-serif" font-size="13" font-weight="bold" fill="#94A3B8" text-anchor="middle">Step 6</text>
+<rect x="830" y="112" width="142" height="150" rx="12" ry="12" fill="#EAF7EE" stroke="#2E8B57" stroke-width="2"/>
+<text x="901.0" y="140" font-family="DejaVu Sans,sans-serif" font-size="15" font-weight="bold" fill="#2E8B57" text-anchor="middle">Run</text>
+<text x="901.0" y="164" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1F2937" text-anchor="middle">syscalls / VRAM</text>
+<text x="901.0" y="181" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1F2937" text-anchor="middle">native or Core 1 guest</text>
+<path d="M 972 187.0 L 990 187.0" fill="none" stroke="#475569" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<rect x="1037" y="82" width="48" height="30" rx="15.0" ry="15.0" fill="#FFFFFF" stroke="#94A3B8" stroke-width="2"/>
+<text x="1061.0" y="101.68" font-family="DejaVu Sans,sans-serif" font-size="13" font-weight="bold" fill="#94A3B8" text-anchor="middle">Step 7</text>
+<rect x="990" y="112" width="142" height="150" rx="12" ry="12" fill="#F2ECFB" stroke="#7A4FB5" stroke-width="2"/>
+<text x="1061.0" y="140" font-family="DejaVu Sans,sans-serif" font-size="15" font-weight="bold" fill="#7A4FB5" text-anchor="middle">Exit / kill</text>
+<text x="1061.0" y="164" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1F2937" text-anchor="middle">destructors + reap</text>
+<text x="1061.0" y="181" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1F2937" text-anchor="middle">cache stays in Flash</text>
+<rect x="30" y="295" width="741.44" height="54" rx="8" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.5"/>
+<text x="44" y="317" font-family="DejaVu Sans,sans-serif" font-size="13" font-weight="normal" fill="#334155" text-anchor="start">Flash XIP = code runs in place; PSRAM = app area / cache data; SRAM = pool (globals, heap, stack);</text>
+<text x="44" y="335" font-family="DejaVu Sans,sans-serif" font-size="13" font-weight="normal" fill="#334155" text-anchor="start">Cached app entries and shared library units persist in Flash across reboot.</text>
+</svg>

@@ -1,0 +1,56 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1180" height="650" viewBox="0 0 1180 650">
+<defs><marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#475569"/></marker><marker id="arrred" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#C94A46"/></marker><marker id="arrgreen" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M 0 0 L 10 5 L 0 10 z" fill="#2E8B57"/></marker></defs>
+<rect width="100%" height="100%" fill="#FFFFFF"/>
+<text x="590.0" y="34" font-family="DejaVu Sans,sans-serif" font-size="22" font-weight="bold" fill="#111827" text-anchor="middle">Step 3.8 — Who chooses where code runs (decision tree)</text>
+<rect x="430" y="65" width="320" height="70" rx="12" ry="12" fill="#F4F6F8" stroke="#64748B" stroke-width="2"/>
+<text x="590.0" y="93" font-family="DejaVu Sans,sans-serif" font-size="17" font-weight="bold" fill="#64748B" text-anchor="middle">exec APP.elf</text>
+<text x="590.0" y="117" font-family="DejaVu Sans,sans-serif" font-size="13" font-weight="normal" fill="#1F2937" text-anchor="middle">loader decides automatically</text>
+<rect x="430" y="185" width="320" height="80" rx="12" ry="12" fill="#FFF4DD" stroke="#C98A1B" stroke-width="2"/>
+<text x="590.0" y="213" font-family="DejaVu Sans,sans-serif" font-size="16" font-weight="bold" fill="#C98A1B" text-anchor="middle">UNIX_CODE_IN_SRAM?</text>
+<text x="590.0" y="237" font-family="DejaVu Sans,sans-serif" font-size="13" font-weight="normal" fill="#1F2937" text-anchor="middle">app flag in .unix_needs</text>
+<path d="M 590 135 L 590 185" fill="none" stroke="#475569" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<rect x="850" y="185" width="270" height="80" rx="12" ry="12" fill="#FDECEC" stroke="#C94A46" stroke-width="2"/>
+<text x="985.0" y="213" font-family="DejaVu Sans,sans-serif" font-size="15" font-weight="bold" fill="#C94A46" text-anchor="middle">SRAM pool block</text>
+<text x="985.0" y="237" font-family="DejaVu Sans,sans-serif" font-size="13" font-weight="normal" fill="#1F2937" text-anchor="middle">whole app in one block</text>
+<text x="985.0" y="255" font-family="DejaVu Sans,sans-serif" font-size="13" font-weight="normal" fill="#1F2937" text-anchor="middle">no libs, no Flash cache</text>
+<path d="M 750 225 L 850 225" fill="none" stroke="#475569" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<text x="800" y="212" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#475569" text-anchor="middle">YES</text>
+<rect x="430" y="320" width="320" height="80" rx="12" ry="12" fill="#E8F1FB" stroke="#2F6FAB" stroke-width="2"/>
+<text x="590.0" y="348" font-family="DejaVu Sans,sans-serif" font-size="16" font-weight="bold" fill="#2F6FAB" text-anchor="middle">PSRAM gap available?</text>
+<text x="590.0" y="372" font-family="DejaVu Sans,sans-serif" font-size="13" font-weight="normal" fill="#1F2937" text-anchor="middle">app_area_ok + free gap</text>
+<path d="M 590 265 L 590 320" fill="none" stroke="#475569" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<text x="610" y="298" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#475569" text-anchor="middle">NO</text>
+<rect x="850" y="320" width="270" height="80" rx="12" ry="12" fill="#FDECEC" stroke="#C94A46" stroke-width="2"/>
+<text x="985.0" y="348" font-family="DejaVu Sans,sans-serif" font-size="15" font-weight="bold" fill="#C94A46" text-anchor="middle">SRAM pool block</text>
+<text x="985.0" y="372" font-family="DejaVu Sans,sans-serif" font-size="13" font-weight="normal" fill="#1F2937" text-anchor="middle">no PSRAM / no gap</text>
+<text x="985.0" y="390" font-family="DejaVu Sans,sans-serif" font-size="13" font-weight="normal" fill="#1F2937" text-anchor="middle">whole app in pool</text>
+<path d="M 750 360 L 850 360" fill="none" stroke="#475569" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<text x="800" y="348" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#475569" text-anchor="middle">NO</text>
+<rect x="430" y="455" width="320" height="80" rx="12" ry="12" fill="#FFF4DD" stroke="#C98A1B" stroke-width="2"/>
+<text x="590.0" y="483" font-family="DejaVu Sans,sans-serif" font-size="16" font-weight="bold" fill="#C98A1B" text-anchor="middle">Flash store ready?</text>
+<text x="590.0" y="507" font-family="DejaVu Sans,sans-serif" font-size="13" font-weight="normal" fill="#1F2937" text-anchor="middle">+ cache enabled</text>
+<path d="M 590 400 L 590 455" fill="none" stroke="#475569" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<text x="610" y="432" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#475569" text-anchor="middle">YES</text>
+<rect x="850" y="455" width="270" height="80" rx="12" ry="12" fill="#E8F1FB" stroke="#2F6FAB" stroke-width="2"/>
+<text x="985.0" y="483" font-family="DejaVu Sans,sans-serif" font-size="15" font-weight="bold" fill="#2F6FAB" text-anchor="middle">PSRAM app area</text>
+<text x="985.0" y="507" font-family="DejaVu Sans,sans-serif" font-size="13" font-weight="normal" fill="#1F2937" text-anchor="middle">link app + libs</text>
+<text x="985.0" y="525" font-family="DejaVu Sans,sans-serif" font-size="13" font-weight="normal" fill="#1F2937" text-anchor="middle">code in PSRAM</text>
+<text x="985.0" y="543" font-family="DejaVu Sans,sans-serif" font-size="13" font-weight="normal" fill="#1F2937" text-anchor="middle">globals in SRAM pool</text>
+<path d="M 750 495 L 850 495" fill="none" stroke="#475569" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<text x="800" y="483" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#475569" text-anchor="middle">NO</text>
+<rect x="430" y="575" width="320" height="55" rx="12" ry="12" fill="#EAF7EE" stroke="#2E8B57" stroke-width="2"/>
+<text x="590.0" y="603" font-family="DejaVu Sans,sans-serif" font-size="15" font-weight="bold" fill="#2E8B57" text-anchor="middle">cache_lookup / build</text>
+<text x="590.0" y="627" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1F2937" text-anchor="middle">hit → Flash; miss → build</text>
+<path d="M 590 535 L 590 575" fill="none" stroke="#475569" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arr)"/>
+<text x="610" y="557" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#475569" text-anchor="middle">YES</text>
+<path d="M 850 535 L 850 610 L 750 610 L 750 602" fill="none" stroke="#C94A46" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arrred)" stroke-dasharray="6 4"/>
+<text x="960" y="610" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#475569" text-anchor="middle">build fails → fallback</text>
+<rect x="30" y="190" width="166.32000000000002" height="144" rx="8" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.5"/>
+<text x="44" y="212" font-family="DejaVu Sans,sans-serif" font-size="13" font-weight="normal" fill="#334155" text-anchor="start">Why:</text>
+<text x="44" y="230" font-family="DejaVu Sans,sans-serif" font-size="13" font-weight="normal" fill="#334155" text-anchor="start">Flash XIP saves RAM</text>
+<text x="44" y="248" font-family="DejaVu Sans,sans-serif" font-size="13" font-weight="normal" fill="#334155" text-anchor="start">&amp; persists;</text>
+<text x="44" y="266" font-family="DejaVu Sans,sans-serif" font-size="13" font-weight="normal" fill="#334155" text-anchor="start">PSRAM fallback when</text>
+<text x="44" y="284" font-family="DejaVu Sans,sans-serif" font-size="13" font-weight="normal" fill="#334155" text-anchor="start">cache unusable;</text>
+<text x="44" y="302" font-family="DejaVu Sans,sans-serif" font-size="13" font-weight="normal" fill="#334155" text-anchor="start">SRAM only when</text>
+<text x="44" y="320" font-family="DejaVu Sans,sans-serif" font-size="13" font-weight="normal" fill="#334155" text-anchor="start">required/requested.</text>
+</svg>
