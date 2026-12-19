@@ -25,7 +25,7 @@ The answer has three parts.
 |---|---|
 | **As a drop-in change using `scl::static`** | **No.** `scl::static` is a hosted, ARM-only, full-RAM loader for `-fPIC -shared` `ET_DYN` images. It copies the whole image into RAM, patches the copy's GOT and main's GOT, uses `std::vector`/`std::string`, and has no notion of a process slot or a per-slot PSRAM window. It cannot execute R-X from flash and cannot support RISC-V. |
 | **General stateful libraries, ARM root and ARM guests** | **Technically possible, but only as a deliberate ABI + loader + flash-store redesign.** It needs single-pic-base code (`-fPIC -msingle-pic-base -mpic-register=r10 -mno-pic-data-is-text-relative -mlong-calls`), a **slot-wide GOT base register** whose GOT offsets are fixed globally per library (or one monolithic global code bundle), a new global code cache entry, per-slot GOT/data relocation, and a reserved-register ABI across the OS, apps, supervisors, callbacks and C++ runtime. This is not a small extension of `scl::static`. Prebuilt newlib/libm/libgcc objects and C++ exception metadata are major practical obstacles. |
-| **General stateful libraries, RISC-V root and RISC-V guests** | **Not feasible with the current toolchain and standard ABI.** The RISC-V linker here rejects `-shared` and `-pie`; GCC has no `-msingle-pic-base` equivalent; local/static data and string literals remain PC-relative even with `-fPIC`; external-data `R_RISCV_GOT_HI20` is PC-relative to a GOT that would have to change per slot; and prebuilt libc/libm/libgcc objects are not PIC. A new compiler/ABI feature or hand-written base-register code would be required. |
+| **General stateful libraries, RISC-V root and RISC-V guests** | **Not with the stock toolchain/standard PIC, but RISC-V can have its own PIC version.** The RISC-V linker here rejects `-shared` and `-pie`; GCC has no `-msingle-pic-base` equivalent; local/static data and string literals remain PC-relative even with `-fPIC`; `R_RISCV_GOT_HI20` is PC-relative to a GOT that would have to change per slot; and prebuilt libc/libm/libgcc objects are not PIC. Because the ARM and RISC-V libraries are separate builds already (`name-arm.lib`, `name-riscv.lib`), the RISC-V version does **not** have to copy ARM's GOT/PLT/r10 scheme: it can use a RISC-V-specific method (a custom base-register PIC ABI, a constrained `gp` small-data variant, explicit context-pointer code, or remain per-slot without code sharing). Each has a different cost; see Section 7. |
 
 The recommendation is therefore:
 
@@ -36,18 +36,26 @@ The recommendation is therefore:
    is `scl::xip-static` (split R-X/RW, `r10` GOT base), but it is still a
    single-module, single-instance ARM design with per-module `r10` and a
    cross-call trampoline, not a multi-slot shared-code loader.
-3. If a shared-code experiment is wanted, do it **for ARM only first**, with
-   a slot-wide `r10` GOT base, small source-built libraries (not newlib/libm
-   and not C++ exception fixtures), and the changes listed in Section 8.
-   Keep the current per-slot path as the fallback for non-PIC libraries and
-   for RISC-V. Do not make one-copy sharing the default until the reserved
-   register, callbacks, unwinder, guest supervisor and flash-store cases
-   are tested.
-4. A narrow workaround exists for **stateless or context-pointer libraries**:
+3. **Treat the two ISA builds as two PIC versions with their own
+   particularities.** A shared library already exists on the card as an ARM
+   file and a RISC-V file. The ARM version can use generated PIC with
+   single-pic-base `r10` and GOT (plus PLT avoidance via `-mlong-calls`).
+   The RISC-V version can use a RISC-V-specific PIC method (Section 7):
+   either a custom base-register/GOT ABI, a limited `gp`-small-data form,
+   explicit context pointers, or no shared-code optimisation at all.
+   Neither ISA has to use the other's relocation or register scheme.
+4. If a shared-code experiment is wanted, start with **small source-built
+   ARM PIC libraries** (not newlib/libm and not C++ exception fixtures) and
+   a slot-wide `r10` GOT base, with the changes listed in Section 9. Keep
+   the current per-slot path as the fallback for non-PIC libraries and for
+   RISC-V until a RISC-V PIC method is implemented and tested. Do not make
+   one-copy sharing the default until the reserved register, callbacks,
+   unwinder, guest supervisor and flash-store cases are tested.
+5. A narrow workaround exists for **stateless or context-pointer libraries**:
    if a library has no writable globals and receives all per-process state
    through a pointer, its code can be shared even without a GOT on both
    ISAs. That is a source/API contract, not general support for existing
-   `.lib` files.
+   `.lib` files; for RISC-V it is also the least invasive starting point.
 
 The rest of this document gives the evidence and the design space.
 
@@ -630,6 +638,8 @@ What it lacks for PIC:
 RISC-V support in `scl::reloc` cannot be extended to general shared code
 without solving the PC-relative local-data and GOT_HI20 issues in Section
 4.2; that is a compiler/ABI problem, not just a missing relocation case.
+It could still host a **separate RISC-V PIC variant** with its own method
+(Section 7), but the ARM GOT/PLT scheme cannot simply be reused there.
 
 # 6. What an ARM globally shared design would look like
 
@@ -1040,17 +1050,293 @@ engineering estimates/considerations, not measured UnixMixt results.
   global code entry is evicted while another slot is running (must be
   prevented exactly like current active-unit checks).
 
-# 7. What does *not* work well or remains unproven
+# 7. Two versions: ARM PIC and RISC-V PIC, each with its own method
+
+The libraries already have **two ISA versions**: `name-arm.lib` and
+`name-riscv.lib`. The OS chooses the file by the app's `e_machine` and
+the root; the guest supervisors run the version of their ISA. There is no
+requirement that the ARM and RISC-V versions have the same internal PIC
+mechanism. In particular, RISC-V does not have to imitate ARM's GOT/PLT
+and `r10`. Each version can be built, marked, loaded and cached with its
+own method, subject to the same goals:
+
+- one code copy in flash **per ISA/version/OS build** across all process
+  slots of that ISA (not one code copy shared between ARM and RISC-V —
+  those are different instruction sets);
+- per-slot writable state (globals/GOT/context);
+- correct calls, callbacks, C++ metadata and guest execution on that ISA.
+
+This is the "two-version" possibility: the ARM version uses generated
+GOT-based PIC, while the RISC-V version uses a RISC-V-specific method or,
+at first, remains per-slot.
+
+## 7.1 Comparing the possible methods per ISA
+
+| Method | ISA | Code in one flash copy across slots? | State / GOT | Stock GCC/binutils today | ABI/runtime impact | Practical fit |
+|---|---|---|---|---|---|---|
+| **Single-pic-base + GOT** (`r10`/`r9`, `-mlong-calls`) | ARM | Yes, with redesigned loader/store and slot-wide GOT base | Per-slot GOT + data window; fixed GOT offsets or monolithic bundle | **Yes**: `-fPIC -msingle-pic-base -mpic-register=r10 -mno-pic-data-is-text-relative -mlong-calls` compiles; `R_ARM_GOT_BREL` loader support still needed | Reserve `r10`/`r9` across all non-PIC code/runtime; fixed-r10 invariant; callbacks/unwinder work | Best ARM route; pilot with source-built non-EH libraries first |
+| **Custom base-register GOT for RISC-V** | RISC-V | Yes, with a custom ABI/compiler/linker/rewriter and loader | Reserve a register (natural choice `gp`/x3 or a dedicated `s11`/x27) as slot GOT/data base; fixed-offset GOT or monolithic bundle | **No**: no `-msingle-pic-base`, no `-shared`/`-pie`; must add backend option/new relocation or post-link rewrite and rebuild runtime/libs | Same global fixed-register invariant; RISC-V context/mailbox changes; prebuilt libc/libm/libgcc rebuild | Conceptually the RISC-V counterpart to ARM; substantial toolchain R&D, not a loader-only change |
+| **GP-relative small-data variant** | RISC-V | Only if all shared per-slot data/GOT fits within ±2 KB of `gp` | `gp` = per-slot small-data anchor; no general GOT or tiny anchor; fixed offsets within 12-bit range | **No**: GCC 15.2.0 / pinned binutils test with `-msmall-data-limit=8` still emitted `auipc` PC-relative references; project uses `-mno-relax` and loader does no relaxation; would need custom assembly/linker/codegen | Similar register reservation plus severe 2 KB limit; libc (~5 KB globals + GOT) does not fit | Restricted to small, new libraries; not general `.lib` support |
+| **Explicit context-pointer / stateless libraries** | Both (especially useful for RISC-V) | Yes: no writable static data, code + rodata in shared flash, state passed as an argument | Caller-provided `ctx*`; no GOT/base register needed if all imports are through `ctx` or fixed code/OS calls | **Yes** for code generation if source follows the contract (compile non-PIC or PIC and relocate code once globally); no compiler change | No new register invariant; source/API redesign; not binary-compatible with existing `.lib` files | Practical for new/reworked libraries; works on both ISAs |
+| **Per-slot non-PIC units (current model)** | Both, especially RISC-V fallback | No: up to 6 linked code copies per slot | Per-slot data with absolute/PC-relative addresses baked in by loader | **Yes**: current `scl::reloc` path | None; already supports C++ exceptions, cycles, callbacks, guests | Safe default for RISC-V if no custom RISC-V PIC ABI is built |
+
+## 7.2 The ARM version: GOT/PLT/r10 particulars
+
+The ARM version is the design in Section 6, summarised as a build/loader
+flavor:
+
+- compile with `-fPIC -msingle-pic-base -mpic-register=r10
+  -mno-pic-data-is-text-relative -mlong-calls` (or use `r9` consistently).
+  The compiler emits `[r10 + offset]` GOT/data accesses and, with
+  `-mlong-calls`, no PC-relative `.plt`; external calls go through GOT
+  entries and `blx`;
+- loader resolves `R_ARM_GOT_BREL` in code once when provisioning the
+  global ARM flash code entry (including local `.LANCHOR*`/`.LC*` entries),
+  and fills the per-slot GOT/data and relocates data per process;
+- all non-PIC ARM code (kernel, apps, `arm_sup`, runtime helpers) is built
+  with `-ffixed-r10` (or `-ffixed-r9`) and the thread/task entry loads the
+  slot GOT base into `r10`; the PIC libraries use the PIC register without
+  `-ffixed` (GCC rejects combining both);
+- callbacks, C++ exception metadata/typeinfo, ARM guest mailbox and
+  rebuilt toolchain libraries remain the difficult parts described in
+  Sections 6.5–6.8.
+
+PLT is an option only if it can be avoided or pre-bound before flash; for
+this OS's per-slot GOT, `-mlong-calls` + GOT-indirect calls is the clean
+ARM choice. A PLT stub in shared flash would still load a fixed
+PC-relative GOT slot and cannot follow each slot's PSRAM window.
+
+## 7.3 RISC-V version option A: custom base-register GOT ABI
+
+If RISC-V is to have the same general capability as ARM (arbitrary
+stateful C/C++ libraries, including existing-style globals and app
+imports), the RISC-V version needs a **base register** of its own. The
+stock toolchain does not provide one, so this option means extending the
+toolchain or adding a build-time code-rewrite step:
+
+1. **Choose a reserved register.** The RISC-V psABI reserves `gp` (x3)
+   as the global pointer and expects code to leave it alone; the project
+   already builds with `-msmall-data-limit=0` (`elf-app.mk`), so normal
+   code does not use `gp` for a small-data anchor. `gp` is therefore the
+   natural per-slot GOT/data base:
+   - compile all non-PIC RISC-V code (kernel, apps, `rv_sup`, runtime
+     helpers) with a flag that keeps `gp` out of allocation (`-ffixed-x3`
+     was accepted by GCC 15.2.0; audit generated code and context
+     switches), and load `gp` with the slot's base at thread/task entry;
+   - compile PIC libraries with a new compiler option/ABI that emits
+     `gp`-relative/`GOT` accesses using `gp` as the base. This is the
+     direct counterpart of ARM `-msingle-pic-base -mpic-register=r10`, but
+     **does not exist in the stock GCC 15.2.0 xPack**.
+   - Alternatively reserve a callee-saved register such as `s11` (x27)
+     if `gp` must remain available for ABI small-data; then all non-PIC
+     code uses `-ffixed-x27`, and the context switch must save/restore
+     that register. Using `tp` (x4) would collide with TLS/thread pointer
+     semantics and is not recommended unless TLS is redesigned.
+2. **Define the GOT/data addressing model.** RISC-V load/store immediates
+   are only 12-bit signed (±2 KB). A general implementation needs either:
+   - a per-slot **anchor** within ±2 KB of the base containing a table of
+     pointers/offsets to the larger slot GOT/data blocks, and code
+     sequences that load the anchor entry and index the GOT; or
+   - a new relocation/codegen sequence (for example `lui`/`addi` against
+     the base, or a custom GOT-block pointer in the anchor) that can reach
+     the whole 64 KB window.
+   A stock `gcc -fPIC` object's `auipc` + `lw` sequence for
+   `R_RISCV_GOT_HI20` cannot be reused unchanged because its GOT target is
+   PC-relative. A RISC-V-specific backend or post-link rewriter would have
+   to convert GOT_HI20/PCREL_HI20 sequences into base-relative loads
+   (for small fixed offsets) or multi-instruction anchor loads. This is
+   why "just add `R_RISCV_GOT_HI20` to `riscv-reloc.hpp`" does not solve
+   the problem: the GOT itself must be reachable from a per-slot base,
+   not from the shared code's PC.
+3. **Same loader/store model as ARM, in a RISC-V flavor.** The global
+   code entry/key, per-slot GOT/data initialization, export metadata,
+   symbol resolution and C++ metadata decisions are analogous to Section
+   6, but the relocation plugin and generated code are RISC-V-specific.
+   Function calls can stay PC-relative to fixed shared code/OS functions
+   (or go through the base-relative table for app-specific imports);
+   callbacks and exception handlers must preserve the base register
+   (`gp`/`s11`) and restore it on unwinding, exactly like ARM `r10`.
+4. **Toolchain/library rebuild.** Stock RISC-V `ld` cannot produce
+   `-shared`/`-pie`; `libc-riscv.lib`, `m-riscv.lib` and `libgcc-app-rv`
+   are prebuilt non-PIC; all of these would need rebuilding or wrapping
+   for the custom base ABI. A RISC-V custom ABI is therefore a larger
+   project than the ARM loader extension, not a build-flag switch.
+
+If built, this option gives RISC-V the same slot-wide GOT + per-slot data
+model as ARM and allows arbitrary stateful libraries without per-module
+GOT switching. It is the recommended RISC-V path **only if** the project
+wants general RISC-V shared code and is willing to maintain a compiler/ABI
+extension.
+
+## 7.4 RISC-V version option B: `gp` small-data variant (limited)
+
+A much smaller RISC-V experiment is to set `gp` per process slot and keep
+all shared-library per-slot data and a small GOT/anchor within the signed
+12-bit range of `gp`:
+
+- code uses fixed `gp`-relative offsets (no PC-relative data addresses),
+  and `gp` changes per slot just like ARM `r10`;
+- it needs `gp` to be preserved by all non-PIC code/runtime and set at
+  process/task entry; `gp` is already an ABI-reserved pointer, which helps
+  conceptually;
+- capacity is the hard limit: only ~2 KB total can be addressed around
+  `gp` (minus alignment/safety margin). The current slot window is 64 KB
+  and `libc-arm.lib` alone has about 5 KB of globals plus GOT entries;
+  a general library set cannot fit. Only small libraries with a small
+  state block could use it, and cross-library data must share the same
+  anchor/offset map.
+- the stock compiler/binutils check in this project did **not** emit
+  `gp`-relative accesses for ordinary globals even with
+  `-msmall-data-limit=8`; final linking with relaxation still left
+  `auipc` PC-relative loads. The project uses `-mno-relax`, and
+  `scl::reloc` performs no linker relaxation. Using this option would
+  require explicit `%gp_rel` assembly / custom codegen / a link-time
+  relaxation or rewrite step, plus a loader that understands the fixed
+  `gp` offsets.
+
+So option B is a possible **small-library-only** second RISC-V version,
+not a drop-in route for general libraries or libc. It does not need a full
+new compiler backend if the libraries are written/assembled for the
+contract (for example, context structs passed/accessed through a helper
+or hand-written accessors), but then it merges into option C for most
+practical purposes.
+
+## 7.5 RISC-V version option C: context-pointer / stateless libraries
+
+The simplest portable approach on both ISAs is to make selected libraries
+stateless by contract:
+
+```c
+/* No file-scope writable globals. All state arrives explicitly. */
+int foo_step (foo_ctx_t* ctx, int x);
+```
+
+- The library code has no per-process `.data`/`.bss` addresses baked in;
+  it can be linked/relocated once at a fixed flash address (code + rodata)
+  and executed by every slot. Calls to fixed code/OS functions are
+  PC-relative/`-mlong-calls` and function pointers/callbacks come from the
+  caller's `ctx`; no GOT or data-base register is needed.
+- On RISC-V this works with the stock compiler today (no `-shared`, no
+  custom ABI): compile `-fno-pic -mno-relax`, ensure no writable globals
+  (use `-fdata-sections`/inspection) and keep per-slot storage in the
+  caller's `ctx`; relocation of code/rodata to one global flash extent is
+  slot-independent. On ARM the same contract works too, independent of
+  the ARM PIC option.
+- This is not binary-compatible with existing `.lib` source that uses
+  global variables; the API and sources must change. It is suitable for
+  new libraries, pure algorithm/math functions with error/state structs,
+  drivers that take a device/context pointer, etc. It is the best
+  low-risk way to get single-copy code on RISC-V while the general custom
+  RISC-V PIC ABI does not exist.
+
+## 7.6 RISC-V version option D: keep per-slot units
+
+The existing `-fno-pic` `scl::reloc` unit path can remain the RISC-V
+version:
+
+- no RISC-V toolchain or ABI work;
+- correct C++ exceptions, callbacks, cycles, guests and all current
+  libraries;
+- up to six linked RISC-V code copies across slots remain, while ARM can
+  use its globally shared PIC version;
+- the same source can still be built into both files: `name-arm.lib` as
+  ARM PIC, `name-riscv.lib` as current non-PIC, or both current, or both
+  shared once their methods exist.
+
+This mixed-per-ISA outcome is a valid reading of "two versions": a
+library has one version for each ISA, and each version has the PIC (or
+non-PIC) implementation its ISA/toolchain can support. The OS should make
+the difference visible, not assume identical sharing semantics.
+
+## 7.7 Build, flavor marking and loader dispatch for two versions
+
+If both PIC-shared and legacy per-slot libraries can exist, the loader
+must know which flavor a `.lib` is before linking it:
+
+1. **Build recipes.** `tests/rp2350-unix-mixt/libs/Makefile` already has
+   separate ARM and RISC-V rules. Split the common `-fno-pic` part of
+   `ELF_COMMON` so each ISA recipe can add its own PIC flags:
+   - ARM PIC: `-fPIC -msingle-pic-base -mpic-register=r10
+     -mno-pic-data-is-text-relative -mlong-calls` (not `-fno-pic`);
+   - RISC-V PIC (future custom ABI): its own compiler/rewriter flags;
+   - RISC-V current: existing `-fno-pic -mno-relax`;
+   - context-pointer/stateless: non-PIC or PIC as applicable, with a
+     build check/link-map assertion that no writable allocatable sections
+     with per-slot addresses remain (except stack/ctx).
+   Build each source into the ISA version(s) needed; both compilers are
+   already invoked for both roots.
+2. **Flavor metadata.** Put a small non-allocated ELF note/section in the
+   library (for example `.unix.pic_abi`) carrying a version and flavor:
+   ARM PIC/GOT-r10, RISC-V PIC/custom-base or small-GP, context-pointer
+   shared, or legacy non-PIC. The OS's `elf_*` parser can read it from the
+   `FK_LIBFILE` bytes; or store the same tag in the flash-store file
+   entry. Do not rely on file name alone if both flavors can coexist in
+   the same card directory: symbol lookup scans all `*-arm.lib` /
+   `*-riscv.lib` and first-definition-wins would make duplicate exports
+   between flavors ambiguous. Either (a) keep one flavor per library file
+   name and migrate all files together, or (b) use a distinct naming
+   convention / directory / manifest and teach the scanner to select the
+   requested flavor. Whichever is chosen, the flavor is part of the flash
+   key, and `lib ls` should print it.
+3. **Loader dispatch.** The loader chooses by `e_machine` + flavor:
+   - ARM PIC -> global `FK_LIBCODE` + r10 GOT/data loader path;
+   - RISC-V custom base -> global code + RISC-V base/GOT path;
+   - context-pointer/shared -> global code + no per-slot data/GOT (or
+     only fixed rodata), slot state passed by app;
+   - legacy -> current per-slot `FK_LIBUNIT` path.
+   Shared code entries are keyed by ISA, flavor, files/dependencies and
+   OS build; an ARM entry and a RISC-V entry never share a key or layout.
+4. **Root and guest dispatch.** On the ARM root, ARM PIC libraries use
+   `r10`; `rv_sup` guest RISC-V libraries use whatever RISC-V flavor is
+   selected. On the RISC-V root, RISC-V native libraries use the selected
+   RISC-V base/context method; `arm_sup` ARM guests use ARM `r10`.
+   `arm_sup` and `rv_sup` each need their own register/context entry and
+   runtime rebuild according to their ISA flavor. Native root thread
+   entry sets the root ISA's base register (r10 on ARM, gp/s11 on RISC-V
+   if that flavor is used); context switches save/restore the chosen
+   register; guest mailbox headers carry whatever per-task state is not
+   already in a standard saved register.
+5. **Same-source two-build tests.** Build a small library source in both
+   versions and verify:
+   - ARM: generated code has `R_ARM_GOT_BREL`/no `.plt`; two slots have
+     different GOT/data addresses but one flash code extent; callbacks and
+     hard-float work; guest `arm_sup` works;
+   - RISC-V custom-base: generated code uses the chosen base and fixed
+     offsets; stock legacy or context-pointer version works without
+     pretending it has a GOT; guest `rv_sup` works;
+   - mixed card: ARM shared + RISC-V per-slot in the same OS build picks
+     the right path per ISA without changing current RISC-V results.
+   Host compile/readelf checks can validate flavor flags; board execution
+   remains the user's test step.
+
+## 7.8 Recommendation on the two-version approach
+
+| If the goal is… | ARM version | RISC-V version |
+|---|---|---|
+| **Do the least risky thing now** | Keep per-slot `-fno-pic` | Keep per-slot `-fno-pic` |
+| **Share code on ARM only** | ARM PIC/r10 + GOT loader + fixed-r10 ABI + store changes | Keep per-slot (option D), or context-pointer for selected new libs (option C) |
+| **Share code on both ISAs for new/small libraries** | Context-pointer (C) or ARM PIC | Context-pointer (C) or limited small-GP (B) if ≤2 KB |
+| **Share arbitrary existing libraries on both ISAs** | ARM PIC/r10 (Section 6) | Only with a custom RISC-V base-register PIC ABI (option A) and rebuilt toolchain libraries; stock toolchain cannot do it |
+
+Thus the two-version model is explicitly supported by the current
+per-ISA `.lib` split and is the recommended way to structure any future
+work: choose the ARM method and the RISC-V method independently, document
+which flavor each `.lib` uses, and do not force RISC-V to copy the ARM
+GOT/PLT implementation.
+
+# 8. What does *not* work well or remains unproven
 
 - **`scl::static` as-is**: wrong memory model, hosted containers,
   ARM/ET_DYN only, patches main's GOT/`_reloc`, no slots or guests.
 - **`xip-static` as-is**: per-module `r10` + call trampolines fragile for
   callbacks/vtables; flashes PLT slots needing prebind; ARM only; main
   PIE/symtab; fixed module registry/image arena; no multi-slot sharing.
-- **RISC-V general PIC**: no `-shared`/`-pie`, no single-pic-base, local
-  data PC-relative, GOT_HI20 PC-relative, prebuilt non-PIC libs. A
-  compiler/ABI change (or assembly/context-style library rewrite) is
-  required; not an SCL loader task.
+- **RISC-V general PIC with the stock toolchain**: no `-shared`/`-pie`,
+  no single-pic-base, local data PC-relative, GOT_HI20 PC-relative,
+  prebuilt non-PIC libs. A compiler/ABI change (or a restricted
+  GP-small-data/context-style rewrite, Section 7) is required; not a
+  simple SCL loader task. The RISC-V library version can still be built
+  per-slot or as context-pointer code without changing the ARM version.
 - **SMMU/VRAM same-VA data**: trap cost makes it unusable for GOT/globals;
   code cannot execute from VRAM.
 - **Prebuilt newlib/libm/libgcc**: cannot be made PIC/reserved-register
@@ -1073,7 +1359,7 @@ engineering estimates/considerations, not measured UnixMixt results.
   non-PIC path); do not assume all `.lib` files can automatically switch
   to the shared flavor.
 
-# 8. Suggested work if the experiment is pursued
+# 9. Suggested work if the experiment is pursued
 
 A staged plan minimises risk and produces useful go/no-go evidence:
 
@@ -1113,29 +1399,41 @@ A staged plan minimises risk and produces useful go/no-go evidence:
    (and libgcc helpers as needed) with PIC + reserved-register flags, or
    leave `libc-*.lib`/`m-*.lib` on the per-slot path. Do not claim global
    sharing for `libc` until that is done and measured.
-8. **RISC-V.** Keep per-slot units; revisit only if a compiler/ABI provides
-   a base-register PIC model (or a project-specific assembler/ABI wrapper
-   is written). A cross-ISA promise of single-copy code is not achievable
-   with today's RISC-V toolchain.
+8. **RISC-V version (independent choice).** Pick one of the Section 7
+   methods separately from ARM: keep per-slot units (option D); build
+   selected new libraries as context-pointer/stateless code (C); use the
+   restricted `gp` small-data form only where the ≤2 KB fit is acceptable
+   (B); or, if general shared RISC-V libraries are required, prototype the
+   custom base-register PIC ABI/rewriter and rebuild newlib/libm/libgcc
+   for it (A). Do not wait for ARM and do not copy ARM's r10/relocation
+   scheme into RISC-V.
+9. **Two-version card/loader validation.** Add the flavor marker and
+   loader dispatch from Section 7.7. Test a card containing an ARM PIC
+   version and a RISC-V per-slot (or context-pointer) version in the same
+   OS build, then both shared versions if the RISC-V ABI is implemented;
+   check `lib ls`, `lib rm`, flash-store keys and guest paths.
 
 Acceptance tests for any future implementation should include: two slots
 running the same library concurrently with different globals; a library
 importing app functions/data; cross-library calls/cycles; callbacks from
 OS/runtime into a library; constructors/destructors order; C++ vtables,
-RTTI and exceptions; hard-float calls (ARM); ARM guest on the RISC-V root;
-cache hit/miss/eviction/`lib rm`; flash write only at code provisioning;
-and a size/performance comparison against the current per-slot units.
-All board runs remain the user's test step; this analysis made no runtime
-changes and ran only host toolchain compile/readelf checks.
+RTTI and exceptions; hard-float calls (ARM); ARM guest on the RISC-V root
+and RISC-V guest on the ARM root; cache hit/miss/eviction/`lib rm`; flash
+write only at code provisioning; and a size/performance comparison against
+the current per-slot units. Test the ARM and RISC-V versions for their own
+chosen PIC/legacy flavors. All board runs remain the user's test step; this
+analysis made no runtime changes and ran only host toolchain checks.
 
-# 9. Decision summary
+# 10. Decision summary
 
 | Question | Decision / recommendation |
 |---|---|
 | Keep one code copy per slot for now? | **Yes** for both ISAs; current `scl::reloc` per-slot units are the supported model |
 | Use `scl::static` for global sharing? | **No**; wrong model (full RAM copy, main GOT patching, hosted containers, ARM/ET_DYN only) |
 | Can ARM do it later? | **Yes, with a designed ABI and loader/store change**: single-pic-base `r10` (or `r9`), slot-wide GOT base with fixed offsets/monolithic bundle, extended `scl::reloc`/new loader, fixed-register invariant across OS/runtime/supervisor, per-slot GOT/data relocation, careful C++ metadata |
-| Can RISC-V do it now? | **No** with current GCC/binutils/ABI/prebuilt libraries; needs compiler/base-register PIC work and PIC runtime rebuild |
+| Can RISC-V do it now? | **Not with the stock toolchain/standard PIC.** A separate RISC-V version can use: (A) a custom base-register GOT ABI (compiler/rewriter + rebuilt runtime; matches ARM capability), (B) limited `gp` small-data (±2 KB; not libc/general), (C) explicit context-pointer/stateless code (works today; source contract), or (D) stay per-slot (current model) |
+| Two versions with different PIC methods? | **Yes.** `name-arm.lib` and `name-riscv.lib` are already independent builds; each ISA can have its own flags/loader/flash entry/register convention. Mark the flavor in each library (e.g. ELF note + store key) if PIC and legacy per-slot flavors coexist, and dispatch by `e_machine` + flavor. Code is still shared only within the same ISA/version/root build, never across ARM and RISC-V |
 | Does the SMMU help? | **No** for code/GOT; VRAM is software-emulated for data only and every access traps (~2 µs) |
-| Narrow alternative? | **Stateless/context-pointer libraries** (no writable globals, state passed by pointer) can share code on both ISAs after source/API changes, but that is not the general `.lib` model |
+| Narrow alternative? | **Stateless/context-pointer libraries** (no writable globals, state passed by pointer) can share code on both ISAs after source/API changes, but that is not the general `.lib` model; on RISC-V it is the least invasive sharing option |
 | What must change if ARM pilot succeeds? | Build flags, loader relocation/GOT support, new global code store entry/key/pinning, export metadata, `lib_hdr_t`/guest mailbox, window/GOT budget, fixed-register runtime/supervisor rebuild, C++ exception/typeinfo policy, tests/benchmarks |
+| What must change for a RISC-V shared version? | For general libraries: custom base-register PIC ABI/codegen + relocation/loader plugin + rebuilt newlib/libm/libgcc + runtime/supervisor register preservation; for small/stateless libraries: context-pointer or GP-small-data contract and build/loader flavor marker |
