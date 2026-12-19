@@ -108,8 +108,40 @@ def send_cmd_until(fd: int, cmd: str, marker: str, timeout: float = 8.0) -> str:
     return "".join(buf)
 
 
+def run_finite_app(fd: int, cmd: str, expect: str, timeout: float = 12.0) -> str:
+    """Run an app, wait for its expected output (it may print after the
+    prompt), let the UART settle, then resynchronise on the prompt."""
+    out = send_cmd_until(fd, cmd, "started [", timeout=4.0)
+    deadline = time.monotonic() + timeout
+    while expect not in out and time.monotonic() < deadline:
+        r, _, _ = select.select([fd], [], [], 0.1)
+        if r:
+            try:
+                chunk = os.read(fd, 4096)
+            except BlockingIOError:
+                continue
+            if chunk:
+                out += chunk.decode("utf-8", errors="replace").replace("\r", "")
+    quiet = time.monotonic() + 0.25
+    while time.monotonic() < quiet:
+        r, _, _ = select.select([fd], [], [], 0.05)
+        if r:
+            try:
+                chunk = os.read(fd, 4096)
+            except BlockingIOError:
+                break
+            if chunk:
+                out += chunk.decode("utf-8", errors="replace").replace("\r", "")
+                quiet = time.monotonic() + 0.25
+    os.write(fd, b"\r")
+    read_until(fd, PROMPT, timeout=3.0, end_only=True)
+    return out
+
+
 def main() -> int:
-    dev = sys.argv[1] if len(sys.argv) > 1 else "/dev/ttyACM0"
+    args = [a for a in sys.argv[1:] if not a.startswith("--")]
+    run_mat = "--mat" in sys.argv[1:]
+    dev = args[0] if args else "/dev/ttyACM0"
     print(f"=== RP2350-UnixLite Live UART0 Shell Test ({dev} @ 115200 8N1) ===")
 
     fd = open_serial(dev)
@@ -138,6 +170,7 @@ def main() -> int:
         # The two-thread demo must run natively (a guest on Core 1 gets no
         # threads): smp-arm.elf on the ARM root, smp-riscv.elf on the RISC-V root.
         smp = "smp-riscv.elf" if "rp2350-riscv" in boot else "smp-arm.elf"
+        smp_mat_cpp = "smp_mat_cpp_rv.elf" if "rp2350-riscv" in boot else "smp_mat_cpp_arm.elf"
 
         tests = [
             ("help", "Commands:", "help lists commands"),
@@ -206,6 +239,50 @@ def main() -> int:
             print(f"[{tag}] {cmd:28s} -> {desc}")
             for ln in body.strip().splitlines()[1:]:
                 print(f"       {ln}")
+
+        # Shared-library and multi-library test apps (tests/rp2350-unix-mixt/libs).
+        # Each prints its check lines and ends with "<app>: 0 check(s) failed".
+        app_tests = [
+            ("sa-arm.elf", "shared C++ libraries shp/shq (ARM)"),
+            ("sa-riscv.elf", "shared C++ libraries shp/shq (RISC-V)"),
+            ("sb-arm.elf", "shared C++ shp + C shc (ARM)"),
+            ("sb-riscv.elf", "shared C++ shp + C shc (RISC-V)"),
+            ("sh-cppsh-arm.elf", "C++ library cppsh, new/delete/vtable (ARM)"),
+            ("sh-cppsh-riscv.elf", "C++ library cppsh, new/delete/vtable (RISC-V)"),
+            ("cb-arm.elf", "library cbk imports app + shared shc (ARM)"),
+            ("cb-riscv.elf", "library cbk imports app + shared shc (RISC-V)"),
+            ("myl-fmif-myl1-myl2-arm.elf", "fmif + myl1 + myl2 constructors (ARM)"),
+            ("myl-fmif-myl1-myl2-riscv.elf", "fmif + myl1 + myl2 constructors (RISC-V)"),
+            ("pc-prov-cons-arm.elf", "cons -> prov library chain (ARM)"),
+            ("pc-prov-cons-riscv.elf", "cons -> prov library chain (RISC-V)"),
+        ]
+        for app, desc in app_tests:
+            expect = f"{app}: 0 check(s) failed"
+            out = run_finite_app(fd, f"exec {app}", expect, timeout=30.0)
+            ok = (expect in out) and ("[FAIL]" not in out)
+            if ok:
+                passed += 1
+            else:
+                failed += 1
+            print(f"[{'PASS' if ok else 'FAIL'}] exec {app:28s} -> {desc}")
+            if not ok:
+                for ln in out.replace("\r", "").strip().splitlines():
+                    print(f"       {ln}")
+
+        if run_mat:
+            for app, expect, desc in [
+                ("mat-arm.elf", "[MAT-ARM] done:", "1000x1000 block-LU float solver (ARM, SD swap)"),
+                ("mat-riscv.elf", "[MAT-RV] done:", "1000x1000 SOR float solver (RISC-V, SD swap)"),
+                (smp_mat_cpp, "[SMP-MAT] done:", "portable C++ 1000x1000 B=40 two-thread solver (native root)"),
+            ]:
+                out = run_finite_app(fd, f"exec {app}", expect, timeout=300.0)
+                ok = (expect in out) and ("PASS" in out)
+                if ok:
+                    passed += 1
+                else:
+                    failed += 1
+                    send_cmd(fd, "kill all", timeout=4.0)
+                print(f"[{'PASS' if ok else 'FAIL'}] exec {app:28s} -> {desc}")
 
         # Test backspace editing: send "echX<BS>o Backspace_Works!"
         bs_cmd = "echX\x7fo Backspace_Works!"
