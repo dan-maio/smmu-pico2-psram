@@ -1727,7 +1727,11 @@ The technique above is implemented in this copy
   the new kind.
 - **Fixtures and tests:** `tests/rp2350-unix-mixt/libs/shared/shc.c`
   carries the marker and exports `shc_sum`, `shc_bump`, `shc_addr`;
-  `libs/shx.c` checks the fixed address and fresh state. The boot
+  `libs/shx.c` checks the fixed address and fresh state.
+  `libs/libcppsh/src/widget.cpp` carries the same marker for the C++
+  constructor/vtable/new fixture (`sh-cppsh-{arm,riscv}.elf`); the
+  self-test and `test-shell.py` also spawn two different apps together on
+  the same `shc` entry (`cb` + `shx` for each ISA). The boot
   self-test runs `shx-arm.elf`/`shx-riscv.elf` and `sb`/`cb` (mixed
   legacy + fixed-VA and per-app + fixed-VA), checks that `shc` has one
   global entry per ISA with a valid fixed VA and that apps using only

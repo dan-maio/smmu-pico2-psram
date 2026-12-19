@@ -11579,6 +11579,20 @@ os_main (int argc, char* argv[])
             }
         }
     }
+  /* Two different apps using the same globally shared fixed-VA library
+   * (`shc`): `cb` uses per-app cbk + global shc, `shx` uses global shc.
+   * Run both pairs concurrently: each process maps shc at the same fixed
+   * VA in its own space and must see fresh private state. */
+  if (need (4, "shared fixed-VA: two different apps share one unit",
+            { "cb-arm.elf", "shx-arm.elf", "cb-riscv.elf", "shx-riscv.elf" }))
+    {
+      check (run_shell_cmd ("spawn cb-arm.elf shx-arm.elf") == 0
+                 && run_shell_cmd ("wait") == 0,
+             "shared fixed-VA: two different ARM apps run concurrently on the same global shc entry");
+      check (run_shell_cmd ("spawn cb-riscv.elf shx-riscv.elf") == 0
+                 && run_shell_cmd ("wait") == 0,
+             "shared fixed-VA: two different RISC-V apps run concurrently on the same global shc entry");
+    }
   /* .ELF apps of both ISAs from one source (OPER, tests/rp2350-unix-mixt):
    * on either root, one runs natively and the other as a guest on Core 1,
    * each placed and linked by scl::reloc (ARM and RISC-V relocations).

@@ -232,13 +232,53 @@ imports a per-slot unit stays on the per-slot path. Without the flash app
 store (or when a step of the cache build fails) the marker is ignored and
 the library is linked per slot as before.
 
-`shc` in `libs/shared/shc.c` is the test library: a global `s_base = 7`
+**Where the `.unix_share` marker goes.** Put the marker in a source file
+(one or more members) that is compiled into the library's `.lib`; it must
+not be in the app. The linker scripts `app_elf.ld` and `app_elf_eh.ld`
+keep the section in the relocatable library, and `exec` only checks that
+the resulting `.lib` has a non-empty `.unix_share` section:
+
+```c
+/* e.g. tests/rp2350-unix-mixt/libs/shared/shc.c or
+ * libs/libcppsh/src/widget.cpp */
+__attribute__ ((section (".unix_share"), used))
+static const char marker[] = "unix-smmu-share-1";
+```
+
+A library with several source files only needs the marker in one of them
+(the linker merges `.unix_share` into one section in the `.lib`). The
+loader still requires every unit member to be marked and all imported
+units to be fixed-VA; if one dependency stays per-slot, the whole dependent
+unit stays per-slot.
+
+**Why this is opt-in, not applied to every library.** The fixed-VA flavor
+trades speed and generality for one global code copy:
+
+- every writable library variable access traps in the SMMU (~2.1 µs native
+  Soft-TLB hit; page-in/swap more; guest traps add a mailbox RPC). `libc`,
+  `printf`, `malloc`, `errno` and hot C++ state touch globals constantly;
+- a library that imports the app (`cbk`) cannot get app addresses for every
+  app, and a library depending on a per-slot unit inherits per-slot addresses;
+- `thread_local` / `__thread` is not supported by the loader and would need
+  per-thread storage;
+- the initial data template has to fit the 64 KB slot window minus the
+  528-byte header, and each marked unit consumes fixed VA space in the
+  15 MB window; C++ metadata/constructors at fixed VAs also go through
+  trapped accesses and guest RPCs;
+- ordinary per-slot units already share code per slot, keep globals in
+  direct PSRAM, and need at most `max_procs` copies; the 12 MB app store
+  has room, so only cold/state-light self-contained libraries benefit.
+
+`shc` in `libs/shared/shc.c` is the C test library: a global `s_base = 7`
 and the functions `shc_sum`, `shc_bump`, `shc_addr`; `shx.c` checks its
-fixed data address and fresh per-process state. The cost is the SMMU trap
-for every writable-data access: code, branches and constants run at normal
-flash speed, but a function touching a global pays ~2.1 µs per access on
-the native core (worse for page faults/swap and guest RPCs). Use this
-flavor for cold/state-light libraries, not for libc or hot state.
+fixed data address and fresh per-process state. `cppsh` in
+`libcppsh/src/widget.cpp` is the second marked fixture: a C++ library with
+a constructor, vtable, `new`/`delete` and a static table, used by
+`sh-cppsh-{arm,riscv}.elf`. The cost is the SMMU trap for every
+writable-data access: code, branches and constants run at normal flash
+speed, but a function touching a global pays ~2.1 µs per access on the
+native core (worse for page faults/swap and guest RPCs). Use this flavor
+for cold/state-light libraries, not for libc or hot state.
 
 **Rules:**
 - No `main`, no crt0.
@@ -631,7 +671,7 @@ fixtures-src`), unchanged. `fmiface/` defines what SCL's test programs
 | `prov`, `cons` | both | a library that imports from another |
 | `c1`, `c2`, `cpp3` | both | a cycle; C++, floats, `malloc` and `new` from what runs the app |
 | `cppeh`, `ehx` | both | an exception thrown in cppeh and caught in ehx (RISC-V: their frame tables registered by crtbegin) |
-| `cppsh` | both | a C++ constructor, a vtable, `new`/`delete` |
+| `cppsh` | both | a C++ constructor, a vtable, `new`/`delete`; carries `.unix_share`, so one global fixed-VA entry per ISA |
 
 The shared-library tests (`libs/shared`, `libs/cbk`, this project's):
 
@@ -651,7 +691,7 @@ The test apps (`check.h`: each returns its number of failed checks):
 | `pc-prov-cons-arm.elf`, `-riscv.elf` | `pc.c` | 1 |
 | `cyc-fmif-c1-c2-cpp3-arm.elf`, `-riscv.elf` | `cyc.c` | 10 |
 | `eh-cppeh-ehx-arm.elf`, `-riscv.elf` | `eh.c` (also `uncaught`, `oom`) | 3 |
-| `sh-cppsh-arm.elf`, `-riscv.elf` | `sh.c` | 3 |
+| `sh-cppsh-arm.elf`, `-riscv.elf` | `sh.c` (fixed-VA `cppsh`: constructor, vtable, new/delete) | 3 |
 | `sa-arm.elf`, `-riscv.elf` | `sa.cpp` (shp, shq) | 6 |
 | `sb-arm.elf`, `-riscv.elf` | `sb.cpp` (shp, shc) | 5 |
 | `cb-arm.elf`, `-riscv.elf` | `cb.c` (cbk, shc) | 4 |
@@ -668,7 +708,11 @@ copies (at most one per slot) and
 `shc`'s global fixed-VA entries (one per ISA, fixed VA in the window, and
 a two-address-space test proving private pages and an unchanged flash
 template). The library test apps are 20 (`shx` added for the fixed-VA
-flavor), so `--all` seeds 92 files (58 `.elf` + 34 `.lib`).
+flavor), so `--all` seeds 92 files (58 `.elf` + 34 `.lib`). The self-test
+and `test-shell.py` also spawn two different apps concurrently on the same
+global `shc` entry (`cb-arm.elf` + `shx-arm.elf`, and
+`cb-riscv.elf` + `shx-riscv.elf`), checking both see fresh private state
+at the same fixed VA.
 
 The C++ app's hard end (6 checks per ISA): `eh-cppeh-ehx-ISA.elf uncaught`
 throws from `cppeh` with no handler, `eh-cppeh-ehx-ISA.elf oom` takes

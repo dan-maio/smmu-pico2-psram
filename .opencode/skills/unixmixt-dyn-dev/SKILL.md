@@ -126,7 +126,8 @@ maps and `main.cpp` before updating docs.
   global `FK_LIBSHARE` entry: one flash code copy and data template, fixed
   data VA in `0x6F000000`–`0x6FEFFFFF` (`TLB_LIB_FIXED_BASE/SIZE`,
   `TLB_MAP_LIB`), mapped copy-on-write per process after
-  `tlb_space_init`; `shc` is the test library, `shx` its test app; code
+  `tlb_space_init`; `shc` and `cppsh` are the marked test libraries,
+  `shx`/`sh-cppsh` their test apps; code
   never runs from VRAM and every writable-data access traps. Current
   loader is non-PIC `scl::reloc`; see `PIC.md` (section 8.8 for the
   implemented SMMU-aliased technique) for PIC possibilities and ARM/RISC-V

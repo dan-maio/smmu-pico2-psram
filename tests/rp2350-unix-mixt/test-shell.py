@@ -362,6 +362,41 @@ def main() -> int:
                 for ln in out.replace("\r", "").strip().splitlines():
                     print(f"       {ln}")
 
+        # Two different apps use the same globally shared fixed-VA library
+        # (`shc`) concurrently: cb (per-app cbk + shc) and shx (shc).  Each
+        # process maps the same fixed VA in its own address space and must
+        # keep fresh private state.
+        for a, b in [("cb-arm.elf", "shx-arm.elf"), ("cb-riscv.elf", "shx-riscv.elf")]:
+            out = send_cmd_until(fd, f"spawn {a} {b}", "spawned 2 app(s)", timeout=8.0)
+            ma = f"{a}: 0 check(s) failed"
+            mb = f"{b}: 0 check(s) failed"
+            # Both apps print after the spawn prompt/output; wait for both
+            # completion markers before sending the next command.
+            deadline = time.monotonic() + 30.0
+            while (ma not in out or mb not in out) and time.monotonic() < deadline:
+                r, _, _ = select.select([fd], [], [], 0.2)
+                if r:
+                    try:
+                        chunk = os.read(fd, 4096)
+                    except BlockingIOError:
+                        continue
+                    if chunk:
+                        out += chunk.decode("utf-8", errors="replace").replace("\r", "")
+            out += send_cmd(fd, "wait", timeout=30.0)
+            ok = (
+                ma in out
+                and mb in out
+                and "[FAIL]" not in out
+            )
+            if ok:
+                passed += 1
+            else:
+                failed += 1
+            print(f"[{'PASS' if ok else 'FAIL'}] spawn {a} + {b} -> two different apps share fixed-VA shc")
+            if not ok:
+                for ln in out.replace("\r", "").strip().splitlines():
+                    print(f"       {ln}")
+
         if run_mat:
             for app, expect, desc in [
                 ("mat-arm.elf", "[MAT-ARM] done:", "1000x1000 block-LU float solver (ARM, SD swap)"),

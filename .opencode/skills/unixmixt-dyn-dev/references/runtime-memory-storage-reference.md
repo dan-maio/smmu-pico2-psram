@@ -103,9 +103,9 @@ Verified against current `tests/rp2350-unix-lite/main.cpp`, `os_config.json`,
 
 - Kernel image XIP from `0x10000000`; ARM root also embeds `.rv_sup_xip`
   at `0x103F0000` (64 KB slot, currently 0x8448 B).
-- Current `--all` kernel ends: ARM `__flash_image_end = 0x102193AC`
+- Current `--all` kernel ends: ARM `__flash_image_end = 0x10219658`
   (`.text`+rodata etc; `.data` load addr follows; `.flash_end` at
-  `0x10219398`..`0x102193AC`); RISC-V `0x1022AE00` (includes `.eh_frame`
+  `0x10219644`..`0x10219658`); RISC-V `0x1022AF30` (includes `.eh_frame`
   + `.psram_ram`/data load). Re-read from maps after any build.
 - App store 12 MB at `0x10400000`–`0x10FFFFFF`:
   - directory: two 16 KB copies (256 entries × 64 B + superblock) with
@@ -247,15 +247,16 @@ From `help` in `main.cpp`:
 - **Boot self-test:** runs at boot unless `INTERACTIVE_SHELL=OFF` semantics
   (presets ON runs self-test then shell); prints `[PASS]`/`[SKIP]`/summary
   `checks P pass / F fail / S skipped` + `RESULT: PASS`; groups skip if
-  required apps not in image; `--all` includes everything (ARM ~325 checks / RISC-V
-  ~321, with first-boot skipped checks; actual counts depend on build).
+  required apps not in image; `--all` includes everything (ARM ~327 checks / RISC-V
+  ~323, with first-boot skipped checks; actual counts depend on build).
 - **Board tests (user-run unless authorized):**
   - `mux.py --test DEV`: windows per app, dynamic exec/kill, SHM/ipc0 at
     `0x6ff00000`, headless quiet app writes `XXX.TXT`, keyboard case app,
     free frames `N/N` (97/97 ARM, 86/86 RISC-V), SD errors 0.
   - `test-shell.py DEV`: shell/FAT32, hello/wait, smp kill, prod+cons
     SHM, shm_cpp pair, vtest, ps/free, line editing, 14 shared-library
-    apps; `--mat` adds `mat-arm`, `mat-riscv`, native `smp_mat_cpp` solver.
+    apps plus the concurrent `cb`+`shx` pair for both ISAs; `--mat` adds
+    `mat-arm`, `mat-riscv`, native `smp_mat_cpp` solver.
   - `shell.sh --root arm|riscv --test` runs both after build/flash or
     reset; `--test` without root attaches to running board (apps must
     already be on card).
@@ -279,7 +280,7 @@ From `help` in `main.cpp`:
 | PSRAM swap tier | 5.5 MB ARM / 6.5 MB RISC-V (uncached aliases above) |
 | Flash app store | 12 MB (`0x10400000`): 2×16 KB dirs + extents + scratch |
 | Seed limits | app ≤ root pool−1 B at build (`seed-apps.py`); `.lib` ≤1 MB; runtime free gap/block may be less |
-| Current `--all` | 20 built-in apps; 58 `.elf` + 34 `.lib` = 92 files; ARM end `0x102193AC`, RV `0x1022AE00`; `rv_sup_xip` `0x103F0000` (0x8448 B) |
+| Current `--all` | 20 built-in apps; 58 `.elf` + 34 `.lib` = 92 files; ARM end `0x10219658`, RV `0x1022AF30`; `rv_sup_xip` `0x103F0000` (0x8448 B) |
 
 
 ## Shared fixed-VA libraries (this `-share` copy)
@@ -297,7 +298,9 @@ From `help` in `main.cpp`:
   sys page `ANON`, and `tlb_write`s the native/guest API table pointer.
   Private CoW pages/swap; `tlb_space_destroy` frees them; ARM exidx
   registration is refcounted across native processes.
-- Tests: `shc` (+`shc_addr`) marked; `shx-arm/riscv.elf`; `sb`/`cb` use
-  mixed legacy + share; self-test checks one global entry per ISA, valid
-  fixed VA, global app cache entry, private pages in two address spaces;
-  host gate 41/41.
+- Tests: `shc` (+`shc_addr`) and `cppsh` marked; `shx-arm/riscv.elf` and
+  `sh-cppsh-arm/riscv.elf`; `sb`/`cb` use mixed legacy + share; self-test
+  checks one global entry per ISA, valid fixed VA, global app cache entry,
+  private pages in two address spaces, and spawns two different apps
+  concurrently (`cb` + `shx`) on the same fixed-VA `shc` entry; host gate
+  41/41.

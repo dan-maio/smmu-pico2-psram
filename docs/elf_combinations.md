@@ -378,7 +378,7 @@ is slower. `sys_vread` / `sys_vwrite` (one call per block) help most there.
 
 ## 8. What the self-test covers on each root
 
-- **ARM root: 325 checks** with `--all` (324 and 1 skipped on the first
+- **ARM root: 327 checks** with `--all` (326 and 1 skipped on the first
   boot of an image). They include `cppdemo-arm.elf` and `cppeh-arm.elf`
   (native), `oper-arm.elf` + `oper-riscv.elf` (one native, one guest),
   `uosapi-arm.elf`, the µOS++ API (4 checks: the app, its exit, the OS
@@ -388,7 +388,7 @@ is slower. `sys_vread` / `sys_vwrite` (one call per block) help most there.
   `shp` per slot for each ISA, one global fixed-VA `shc` entry per ISA,
   `rv_sup`'s flash part at the address
   it was linked for, and a C++ app that ends the hard way (an uncaught exception; out of memory in `new`, after `new (std::nothrow)` returned null), for each ISA: then another app in its slot and the app normally again (6 checks per ISA, plus 1 for the guest: its heap grew from Core 0 and all came back; plus 1 on the RISC-V root: no ended process keeps unwind tables). Memory placement (`dynamic_design.md` §10): 3 checks on the SRAM pool (small blocks at its top, a big block below them), 4 on the SRAM arena the pool shares with the TLB frames (§5.1), 2 frame checks (after the SHM test and at the end, both roots) and 2 on the PSRAM fallback (ARM root).
-- **RISC-V root: 321 checks** with `--all` (317 and 4 skipped: the PSRAM
+- **RISC-V root: 323 checks** with `--all` (319 and 4 skipped: the PSRAM
   heap and the PSRAM fallback (3), which this root doesn't have, and on
   the first boot of an image the flash-cache hit). `cppdemo-arm.elf`, `cppeh-arm.elf` and the 10 ARM
   library test apps run as guests on Core 1 with `arm_sup`'s runtime; the

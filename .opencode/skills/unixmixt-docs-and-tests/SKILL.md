@@ -17,6 +17,7 @@ Current docs (all `.md` with generated `.pdf` except `PIC` is root):
 | Path | Contents / when to update |
 |---|---|
 | `README.md` | Overview, build/flash commands, CMake options, `os_config.json`, shell/test usage, app list/counts, folder layout, troubleshooting |
+| `summary.md`, `summary.pdf` | Condensed TLB/SMMU, shared-app, build and run summary |
 | `docs/ABSTRACT.md`, `docs/ABSTRACT_explained.md` | Executive summary, SMMU/OS/performance counts, memory maps, app/library lists, glossary |
 | `docs/TLB-SMMU-MIXT.md` | Full OS handbook: roots, guests, shell, mux, SMMU, build/OpenOCD, writing apps, troubleshooting |
 | `docs/new_app.md` | App rules, host portability, build categories, examples, `exec`/flash cache/data files, C++/EH, µOS++ API, `UNIX_APP_NEEDS`, troubleshooting |
@@ -62,7 +63,7 @@ headers, `main.cpp`) before copying them.
    - 20 built-in apps; 18 standalone examples; 20 library test apps;
      34 libraries (17 per ISA); `--all` seeds **58 `.elf` + 34 `.lib` =
      92 files** (`SEED_NAPPS 92u`).
-   - ARM image end `0x102193AC`; RISC-V `0x1022AE00`;
+   - ARM image end `0x10219658`; RISC-V `0x1022AF30`;
      `rv_sup_xip` at `0x103F0000` size `0x8448` (33,864 B);
      `rv_sup.bin` 5,688 B; `arm_sup.bin` 19,008 B.
    - SRAM arena ARM 388 KB (97 frames) / RV 344 KB (86), floor 64 KB
@@ -70,14 +71,15 @@ headers, `main.cpp`) before copying them.
      app area 512 KB; lib windows 512 KB (6×64 KB); PSRAM heap 1 MB ARM;
      swap 5.5/6.5 MB; app store 12 MB at `0x10400000`.
    - Boot self-test counts with `--all` are quoted in README/ABSTRACT
-     (~325 ARM / ~321 RISC-V, with first-boot skips varying); always
+     (~327 ARM / ~323 RISC-V, with first-boot skips varying); always
      record actual board output rather than assuming a hard count.
    - Host gate currently 41 checks (verified 41 passed / 0 failed); run
      and report actual summary line.
    - `test-shell.py` default covers shell/FAT32, apps, `shm_cpp` pair,
-     14 shared-library/multi-library app runs (including `shx` for both
-     ISAs), line editing; `--mat` adds `mat-arm`, `mat-riscv`, native
-     `smp_mat_cpp`; exact count printed in summary.
+     14 shared-library/multi-library app runs (including `shx`) plus the
+     concurrent `cb` + `shx` pair for both ISAs, line editing; `--mat`
+     adds `mat-arm`, `mat-riscv`, native `smp_mat_cpp`; exact count
+     printed in summary.
 4. Do not silently change counts/paths in only one file: grep old values
    and update all affected docs, figure script, generated figures/PDFs.
 
@@ -168,7 +170,8 @@ cmake --preset riscv && cmake --build --preset riscv -j4
   `N/N` 97/97 ARM or 86/86 RISC-V, SD errors 0) then `test-shell.py`
   (shell/FAT32, hello/wait, smp kill, prod+cons, `shm_cpp` pair/timeout,
   vtest, ps/free, line editing, 14 shared-library/multi-library app runs
-  (including `shx`); `--mat` adds 3
+  (including `shx`) plus the concurrent `cb` + `shx` pair for both ISAs;
+  `--mat` adds 3
   long solvers).
 - `shell.sh --test` automation can lose typed input during flash erase;
   do not type during cache fill/park (up to ~81 ms sector erase measured).

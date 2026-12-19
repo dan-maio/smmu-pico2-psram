@@ -37,8 +37,8 @@ undefined symbols.
 | PSRAM layout | L2 tables 512 KB; app area 512 KB; library windows 512 KB; ARM heap area 1 MB; swap 5.5 / 6.5 MB |
 | Flash app store | 12 MB at `0x10400000`–`0x10FFFFFF` |
 | Seeded files (`--all`) | 92 files: 58 `.elf` + 34 `.lib` (20 built-in apps, 18 standalone examples, 20 library test apps; 17 libraries per ISA) |
-| ARM kernel image end | `0x102193AC` (~2.10 MB; 2,149 KB) |
-| RISC-V kernel image end | `0x1022AE00` (~2.17 MB; 2,220 KB) |
+| ARM kernel image end | `0x10219658` (~2.10 MB; 2,150 KB) |
+| RISC-V kernel image end | `0x1022AF30` (~2.17 MB; 2,220 KB) |
 | `rv_sup` | 5,688 B SRAM at `0x2007C000`; 33,864 B `rv_sup_xip` at `0x103F0000` |
 | `arm_sup` | 19,008 B SRAM at `0x2007A000` (20 KB slot) |
 | Host portability gate | 41 passed, 0 failed |
@@ -187,6 +187,9 @@ Test fixtures in the tree:
 
 - `shc` (`libs/shared/shc.c`): C library with a global initialised to 7
   and `shc_sum`, `shc_bump`, `shc_addr`; carries `.unix_share`.
+- `cppsh` (`libs/libcppsh/src/widget.cpp`): C++ library with a
+  constructor, vtable, `new`/`delete` and a static table; carries
+  `.unix_share`; tested by `sh-cppsh-arm.elf`/`sh-cppsh-riscv.elf`.
 - `shx` (`libs/shx.c`): checks the fixed address and per-process state.
 - `sb`: uses per-slot `shp` + fixed-VA `shc`; `cb`: uses per-app `cbk` +
   fixed-VA `shc`; `sa`: uses per-slot `shp`/`shq`.
@@ -270,6 +273,49 @@ maps it.
 
 **Key sentence:** the code and initial template are shared; the virtual
 address is fixed; the writable state is private per process.
+
+A new concurrent test exercises this with two different apps: for each ISA
+it spawns `cb` (per-app `cbk` + global `shc`) together with `shx` (global
+`shc`), then waits for both; both must report `0 check(s) failed` while
+mapping the same fixed-VA `shc` entry in their own address spaces. This is
+checked in the boot self-test and in `test-shell.py`.
+
+### Where the `.unix_share` marker goes, and why it is opt-in
+
+Put the marker in **one source file of the library** (any member compiled
+into the `.lib`; not in the app). The linker scripts keep `.unix_share` in
+the relocatable library, and the loader checks only that the `.lib` has a
+non-empty `.unix_share` section:
+
+```c
+/* e.g. libs/shared/shc.c or libs/libcppsh/src/widget.cpp */
+__attribute__ ((section (".unix_share"), used))
+static const char marker[] = "unix-smmu-share-1";
+```
+
+A C++ library with several source files needs the marker in only one of
+them; the linker merges the section into the `.lib`. The loader still
+requires every member of the unit to be marked and all imported units to
+be fixed-VA; if one dependency stays per-slot, the dependent unit stays
+per-slot too.
+
+The flavor is opt-in because it is not free or universal:
+
+- every writable library global access traps in the SMMU (~2.1 µs native
+  hit; more on page-in/swap; guest accesses add a mailbox RPC), so `libc`,
+  `printf`, `malloc`, `errno` and hot C++ state are poor candidates;
+- libraries importing app symbols (`cbk`) cannot use one global link for
+  all apps, and libraries depending on per-slot units stay per-slot;
+- `thread_local` / `__thread` has no loader support;
+- each unit's initial data template must fit 64 KB minus the 528-byte
+  header, marked units share the 15 MB fixed-VA window, and C++ metadata
+  or constructors at fixed VAs are read through trapped accesses;
+- ordinary per-slot units already share code per slot with fast PSRAM
+  globals (at most 6 copies); the 12 MB app store has room, so only cold,
+  state-light self-contained libraries should opt in.
+
+Current marked fixtures: `shc` (C mutable state) and `cppsh` (C++
+constructor/vtable/new). Both pass on ARM and RISC-V native/guest builds.
 
 ## Flash app store and cache behavior
 
@@ -421,9 +467,9 @@ The board tests are:
 1. `mux.py --test` — dynamic windows, SMP exec/kill, SHM ring, headless
    quiet app, keyboard input for a window, all frames free, 0 SD errors;
 2. `test-shell.py` — shell/FAT32 commands, apps, `vtest`, `ps`, `free`,
-   line editing, `shm_cpp` pair, and the 14 shared-library/multi-library
-   app runs including `sa`, `sb`, `sh`, `cb`, `shx`, `myl`, `pc` for both
-   ISAs.
+   line editing, `shm_cpp` pair, the 14 shared-library/multi-library app
+   runs including `sa`, `sb`, `sh`, `cb`, `shx`, `myl`, `pc` for both ISAs,
+   and two concurrent `cb` + `shx` pairs on the same fixed-VA `shc` entry.
 
 ## Shared-library demonstration on the board
 
@@ -460,15 +506,15 @@ The next `exec` prints the fixed-VA link line and creates a new global
 ## Current verification status (19 December 2026)
 
 - Local builds: ARM and RISC-V presets pass; host gate `41 passed / 0 failed`.
-- ARM root: `./shell.sh --root arm --flash --test` passed both suites
-  (`=== Shell Test Summary: 42 pass / 0 fail ===`; `--test: both tests PASS`);
-  log: `/tmp/arm-test4.log`.
-- RISC-V root: `./shell.sh --root riscv --test` passed both suites
-  (`=== Shell Test Summary: 42 pass / 0 fail ===`; `--test: both tests PASS`);
-  log: `/tmp/riscv-test2.log`. A fresh `--flash --test` run on the same
-  image hit an intermittent `Core 1 did not leave the scheduler` timeout on
-  five ARM-guest library apps; the immediate rerun passed 42/42 (log of
-  the failed fresh run: `/tmp/riscv-test.log`).
+- ARM root: new image flashed; `./shell.sh --root arm --test` passed both
+  suites (`=== Shell Test Summary: 44 pass / 0 fail ===`; `--test: both
+  tests PASS`); log: `/tmp/arm-cppsh-test3.log`.
+- RISC-V root: new image flashed (a first flash attempt hit an OpenOCD
+  USB programming error and was retried); `./shell.sh --root riscv --test`
+  passed both suites (`=== Shell Test Summary: 44 pass / 0 fail ===`;
+  `--test: both tests PASS`); log: `/tmp/riscv-cppsh-test3.log`. Both new
+  concurrent pairs (`cb-arm`+`shx-arm` and `cb-riscv`+`shx-riscv`) and the
+  C++ `cppsh` fixed-VA tests passed on both roots.
 
 # 7. Where to look in the tree
 
@@ -476,7 +522,7 @@ The next `exec` prints the fixed-VA link line and creates a new global
 |---|---|
 | `tests/rp2350-unix-lite/main.cpp` | OS kernel, shell, loader, flash store, guest switch, shared fixed-VA mapping, self-test |
 | `tlb_smmu/include/tlb_smmu/posix.h`, `src/tlb_vma.c` | fixed-VA constants, `TLB_MAP_LIB`, auto-VA reservation/overlap checks |
-| `tests/rp2350-unix-mixt/libs/shared/shc.c`, `libs/shx.c` | `.unix_share` test library and fixed-VA test app |
+| `tests/rp2350-unix-mixt/libs/shared/shc.c`, `libs/libcppsh/src/widget.cpp`, `libs/shx.c` | `.unix_share` test libraries and fixed-VA test app |
 | `docs/libraries.md` | shared-library build rules, fixed-VA flavor, store/cache behavior, fixtures |
 | `PIC.md` | PIC/GOT/SCL analysis and §8.8 implementation notes for fixed-VA shared libraries |
 | `docs/figures/app-load-link-run-workflow.svg` | one-exec load/link/run workflow diagram |

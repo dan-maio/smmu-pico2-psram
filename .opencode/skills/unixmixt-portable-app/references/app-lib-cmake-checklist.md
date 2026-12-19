@@ -143,7 +143,7 @@ grep -n 'SEED_NAPPS' build/arm/gen/seed_apps.h build/riscv/gen/seed_apps_rv.h
   `exec shm_cpp_cons-riscv.elf 150` then `kill`.
 - `--all` current baseline: 20 built-in apps + standalone/library files
   = 58 `.elf` + 34 `.lib` = 92 seeded (`SEED_NAPPS 92u`); image ends
-  currently ARM `0x102193AC`, RISC-V `0x1022AE00`; always update from
+  currently ARM `0x10219658`, RISC-V `0x1022AF30`; always update from
   actual builds after changes and sweep docs/figures/PDFs.
 - Python syntax: `python3 -m py_compile <edited.py>`.
 - Diff check text files only:

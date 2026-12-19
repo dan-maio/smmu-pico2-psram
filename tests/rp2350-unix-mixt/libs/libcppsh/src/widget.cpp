@@ -5,6 +5,13 @@
 #include "widget.hpp"
 #include <array>
 
+/* Opt into the globally shared SMMU-aliased fixed-VA library flavor
+ * (docs/libraries.md; PIC.md section 8.8). Every source file of a marked
+ * library is compiled into one .lib; one non-empty .unix_share section in
+ * the library is enough for the loader to detect it. */
+__attribute__ ((section (".unix_share"), used))
+static const char cppsh_share_marker[] = "unix-smmu-share-1";
+
 namespace cppsh {
 namespace {
 

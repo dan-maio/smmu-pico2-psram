@@ -6,17 +6,18 @@ digraph shlibgraph {
   edge  [color="#666666", arrowsize=0.7];
 
   node [shape=box, fillcolor="#dbe9f6", color="#4a78a8"];
-  sa [label="sa-arm.elf (C++)"]; sb [label="sb-arm.elf (C++)"]; shx [label="shx-arm.elf (C)"]; cb [label="cb-arm.elf / cb-riscv.elf"]; nl [label="nl-arm.elf"];
+  sa [label="sa-arm.elf (C++)"]; sb [label="sb-arm.elf (C++)"]; shx [label="shx-arm.elf (C)"]; sh [label="sh-cppsh-arm.elf (C++)"]; cb [label="cb-arm.elf / cb-riscv.elf"]; nl [label="nl-arm.elf"];
   node [shape=box, fillcolor="#dff0d8", color="#4f8a3c"];
   shp [label="shp (C++, per slot)"]; shq [label="shq (C++, per slot)"]; libc [label="libc-arm.lib (newlib, per slot)"];
   node [shape=box, fillcolor="#a7f3d0", color="#059669"];
-  shc [label="shc (C, .unix_share global fixed-VA)"];
+  shc [label="shc (C, .unix_share global fixed-VA)"]; cppsh [label="cppsh (C++, .unix_share global fixed-VA)"];
   node [shape=box, fillcolor="#fff6c8", color="#b39400"];
   cbk [label="cbk (C)"];
 
   sa -> shp; sa -> shq; shq -> shp;
   sb -> shp; sb -> shc;
   shx -> shc;
+  sh -> cppsh;
   cb -> cbk; cb -> shc; cbk -> shc;
   cbk -> cb [label=" app_cb, app_tag", fontname="DejaVu Sans", fontsize=9, style=dashed, color="#b39400", constraint=false];
   nl -> libc;
