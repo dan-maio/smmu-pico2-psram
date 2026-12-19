@@ -218,8 +218,9 @@ maps and `main.cpp` before updating docs.
   seeded max 1 MB. Optional `huge` fixture (8,000 functions / 32,768-word
   table; >300 KB loaded code, >500 KB file; not in `--all`) is built in
   `tests/rp2350-unix-mixt/huge/` and added with `--app`, or checked by the
-  host stream test. The reduced fixture passed ARM board tests; RISC-V
-  board validation remains pending user run.
+  host stream test. The reduced fixture passed ARM board tests; the normal
+  RISC-V board was confirmed working with the final streaming fix (user
+  report), with a slow boot self-test/test run.
 - Read `docs/new_app.md` and `docs/libraries.md` before touching app
   ABI/examples; run host gate for every app/library edit.
 

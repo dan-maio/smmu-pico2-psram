@@ -148,7 +148,7 @@ grep -n 'SEED_NAPPS' build/arm/gen/seed_apps.h build/riscv/gen/seed_apps_rv.h
   actual builds after changes and sweep docs/figures/PDFs.
 - `--app` optional `huge` fixture is built by `make -C
   tests/rp2350-unix-mixt/huge` (8,000 functions / 32,768-word table;
-  306,944 B ARM / 363,616 B RISC-V loaded code; ~574 / ~672 KB `.elf`);
+  306,944 B ARM / 363,616 B RISC-V loaded code; ~574 / ~671 KB `.elf`);
   `--push`/`xfer.py` remains limited to 216 KB.
 - Python syntax: `python3 -m py_compile <edited.py>`.
 - Diff check text files only:

@@ -781,8 +781,9 @@ area, and globals, heap and stack use the pool.
   capacity needs a bigger store/directory layout; cache entries/Cache Data
   need a dynamic manager; push size is bounded by the SRAM `rx` block;
   fallback needs RAM staging or a streaming fallback. The reduced `huge`
-  fixture passed host and ARM board tests; the full RISC-V board rerun
-  after the final streaming fix is still pending.
+  fixture passed host and ARM board tests; the normal RISC-V image was
+  confirmed working with the final streaming fix (user report), with a slow
+  boot self-test/test run.
 
 ## 10. Open questions
 

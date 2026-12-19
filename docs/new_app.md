@@ -678,8 +678,9 @@ kept for it. `flash` lists the cached apps; `flash rm NAME` drops one.
   register unwind tables, run constructors or commit/roll back the store
   transaction. The app store is 12 MB total with max 48 cached app entries
   and fixed 256 KB `Cache Data`; pushed files are ≤216 KB, seeded `.lib`
-  ≤1 MB, and the RISC-V board rerun after the final streaming fix remains
-  pending. The PSRAM fallback still reads the whole file into RAM.
+  ≤1 MB; the RISC-V board was confirmed working with the final streaming fix
+  (user report), with a slow boot self-test/test run. The PSRAM fallback still
+  reads the whole file into RAM.
 ## 7.2 Data files in flash
 
 `flash put FILE [NAME]` copies a FAT32 file into the app store (4 KB

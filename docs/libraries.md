@@ -599,8 +599,9 @@ longer stages all code or whole files in the PSRAM app area.
   only; non-PIC `ET_REL` with supported relocations. Sources must stay
   valid while symbol/section queries use them. A seeded `.lib` is at most
   1 MB, raw files are cached as `FK_LIBFILE`, and cache misses write/erase
-  flash sectors (Core 1 parked, up to ~81 ms erase). RISC-V board validation
-  after the final streaming fix is still pending.
+  flash sectors (Core 1 parked, up to ~81 ms erase). The RISC-V board was
+  confirmed working with the final streaming fix (user report), with a slow
+  boot self-test/test run.
 - Per-slot units: a legacy library used in 6 slots has up to 6 copies in
   flash, one per slot, each with its own window range.
 - Global fixed-VA libraries: one flash code copy and template for every

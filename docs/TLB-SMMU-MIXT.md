@@ -113,7 +113,7 @@ reset the probe's internal UART ring buffer automatically on open (Section 6.5.8
 | ELF | `rp2350-unix-lite.elf` | `rp2350-unix-mixt-rv.elf` |
 | Boot self-test with the 20 built-in apps (board, 250 MHz) | **75/75 PASS** before steps 3–5 on the then-32-frame build (`0` SD err, `32/32` frames free; current default is 128 KB = 97 frames); steps 3–5 add 3 checks that need no other app | **75/75 PASS** before steps 3–5 on the then-32-frame build (`0` SD err, `32/32` frames free; current default is 128 KB = 86 frames); the same 3 checks added |
 | Boot self-test with all 58 apps and 34 libraries, `--all` (board, 250 MHz) | **327 checks** (326 pass and 1 skipped on the first boot of an image: the SRAM pool placement, the SRAM arena shared with the TLB frames, the frame checks and the PSRAM fallback, uosapi-arm, the growing heap, the flash code cache and data files, the µOS++ API, the 20 library test apps, the RISC-V ones as guests with `rv_sup`'s C++ runtime, a C++ app's hard end) | **323 checks** (319 pass and 4 skipped (no PSRAM heap area; the first-boot cache hit): cppdemo-arm, cppeh-arm and the ARM library test apps as guests with `arm_sup`'s C++ runtime; the native RISC-V C++ apps with the kernel's; the flash code cache and data files) |
-| `mux.py --test` / `test-shell.py` (board) | PASS / 44 of 44 latest (46 of 46 with `huge` seeded) | PASS before the last streaming fix; final full rerun pending |
+| `mux.py --test` / `test-shell.py` (board) | PASS / 44 of 44 latest (46 of 46 with `huge` seeded) | Working with the final streaming fix (user-confirmed; slow boot/tests); final full rerun not captured |
 
 Both roots share the guest mailbox at `0x2007F000` (1 KB) and the guest
 stack top at `0x20080000`.
@@ -1093,8 +1093,9 @@ from `exec NAME args`).
   store is 12 MB / 256 directory entries with max 48 cached apps and fixed
   256 KB `Cache Data`, pushed files are ≤216 KB, seeded `.lib` ≤1 MB, and
   closure is ≤15 libraries. Loads are serialized; cache misses write flash
-  (Core 1 parked, up to ~81 ms/sector, typed UART can drop). RISC-V board
-  validation after the final streaming fix remains pending.
+  (Core 1 parked, up to ~81 ms/sector, typed UART can drop). The RISC-V board
+  was confirmed working with the final streaming fix (user report); its boot
+  self-test/full test run is slow.
 - **Stack:** 16 KB for the app's main thread (on a guest too), 4 KB for the
   second thread of a native app, unless it declares other sizes
   (`UNIX_APP_NEEDS`, `new_app.md` §13). Bigger data goes to VRAM, not the stack.

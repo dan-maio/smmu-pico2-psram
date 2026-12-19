@@ -420,9 +420,9 @@ sector is scratch). Entry kinds: `FK_APP`, `FK_DATA`, `FK_LIBFILE`,
   XIP-off sector (up to ~81 ms sector erase measured) and can lose typed
   UART input. Cached code executes XIP from flash (slower on an XIP-cache
   miss than SRAM) and cannot execute from VRAM.
-- **Validation gap:** the reduced `huge` fixtures passed the host stream
-  test and the ARM board (`--app`), but the RISC-V board rerun after the
-  final streaming fix remains pending.
+- **Validation:** the reduced `huge` fixtures passed the host stream test and
+  the ARM board (`--app`); the normal RISC-V image was confirmed working with
+  the final streaming fix (user report), with a slow boot self-test/test run.
 
 # 4. How it works: one app from SD card to exit
 
@@ -607,16 +607,15 @@ The next `exec` prints the fixed-VA link line and creates a new global
 - ARM root: `./shell.sh --root arm --all --test` passed both suites (`44
   pass / 0 fail`; `46 pass / 0 fail` when `huge-arm.elf`/`huge-riscv.elf`
   were seeded); log `/tmp/stream-arm-test-huge.log`.
-- RISC-V root: both presets build; the normal `--all` board suite was not
-  re-run after the last streaming fix (user will run board tests). When
-  both original (larger) `huge` fixtures were seeded into the RISC-V kernel
-  image the image grew to ~3.7 MB and did not show a serial prompt. The
-  fixtures were then reduced to 8,000 functions / 32,768 table words
-  (306,944 B ARM / 363,616 B RISC-V loaded code; ~574 / ~672 KB files);
-  the reduced fixtures passed the host stream test and the ARM board with
-  `--app`, but have not yet been retested on the RISC-V board. The normal
-  RISC-V image builds and boots; the full RISC-V board suite after the
-  final streaming fix remains to be run.
+- RISC-V root: both presets build; the normal `--all` image was confirmed
+  working on the board with the final streaming fix (user report), although
+  the boot self-test and full test run are noticeably slow. When both
+  original (larger) `huge` fixtures were seeded into the RISC-V kernel image
+  the image grew to ~3.7 MB and did not show a serial prompt. The fixtures
+  were then reduced to 8,000 functions / 32,768 table words (306,944 B ARM /
+  363,616 B RISC-V loaded code; ~574 / ~671 KB files); the reduced fixtures
+  passed the host stream test and the ARM board with `--app`; a RISC-V board
+  run with the reduced `huge` fixtures is not recorded.
 
 # 7. Where to look in the tree
 

@@ -85,8 +85,8 @@ passed the host stream test (`measure`/`load_split_set_stream_no_init`
 compared byte-for-byte with the RAM loader on ARM/RISC-V, exidx and huge
 fixtures), the host portability gate (`42/42`), and the ARM board
 `--all --test` (44/44, and 46/46 with `huge-arm.elf`/`huge-riscv.elf`
-seeded); the RISC-V full board rerun after the final streaming fix is still
-pending.
+seeded). The RISC-V board was also confirmed working with the final streamed
+build (user report); its boot self-test and full test run are noticeably slow.
 
 The four steps, each described below:
 
@@ -935,8 +935,9 @@ every limit:
   per XIP-off sector (up to ~81 ms erase; typed UART can be lost); cached
   code runs XIP from flash (slower on XIP-cache miss than SRAM) and cannot
   run from VRAM.
-- **Validation:** reduced `huge` fixtures passed host and ARM board tests;
-  the full RISC-V board rerun after the final streaming fix is pending.
+- **Validation:** reduced `huge` fixtures passed host and ARM board tests; the
+  RISC-V board was confirmed working with the final streaming fix (user report),
+  with a slow boot self-test/full test run.
 
 # 8. Folder layout
 

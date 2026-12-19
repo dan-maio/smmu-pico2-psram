@@ -203,7 +203,8 @@ From `docs/dynamic_design.md` and code annotations:
   data/scratch (256 dir entries, 48 cached apps, 256 KB `Cache Data`),
   seeded `.lib` ≤1 MB, pushed files ≤216 KB, closure ≤15 libs. Loader is
   serialized; cache misses write flash and park Core 1 (~81 ms/sector).
-  RISC-V board rerun after final streaming fix is pending.
+  RISC-V board was confirmed working with the final streaming fix (user
+  report); boot self-test/full test run is slow.
 - Library lookup order: `__unix_sys` -> OS/supervisor -> shared units
   (exports in flash) -> group modules -> app last. Root library files are
   listed dynamically (no fixed 24-file cap), closure ≤15 libs; cycles one unit; unit is
