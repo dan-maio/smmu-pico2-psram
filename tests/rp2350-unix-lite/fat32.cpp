@@ -581,6 +581,116 @@ extern "C"
   }
 
   int
+  fat32_file_open (const fat32_vol_t* vol, const char* name, fat32_file_t* out)
+  {
+    if (!vol || !vol->mounted || !name || !out)
+      return -1;
+    dir_hit h;
+    if (find_name (vol, name, &h) <= 0)
+      return -2;
+    const uint8_t* entry = h.e;
+    out->vol           = vol;
+    out->size          = le32 (entry + 28);
+    out->first_clus    = (static_cast<uint32_t> (le16 (entry + 20)) << 16)
+                         | le16 (entry + 26);
+    out->cluster_bytes = vol->secs_per_clus * 512u;
+    out->secs_per_clus = vol->secs_per_clus;
+    out->cache_lba     = 0u;
+    out->cache_valid   = false;
+    return 0;
+  }
+
+  int
+  fat32_file_chain (fat32_file_t* f, uint32_t* map, uint32_t cap, uint32_t* count)
+  {
+    if (!f || !f->vol || !map || !count)
+      return -1;
+    const uint32_t n = f->size == 0u
+                           ? 0u
+                           : (f->size + f->cluster_bytes - 1u) / f->cluster_bytes;
+    *count = n;
+    if (n > cap)
+      return -5;
+    uint8_t  fatsec[512];
+    uint32_t fat_lba = 0xFFFFFFFFu;
+    uint32_t clus    = f->first_clus;
+    for (uint32_t i = 0u; i < n; ++i)
+      {
+        if (clus < 2u || clus >= kEocMark)
+          return -4;
+        map[i] = clus;
+        if (i + 1u == n)
+          break;
+        const uint32_t lba = f->vol->fat_lba + clus / 128u;
+        if (lba != fat_lba)
+          {
+            if (sd_read_locked (lba, 1u, fatsec) != 0)
+              return -4;
+            fat_lba = lba;
+          }
+        const uint32_t next = le32 (fatsec + (clus % 128u) * 4u) & 0x0FFFFFFFu;
+        if (next >= kEocMark)
+          return -4;
+        clus = next;
+      }
+    return 0;
+  }
+
+  int
+  fat32_file_read_at (fat32_file_t* f, const uint32_t* map, uint32_t count,
+                      uint32_t offset, void* dst, uint32_t len)
+  {
+    if (!f || !f->vol || !map || (!dst && len))
+      return -1;
+    if (offset > f->size || len > f->size - offset)
+      return -2;
+    uint8_t* out = static_cast<uint8_t*> (dst);
+    uint32_t rem = len;
+    uint32_t off = offset;
+    while (rem > 0u)
+      {
+        const uint32_t ci = off / f->cluster_bytes;
+        if (ci >= count)
+          return -3;
+        const uint32_t in_clus = off % f->cluster_bytes;
+        const uint32_t sec_in  = in_clus / 512u;
+        const uint32_t in_sec  = in_clus % 512u;
+        const uint32_t lba =
+            clus_to_lba (f->vol, map[ci]) + sec_in;
+        if (in_sec == 0u && rem >= 512u)
+          {
+            uint32_t nsec = rem / 512u;
+            const uint32_t in_clus_secs = f->secs_per_clus - sec_in;
+            if (nsec > in_clus_secs)
+              nsec = in_clus_secs;
+            if (sd_read_locked (lba, nsec, out) != 0)
+              return -3;
+            f->cache_valid = false;
+            const uint32_t n = nsec * 512u;
+            out += n;
+            off += n;
+            rem -= n;
+            continue;
+          }
+        if (!f->cache_valid || f->cache_lba != lba)
+          {
+            if (sd_read_locked (lba, 1u, f->cache) != 0)
+              return -3;
+            f->cache_lba   = lba;
+            f->cache_valid = true;
+          }
+        uint32_t n = 512u - in_sec;
+        if (n > rem)
+          n = rem;
+        std::memcpy (out, f->cache + in_sec, n);
+        out += n;
+        off += n;
+        rem -= n;
+      }
+    return 0;
+  }
+
+  int
   fat32_read_file (const fat32_vol_t* vol, const char* name, void* dst,
                    uint32_t max_len, uint32_t* out_len)
   {

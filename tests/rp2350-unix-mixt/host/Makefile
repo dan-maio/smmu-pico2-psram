@@ -33,7 +33,7 @@ BUILTIN_RV_C := case_rv cons_rv hello_rv prod_rv quiet_rv smpapp_rv vmem_rv
 
 APP_BINS := \
   $(addprefix $(BIN)/,$(BUILTIN_C) $(BUILTIN_RV_C)) \
-  $(BIN)/big $(BIN)/calc $(BIN)/cppdemo $(BIN)/cppeh $(BIN)/fmap \
+  $(BIN)/big $(BIN)/huge $(BIN)/calc $(BIN)/cppdemo $(BIN)/cppeh $(BIN)/fmap \
   $(BIN)/insram $(BIN)/oper $(BIN)/tpc $(BIN)/tsnd $(BIN)/trcv \
   $(BIN)/mat_arm $(BIN)/mat_rv $(BIN)/smp_mat_cpp \
   $(BIN)/shm_cpp_prod_arm $(BIN)/shm_cpp_cons_riscv $(BIN)/uosapi
@@ -73,6 +73,12 @@ $(BIN)/big: $(M)/big/big.c $(BUILD)/big_gen.c $(M)/host/unix_host.h | $(BIN)
 
 $(BUILD)/big_gen.c: $(M)/big/gen.py | $(BUILD)
 	python3 $(M)/big/gen.py $@
+
+$(BIN)/huge: $(M)/huge/huge.c $(BUILD)/huge_gen.c $(M)/host/unix_host.h | $(BIN)
+	$(CC) $(CFLAGS) $(LDFLAGS) $(M)/huge/huge.c $(BUILD)/huge_gen.c $(LDLIBS) -o $@
+
+$(BUILD)/huge_gen.c: $(M)/huge/gen.py | $(BUILD)
+	python3 $(M)/huge/gen.py $@
 
 $(BIN)/calc: $(M)/calc/calc.c $(M)/host/unix_host.h | $(BIN)
 	$(CC) $(CFLAGS) $(LDFLAGS) $< $(LDLIBS) -o $@

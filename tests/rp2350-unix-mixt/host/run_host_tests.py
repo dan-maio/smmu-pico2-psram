@@ -115,6 +115,7 @@ def main():
     # finite apps: expected zero exit and markers
     finite = [
         ("big", 0, ("BIG: 0 failed",)),
+        ("huge", 0, ("HUGE: 0 failed",)),
         ("oper", 0, ("add<float>(1.5, 2.25)   = 3.750",)),
         ("cppdemo", 0, ("cppdemo: failed checks = 0",)),
         ("cppeh", 0, ("cppeh: failed checks = 0",)),

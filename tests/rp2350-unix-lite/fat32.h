@@ -52,6 +52,29 @@ int  fat32_read_file (const fat32_vol_t* vol, const char* name, void* dst,
 typedef int (*fat32_chunk_cb_t) (const uint8_t* data, uint32_t len, void* ctx);
 int  fat32_read_chunks (const fat32_vol_t* vol, const char* name, fat32_chunk_cb_t cb,
                         void* ctx, uint32_t* out_len);
+
+/* Random access to one root file: the caller supplies the cluster map
+ * (fat32_file_chain fills it once) and the reader caches one data sector. */
+typedef struct fat32_file
+{
+  const fat32_vol_t* vol;
+  uint32_t           size;
+  uint32_t           first_clus;
+  uint32_t           cluster_bytes;
+  uint32_t           secs_per_clus;
+  uint32_t           cache_lba;
+  uint8_t            cache[512];
+  bool               cache_valid;
+} fat32_file_t;
+
+/* Open a root file for random reads. 0 on success, <0 if not found/error. */
+int fat32_file_open (const fat32_vol_t* vol, const char* name, fat32_file_t* out);
+/* Fill map[0..count) with the file's cluster chain (count = clusters for
+ * its size). <0 if cap is too small or the chain is bad. */
+int fat32_file_chain (fat32_file_t* f, uint32_t* map, uint32_t cap, uint32_t* count);
+/* Read len bytes at byte offset from the open file. 0 on success, <0 error. */
+int fat32_file_read_at (fat32_file_t* f, const uint32_t* map, uint32_t count,
+                        uint32_t offset, void* dst, uint32_t len);
 int  fat32_write_file (const fat32_vol_t* vol, const char* name,
                        const void* src, uint32_t len);
 int  fat32_remove_file (const fat32_vol_t* vol, const char* name);

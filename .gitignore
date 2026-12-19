@@ -6,6 +6,7 @@ tests/rp2350-unix-lite/libunix/build-rv/
 # app build outputs (the Makefiles in tests/rp2350-unix-mixt/*)
 tests/rp2350-unix-mixt/*/*.elf
 tests/rp2350-unix-mixt/big/big_gen.c
+tests/rp2350-unix-mixt/huge/huge_gen.c
 tests/rp2350-unix-mixt/*/*.lib
 tests/rp2350-unix-mixt/*/*.ELF
 tests/rp2350-unix-mixt/*/*.BIN

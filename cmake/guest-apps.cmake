@@ -337,9 +337,11 @@ foreach (_x ${_extra})
   list (APPEND SEED_BINS "${_x}")
 endforeach ()
 
-# The largest app file: without PSRAM, exec reads it into the largest free
-# block of the SRAM pool (this root's sram_pool_kb_*, os_config.json).
-math (EXPR _app_max "${CFG_SRAM_POOL_KB} * 1024 - 1")
+# The largest seeded app file. Apps are streamed from FAT into the flash
+# app store (their code is no longer staged in the PSRAM app area), so an
+# app is limited by the flash app store and by the kernel image fitting
+# below it (the linker script checks __os_app_store_base), not by RAM.
+math (EXPR _app_max "${CFG_APP_STORE_MB} * 1024 * 1024")
 add_custom_command (
   OUTPUT "${SEED_HEADER}"
   COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/gen"

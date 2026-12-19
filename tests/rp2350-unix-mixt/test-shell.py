@@ -236,6 +236,7 @@ def main() -> int:
         }
         passed = 0
         failed = 0
+        has_huge = False
         for cmd, expect, desc in tests:
             if cmd.startswith("kill") or cmd == "shm":
                 time.sleep(0.35)
@@ -251,6 +252,8 @@ def main() -> int:
                 ok = (PROMPT in out) and found
             else:
                 out = send_cmd(fd, cmd)
+                if cmd == "ls" and "huge-arm.elf" in out:
+                    has_huge = True
                 # Strip trailing prompt for clean display
                 body = out[: out.rfind("\n") + 1] if out.endswith(PROMPT) else out
                 # "re:..." is a regular expression; else a substring.
@@ -358,6 +361,21 @@ def main() -> int:
             else:
                 failed += 1
             print(f"[{'PASS' if ok else 'FAIL'}] exec {app:28s} -> {desc}")
+            if not ok:
+                for ln in out.replace("\r", "").strip().splitlines():
+                    print(f"       {ln}")
+
+        # HUGE: an app bigger than the 256 KB PSRAM app area (code and file),
+        # run through streamed relocation directly into flash XIP.  Its files
+        # can be pushed to the card (huge/Makefile); skip when not present.
+        for app in (("huge-arm.elf", "huge-riscv.elf") if has_huge else ()):
+            out = run_finite_app(fd, f"exec {app}", "HUGE: 0 failed", timeout=90.0)
+            ok = ("HUGE: 0 failed" in out) and ("[FAIL]" not in out)
+            if ok:
+                passed += 1
+            else:
+                failed += 1
+            print(f"[{'PASS' if ok else 'FAIL'}] exec {app:28s} -> huge app (>256 KB code/file, streamed relocation to flash XIP)")
             if not ok:
                 for ln in out.replace("\r", "").strip().splitlines():
                     print(f"       {ln}")
