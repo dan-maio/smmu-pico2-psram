@@ -300,6 +300,8 @@ no list of symbols, no list of libraries. The loader finds the links from
 the files' own symbols, in every direction: app → library, library →
 library and library → app.
 
+![Load, link and run workflow on the dyn-share tree](figures/app-load-link-run-workflow.svg)
+
 ![exec, from the app's undefined symbols to a running process](figures/shlib-flow.svg)
 
 ### Who exports what
