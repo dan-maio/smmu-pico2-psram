@@ -7,7 +7,11 @@
  * table word, and checks each against the same formula computed here.
  * Returns its number of failed checks.
  */
+#ifdef __linux__
+#include "../host/unix_host.h"
+#else
 #include "unix.h"
+#endif
 
 #define BIG_NFUNC 1000u
 #define BIG_NTAB  4096u

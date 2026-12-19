@@ -5,7 +5,11 @@
  * IPC window at 0x6FF00000) and streams 1 KB checksummed frames through a
  * lock-free ring to CONS (across address spaces and cores).
  */
+#ifdef __linux__
+#include "../../rp2350-unix-mixt/host/unix_host.h"
+#else
 #include "unix.h"
+#endif
 #include "ipc_ring.h"
 
 int

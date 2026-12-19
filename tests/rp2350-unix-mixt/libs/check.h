@@ -11,7 +11,11 @@
 #ifndef LIBS_CHECK_H_
 #define LIBS_CHECK_H_
 
+#ifdef __linux__
+#include "../host/unix_host.h"
+#else
 #include "unix.h"
+#endif
 #include <stdint.h>
 
 static int s_fail;

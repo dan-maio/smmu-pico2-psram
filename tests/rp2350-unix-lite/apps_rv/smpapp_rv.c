@@ -6,7 +6,11 @@
  * both cores; as a guest there are no threads, and the main thread runs
  * alone.
  */
+#ifdef __linux__
+#include "../../rp2350-unix-mixt/host/unix_host.h"
+#else
 #include "unix.h"
+#endif
 
 static void
 log_step (char who, uint32_t iter, uint32_t step)
@@ -19,7 +23,8 @@ static int
 worker_fn (void* arg)
 {
   uint32_t           seed = (uint32_t)(uintptr_t)arg;
-  volatile uint32_t* hi   = (volatile uint32_t*)0x60400000u; /* upper 4 MB */
+  volatile uint32_t* hi
+      = (volatile uint32_t*)((uint8_t*)arg + (4u << 20)); /* upper 4 MB */
   uint32_t           iter = 0u;
 
   while (!sys_should_stop ())
@@ -51,8 +56,8 @@ main (void)
   if (base == MAP_FAILED)
     return -1;
 
-  int tid = sys_thread_create (worker_fn, (void*)(uintptr_t)(asid ^ 0x55u));
-  volatile uint32_t* lo   = (volatile uint32_t*)0x60000000u; /* lower 4 MB */
+  int                tid  = sys_thread_create (worker_fn, base);
+  volatile uint32_t* lo   = (volatile uint32_t*)base; /* lower 4 MB */
   uint32_t           iter = 0u;
   uint32_t           bad  = 0u;
 

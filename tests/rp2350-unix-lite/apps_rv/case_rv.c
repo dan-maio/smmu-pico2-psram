@@ -5,7 +5,11 @@
  * until killed. Shows that a RISC-V app gets keyboard input, natively and
  * as a guest.
  */
+#ifdef __linux__
+#include "../../rp2350-unix-mixt/host/unix_host.h"
+#else
 #include "unix.h"
+#endif
 
 int
 main (void)

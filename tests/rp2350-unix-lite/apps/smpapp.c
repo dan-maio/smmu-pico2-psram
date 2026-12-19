@@ -7,7 +7,11 @@
  *   - a second thread (t1) does the same with the upper 4 MB (pages 8..15).
  * Both print their loop count, CPU and step.
  */
+#ifdef __linux__
+#include "../../rp2350-unix-mixt/host/unix_host.h"
+#else
 #include "unix.h"
+#endif
 
 static void
 emit_step (char tid, uint32_t iter, uint32_t step)
@@ -25,9 +29,8 @@ emit_iter_done (char tid, uint32_t iter, uint32_t bad)
 
 /* Writes and checks pages first..first+7 until the process is stopped. */
 static int
-half_loop (char tid, uint32_t first, uint32_t tag)
+half_loop (char tid, uint32_t first, uint32_t tag, volatile uint32_t* arr)
 {
-  volatile uint32_t* arr       = (volatile uint32_t*)0x60000000u;
   uint32_t           asid      = sys_getasid ();
   uint32_t           total_bad = 0u;
 
@@ -70,8 +73,7 @@ half_loop (char tid, uint32_t first, uint32_t tag)
 static int
 worker (void* arg)
 {
-  (void)arg;
-  return (half_loop ('1', 8u, 0xBB000000u) == 0) ? 0 : -10;
+  return (half_loop ('1', 8u, 0xBB000000u, (volatile uint32_t*)arg) == 0) ? 0 : -10;
 }
 
 int
@@ -88,14 +90,15 @@ main (void)
           (unsigned long)asid, sched_getcpu () & 1);
 
   /* A second thread, unpinned, in the same 8 MB of the same address space. */
-  int tid = sys_thread_create (worker, 0);
+  int tid = sys_thread_create (worker, (void*)p);
   if (tid < 0)
     {
       munmap (p, 8u << 20);
       return -2;
     }
 
-  uint32_t total_bad = (uint32_t)half_loop ('0', 0u, 0xAA000000u);
+  uint32_t total_bad
+      = (uint32_t)half_loop ('0', 0u, 0xAA000000u, (volatile uint32_t*)p);
 
   if (sys_thread_join (tid) != 0)
     total_bad++;

@@ -5,7 +5,11 @@
  * checked frame into the ring every ~90 ms. Pairs with cons-arm.elf or
  * cons-riscv.elf, of either ISA.
  */
+#ifdef __linux__
+#include "../../rp2350-unix-mixt/host/unix_host.h"
+#else
 #include "unix.h"
+#endif
 #include "../apps/ipc_ring.h"
 
 int

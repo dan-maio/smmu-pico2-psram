@@ -20,6 +20,19 @@ without crt0, because it has no `main`.
 - Its undefined symbols are what it **imports**: from the OS, and from other
   libraries.
 
+**Host Linux rule:** library sources must also compile (and their test apps
+must run) on host Linux. Keep the library implementation portable with
+standard C/C++ headers; guard target-only code with `#ifndef __linux__`
+(for example `libs/libc/sys.c`'s newlib shim has an empty host branch, and
+`cpp3.cpp` uses the host `size_t malloc/free` declarations on Linux). The
+host gate builds every fixture as a Linux `.so` and links its test app:
+
+```sh
+make -C tests/rp2350-unix-mixt/host test
+```
+
+See `tests/rp2350-unix-mixt/host/README.md` and `docs/new_app.md` §2.1.
+
 How to build one, for both ISAs: the next section.
 
 ## How to build a library

@@ -6,7 +6,11 @@
  * address spaces), checks its 254 words and XOR checksum, counts it in the
  * shared atomic total_ok, and prints a status line per frame.
  */
+#ifdef __linux__
+#include "../../rp2350-unix-mixt/host/unix_host.h"
+#else
 #include "unix.h"
+#endif
 #include "ipc_ring.h"
 
 int

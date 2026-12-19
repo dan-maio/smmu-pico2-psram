@@ -4,7 +4,11 @@
  * Maps 16 MB at 0x60000000 and, until killed, writes and checks 36 pages
  * across it each round (more than the SRAM frames, so pages are swapped).
  */
+#ifdef __linux__
+#include "../../rp2350-unix-mixt/host/unix_host.h"
+#else
 #include "unix.h"
+#endif
 
 int
 main (void)

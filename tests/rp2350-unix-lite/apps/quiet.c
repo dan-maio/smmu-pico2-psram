@@ -6,7 +6,11 @@
  * checks it, writes "done!\n" to /XXX.TXT on the SD card, unmaps it, and
  * exits with 0x700 + its ASID.
  */
+#ifdef __linux__
+#include "../../rp2350-unix-mixt/host/unix_host.h"
+#else
 #include "unix.h"
+#endif
 
 int
 main (void)

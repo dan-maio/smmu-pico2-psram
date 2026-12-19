@@ -5,7 +5,11 @@
  * checks them, prints a status line and writes it to /HELLORV.LOG on the SD
  * card. Natively on the RISC-V root; as a guest on Core 1 of the ARM root.
  */
+#ifdef __linux__
+#include "../../rp2350-unix-mixt/host/unix_host.h"
+#else
 #include "unix.h"
+#endif
 
 int
 main (void)

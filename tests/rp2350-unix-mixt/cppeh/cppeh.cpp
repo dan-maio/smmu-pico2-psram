@@ -15,7 +15,11 @@
  */
 #include <exception>
 #include <typeinfo>
+#ifdef __linux__
+#include "../host/unix_host.h"
+#else
 #include "unix.h"
+#endif
 
 static int s_fail;
 static int s_alive; /* objects constructed and not yet destroyed */

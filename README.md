@@ -300,6 +300,19 @@ cmake --preset riscv && cmake --build --preset riscv   # -> build/riscv/rp2350-u
 The ISA of a build is the toolchain's: `CMAKE_SYSTEM_PROCESSOR` is `arm` or
 `riscv`.
 
+### Host-Linux portability gate
+
+Every C/C++ app and library source must also build and run on hosted Linux.
+The host build uses `tests/rp2350-unix-mixt/host/unix_host.h` (shimming
+libunix with POSIX/threads/SHM) and builds all apps, library fixtures and
+library test apps as Linux binaries/shared objects:
+
+```sh
+make -C tests/rp2350-unix-mixt/host test
+```
+
+See `tests/rp2350-unix-mixt/host/README.md` and `docs/new_app.md` §2.1.
+
 ## 6.2 What the configure step does (`CMakeLists.txt`)
 
 1. **Checks** that the compiler is the xPack in `xpacks/.bin` (Section 3.3).

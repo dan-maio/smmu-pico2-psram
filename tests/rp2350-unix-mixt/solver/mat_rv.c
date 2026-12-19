@@ -22,7 +22,11 @@
  * run at the same time.
  */
 
+#ifdef __linux__
+#include "../host/unix_host.h"
+#else
 #include "unix.h"
+#endif
 #include "mat_common.h"
 
 #define PG       4096u

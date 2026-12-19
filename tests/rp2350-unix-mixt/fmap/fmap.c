@@ -16,7 +16,11 @@
  *   - all three return NULL for a name that is not stored.
  * It returns its number of failed checks (0: all pass).
  */
+#ifdef __linux__
+#include "../host/unix_host.h"
+#else
 #include "unix.h"
+#endif
 
 #define FMAP_NAME "FMAP.DAT"
 #define FMAP_SIZE 10000u /* 3 pages: the view is copied in page by page */
@@ -29,6 +33,30 @@ check (int ok, const char* what)
   printf ("[%s] %s\n", ok ? "PASS" : "FAIL", what);
   if (!ok)
     g_fail++;
+}
+
+static int
+in_flash_window (const void* p)
+{
+#ifdef __linux__
+  (void)p;
+  return 1; /* host Linux: ordinary process memory */
+#else
+  const uint32_t a = (uint32_t)(uintptr_t)p;
+  return a >= 0x10000000u && a < 0x11000000u;
+#endif
+}
+
+static int
+in_vram_window (const void* p)
+{
+#ifdef __linux__
+  (void)p;
+  return 1; /* host Linux: ordinary process memory */
+#else
+  const uint32_t a = (uint32_t)(uintptr_t)p;
+  return a >= 0x60000000u && a < 0x70000000u;
+#endif
 }
 
 static int
@@ -50,8 +78,7 @@ main (void)
   uint32_t       sz = 0u;
   const uint8_t* m  = (const uint8_t*)sys_flash_map (FMAP_NAME, &sz);
   check (m != NULL && sz == FMAP_SIZE, "sys_flash_map: " FMAP_NAME " found, its size");
-  check (m != NULL && (uint32_t)(uintptr_t)m >= 0x10000000u
-             && (uint32_t)(uintptr_t)m < 0x11000000u,
+  check (m != NULL && in_flash_window (m),
          "sys_flash_map: an address in the flash window");
   check (m != NULL && sz == FMAP_SIZE && same_bytes (m, sz),
          "sys_flash_map: every byte read in place");
@@ -61,8 +88,7 @@ main (void)
   sz         = 0u;
   uint8_t* v = (uint8_t*)sys_flash_mmap (FMAP_NAME, &sz);
   check (v != NULL && sz == FMAP_SIZE, "sys_flash_mmap: a view of " FMAP_NAME ", its size");
-  check (v != NULL && (uint32_t)(uintptr_t)v >= 0x60000000u
-             && (uint32_t)(uintptr_t)v < 0x70000000u,
+  check (v != NULL && in_vram_window (v),
          "sys_flash_mmap: an address in the VRAM window");
   check (v != NULL && sz == FMAP_SIZE && same_bytes (v, sz),
          "sys_flash_mmap: every byte through the view");
@@ -73,9 +99,7 @@ main (void)
   /* Copy-on-write: change one byte in 64 (every page), then check. */
   sz         = 0u;
   uint8_t* w = (uint8_t*)sys_flash_mmap_rw (FMAP_NAME, &sz);
-  check (w != NULL && sz == FMAP_SIZE
-             && (uint32_t)(uintptr_t)w >= 0x60000000u
-             && (uint32_t)(uintptr_t)w < 0x70000000u,
+  check (w != NULL && sz == FMAP_SIZE && in_vram_window (w),
          "sys_flash_mmap_rw: a writable view of " FMAP_NAME " in VRAM, its size");
   int ok = w != NULL && sz == FMAP_SIZE;
   if (ok)

@@ -29,7 +29,11 @@
  * Exit code: TSND 0x30 + good rounds, TRCV 0x40 + good rounds (0x3a / 0x4a
  * when all 10 are right), negative on error.
  */
+#ifdef __linux__
+#include "../host/unix_host.h"
+#else
 #include "unix.h"
+#endif
 
 #ifdef __riscv
 #define TPCS_ISA  "HZ3"

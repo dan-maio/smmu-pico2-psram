@@ -20,7 +20,11 @@
  *
  * Exit code: 0x20 + messages received when all are right, negative on error.
  */
+#ifdef __linux__
+#include "../host/unix_host.h"
+#else
 #include "unix.h"
+#endif
 
 #ifdef __riscv
 #define TPC_TAG "[TPC-RV] "

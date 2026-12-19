@@ -7,7 +7,11 @@
  * does a float sum on the hardware FPU over 16 pages, writes /CALC.LOG to
  * the SD card, unmaps it and returns 0x300 + its ASID when the sum is right.
  */
+#ifdef __linux__
+#include "../host/unix_host.h"
+#else
 #include "unix.h"
+#endif
 
 int
 main (void)

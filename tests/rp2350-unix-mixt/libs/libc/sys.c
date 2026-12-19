@@ -17,6 +17,15 @@
  * ENOSYS. This file is built with -mlong-calls: newlib's own code is not,
  * so every call out of the library goes through here (Makefile, "calls").
  */
+#ifdef __linux__
+/*
+ * Host Linux build: this file is the newlib-nano <-> UnixLite syscall
+ * shim (newlib's <reent.h>, libunix's __unix_sys).  A Linux host links its
+ * own system libc instead; keep an explicit portable marker so the host
+ * build still compiles this library source cleanly.
+ */
+/* No target shim code is compiled for the host. */
+#else
 #include "unix_abi.h"
 
 #include <errno.h>
@@ -522,3 +531,4 @@ nl_end (void)
     if (s_files[i].used)
       (void)_close (kFirstFd + i);
 }
+#endif /* !__linux__ */

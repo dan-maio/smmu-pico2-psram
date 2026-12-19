@@ -5,7 +5,11 @@
  * checks each frame the producer writes, counting the good ones with a
  * cross-ISA atomic add.
  */
+#ifdef __linux__
+#include "../../rp2350-unix-mixt/host/unix_host.h"
+#else
 #include "unix.h"
+#endif
 #include "../apps/ipc_ring.h"
 
 int

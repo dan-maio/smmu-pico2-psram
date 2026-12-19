@@ -5,7 +5,11 @@
  * it, checks them, prints a status line and writes it to /HELLO.LOG on the
  * SD card. With arguments, it prints them too: exec hello-arm.elf a b c.
  */
+#ifdef __linux__
+#include "../../rp2350-unix-mixt/host/unix_host.h"
+#else
 #include "unix.h"
+#endif
 
 int
 main (int argc, char** argv)

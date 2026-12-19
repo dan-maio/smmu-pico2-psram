@@ -6,7 +6,11 @@
  *     oper-arm.elf     ARM Cortex-M33: floats on the FPU (hard float)
  *     oper-riscv.elf  Hazard3 RISC-V: no FPU, floats in libgcc (soft float)
  */
+#ifdef __linux__
+#include "../host/unix_host.h"
+#else
 #include "unix.h"
+#endif
 
 #ifdef __riscv
 #define TAG "[OPER-RV] "

@@ -13,7 +13,11 @@
  *
  * Returns 0 if every check passes, else the number of failed checks.
  */
+#ifdef __linux__
+#include "../host/unix_host.h"
+#else
 #include "unix.h"
+#endif
 
 /* A global object: its constructor runs before main (.init_array), its
  * destructor after main returns (registered with __aeabi_atexit). */

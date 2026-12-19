@@ -7,7 +7,11 @@
  * It checks where its code and its globals are, and that its code runs
  * (a small loop), and returns its number of failed checks.
  */
+#ifdef __linux__
+#include "../host/unix_host.h"
+#else
 #include "unix.h"
+#endif
 
 UNIX_APP_NEEDS (.flags = UNIX_CODE_IN_SRAM);
 
@@ -26,8 +30,13 @@ check (int ok, const char* what)
 static int
 in_sram (const void* p)
 {
+#ifdef __linux__
+  (void)p;
+  return 1; /* host Linux: ordinary process memory */
+#else
   const uint32_t a = (uint32_t)(uintptr_t)p;
   return a >= 0x20000000u && a < 0x20080000u;
+#endif
 }
 
 static uint32_t

@@ -82,11 +82,62 @@ unless a step says otherwise.
 | Stack 16 KB, heap 8 KB, second-thread stack 4 KB, unless the app declares other sizes with `UNIX_APP_NEEDS` (Section 13) | `exec` sizes the app's pool block from the declaration |
 | A file name `name-arm.elf` / `name-riscv.elf` (at most 63 characters; with libraries `name-lib1-lib2-arm.elf`), e.g. `tpc-riscv.elf` | the convention for every app (`libraries.md`); the board's FAT32 code reads long names in the root folder |
 | Check `sys_should_stop()` in long loops | that is how `kill` and Ctrl-C stop an app |
+| **Portable to host Linux:** guard `unix.h` / `unix_abi.h` with `#ifdef __linux__` and include `tests/rp2350-unix-mixt/host/unix_host.h` on Linux; guard `UNIX_APP_NEEDS`; keep target-only behavior in small `#ifdef __linux__` blocks | every app and library must also build and run on the Linux host (`make -C tests/rp2350-unix-mixt/host test`; Section 2.1) |
 
 **Threads exist only for apps of the root's ISA.** A guest app runs on
 Core 1 under the guest supervisor (`rv_sup` or `arm_sup`), where
 `sys_thread_create()` returns `-1`. A portable app must check for this, as
 TPC does.
+
+## 2.1 Host-Linux portability (every app and library)
+
+All app and library sources in this project must also **build and run on a
+hosted Linux machine**. This catches logic errors before board tests and
+keeps the code independent of RP2350-only headers. The pattern is:
+
+```c
+#ifdef __linux__
+#include "../host/unix_host.h"
+#else
+#include "unix.h"
+#endif
+
+#ifndef __linux__
+UNIX_APP_NEEDS (.stack = 8192, .heap = 512, .thread_stack = 8192);
+#endif
+```
+
+Shared headers must use the same guard for UnixLite-only includes (for
+example `solver/mat_common.h`):
+
+```c
+#ifndef __linux__
+#include "../../rp2350-unix-lite/unix_abi.h"
+#else
+#include <stdint.h>
+#endif
+```
+
+Keep target-specific behavior in clearly marked blocks or helpers, e.g.
+`insram.c` and `fmap.c` skip SRAM/flash address-window checks on Linux via
+`#ifdef __linux__`; `uosapi.cpp` keeps the native ARM µOS++ API code under
+`#ifndef __linux__` and runs equivalent `std::thread`/`std::mutex` checks on
+Linux; `libs/libc/sys.c` keeps the newlib syscall shim under
+`#ifndef __linux__` (the host uses its system libc). `host/unix_host.h`
+provides the libunix surface on Linux (`sys_thread_create/join`, POSIX
+shared memory, atomic add, `sys_vread/vwrite`, flat files, `SIGTERM` stop,
+host `mmap` handling `MAP_FIXED` as a hint).
+
+Build and run the complete host gate with:
+
+```sh
+make -C tests/rp2350-unix-mixt/host          # build all apps + .so fixtures + test apps
+make -C tests/rp2350-unix-mixt/host test     # run all host tests
+```
+
+See `tests/rp2350-unix-mixt/host/README.md` for the shim details. Do not
+replace the board `make`/CMake builds: the host build is an additional
+portability gate.
 
 # 3. First example: OPER, add() and prod() templates (C++)
 

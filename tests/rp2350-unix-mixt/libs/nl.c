@@ -28,7 +28,9 @@ int
 main (int argc, char** argv)
 {
   (void)argc;
-#if defined(__riscv)
+#if defined(__linux__)
+  printf ("%s: host libc (Linux)\n", argv[0]);
+#elif defined(__riscv)
   printf ("%s: newlib (libc-riscv.lib)\n", argv[0]);
 #else
   printf ("%s: newlib (libc-arm.lib)\n", argv[0]);

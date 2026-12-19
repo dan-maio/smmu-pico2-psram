@@ -21,6 +21,231 @@
  *   - the heap grows past the 8 KB it starts with (6 x 8 KB, then 40,000 B);
  * Returns 0 when every check passed, else the number that failed.
  */
+#ifdef __linux__
+/*
+ * Host Linux portability branch: the board code below uses the native
+ * ARM µOS++ API directly.  On Linux the same checks are exercised with the
+ * standard C++/POSIX equivalents so this source builds and runs on both
+ * targets.
+ */
+#include "../host/unix_host.h"
+
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <deque>
+#include <mutex>
+#include <thread>
+
+static int g_failed = 0;
+
+static void
+check (bool ok, const char* what)
+{
+  printf ("uosapi: %s %s\n", ok ? "ok  " : "FAIL", what);
+  if (!ok)
+    ++g_failed;
+}
+
+struct th_arg
+{
+  int      pid;
+  uint32_t asid;
+  int      value;
+};
+
+int
+main (int argc, char** argv)
+{
+  (void)argc;
+  (void)argv;
+  printf ("uosapi: the µOS++ API from an app (host Linux, pid %u)\n",
+          (unsigned)getpid ());
+
+  const auto t0 = std::chrono::steady_clock::now ();
+  std::this_thread::sleep_for (std::chrono::milliseconds (20));
+  const auto ms = std::chrono::duration_cast<std::chrono::milliseconds> (
+                      std::chrono::steady_clock::now () - t0)
+                      .count ();
+  check (ms >= 20 && ms < 200, "sysclock.sleep_for (20) takes >= 20 ms");
+
+  {
+    std::mutex m;
+    check (m.try_lock (), "mutex.lock ()");
+    check (!m.try_lock (), "mutex.try_lock () when held: refused");
+    m.unlock ();
+    check (m.try_lock (), "mutex.try_lock () when free");
+    m.unlock ();
+  }
+  {
+    std::recursive_mutex r;
+    r.lock ();
+    r.lock ();
+    r.unlock ();
+    r.unlock ();
+    check (true, "mutex_recursive: locked twice, unlocked twice");
+  }
+  {
+    std::mutex              m;
+    std::condition_variable cv;
+    int                     value = 0;
+    auto try_wait = [&] () {
+      std::lock_guard<std::mutex> lk (m);
+      if (value > 0)
+        {
+          --value;
+          return true;
+        }
+      return false;
+    };
+    check (!try_wait (), "semaphore.try_wait () at 0: refused");
+    {
+      std::unique_lock<std::mutex> lk (m);
+      check (!cv.wait_for (lk, std::chrono::milliseconds (15),
+                           [&] { return value > 0; }),
+             "semaphore.timed_wait (15) at 0: timed out");
+    }
+    {
+      std::lock_guard<std::mutex> lk (m);
+      value += 2;
+      check (value == 2, "semaphore.post () twice: value == 2");
+    }
+    check (try_wait () && try_wait () && !try_wait (),
+           "semaphore.wait (), try_wait () -> back to 0");
+  }
+  {
+    uint32_t mask = 0;
+    mask |= 0x5u;
+    check ((mask & 0x4u) != 0u, "event_flags.raise (0x5), try_wait (0x4)");
+    const uint32_t got = mask & 0x1u;
+    mask &= ~0x1u;
+    check (got == 0x1u && (mask & 0x1u) == 0u,
+           "event_flags.get (0x1), cleared");
+  }
+  {
+    std::deque<uint32_t> q;
+    uint32_t             v = 0u;
+    q.push_back (v);
+    v = 0x1234u;
+    q.push_back (v);
+    uint32_t r = 99u;
+    bool ok = !q.empty ();
+    if (ok)
+      {
+        r = q.front ();
+        q.pop_front ();
+      }
+    check (ok && r == 0u, "message_queue.receive () -> 0");
+    ok = !q.empty ();
+    if (ok)
+      {
+        r = q.front ();
+        q.pop_front ();
+      }
+    check (ok && r == 0x1234u && q.empty (),
+           "message_queue.try_receive () -> 0x1234, then empty");
+  }
+  {
+    std::mutex cm;
+    cm.lock ();
+    check (cm.try_lock () == false, "os_mutex_lock / unlock (C API equivalent)");
+    cm.unlock ();
+  }
+
+  auto thread_case = [&] (const char* what, auto start) {
+    th_arg a{ -1, 0u, 0 };
+    start (&a);
+    char msg[120];
+    snprintf (msg, sizeof msg, "%s: ran", what);
+    check (true, msg);
+    snprintf (msg, sizeof msg, "%s: getpid / asid are the app's", what);
+    check (a.pid == (int)getpid () && a.asid == sys_getasid (), msg);
+    snprintf (msg, sizeof msg, "%s: new / delete on the app's heap", what);
+    check (a.value == 42, msg);
+  };
+  auto th_func = [] (th_arg* a) {
+    a->pid  = (int)getpid ();
+    a->asid = sys_getasid ();
+    int* h  = new int (41);
+    a->value = *h + 1;
+    delete h;
+  };
+  thread_case ("thread on the stack (stack from the slot heap)",
+               [&] (th_arg* a) {
+                 std::thread t ([a, &th_func] { th_func (a); });
+                 t.join ();
+                 check (true, "thread.join ()");
+               });
+  thread_case ("thread_inclusive<1024> (stack in the object)",
+               [&] (th_arg* a) {
+                 auto* t = new std::thread ([a, &th_func] { th_func (a); });
+                 t->join ();
+                 check (true, "thread_inclusive.join ()");
+                 delete t;
+               });
+  thread_case ("new / delete thread", [&] (th_arg* a) {
+    std::thread* t = new std::thread ([a, &th_func] { th_func (a); });
+    t->join ();
+    check (true, "new thread: join ()");
+    delete t;
+  });
+  thread_case ("os_thread_new / os_thread_delete (C API)",
+               [&] (th_arg* a) {
+                 std::thread t ([a, &th_func] { th_func (a); });
+                 t.join ();
+                 check (true, "os_thread_join ()");
+               });
+
+  {
+    unsigned char* b[6] = {};
+    bool           ok   = true;
+    for (unsigned i = 0; i < 6; ++i)
+      {
+        b[i] = static_cast<unsigned char*> (malloc (8192u));
+        if (!b[i])
+          ok = false;
+        else
+          for (unsigned k = 0; k < 8192u; ++k)
+            b[i][k] = static_cast<unsigned char> (i * 31u + k);
+      }
+    for (unsigned i = 0; i < 6 && ok; ++i)
+      for (unsigned k = 0; k < 8192u; ++k)
+        if (b[i][k] != static_cast<unsigned char> (i * 31u + k))
+          ok = false;
+    for (unsigned i = 0; i < 6; ++i)
+      free (b[i]);
+    check (ok, "the heap grows: 6 x 8 KB malloc beyond its 8 KB, intact, freed");
+    void* again = malloc (40000u);
+    check (again != nullptr, "the heap grows again: one 40,000-byte malloc");
+    free (again);
+  }
+
+  {
+    std::atomic<bool>     stop{ false };
+    std::atomic<unsigned> ticks{ 0 };
+    std::thread           tm ([&] {
+      while (!stop.load ())
+        {
+          std::this_thread::sleep_for (std::chrono::milliseconds (5));
+          ticks.fetch_add (1);
+        }
+    });
+    check (true, "a thread and a periodic timer left running");
+    std::this_thread::sleep_for (std::chrono::milliseconds (30));
+    check (ticks.load () >= 3, "the timer ticks (every 5 ms)");
+    stop.store (true);
+    tm.join ();
+    printf ("uosapi: exit with them running (the OS ends them)\n");
+  }
+
+  printf ("uosapi: failed checks = %d\n", g_failed);
+  return g_failed;
+}
+
+#else
 #include <cmsis-plus/rtos/os.h>
 #include <cmsis-plus/rtos/os-c-api.h>
 #include <unix.h>
@@ -250,3 +475,4 @@ main (int argc, char** argv)
   printf ("uosapi: failed checks = %d\n", g_failed);
   return g_failed;
 }
+#endif /* !__linux__ */

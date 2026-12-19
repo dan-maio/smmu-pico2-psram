@@ -4,7 +4,11 @@
  * Opens its own terminal window, reads every key from it with getchar(),
  * flips the case of letters (a-z <-> A-Z) and prints them, until killed.
  */
+#ifdef __linux__
+#include "../../rp2350-unix-mixt/host/unix_host.h"
+#else
 #include "unix.h"
+#endif
 
 int
 main (void)

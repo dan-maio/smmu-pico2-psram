@@ -8,7 +8,11 @@
  *   - allocates 16 KB with sys_vmalloc and frees it;
  *   - prints "VMEM iter=... PID=... CPU=... ASID=... 16MB OK".
  */
+#ifdef __linux__
+#include "../../rp2350-unix-mixt/host/unix_host.h"
+#else
 #include "unix.h"
+#endif
 
 int
 main (void)

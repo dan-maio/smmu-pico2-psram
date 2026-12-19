@@ -27,10 +27,17 @@ float sqrtf(float);
 uint32_t c2_relay(uint32_t x);
 uint32_t c2_step_down(uint32_t d);   // test 14: mutual cross-recursion partner
 float    c2_scale(float x);          // test 15: hard-float cross-lib call
+#ifndef __linux__
 // Test 13: C heap, left UND so it binds to MAIN's malloc/free (crt.cpp).
 void*    malloc(unsigned int n);
 void     free(void* p);
+#endif
 }
+#ifdef __linux__
+#include <cstdlib>
+using std::malloc;
+using std::free;
+#endif
 
 namespace cpp3 {
 namespace {

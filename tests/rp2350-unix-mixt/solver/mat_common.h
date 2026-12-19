@@ -19,7 +19,11 @@
 #ifndef MAT_COMMON_H
 #define MAT_COMMON_H
 
+#ifndef __linux__
 #include "../../rp2350-unix-lite/unix_abi.h"
+#else
+#include <stdint.h>
+#endif
 
 #define MAT_N 1000u
 

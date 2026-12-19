@@ -1,0 +1,48 @@
+# Host-Linux portability gate
+
+Every C/C++ app and library in this project must build and run on a hosted
+Linux machine as well as on the RP2350. The rule follows the portable pattern
+used in `tests/rp2350-unix-mixt/solver/smp_mat_clean.c` / `smp_mat_cpp.cpp`:
+
+- guard UnixLite-only includes with `#ifndef __linux__` / `#else` and include
+  `host/unix_host.h` on Linux;
+- guard shared UnixLite headers (for example `mat_common.h`'s
+  `unix_abi.h`) the same way;
+- wrap `UNIX_APP_NEEDS` in `#ifndef __linux__` (or use the empty host macro
+  from `unix_host.h`);
+- keep platform-specific checks/behavior in small `#ifdef __linux__` blocks
+  (`insram`/`fmap` address windows, `uosapi`'s CPU/RTOS checks, etc.);
+- keep the algorithm and test values identical on both sides.
+
+## Build and run
+
+```sh
+make -C tests/rp2350-unix-mixt/host          # host apps, .so fixtures, test apps
+make -C tests/rp2350-unix-mixt/host test     # build + run everything on Linux
+```
+
+Outputs go to `build/host/{bin,lib,obj,run}`. `run_host_tests.py` runs all
+finite apps plus signal-terminated long-running apps, two-process SHM tests,
+the 1000x1000 solvers, all library fixtures and every library test app.
+
+`host/unix_host.h` maps libunix on Linux:
+
+- `mmap` ignores `MAP_FIXED` as a hint and adds `MAP_PRIVATE` when an app
+  passes only `MAP_ANONYMOUS`;
+- `sys_thread_create` / `sys_thread_join` use pthreads;
+- `sys_shm_open` / `sys_shm_close` / `sys_shm_unlink` use POSIX
+  `shm_open` + `mmap` (`/dev/shm/unixmixt_*`);
+- `sys_atomic_add` uses `__atomic_fetch_add`;
+- `sys_vread` / `sys_vwrite` use `memcpy`;
+- `sys_should_stop` is set by `SIGINT`/`SIGTERM`;
+- `sys_write_file` / `sys_read_file` translate 8.3 names (`HELLO   LOG`
+  -> `HELLO.LOG`) and use the current directory;
+- `sys_flash_map` / `sys_flash_mmap` / `sys_flash_mmap_rw` read ordinary
+  files from the current directory (the host `fmap` test creates `FMAP.DAT`);
+- libraries are hosted `.so` files built from the same fixture sources, with
+  C++ exception libraries compiled with `-fexceptions -frtti`; `nl` links
+  the host libc directly, while the target-only newlib syscall shim
+  `libs/libc/sys.c` has an empty host branch.
+
+The host shim is a portability/test aid, not an RP2350 virtual-memory
+emulator; board tests remain `./shell.sh --root arm|riscv --test`.

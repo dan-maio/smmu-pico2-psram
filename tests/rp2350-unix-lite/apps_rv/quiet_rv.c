@@ -4,7 +4,11 @@
  * Prints nothing (so no window opens for it in --mux): maps 1 MB, checks
  * two words of it and writes "done!" to /XXX.TXT.
  */
+#ifdef __linux__
+#include "../../rp2350-unix-mixt/host/unix_host.h"
+#else
 #include "unix.h"
+#endif
 
 int
 main (void)
