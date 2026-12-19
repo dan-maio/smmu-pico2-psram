@@ -72,11 +72,13 @@ pool's 212 KB are empty; with one big app, the frames' 128 KB may be cold.
 
 ## 2.2 PSRAM today (8 MB)
 
-`0x11000000`: 512 KB L2 page tables; 512 KB app area (256 KB code, 256 KB
-cached globals, `app_area_blocks` 96); library windows 6 × 64 KB (one per
-process slot, `lib_area_kb` 512); PSRAM heap 1 MB (ARM root); then the
-swap tier (5.5 MB ARM, 6.5 MB RISC-V). Every border is a constant in
-`os_config.json`.
+`0x11000000`: 512 KB L2 page tables; 512 KB app area (first 256 KB
+fallback RAM code + temporary stream buffers, last 256 KB cached globals,
+`app_area_blocks` 96); library windows 6 × 64 KB (one per process slot,
+`lib_area_kb` 512); PSRAM heap 1 MB (ARM root); then the swap tier
+(5.5 MB ARM, 6.5 MB RISC-V). Cached app code streams into flash (SCL patch
+0007), so the first 256 KB is not a code-size cap. Every border is a
+constant in `os_config.json`.
 
 # 3. Everything that is fixed today
 
@@ -479,9 +481,9 @@ PSRAM together have no room.
    learned only grows. 2 self-test checks: `case` native and guest.*
 3. Separate blocks; placement by size. *Implemented: the main stack is
    a pool block of its own (`stack_blk`) beside the globals + heap block,
-   on every path with PSRAM (code-cache hit, cache build, load into the
-   PSRAM app area; without PSRAM the code is in the block, which stays
-   one). A block below 8 KB (`kSmallBlk`) is taken from the highest gap
+   on every path with PSRAM (code-cache hit, streamed cache build, or
+   fallback load into the PSRAM app area; without PSRAM the code is in the
+   block, which stays one). A block below 8 KB (`kSmallBlk`) is taken from the highest gap
    that fits, a bigger one first fit from the bottom; the bigger of the
    two pieces is taken first. The second thread's stack is placed the
    same way. The self-test checks it on the empty pool (3 checks): 12

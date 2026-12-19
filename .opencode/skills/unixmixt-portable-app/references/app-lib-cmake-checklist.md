@@ -2,7 +2,7 @@
 
 ## Current build categories
 
-This tree (`micro-os-tlb-smmu-elf-opt-dyn-share`) does **not** have the old
+This tree (`micro-os-tlb-smmu-elf-opt-dyn-share-stream_reloc`) does **not** have the old
 `app_lib`/`lib_*_fiytures`/`math_lib` CMake rules. Current split:
 
 | Category | Built by | Output / use |
@@ -105,7 +105,7 @@ This tree (`micro-os-tlb-smmu-elf-opt-dyn-share`) does **not** have the old
   clean `/dev/shm/unixmixt_*` for SHM tests.
 - Current gate covers built-in apps, standalone apps, library fixtures
   and library test apps, solvers, and `shm_cpp` variants; expected
-  summary is all pass (verified 41 passed / 0 failed; read actual output).
+  summary is all pass (verified 42 passed / 0 failed; read actual output).
 
 ## 5. Verification snippets
 
@@ -140,10 +140,11 @@ grep -n 'SEED_NAPPS' build/arm/gen/seed_apps.h build/riscv/gen/seed_apps_rv.h
 - For `shm_cpp` board test: `spawn shm_cpp_prod-arm.elf
   shm_cpp_cons-riscv.elf`; `--mux` focus the pane before pressing `x`;
   plain shell input goes to root shell; timeout test
-  `exec shm_cpp_cons-riscv.elf 150` then `kill`.
+  `exec shm_cpp_cons-riscv.elf 150` then `kill`; optional huge fixture:
+  `make -C tests/rp2350-unix-mixt/huge`, add with `--app` (not `--all`).
 - `--all` current baseline: 20 built-in apps + standalone/library files
   = 58 `.elf` + 34 `.lib` = 92 seeded (`SEED_NAPPS 92u`); image ends
-  currently ARM `0x10219658`, RISC-V `0x1022AF30`; always update from
+  currently ARM `0x1021d448`, RISC-V `0x1022f770`; always update from
   actual builds after changes and sweep docs/figures/PDFs.
 - Python syntax: `python3 -m py_compile <edited.py>`.
 - Diff check text files only:

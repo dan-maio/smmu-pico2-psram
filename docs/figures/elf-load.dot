@@ -13,15 +13,15 @@ digraph elfload {
   }
   subgraph cluster_board {
     label=<<b>board: exec MYAPP.ELF a b</b>  (proc_spawn, shell thread)>; style="rounded"; color="#9a9a9a"; fontsize=12;
-    s1 [label=<<b>1. Read</b> the file into the largest free gap of the PSRAM app area<br/>(without PSRAM: into the largest free block of the SRAM pool)>, fillcolor="#fbe5cc", color="#c07a24"];
+    s1 [label=<<b>1. Open</b> as a FAT <b>byte_source</b> (no whole-file RAM copy);<br/>fallback only: read into the PSRAM app area or SRAM pool>, fillcolor="#fbe5cc", color="#c07a24"];
     s2 [label=<<b>2. e_machine</b>: the root's ISA runs natively, the other as a guest on Core 1>, fillcolor="#dbe9f6", color="#4a78a8"];
-    s3 [label=<<b>3. Check</b>: the code fits below the file; globals + heap + stack fit in the SRAM pool blocks<br/>(or in the flash code cache path when the store is usable)>, fillcolor="#dbe9f6", color="#4a78a8"];
-    s4 [label=<<b>4. scl::reloc</b>: code to the app area (or flash cache), globals to the SRAM pool block,<br/>zero .bss, resolve imports by name, apply relocations, sort .ARM.exidx>, fillcolor="#dff0d8", color="#4f8a3c"];
+    s3 [label=<<b>3. Measure</b> with <b>measure_split_set_no_init</b>: exact code/data/exidx sizes<br/>(cache path); globals + heap + stack fit in the SRAM pool blocks>, fillcolor="#dbe9f6", color="#4a78a8"];
+    s4 [label=<<b>4. scl::reloc stream</b>: chunked relocate to a flash 4 KB sink,<br/>globals to the SRAM pool block, .bss zero, imports resolved, exidx sorted>, fillcolor="#dff0d8", color="#4f8a3c"];
     s5 [label=<<b>5. Record</b> app_entry, .init_array, .fini_array, heap/stack pointers;<br/>set libunix's __unix_sys (or fixed 0x6F000000 bridge); build argc / argv>, fillcolor="#dff0d8", color="#4f8a3c"];
     nat [label=<<b>native</b>: the process's µOS++ thread<br/>constructors, app_entry -&gt; main, destructors>, fillcolor="#dff0d8", color="#4f8a3c"];
     gst [label=<<b>guest</b>: Core 1 switches ISA; rv_sup / arm_sup<br/>constructors (arm_sup), app_entry, destructors>, fillcolor="#e8dff5", color="#7a5aa8"];
     s1 -> s2 -> s3 -> s4 -> s5;
     s5 -> nat; s5 -> gst;
   }
-  elf -> s1 [label="  copied to the SD card", lhead=cluster_board];
+  elf -> s1 [label="  copied to the SD card; flash cache miss streams it", lhead=cluster_board];
 }

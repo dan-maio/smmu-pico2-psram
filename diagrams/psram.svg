@@ -19,8 +19,8 @@
 <text x="196" y="127.125" text-anchor="end" font-family="DejaVu Sans Mono" font-size="11" font-weight="normal" fill="#334155">0x11080000</text>
 <line x1="400.00" y1="144.69" x2="422.00" y2="130.69" stroke="#94a3b8" stroke-width="1" stroke-dasharray="3,2"/>
 <text x="428" y="134.6875" text-anchor="start" font-family="DejaVu Sans" font-size="11.5" font-weight="bold" fill="#0f172a">Application area: 512 KB at 0x11080000</text>
-<text x="428" y="149.6875" text-anchor="start" font-family="DejaVu Sans" font-size="11.5" font-weight="normal" fill="#334155">first 256 KB: loaded app/library code</text>
-<text x="428" y="164.6875" text-anchor="start" font-family="DejaVu Sans" font-size="11.5" font-weight="normal" fill="#334155">last 256 KB: Cache Data (cached globals)</text>
+<text x="428" y="149.6875" text-anchor="start" font-family="DejaVu Sans" font-size="11.5" font-weight="normal" fill="#334155">first 256 KB: fallback RAM code / temp stream buffers</text>
+<text x="428" y="164.6875" text-anchor="start" font-family="DejaVu Sans" font-size="11.5" font-weight="normal" fill="#334155">last 256 KB: Cache Data (cached globals); cached code streams to flash</text>
 <rect x="210.00" y="166.25" width="190.00" height="43.12" rx="3" fill="#bfdbfe" stroke="#64748b" stroke-width="1"/>
 <text x="305.0" y="183.8125" text-anchor="middle" font-family="DejaVu Sans" font-size="12" font-weight="bold" fill="#0f172a">Library windows (512 KB)</text>
 <line x1="200.00" y1="166.25" x2="210.00" y2="166.25" stroke="#94a3b8" stroke-width="1"/>

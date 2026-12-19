@@ -32,15 +32,15 @@
 <rect x="620" y="150" width="520" height="120" rx="12" ry="12" fill="#FFF4DD" stroke="#C98A1B" stroke-width="2"/>
 <text x="880.0" y="178" font-family="DejaVu Sans,sans-serif" font-size="16" font-weight="bold" fill="#C98A1B" text-anchor="middle">cache_build (miss)</text>
 <text x="880.0" y="202" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1F2937" text-anchor="middle">1. lib_scan → shared units via unit_get (FK_LIBUNIT per slot / FK_LIBSHARE global fixed-VA)</text>
-<text x="880.0" y="219" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1F2937" text-anchor="middle">2. app + per-app libs app_link for Flash address (PSRAM temp code buffer)</text>
+<text x="880.0" y="219" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1F2937" text-anchor="middle">2. app + per-app libs measure_split_set_no_init / load_split_set_stream_no_init (4 KB flash sink)</text>
 <text x="880.0" y="236" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1F2937" text-anchor="middle">3. allocate SRAM heap+stack &amp; PSRAM Cache Data globals block &amp; Flash extent</text>
-<text x="880.0" y="253" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1F2937" text-anchor="middle">4. write header+code+initial globals; directory entry FK_APP last</text>
+<text x="880.0" y="253" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1F2937" text-anchor="middle">4. write data/header (code streamed), directory entry FK_APP last</text>
 <text x="880.0" y="270" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1F2937" text-anchor="middle">5. print caching NAME in flash; cache_setup</text>
 <path d="M 550 160 L 620 190" fill="none" stroke="#475569" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arr)"/>
 <rect x="920" y="310" width="220" height="75" rx="12" ry="12" fill="#FDECEC" stroke="#C94A46" stroke-width="2"/>
 <text x="1030.0" y="338" font-family="DejaVu Sans,sans-serif" font-size="15" font-weight="bold" fill="#C94A46" text-anchor="middle">fallback → PSRAM</text>
 <text x="1030.0" y="362" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1F2937" text-anchor="middle">lib_link_shared + elf_load</text>
-<text x="1030.0" y="379" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1F2937" text-anchor="middle">code in app area; pool data</text>
+<text x="1030.0" y="379" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1F2937" text-anchor="middle">fallback code in app area; pool data</text>
 <path d="M 980 270 L 980 310" fill="none" stroke="#C94A46" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arrred)"/>
 <text x="1030" y="292" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#475569" text-anchor="middle">any fail</text>
 <rect x="30" y="420" width="1010.8000000000001" height="54" rx="8" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.5"/>

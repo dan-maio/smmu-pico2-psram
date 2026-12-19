@@ -3,7 +3,7 @@
 This page explains, in plain words, what is special about an `.ELF` app in
 each of the four cases: an app of one ISA (ARM or RISC-V) on a root of
 the same or the other ISA. It describes the current tree (branch
-`micro-os-tlb-smmu-elf-opt-dyn-share`). For a step-by-step guide to writing an app, see
+`micro-os-tlb-smmu-elf-opt-dyn-share-stream_reloc`). For a step-by-step guide to writing an app, see
 `new_app.md`. For the C++ design, see `cpp_apps_design.md`.
 
 ## 1. The words used here
@@ -58,7 +58,7 @@ app's libraries from its undefined symbols (`sa-arm.elf`, `libraries.md`).
 - An ELF file for another machine is refused too, with "for neither ARM
   nor RISC-V".
 - The linker script `apps/app_elf.ld` merges the many small sections of
-  C/C++ into a few. The loader takes at most **48 sections**
+  C/C++ into a few. The loader takes at most **64 sections**
   (`MAX_SECTIONS`).
 - `app_entry` is the entry point. It comes from libunix's `crt0.c`, which
   calls `main (argc, argv)`. The OS refuses a file with no `app_entry`
@@ -66,23 +66,36 @@ app's libraries from its undefined symbols (`sa-arm.elf`, `libraries.md`).
 
 ### 3.2 Loading (always on Core 0)
 
-The loader is SCL's `scl::reloc` (`reloc::load_no_init`), running on
-Core 0. Core 0 loads guests too, before Core 1 runs them. The steps
-(`exec` in `main.cpp`):
+The loader is SCL's `scl::reloc`, running on Core 0. Core 0 loads guests
+too, before Core 1 runs them. The steps (`exec` in `main.cpp`):
 
-With PSRAM (`reloc::load_split_no_init`):
+With PSRAM and the flash store (cache path, patches 0005–0007):
+
+1. Open the app file as a FAT `byte_source` and read `.unix_needs` (no
+   whole-file RAM copy).
+2. Look up the app's cache entry; on a miss run `lib_scan`, load missing
+   units with `unit_get`, measure the app + per-app libraries with
+   `reloc::measure_split_set_no_init()` and allocate the flash extent and
+   `Cache Data` globals block.
+3. `reloc::load_split_set_stream_no_init()` fills and relocates code in
+   scratch-sized chunks into a 4 KB sector sink at the extent's flash run
+   address, streams exports, and writes writable sections into the PSRAM
+   data block; `.bss` is zeroed. No code buffer of the app's size is
+   needed in PSRAM.
+4. Commit the directory entry after the extent, then start on a hit or
+   miss.
+
+With PSRAM fallback (`reloc::load_split_no_init`, cache off/failed):
 
 1. Read the file into the largest free gap of the PSRAM app area (512 KB
    at `0x11080000`), reserved while the app loads.
 2. Move the file to the end of the gap.
-3. Check, with `elf_split_bytes`, that the code (the sections that are not
-   writable, and the merged unwind table) stays below the file, then take
-   a pool block for the globals (the writable sections) + heap + main
-   stack; `exec` says how much it needs if the pool has no such block.
-4. Place the code from the start of the gap and the globals from the start
-   of the pool block, and apply the relocations.
-5. The file is then dead: the gap shrinks to the code. The block is freed
-   when the process is reaped.
+3. Check, with `elf_split_bytes`, that the code (sections that are not
+   writable, and merged unwind table) stays below the file, then take a
+   pool block for the globals + heap + main stack.
+4. Place the code from the start of the gap and globals from the pool
+   block, apply relocations.
+5. The gap shrinks to the code; the block is freed when the process ends.
 
 Without PSRAM (`reloc::load_no_init`):
 
@@ -140,15 +153,18 @@ is slower. `sys_vread` / `sys_vwrite` (one call per block) help most there.
 
 ### 3.6 Size limits
 
-- With PSRAM: the file fits in the largest free gap of the app area (up to
-  512 KB, less the code of the running apps); the globals (data, bss), the
-  heap (ARM apps) and the main stack take one pool block.
-- Without PSRAM: the file must fit in the pool's largest free block, and
-  what the loader places (code, data, bss, the merged unwind table) + heap
-  + stack must fit in it too.
-- Built-in apps: at most the root's configured pool − 1 byte (266,239 B
-  ARM, 221,183 B RISC-V). Pushed files: at most 216 KB (221,184 B;
-  `xfer.py`; `rx` / `tx` borrow the pool's largest free block).
+- With PSRAM and the flash cache: app file and linked code are streamed
+  from FAT to the flash extent; they are limited by the 12 MB app store and
+  the FAT/ELF file size, not by the 256 KB PSRAM code part. The globals
+  (data, bss), heap and main stack take pool/PSRAM blocks as before.
+- Fallback with PSRAM: the file fits in the largest free gap of the app
+  area (256 KB code part, less other RAM code and temp buffers); globals +
+  heap + stack in pool blocks.
+- Without PSRAM: the file and placed + heap + stack must fit in the pool's
+  largest free block.
+- Seeded apps: up to the app store size (the kernel image must still fit
+  below the store). Pushed files: at most 216 KB (221,184 B; `xfer.py`;
+  `rx` / `tx` borrow the pool's largest free block).
 - The main stack is 16 KB unless the app declares another size.
 
 ## 4. Each combination in detail
@@ -365,10 +381,10 @@ is slower. `sys_vread` / `sys_vwrite` (one call per block) help most there.
 - **`./shell.sh --app` / `--all`** put apps on the card at build time.
   `--all` takes the `*.elf` and `*.lib` files of the example folders.
 - **`./shell.sh --push FILE`** sends one file over the serial line. The
-  limit is 216 KB (221,184 B) per file (`xfer.py`: the smaller root's configured pool; a library
-  built in with `--app` / `--all` may be up to 1 MB, its linked code at
-  most the app area's 256 KB code part: `libc-riscv.lib` is a 548 KB (560,692 B) file,
-  176 KB linked).
+  limit is 216 KB (221,184 B) per file (`xfer.py`: the smaller root's
+  configured pool; a library built in with `--app` / `--all` may be up to
+  1 MB; its linked code streams into flash, not the app area's 256 KB code
+  part: `libc-riscv.lib` is a 548 KB (560,692 B) file, 176 KB linked).
   - The board has no fixed transfer buffer: `rx` / `tx` borrow the largest
     free block of the SRAM pool, shrunk to the file.
   - So the transfer fails when running apps leave no block big enough.
@@ -402,7 +418,9 @@ is slower. `sys_vread` / `sys_vwrite` (one call per block) help most there.
     CRCs);
   - a big app: `big-arm.elf` and `big-riscv.elf` (code over 24 KB, file
     over 40 KB; 1,000 functions and a 16 KB table checked) native and as a
-    guest, then a hit;
+    guest, then a hit; the optional `huge` fixture (8,000 functions,
+    >300 KB loaded code, >500 KB file) exercises the streamed path with
+    `--app`/host test;
   - a hit for `calc-arm.elf`, cached by an earlier boot of the same image
     (skipped on the first boot after a flash); then, its entry dropped,
     a miss that caches it again and a hit that runs it from flash. It
@@ -452,8 +470,9 @@ the cost.
 
 ### 9.2 The SRAM pool (and, without PSRAM, the file in it)
 
-With PSRAM (step 1 of `psram_flash_apps_design.md`) the code goes to the
-PSRAM app area and only the globals, the heap and the stack use the pool.
+With PSRAM (step 1 of `psram_flash_apps_design.md`) cached code streams
+to flash; fallback RAM code and temporary stream buffers use the PSRAM app
+area, and globals, heap and stack use the pool.
 
 - **What:**
   - the sum of all running apps' blocks must fit in the pool (up to
@@ -468,11 +487,13 @@ PSRAM app area and only the globals, the heap and the stack use the pool.
   - `sram_pool_kb_arm` / `sram_pool_kb_riscv` in `os_config.json`: the ARM
     root has 1.5 KB of SRAM left (the rest went to the pool); on the
     RISC-V root every KB comes off its µOS++ heap.
-  - Reading the file in pieces (section by section from the SD card) would
-    drop the file limit, but the loader needs the whole file in memory
-    today.
-  - Placing code in PSRAM lifts most of it: done when PSRAM is found
-    (code runs from the XIP cache; virtual memory cannot hold code).
+  - Reading the file in pieces from the SD card and streaming relocation
+    (SCL `byte_source` + `measure_split_set_no_init` /
+    `load_split_set_stream_no_init`) lifts the file and code limits on the
+    flash cache path; the fallback loader still needs the whole file in
+    RAM.
+  - Placing code in PSRAM lifts the SRAM limit for the fallback; cached
+    code instead streams into flash XIP (virtual memory cannot hold code).
 
 ### 9.3 16 KB stack (4 KB for the second thread)
 

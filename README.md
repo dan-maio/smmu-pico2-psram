@@ -1,19 +1,24 @@
 ---
-title: "micro-os-tlb-smmu-elf-opt-dyn-share"
-subtitle: "How it is built: xpm tools, cloning µOS++, patching, building with CMake, flashing and running"
-date: "16 December 2026"
+title: "micro-os-tlb-smmu-elf-opt-dyn-share-stream_reloc"
+subtitle: "How it is built: xpm tools, cloning µOS++, patching, building with CMake, flashing and running (streamed SCL relocation)"
+date: "19 December 2026"
 ---
 
 # 1. What this is
 
-`micro-os-tlb-smmu-elf-opt-dyn-share` is the branch of `micro-os-tlb-smmu-elf` for
-bigger and more apps: app code in PSRAM and flash, and variable-size
-process slots. The design is `docs/psram_flash_apps_design.md`. **Step 1
-is implemented**: with PSRAM, `exec` places an app's code (and constants) in
-the 512 KB **PSRAM app area** at `0x11080000` (256 KB for loaded code,
-256 KB for the globals of apps cached in flash), so an app file is no longer
-limited by SRAM (Section 6.4); `free` shows the flash (kernel image, app
-store) and the app area. **Step 2 is implemented**: up to 6 apps at once,
+`micro-os-tlb-smmu-elf-opt-dyn-share-stream_reloc` is the copy of
+`micro-os-tlb-smmu-elf-opt-dyn-share` with **streamed SCL relocation**:
+the flash-cache miss path opens the app as a FAT byte source and streams
+relocated code directly into the flash extent
+(`measure_split_set_no_init` / `load_split_set_stream_no_init`, SCL patch
+0007), without a whole-file RAM copy or the 256 KB PSRAM code-staging
+copy. The 512 KB **PSRAM app area** at `0x11080000` remains for the
+fallback RAM loader, temporary link buffers (FAT cluster map, chunk sink,
+exidx scratch) and the cached apps' globals (last 256 KB, `Cache Data`).
+The design is `docs/psram_flash_apps_design.md`. **Step 1
+is implemented**: with PSRAM, `exec` runs cached apps from flash (or, as a
+fallback, reads the file into the PSRAM app area's 256 KB code part), and
+`free` shows the flash (kernel image, app store) and the app area. **Step 2 is implemented**: up to 6 apps at once,
 each taking what it needs (globals, heap, stacks) from an **SRAM pool**
 (up to 324 KB on ARM, 280 KB on RISC-V: one SRAM arena it shares with the
 TLB frames, `docs/dynamic_design.md`) instead of a fixed slot; an app may
@@ -22,9 +27,10 @@ files found by symbol at `exec`, `docs/libraries.md`), the **µOS++ API**
 for native ARM apps (`docs/new_app.md`), and the build settings in
 **`os_config.json`** (Section 6.6). **Steps 3 to 5 are implemented**: a
 flash writer that runs from SRAM and parks Core 1, a **flash code cache**
-(the first `exec` of an app links it and its libraries for flash and
-writes it to the 12 MB app store at `0x10400000`; later `exec`s run it in
-place, its globals in a PSRAM block), and **data files** in flash
+(the first `exec` of an app opens it as a FAT source, measures and streams
+its relocated code and its libraries' code directly into the 12 MB app
+store at `0x10400000`; later `exec`s run it in place, its globals in a
+PSRAM block), and **data files** in flash
 (`flash put`, `sys_flash_map`, `sys_flash_mmap`). **Every app
 is an `.ELF`**: an ELF relocatable object, a normal
 C or C++ program with `main (argc, argv)` and `printf` (libunix), placed and
@@ -66,12 +72,20 @@ also carry apps, which it writes to the SD card at every boot. By default
   CPPDEMO and CPPEH, UOSAPI, an app that uses the µOS++ API, FMAP,
   which reads a data file of the flash app store, INSRAM, which asks
   for its code in SRAM, and BIG, a big app (code over 24 KB, file over
-  40 KB)
+  40 KB). The `huge` fixture (`tests/rp2350-unix-mixt/huge/`) is a larger
+  app (>300 KB loaded code, >500 KB file) for testing streamed relocation;
+  it is built by its Makefile and can be added with `--app` (it is not in
+  `--all`, so the default seeded set stays 92 files).
   (`tests/rp2350-unix-mixt/`, `docs/new_app.md`).
 
 **Tested on the board:** both images were flashed and used with
 `./shell.sh --root arm --mux` and `./shell.sh --root riscv --mux` (Waveshare
-RP2350-PiZero, 16 December 2026).
+RP2350-PiZero, 16 December 2026). On 19 December 2026 the streamed path
+passed the host stream test (`measure`/`load_split_set_stream_no_init`
+compared byte-for-byte with the RAM loader on ARM/RISC-V, exidx and huge
+fixtures), the host portability gate (`42/42`), and the ARM board
+`--all --test` (44/44, and 46/46 with `huge-arm.elf`/`huge-riscv.elf`
+seeded).
 
 The four steps, each described below:
 
@@ -149,7 +163,7 @@ Each root needs **both** compilers: it also builds the apps of the other ISA.
 ## 3.2 Installing
 
 ```sh
-cd micro-os-tlb-smmu-elf-opt-dyn-share
+cd micro-os-tlb-smmu-elf-opt-dyn-share-stream_reloc
 xpm install
 ```
 
@@ -368,13 +382,19 @@ archive name `libtlb_smmu.a`.
 
 The apps are freestanding: no kernel, no libc. Every one is an `.ELF`,
 a relocatable object with `main (argc, argv)` and libunix. With PSRAM,
-`exec` runs it from the flash code cache if it is there (steps 4–5);
-else it reads it into the PSRAM app area (its 256 KB code part at `0x11080000`), places its
-code there and its globals, heap and main stack in a block of the SRAM pool;
-without PSRAM it reads it into the pool's largest free block and places
-everything there, so the file must fit in that block (at most the pool:
-324 KB on ARM, 280 KB on RISC-V). The build refuses a seeded app bigger
-than the root's pool − 1 byte. Half of them are for the other ISA, so they are built with custom
+`exec` runs it from the flash code cache if it is there (steps 4–5); on a
+miss it opens the file as a FAT byte source and streams the relocated code
+and its exports directly into a flash extent (SCL
+`measure_split_set_no_init` / `load_split_set_stream_no_init`), keeping
+only the small writable sections in RAM and the globals in PSRAM. Without
+the cache (or when a cache build fails) it reads the file into the fallback
+PSRAM app-area code part (256 KB at `0x11080000`), places its code there
+and its globals, heap and main stack in a block of the SRAM pool; without
+PSRAM it reads it into the pool's largest free block and places
+everything there, so the fallback file must fit in that block. The seed
+header accepts files up to the app store size (12 MB) rather than the
+root's pool; the linker still checks the kernel image fits below the app
+store. Half of them are for the other ISA, so they are built with custom
 commands that call both compilers from `xpacks/.bin`: `app_elf()` builds
 libunix for both ISAs, links each app with it (`gcc -r`, `apps/app_elf.ld`)
 and strips it. `sup_bin()` builds the guest supervisor, the one raw binary
@@ -495,7 +515,7 @@ string; each key has a `doc` line.
 | `uos_threads_per_proc` | `2` | threads an app may create through the µOS++ API (ARM root), besides its main and second threads; their stacks come from its heap (`docs/psram_flash_apps_design.md`, "The µOS++ API for apps"). libtlb_smmu gets `max_procs × (2 + this)` thread binds: 24 |
 | `sram_pool_kb_arm`, `sram_pool_kb_riscv` | `260`, `216` | the SRAM pool of each root: every app's block (globals, heap, main stack; its code too without PSRAM), second-thread stacks, and the `rx` / `tx` buffer. Smaller on RISC-V, which keeps the rest of RAM for its µOS++ heap |
 | `guest_max_tasks` | `6` | mailbox task slots for guests on Core 1: a guest uses the one of its process's table index, so at least `max_procs`; at most 11 (the 1 KB mailbox) |
-| `app_area_base`, `app_area_kb` | `"0x11080000"`, `512` | the PSRAM app area (inside PSRAM's free gap `0x11080000`–`0x110FFFFF`): its last 256 KB hold the globals of the apps cached in flash (`Cache Data`), the rest the code of loaded apps |
+| `app_area_base`, `app_area_kb` | `"0x11080000"`, `512` | the PSRAM app area (inside PSRAM's free gap `0x11080000`–`0x110FFFFF`): its last 256 KB hold the globals of the apps cached in flash (`Cache Data`); the first 256 KB hold fallback RAM-loaded code and temporary streaming buffers (FAT cluster map, SCL sink/scratch, exidx scratch) |
 | `app_area_align`, `app_area_blocks` | `32`, `96` | app-area block alignment, blocks in use at once |
 | `lib_window_base`, `lib_window_kb`, `lib_area_kb` | `"0x11100000"`, `64`, `512` | the libraries' globals: one window per slot ([docs/libraries.md](docs/libraries.md)); the PSRAM heap area follows them |
 | `psram_heap_kb` | `1024` | ARM root: the PSRAM where native apps' heaps grow when the SRAM pool is full, at `0x11180000`; the swap starts after it (5.5 MB). The RISC-V root keeps it as swap (6.5 MB) |
@@ -548,7 +568,7 @@ is tested with about 45 KB. Spend that margin with care.
 | `uos_threads_per_proc` | yes, within the binds | configure checks `max_procs × (2 + n) ≤ 64`. Each costs 24 B of SRAM per process and a thread bind; the threads' stacks come from the app's heap, 4 KB each unless the app asks for another size. Only 2 has been tested |
 | `sram_pool_kb_arm`, `sram_pool_kb_riscv` | yes, within the SRAM budget | smaller: fewer apps at once, and a smaller largest app without PSRAM (the seed limit follows: the build stops if a built-in app no longer fits). ARM: bigger until the link overflows. RISC-V: every KB comes off the µOS++ heap |
 | `guest_max_tasks` | yes, from `max_procs` to 11 | above `max_procs` it only costs 80 B of mailbox and a few words in `rv_sup` / `arm_sup` per task, unused |
-| `app_area_base`, `app_area_kb` | yes, inside the gap, at least 320 KB | the last 256 KB are the cached apps' globals (`Cache Data`, fixed); the largest app file and the code of all loaded apps share the rest (256 KB today). Smaller: a file bigger than the largest free gap is refused (`is too big ... now`); when no 4 KB gap is left at all, `exec` loads the app into the SRAM pool instead (the file must fit in its largest free block). `sdbench` needs a free 64 KB block, else it skips its PSRAM part. Below `0x11080000` are the L2 tables, from `0x11100000` the library windows: configure refuses both |
+| `app_area_base`, `app_area_kb` | yes, inside the gap, at least 320 KB | the last 256 KB are the cached apps' globals (`Cache Data`, fixed); the first 256 KB hold only the fallback RAM loader, temporary streaming buffers and `sdbench`'s 64 KB block. Cached app files and streamed code are no longer bounded by this part (they stream from FAT into flash); a fallback app bigger than the largest free gap, or with no 4 KB gap left, is refused or loaded into the SRAM pool. Below `0x11080000` are the L2 tables, from `0x11100000` the library windows: configure refuses both |
 | `app_area_align` | yes, 8 or more | must be at least the largest section alignment in the apps' code (8 for the unwind table); 32 is safe. Bigger wastes up to that much per app |
 | `app_area_blocks` | yes | blocks in use at once: one per running app, one for a file while it loads, one for `sdbench`; keep at least `max_procs + 2`. When the table is full, `exec` loads into the SRAM pool instead |
 | `lib_window_base` | **no** | `0x11100000`, right above the app area's gap; configure refuses any other value |
@@ -556,7 +576,7 @@ is tested with about 45 KB. Spend that margin with care.
 | `lib_area_kb` | yes, at most 4096 | must hold `max_procs × lib_window_kb`. Every KB comes off the PSRAM swap tier (8 MB − 1 MB − `lib_area_kb`). `main.cpp` names the swap size for 512 only (`PSRAM_SWAP_MB_STR`): another value stops the build there, add its text |
 | `flash_base` | **no** | the hardware's XIP address |
 | `flash_mb` | only to match the chip | 16 MB on this board. `free` and the flash writer (steps 3–5) use it; a value bigger than the chip would write past it. The build does not know the chip |
-| `app_store_base`, `app_store_mb` | with care | must stay above the kernel image (the link checks it): the image ends at 2,150 KB (ARM, with the µOS++ export table) and 2,220 KB (RISC-V) with `--all` (58 apps and 34 libraries; `libc-riscv.lib` alone is 548 KB), and on the ARM root `rv_sup`'s flash part takes the 64 KB at `0x103F0000`, so the 4 MB base leaves room. Moving or shrinking it loses what is stored there: cached code is rebuilt at the next `exec`, data files are gone |
+| `app_store_base`, `app_store_mb` | with care | must stay above the kernel image (the link checks it): the image ends at 2,165 KB (ARM, with the µOS++ export table) and 2,237 KB (RISC-V) with `--all` (58 apps and 34 libraries; `libc-riscv.lib` alone is 548 KB), and on the ARM root `rv_sup`'s flash part takes the 64 KB at `0x103F0000`, so the 4 MB base leaves room. The store is also the streaming target for code/exports and the source of library files; moving or shrinking it loses what is stored there: cached code is rebuilt at the next `exec`, data files are gone |
 
 **What the file does not set.** These are fixed in the code and the
 linker scripts, not in `os_config.json`: the PSRAM map (L2 tables
@@ -836,7 +856,7 @@ build the apps into the image, and `main.cpp` writes them at every boot:
   `tsnd-riscv.elf`, `trcv-riscv.elf`), and the C++ apps CPPDEMO and CPPEH
   (`cppdemo-arm.elf`, `cppeh-arm.elf`: native on the ARM root, guests with `arm_sup`'s C++ runtime on the RISC-V root), `uosapi-arm.elf` (the µOS++ API: ARM root only; on the RISC-V root it is installed but refused at `exec`), FMAP (`fmap-arm.elf`, `fmap-riscv.elf`: the flash data file calls), INSRAM (`insram-arm.elf`, `insram-riscv.elf`: `UNIX_CODE_IN_SRAM`), and BIG (`big-arm.elf`, `big-riscv.elf`: a big app): 38 apps in all, plus the 20 library test apps and 34 `.lib` fixtures. `shell.sh`
   runs `make` in `tests/rp2350-unix-mixt/calc/`, `oper/`, `tpc/`,
-  `tpc-split/`, `cppdemo/`, `cppeh/`, `uosapi/`, `fmap/`, `insram/` and `big/` first, then adds their `.ELF` files as with `--app`. Combined with `--app`, a file of the
+  `tpc-split/`, `cppdemo/`, `cppeh/`, `uosapi/`, `fmap/`, `insram/` and `big/` first, then adds their `.ELF` files as with `--app`. The optional `huge/` fixture (>300 KB code, >500 KB file) is built with `make -C tests/rp2350-unix-mixt/huge` and added with `--app`; it is not in `--all`. Combined with `--app`, a file of the
   same name is refused as given twice.
 - **`--test` with `--root` implies `--all`**: the board tests run the
   built-in apps. `--test` without `--root` builds nothing; it tests the
@@ -855,9 +875,9 @@ build the apps into the image, and `main.cpp` writes them at every boot:
   from. The name is at most 63 characters of letters, digits, `-` and `_`,
   with one dot (`myapp-arm.elf`), and must not be one of
   the chosen built-in apps or `README.TXT`, and the file must be 1 byte to
-  the root's configured SRAM pool − 1 (266,239 B on ARM, 221,183 B on RISC-V), so it
-  can also be read without PSRAM, when `exec` reads it into the pool's
-  largest free block. Otherwise the build stops with a message. The build doesn't check
+  the app store size (12 MB; the kernel image must stay below the store).
+  Without PSRAM or the flash cache a fallback app is still read into the
+  pool's largest free block. Otherwise the build stops with a message. The build doesn't check
   the app itself: `exec` does (an ARM or RISC-V ELF relocatable object).
 - **Only the chosen apps are compiled** and put in flash. The boot log
   lists them under `Installed apps (N):` (`N = 0` by default).
@@ -895,13 +915,14 @@ scripts/clone-deps.sh       clone + patch procedure (µOS++ and SCL)
 scripts/format-sdcard.sh    prepares the SD card (FAT32 + 1 GB swap)
 patches/micro-os-plus-iii/  the six µOS++ patches (kernel, PSRAM, multicore)
 patches/SCL-shared-new/     the SCL patches (reloc: load_no_init, module::used, RISC-V,
-                            load_split_no_init: code and data in two areas)
+                            split code/data areas, module sets, ext_first,
+                            streamed measure/load_split_set_stream_no_init)
 patches/elf32_read_parse-new/  the common-elf-reader patch (THM_JUMP24)
 tlb_smmu/                   libtlb_smmu (include/, src/, CMakeLists.txt)
 tests/rp2350-unix-lite/     main.cpp (the OS, both roots), fat32, unix_abi.h, unix.ld,
                             libunix/, apps/ (app_elf.ld), apps_rv/, rv_sup/
 tests/rp2350-unix-mixt/     elf-app.mk, arm_sup/, shared/, solver/, shm_cpp/, calc/, oper/, tpc/, tpc-split/, cppdemo/, cppeh/,
-                            uosapi/, fmap/, insram/, big/, libs/,
+                            uosapi/, fmap/, insram/, big/, huge/, libs/,
                             root-rv/ (unix_rv.ld, include/),
                             mux.py, xfer.py, term.py, test-shell.py
 shell.sh                    build + flash + terminal / board tests

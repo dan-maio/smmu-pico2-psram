@@ -70,7 +70,7 @@ The 20 built-in apps (`tests/rp2350-unix-lite/apps/`, `apps_rv/`,
 `tests/rp2350-unix-mixt/solver/` and `shm_cpp/`, built by CMake) are `.ELF`
 apps the same way: every app is an `.ELF`.
 
-All commands below run from the project folder `micro-os-tlb-smmu-elf-opt-dyn-share/`,
+All commands below run from the project folder `micro-os-tlb-smmu-elf-opt-dyn-share-stream_reloc/`,
 unless a step says otherwise.
 
 # 2. The rules every app follows
@@ -83,7 +83,7 @@ unless a step says otherwise.
 | No C library (`-ffreestanding -nostdlib`): libunix gives `printf`, the string functions and the calls into the OS | there is no newlib on the board for apps |
 | Global and static variables are fine | `.data` and `.bss` are placed in the process's block of the SRAM pool |
 | C or C++, on both ISAs: global objects, `new` / `delete`, exceptions and RTTI when the app is built for them | the C++ runtime (`new`, `__cxa_*`, the unwinder) is not in the app: it is in each root's OS for native apps, in `arm_sup` / `rv_sup` for guests (Section 12) |
-| With PSRAM: the file fits in the largest free gap of the 512 KB PSRAM app area (`free`), and globals + heap + main stack in free blocks of the **SRAM pool** (up to 324 KB ARM, 280 KB RISC-V: an SRAM arena it shares with the TLB frames; shared by up to 6 apps): globals + heap in one, the main stack in another (on the ARM root globals + heap may go to the PSRAM heap area). Without PSRAM: the file, and what the loader places + heap + stack, must fit in the pool's largest free block. Built-in apps: at most the root's configured pool − 1 B; pushed: 216 KB (221,184 B) | `exec` reads the file into the app area (or the pool) and places the sections from the start (Section 7) |
+| With PSRAM and the flash cache: the app file is opened as a FAT stream source and its code is streamed directly into a flash extent (`measure_split_set_no_init` / `load_split_set_stream_no_init`), so file and linked code are not limited by the 256 KB PSRAM code part; globals + heap + main stack fit in pool blocks (up to 324 KB ARM, 280 KB RISC-V; globals + heap may go to the PSRAM heap area on ARM). Fallback without cache/PSRAM: the file is read into the PSRAM app area gap or the SRAM pool's largest free block. Seeded files: up to the 12 MB app store; pushed files: 216 KB (221,184 B, `xfer.py` buffers in the pool) | `exec` opens the FAT source, measures/link-streams to flash on a cache miss, and places writable sections in RAM (Section 7); the fallback reads the file into RAM |
 | Stack 16 KB, heap 8 KB, second-thread stack 4 KB, unless the app declares other sizes with `UNIX_APP_NEEDS` (Section 13) | `exec` sizes the app's pool block from the declaration |
 | A file name `name-arm.elf` / `name-riscv.elf` (at most 63 characters; with libraries `name-lib1-lib2-arm.elf`), e.g. `tpc-riscv.elf` | the convention for every app (`libraries.md`); the board's FAT32 code reads long names in the root folder |
 | Check `sys_should_stop()` in long loops | that is how `kill` and Ctrl-C stop an app |
@@ -251,7 +251,7 @@ What the flags of `elf-app.mk` do:
 
 | Flags | Why |
 |---|---|
-| `-r -Wl,--force-group-allocation -T app_elf.ld` | a partial link: the output stays relocatable, and the OS does the final link at `exec`. `app_elf.ld` merges the many small sections of C/C++ into a few (the loader takes at most 48) |
+| `-r -Wl,--force-group-allocation -T app_elf.ld` | a partial link: the output stays relocatable, and the OS does the final link at `exec`. `app_elf.ld` merges the many small sections of C/C++ into a few (the loader takes at most 64) |
 | `-Os -ffreestanding -nostdlib -fno-pic` | small, no C library, plain code (the loader writes the addresses) |
 | ARM: `-mcpu=cortex-m33 -mthumb -mfloat-abi=hard -mfpu=fpv5-sp-d16 -mlong-calls` | the Cortex-M33 and its single-precision FPU; calls through a 32-bit address |
 | RISC-V: `-march=rv32imac_zicsr_zifencei_zba_zbb_zbs -mabi=ilp32` | Hazard3; no `f` in `-march`, so a float operation is a call into libgcc |
@@ -582,30 +582,33 @@ threads, and `tpc-arm.elf` runs as the guest with one thread.
 
 # 7. What `exec` does with an `.ELF` file
 
-1. **Read:** with PSRAM, the file is read into the largest free gap of the
-   PSRAM app area's code part (256 KB at `0x11080000`), reserved while the
-   app loads.
-   Without PSRAM, it is read into the largest free block of the SRAM pool,
-   which becomes the process's block: the thread has not started yet. It starts with
-   `\x7fELF`; anything else is refused (`is not an .ELF app`).
+1. **Read:** on the normal cache path with PSRAM, the file is opened as a
+   FAT `byte_source` (no whole-file copy): its header, `.unix_needs`,
+   symbols and sections are read through the source, and a cache miss
+   streams relocated code directly into flash. Only the fallback (cache
+   off/failed) reads the file into the largest free gap of the PSRAM app
+   area's 256 KB code part at `0x11080000`; without PSRAM it is read into
+   the largest free block of the SRAM pool, which becomes the process's
+   block. It starts with `\x7fELF`; anything else is refused (`is not an
+   .ELF app`).
 2. **Which ISA:** `e_machine` 40 is ARM, 243 is RISC-V. Of the root's ISA
    it runs natively, else as a guest on Core 1.
-3. **Make room:** the file is moved to the end of the area (4-byte
-   aligned). From the section headers, `exec` adds up what the loader will
-   place, and reads the app's needs (its `.unix_needs` record, or the
-   defaults). With PSRAM: the code (the sections that are not writable,
-   plus the sorted copy of `.ARM.exidx`) must stay below the file, and a
-   pool block of globals (the writable sections) + heap and one of the
-   main stack are taken (globals + heap from the PSRAM heap area when the
-   pool has no gap for them, ARM root). Without PSRAM: everything must stay below the file, and placed +
-   heap + stack must fit in the block. Else `exec` refuses the app, naming
-   what it needs and the pool's largest free block.
-4. **Load:** `reloc::load_split_no_init()` (SCL) copies the code to the
-   start of the app-area gap and the globals to the pool block, and zeroes
-   `.bss`; the gap then shrinks to the code, and the file's space is free
-   again. Without PSRAM, `reloc::load_no_init()` copies all the sections
-   into the pool block from its start; the block then shrinks to placed +
-   heap + stack. It resolves the imports
+3. **Make room / measure:** for the flash cache path, `exec` streams the
+   file, reads the app's needs and calls `measure_split_set_no_init()` on
+   the app and per-app libraries to get exact code/data/exidx sizes; it
+   allocates the flash extent and data block. For the fallback path the
+   file is moved to the end of the area (4-byte aligned), `elf_split_bytes`
+   checks code + file fit, and a pool block of globals + heap and one for
+   the main stack are taken (globals + heap from the PSRAM heap area when
+   the pool has no gap, ARM root). Without PSRAM everything must stay below
+   the file and placed + heap + stack must fit in the block.
+4. **Load:** `reloc::load_split_set_stream_no_init()` (SCL patch 0007)
+   fills and relocates one scratch chunk at a time and feeds a 4 KB
+   sector sink at the final flash run address; writable sections go to the
+   RAM data block and `.bss` is zeroed. Exports and `.ARM.exidx` entries
+   are collected/streamed too. The fallback uses
+   `reloc::load_split_no_init()` into the app-area gap (or
+   `reloc::load_no_init()` into the pool block without PSRAM). It resolves the imports
    and applies the relocations: ARM `SHT_REL` (`ABS32`, `THM_CALL`,
    `THM_JUMP24`, `MOVW`/`MOVT`, ...) or RISC-V `SHT_RELA` (`32`,
    `CALL_PLT`, `PCREL_HI20` / `PCREL_LO12_I` / `_S`, `BRANCH`, `JAL`,
@@ -1142,8 +1145,8 @@ and it cannot use libraries. Example: `tests/rp2350-unix-mixt/insram/`.
 |---|---|
 | `exec: cannot read 'X' from FAT32` | not on the card, or a different name: `ls` |
 | `exec: 'X' is not an .ELF app` | not an ELF relocatable object (it must start with `\x7fELF`): rebuild it with `elf-app.mk` |
-| `exec: 'X' is too big (an app file is at most N bytes now)` | the file does not fit in the largest free gap of the app area (with PSRAM: other apps' code takes the rest) or in the SRAM pool's largest free block (without PSRAM): `free` |
-| `exec: 'X' needs N bytes of code (K fit below its M-byte file)` | with PSRAM: the code plus the file does not fit in the gap |
+| `exec: 'X' is too big (an app file is at most N bytes now)` | fallback only (cache off/failed): the file does not fit in the largest free gap of the app area, or in the SRAM pool's largest free block (without PSRAM): `free`; with the flash cache large files stream from FAT |
+| `exec: 'X' needs N bytes of code (K fit below its M-byte file)` | fallback path only: with PSRAM, code plus file does not fit in the gap; the cache path streams code to a flash extent instead |
 | `exec: 'X' needs N bytes of SRAM (globals G, heap H, stack S); the pool's largest free block is L` | with PSRAM: no pool blocks for globals + heap and the stack: end other apps (`ps`, `kill`), declare smaller needs (`UNIX_APP_NEEDS`), or move big data to `mmap` / `sys_vmalloc` |
 | `exec: 'X' needs N bytes of SRAM (placed P, heap H, stack S; the M-byte file must stay above what is placed); …` | without PSRAM: what the loader places + heap + stack, or the file while it loads, does not fit in the pool's largest free block: the same remedies |
 | `exec: no free SRAM in the pool (N KB) to load 'X'` | without PSRAM: no pool block of at least 4 KB is free: end other apps |

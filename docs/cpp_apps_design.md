@@ -84,6 +84,8 @@ The patches:
 | `SCL-shared-new/0003` | RISC-V (RV32) relocatable objects: `EM_RISCV`, `SHT_RELA`, the RISC-V applier (`include/reloc/riscv-reloc.hpp`; Section 10) |
 | `SCL-shared-new/0004` | `reloc::load_split_no_init()`: the code (sections that are not writable, the sorted `.ARM.exidx`) to one area and the globals to another, each with a buffer and a run address (the address the code is linked for may differ from where it is written: for flash later). `module::code_run`, `data_run`, `data_used`, `exidx_base`, `exidx_count` |
 | `SCL-shared-new/0005` | `reloc::load_split_set_no_init()`: a group of modules (an app's libraries) loaded together into one code area and one data area, resolving each other's symbols, cycles included (`libraries.md`) |
+| `SCL-shared-new/0006` | `ext_first` resolution order for `load_split_set_no_init()` (caller's OS/units before the group) |
+| `SCL-shared-new/0007` | `reloc::measure_split_set_no_init()` and `load_split_set_stream_no_init()`: `byte_source` inputs, exact layout without copying, chunked relocation to a run-address sink (flash sensor), streamed exports and sorted `.ARM.exidx`; `MAX_SECTIONS` 64 |
 | `elf32_read_parse-new/0001` | `R_ARM_THM_JUMP24` to a Thumb function is a plain branch (GCC emits it for tail calls); the check was inverted |
 
 **Constructors are not run by the loader** (`load_no_init`): the loading
@@ -120,7 +122,7 @@ built-in apps the same way.
 - **`-mlong-calls`** (ARM): a call to an imported function goes through a
   literal word (`R_ARM_ABS32`), so it reaches any address.
 - **`-mno-relax`** (RISC-V): the loader does not shrink code like a linker.
-- **The 48-section limit.** SCL keeps at most 48 sections per module
+- **The 64-section limit.** SCL keeps at most 64 sections per module
   (`MAX_SECTIONS`). C++ makes a section, a relocation section and a group
   for each inline function and vtable (CPPDEMO as plain `-r`: 60).
   `--force-group-allocation` dissolves the groups and `apps/app_elf.ld`
@@ -182,8 +184,9 @@ that prints carries libgcc's soft float (about 7 KB placed) for `printf`'s
    app area (512 KB at `0x11080000`, a table of up to 96 used blocks
    (`app_area_blocks`), first fit), reserved while the app loads. Without PSRAM, into the largest
    free block of the SRAM pool, which becomes the process's block. The
-   seed (`seed-apps.py --max`) allows the root's pool − 1 byte; `rx` / `tx`
-   borrow the pool's largest free block; `xfer.py` stops above 216 KB (221,184 B).
+   cache path streams the file from FAT; the fallback seed
+   (`seed-apps.py --max`) allows the app store size, `rx` / `tx` borrow the
+   pool's largest free block and `xfer.py` stops above 216 KB (221,184 B).
    Anything not starting with `\x7fELF` is refused (`is not an .ELF app`).
 2. **Native or guest:** `e_machine` 40 (ARM) or 243 (RISC-V). Of the root's
    ISA the app runs natively, else as a guest on Core 1. Any other value is
@@ -197,11 +200,14 @@ that prints carries libgcc's soft float (about 7 KB placed) for `printf`'s
    (`dynamic_design.md` §10). Without PSRAM,
    `elf_placed_bytes` adds up everything; it must stay below the file, and
    placed + heap + main stack must fit in the block.
-4. **Load:** `reloc::load_split_no_init()` places the code from the start
-   of the gap and the globals from the start of the pool block (without
-   PSRAM, `reloc::load_no_init()` places everything in the pool block),
-   zeroes `.bss`, resolves the imports and applies the
-   relocations (ARM `SHT_REL` or RISC-V `SHT_RELA`: either root loads either
+4. **Load:** on the flash-cache path,
+   `reloc::load_split_set_stream_no_init()` streams code directly into the
+   flash extent from a FAT `byte_source` and places only writable sections
+   in the PSRAM `Cache Data` block. The fallback
+   `reloc::load_split_no_init()` places the code from the start of the gap
+   and the globals from the start of the pool block (without PSRAM,
+   `reloc::load_no_init()` places everything in the pool block). It zeroes
+   `.bss`, resolves the imports and applies the relocations (ARM `SHT_REL` or RISC-V `SHT_RELA`: either root loads either
    kind, it is data work). The resolver (Section 7):
    - native ARM app on the ARM root: the OS's export table;
    - ARM guest on the RISC-V root: `arm_sup`'s export table;
@@ -307,7 +313,7 @@ unwinder (`libraries.md`, "RISC-V C++ and exceptions").
 
 # 8. A process: code, data, heap and stacks
 
-![Where an app lives: with PSRAM, its code is in the app area; without, everything is in its pool block](figures/slot-layout.svg){width=100%}
+![Where an app lives: cached code is streamed into flash; the PSRAM code part is fallback/temp; without PSRAM everything is in its pool block](figures/slot-layout.svg){width=100%}
 
 - `s_procs` is bookkeeping only: 6 entries of 900 B on ARM, 852 B on
   RISC-V (an address space's L1 and VMA tables are in the PSRAM table
@@ -475,8 +481,8 @@ library: they need parts of libstdc++ that are not exported.
 | loader | SCL's `scl::reloc`, cloned and patched by `scripts/clone-deps.sh` |
 | program support | on the app side, libunix (`crt0`: `main (argc, argv)`) |
 | process memory | blocks of the SRAM pool (up to 324 KB ARM, 280 KB RISC-V, shared with the TLB frames): globals + heap, the main stack (one block, with the code, without PSRAM); sizes from `UNIX_APP_NEEDS`, the defaults, or what earlier runs used |
-| app code | the flash app store when cached (steps 4–5); else the PSRAM app area's 256 KB code part at `0x11080000` (in the pool block without PSRAM) |
-| file limit | the largest free gap of the app area; without PSRAM the pool's largest free block; seeded files the root's pool − 1 B; pushed files 216 KB (`xfer.py`; 221,184 B) |
+| app code | the flash app store when cached (steps 4–5), streamed directly into the extent via SCL patch 0007; fallback: the PSRAM app area's 256 KB code part at `0x11080000` (in the pool block without PSRAM) |
+| file limit | cache path: the 12 MB app store extent (FAT streaming, no whole-file/code RAM staging); fallback: the largest free gap of the app area, or without PSRAM the pool's largest free block; seeded files up to the app store; pushed files 216 KB (`xfer.py`; 221,184 B) |
 | libgcc soft float for RISC-V | in the app (`-lgcc` with `-r`), so one `.ELF` runs on both roots |
 | C++ runtime for ARM guests | in `arm_sup` on Core 1, with the same names as the ARM root's OS |
 | C++ runtime for RISC-V apps | in the RISC-V root's OS (native) and in `rv_sup` (guests); `rv_sup`'s libsupc++ and unwinder in flash at `0x103F0000`, its core in 8 KB of SRAM |

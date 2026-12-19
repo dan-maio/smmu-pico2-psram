@@ -6,11 +6,11 @@
 </defs>
 <rect width="3000" height="2500" fill="#f8fafc"/>
 <text x="60.0" y="58.0" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="36" font-weight="bold" fill="#1f2937" text-anchor="start">RP2350-UnixMixt dyn-share — loading, linking shared libraries, and running an app</text>
-<text x="60.0" y="99.0" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="20" font-weight="normal" fill="#555555" text-anchor="start">One exec of APP.ELF on the PSRAM/flash tree: shared libraries are per-slot FK_LIBUNIT or globally shared SMMU fixed-VA FK_LIBSHARE; placement depends on PSRAM and the flash cache.</text>
+<text x="60.0" y="99.0" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="20" font-weight="normal" fill="#555555" text-anchor="start">One exec of APP.ELF on the stream-reloc tree: app/libraries come from FAT/flash byte sources; cached code streams into Flash XIP (SCL patch 0007), globals stay in PSRAM/SRAM; fixed-VA FK_LIBSHARE libraries map private VRAM data.</text>
 <rect x="50.0" y="135.0" width="690.0" height="190.0" rx="12" fill="#dbe9f6" stroke="#4a78a8" stroke-width="2.5"/>
 <text x="70.0" y="167.0" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="22" font-weight="bold" fill="#1f2937" text-anchor="start">1 · exec APP.ELF</text>
-<text x="70.0" y="194.0" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="17.6" font-weight="normal" fill="#374151" text-anchor="start">Shell command or spawn: choose a free process slot (max 6), read</text>
-<text x="70.0" y="217.2" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="17.6" font-weight="normal" fill="#374151" text-anchor="start">APP.ELF from FAT32 SD card, build argc/argv, read UNIX_APP_NEEDS.</text>
+<text x="70.0" y="194.0" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="17.6" font-weight="normal" fill="#374151" text-anchor="start">Shell command or spawn: choose a free process slot (max 6), open</text>
+<text x="70.0" y="217.2" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="17.6" font-weight="normal" fill="#374151" text-anchor="start">APP.ELF as a FAT byte_source (no full RAM copy), read UNIX_APP_NEEDS / argv.</text>
 <rect x="770.0" y="135.0" width="690.0" height="190.0" rx="12" fill="#fff6c8" stroke="#b39400" stroke-width="2.5"/>
 <text x="790.0" y="167.0" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="22" font-weight="bold" fill="#1f2937" text-anchor="start">2 · Discover shared libraries</text>
 <text x="790.0" y="194.0" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="17.6" font-weight="normal" fill="#374151" text-anchor="start">Scan the card’s *-arm.lib / *-riscv.lib (≤24) for missing imports,</text>
@@ -19,9 +19,9 @@
 <text x="790.0" y="263.7" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="17.6" font-weight="normal" fill="#374151" text-anchor="start">legacy units remain per-slot or per-app.</text>
 <rect x="1490.0" y="135.0" width="690.0" height="190.0" rx="12" fill="#dff0d8" stroke="#4f8a3c" stroke-width="2.5"/>
 <text x="1510.0" y="167.0" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="22" font-weight="bold" fill="#1f2937" text-anchor="start">3 · SCL link (scl::reloc)</text>
-<text x="1510.0" y="194.0" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="17.6" font-weight="normal" fill="#374151" text-anchor="start">load_split_set_no_init / load_split_no_init: place code and data, apply</text>
-<text x="1510.0" y="217.2" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="17.6" font-weight="normal" fill="#374151" text-anchor="start">relocations, zero .bss, sort .ARM.exidx. Fixed-VA share units link once</text>
-<text x="1510.0" y="240.5" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="17.6" font-weight="normal" fill="#374151" text-anchor="start">at fixed flash code + VRAM data VAs; imports resolve to OS/supervisor,</text>
+<text x="1510.0" y="194.0" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="17.6" font-weight="normal" fill="#374151" text-anchor="start">measure_split_set_no_init + load_split_set_stream_no_init (patch 0007): chunked</text>
+<text x="1510.0" y="217.2" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="17.6" font-weight="normal" fill="#374151" text-anchor="start">relocate code/exports to a 4 KB flash sink, data in RAM, sorted .ARM.exidx;</text>
+<text x="1510.0" y="240.5" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="17.6" font-weight="normal" fill="#374151" text-anchor="start">units link once at fixed flash + VRAM data VAs; imports: OS/supervisor,</text>
 <text x="1510.0" y="263.7" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="17.6" font-weight="normal" fill="#374151" text-anchor="start">units, app group, app last.</text>
 <rect x="2210.0" y="135.0" width="690.0" height="190.0" rx="12" fill="#e8dff5" stroke="#7a5aa8" stroke-width="2.5"/>
 <text x="2230.0" y="167.0" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="22" font-weight="bold" fill="#1f2937" text-anchor="start">4 · Launch and run</text>
@@ -47,10 +47,10 @@
 <text x="2470.0" y="405.0" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="24" font-weight="bold" fill="#1f2937" text-anchor="middle">UNIX_CODE_IN_SRAM (or no PSRAM)</text>
 <text x="2470.0" y="430.0" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="14.5" font-weight="normal" fill="#555555" text-anchor="middle">whole app in one SRAM pool block; no libraries; never cached</text>
 <rect x="70.0" y="470.0" width="900.0" height="145.0" rx="12" fill="#fbe5cc" stroke="#c07a24" stroke-width="2.5"/>
-<text x="90.0" y="502.0" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="22" font-weight="bold" fill="#1f2937" text-anchor="start">A1 · Read app into PSRAM app area</text>
-<text x="90.0" y="529.0" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="17.5" font-weight="normal" fill="#374151" text-anchor="start">Read APP.ELF into the largest free gap of the 512 KB PSRAM app area (0x11080000–0x110FFFFF);</text>
-<text x="90.0" y="552.1" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="17.5" font-weight="normal" fill="#374151" text-anchor="start">file at the top, module sets below, linked code from the gap start. With the flash cache the</text>
-<text x="90.0" y="575.2" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="17.5" font-weight="normal" fill="#374151" text-anchor="start">file moves to an FK_APP extent instead.</text>
+<text x="90.0" y="502.0" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="22" font-weight="bold" fill="#1f2937" text-anchor="start">A1 · Stream app from FAT to Flash (fallback PSRAM)</text>
+<text x="90.0" y="529.0" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="17.5" font-weight="normal" fill="#374151" text-anchor="start">Cache path: open APP.ELF as a FAT byte_source, measure with measure_split_set_no_init, stream relocated</text>
+<text x="90.0" y="552.1" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="17.5" font-weight="normal" fill="#374151" text-anchor="start">code/exports through a 4 KB sector sink into the FK_APP flash extent; writable sections go to PSRAM</text>
+<text x="90.0" y="575.2" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="17.5" font-weight="normal" fill="#374151" text-anchor="start">Cache Data. Fallback only: read the file into the 256 KB PSRAM app-area gap or SRAM pool.</text>
 <rect x="70.0" y="650.0" width="900.0" height="185.0" rx="12" fill="#f6dede" stroke="#a84a4a" stroke-width="2.5"/>
 <text x="90.0" y="682.0" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="22" font-weight="bold" fill="#1f2937" text-anchor="start">A2 · Shared libraries: per-slot or global fixed-VA</text>
 <text x="90.0" y="709.0" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="16.6" font-weight="normal" fill="#374151" text-anchor="start">Raw .lib files are cached in flash as FK_LIBFILE. Unmarked shared libraries are FK_LIBUNIT: code +</text>
@@ -93,7 +93,7 @@
 <text x="98.0" y="1766.5" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="16" font-weight="normal" fill="#374151" text-anchor="start">code + template; FK_APP cached app code + initial globals; two 16 KB dir copies.</text>
 <rect x="86.0" y="1790.0" width="868.0" height="79.0" rx="9" fill="#fbe5cc" stroke="#c07a24" stroke-width="1.6"/>
 <text x="98.0" y="1814.0" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="17" font-weight="bold" fill="#1f2937" text-anchor="start">PSRAM (8 MB)</text>
-<text x="98.0" y="1834.0" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="16" font-weight="normal" fill="#374151" text-anchor="start">app area 512 KB (code + cache globals); library windows 512 KB (per-slot units); ARM PSRAM heap area 1</text>
+<text x="98.0" y="1834.0" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="16" font-weight="normal" fill="#374151" text-anchor="start">app area 512 KB (fallback/temp code + cache globals); library windows 512 KB (per-slot units); ARM PSRAM heap area 1</text>
 <text x="98.0" y="1854.5" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="16" font-weight="normal" fill="#374151" text-anchor="start">MB; swap tier 5.5 / 6.5 MB. L2 page tables 512 KB at 0x11000000.</text>
 <rect x="86.0" y="1878.0" width="868.0" height="79.0" rx="9" fill="#dbe9f6" stroke="#4a78a8" stroke-width="1.6"/>
 <text x="98.0" y="1902.0" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="17" font-weight="bold" fill="#1f2937" text-anchor="start">SRAM (arena 388/344 KB)</text>

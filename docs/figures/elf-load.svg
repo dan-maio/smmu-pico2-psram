@@ -45,17 +45,19 @@
 <!-- s1 -->
 <g id="node3" class="node">
 <title>s1</title>
-<path fill="#fbe5cc" stroke="#c07a24" d="M486.46,-337C486.46,-337 127.54,-337 127.54,-337 121.54,-337 115.54,-331 115.54,-325 115.54,-325 115.54,-313 115.54,-313 115.54,-307 121.54,-301 127.54,-301 127.54,-301 486.46,-301 486.46,-301 492.46,-301 498.46,-307 498.46,-313 498.46,-313 498.46,-325 498.46,-325 498.46,-331 492.46,-337 486.46,-337"/>
-<text xml:space="preserve" text-anchor="start" x="128.5" y="-320.55" font-family="DejaVu Sans" font-weight="bold" font-size="11.00">1. Read</text>
-<text xml:space="preserve" text-anchor="start" x="175" y="-320.55" font-family="DejaVu Sans" font-size="11.00"> the file into the largest free gap of the PSRAM app area</text>
-<text xml:space="preserve" text-anchor="start" x="136.75" y="-309.55" font-family="DejaVu Sans" font-size="11.00">(without PSRAM: into the largest free block of the SRAM pool)</text>
+<path fill="#fbe5cc" stroke="#c07a24" d="M467.71,-337C467.71,-337 146.29,-337 146.29,-337 140.29,-337 134.29,-331 134.29,-325 134.29,-325 134.29,-313 134.29,-313 134.29,-307 140.29,-301 146.29,-301 146.29,-301 467.71,-301 467.71,-301 473.71,-301 479.71,-307 479.71,-313 479.71,-313 479.71,-325 479.71,-325 479.71,-331 473.71,-337 467.71,-337"/>
+<text xml:space="preserve" text-anchor="start" x="147.25" y="-320.55" font-family="DejaVu Sans" font-weight="bold" font-size="11.00">1. Open</text>
+<text xml:space="preserve" text-anchor="start" x="194.5" y="-320.55" font-family="DejaVu Sans" font-size="11.00"> as a FAT </text>
+<text xml:space="preserve" text-anchor="start" x="247.75" y="-320.55" font-family="DejaVu Sans" font-weight="bold" font-size="11.00">byte_source</text>
+<text xml:space="preserve" text-anchor="start" x="322" y="-320.55" font-family="DejaVu Sans" font-size="11.00"> (no whole&#45;file RAM copy);</text>
+<text xml:space="preserve" text-anchor="start" x="147.62" y="-309.55" font-family="DejaVu Sans" font-size="11.00">fallback only: read into the PSRAM app area or SRAM pool</text>
 </g>
 <!-- elf&#45;&gt;s1 -->
 <g id="edge8" class="edge">
 <title>elf&#45;&gt;s1</title>
 <path fill="none" stroke="#666666" d="M307,-403.87C307,-396.66 307,-387.81 307,-378.59"/>
 <polygon fill="#666666" stroke="#666666" points="310.5,-378.76 307,-368.76 303.5,-378.76 310.5,-378.76"/>
-<text xml:space="preserve" text-anchor="middle" x="362.12" y="-378.5" font-family="DejaVu Sans" font-size="10.00"> &#160;copied to the SD card</text>
+<text xml:space="preserve" text-anchor="middle" x="431.88" y="-378.5" font-family="DejaVu Sans" font-size="10.00"> &#160;copied to the SD card; flash cache miss streams it</text>
 </g>
 <!-- s2 -->
 <g id="node4" class="node">
@@ -73,10 +75,12 @@
 <!-- s3 -->
 <g id="node5" class="node">
 <title>s3</title>
-<path fill="#dbe9f6" stroke="#4a78a8" d="M555.09,-223C555.09,-223 58.91,-223 58.91,-223 52.91,-223 46.92,-217 46.92,-211 46.92,-211 46.92,-199 46.92,-199 46.92,-193 52.92,-187 58.92,-187 58.92,-187 555.09,-187 555.09,-187 561.09,-187 567.09,-193 567.09,-199 567.09,-199 567.09,-211 567.09,-211 567.09,-217 561.09,-223 555.09,-223"/>
-<text xml:space="preserve" text-anchor="start" x="59.88" y="-206.55" font-family="DejaVu Sans" font-weight="bold" font-size="11.00">3. Check</text>
-<text xml:space="preserve" text-anchor="start" x="113.12" y="-206.55" font-family="DejaVu Sans" font-size="11.00">: the code fits below the file; globals + heap + stack fit in the SRAM pool blocks</text>
-<text xml:space="preserve" text-anchor="start" x="147.25" y="-195.55" font-family="DejaVu Sans" font-size="11.00">(or in the flash code cache path when the store is usable)</text>
+<path fill="#dbe9f6" stroke="#4a78a8" d="M516.84,-223C516.84,-223 97.16,-223 97.16,-223 91.16,-223 85.16,-217 85.16,-211 85.16,-211 85.16,-199 85.16,-199 85.16,-193 91.16,-187 97.16,-187 97.16,-187 516.84,-187 516.84,-187 522.84,-187 528.84,-193 528.84,-199 528.84,-199 528.84,-211 528.84,-211 528.84,-217 522.84,-223 516.84,-223"/>
+<text xml:space="preserve" text-anchor="start" x="98.12" y="-206.55" font-family="DejaVu Sans" font-weight="bold" font-size="11.00">3. Measure</text>
+<text xml:space="preserve" text-anchor="start" x="167.12" y="-206.55" font-family="DejaVu Sans" font-size="11.00"> with </text>
+<text xml:space="preserve" text-anchor="start" x="197.88" y="-206.55" font-family="DejaVu Sans" font-weight="bold" font-size="11.00">measure_split_set_no_init</text>
+<text xml:space="preserve" text-anchor="start" x="353.88" y="-206.55" font-family="DejaVu Sans" font-size="11.00">: exact code/data/exidx sizes</text>
+<text xml:space="preserve" text-anchor="start" x="128.88" y="-195.55" font-family="DejaVu Sans" font-size="11.00">(cache path); globals + heap + stack fit in the SRAM pool blocks</text>
 </g>
 <!-- s2&#45;&gt;s3 -->
 <g id="edge3" class="edge">
@@ -87,10 +91,10 @@
 <!-- s4 -->
 <g id="node6" class="node">
 <title>s4</title>
-<path fill="#dff0d8" stroke="#4f8a3c" d="M541.59,-166C541.59,-166 72.41,-166 72.41,-166 66.41,-166 60.41,-160 60.41,-154 60.41,-154 60.41,-142 60.41,-142 60.41,-136 66.41,-130 72.41,-130 72.41,-130 541.59,-130 541.59,-130 547.59,-130 553.59,-136 553.59,-142 553.59,-142 553.59,-154 553.59,-154 553.59,-160 547.59,-166 541.59,-166"/>
-<text xml:space="preserve" text-anchor="start" x="73.38" y="-149.55" font-family="DejaVu Sans" font-weight="bold" font-size="11.00">4. scl::reloc</text>
-<text xml:space="preserve" text-anchor="start" x="146.12" y="-149.55" font-family="DejaVu Sans" font-size="11.00">: code to the app area (or flash cache), globals to the SRAM pool block,</text>
-<text xml:space="preserve" text-anchor="start" x="110.5" y="-138.55" font-family="DejaVu Sans" font-size="11.00">zero .bss, resolve imports by name, apply relocations, sort .ARM.exidx</text>
+<path fill="#dff0d8" stroke="#4f8a3c" d="M510.46,-166C510.46,-166 103.54,-166 103.54,-166 97.54,-166 91.54,-160 91.54,-154 91.54,-154 91.54,-142 91.54,-142 91.54,-136 97.54,-130 103.54,-130 103.54,-130 510.46,-130 510.46,-130 516.46,-130 522.46,-136 522.46,-142 522.46,-142 522.46,-154 522.46,-154 522.46,-160 516.46,-166 510.46,-166"/>
+<text xml:space="preserve" text-anchor="start" x="139" y="-149.55" font-family="DejaVu Sans" font-weight="bold" font-size="11.00">4. scl::reloc stream</text>
+<text xml:space="preserve" text-anchor="start" x="259" y="-149.55" font-family="DejaVu Sans" font-size="11.00">: chunked relocate to a flash 4 KB sink,</text>
+<text xml:space="preserve" text-anchor="start" x="104.5" y="-138.55" font-family="DejaVu Sans" font-size="11.00">globals to the SRAM pool block, .bss zero, imports resolved, exidx sorted</text>
 </g>
 <!-- s3&#45;&gt;s4 -->
 <g id="edge4" class="edge">

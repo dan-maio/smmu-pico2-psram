@@ -48,7 +48,7 @@
 <text x="620" y="306" text-anchor="middle" font-family="DejaVu Sans" font-size="9.6" font-weight="normal" fill="#065f46">per-slot unit globals; fixed-VA units map at share_va (CoW)</text>
 <text x="620" y="322" text-anchor="middle" font-family="DejaVu Sans" font-size="9.6" font-weight="normal" fill="#065f46">fresh state per process; fixed-VA data pages use VRAM frames/swap</text>
 <rect x="438" y="340" width="364" height="58" rx="7" fill="#a7f3d0" stroke="#059669" stroke-width="1.1"/>
-<text x="620" y="357" text-anchor="middle" font-family="DejaVu Sans" font-size="10.5" font-weight="bold" fill="#064e3b">Cache Data block (last 256 KB of app area)</text>
+<text x="620" y="357" text-anchor="middle" font-family="DejaVu Sans" font-size="10.5" font-weight="bold" fill="#064e3b">Cache Data block (last 256 KB of PSRAM app area)</text>
 <text x="620" y="374" text-anchor="middle" font-family="DejaVu Sans" font-size="9.6" font-weight="normal" fill="#065f46">globals of cached app + its per-app libraries</text>
 <text x="620" y="389" text-anchor="middle" font-family="DejaVu Sans" font-size="9.6" font-weight="normal" fill="#065f46">reserved for each cache entry; copied on a cache hit</text>
 <text x="620" y="417" text-anchor="middle" font-family="DejaVu Sans" font-size="9.8" font-weight="bold" fill="#047857">BSS is zeroed; each process has private library state</text>

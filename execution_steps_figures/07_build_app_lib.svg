@@ -10,7 +10,7 @@
 <text x="370.0" y="126" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1f2937" text-anchor="middle">app_elf.ld + libunix (crt0)</text>
 <rect x="530" y="65" width="220" height="90" rx="10" fill="#EAF7EE" stroke="#2E8B57" stroke-width="2"/>
 <text x="640.0" y="90" font-family="DejaVu Sans,sans-serif" font-size="14" font-weight="bold" fill="#2E8B57" text-anchor="middle">relocatable app object</text>
-<text x="640.0" y="110" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1f2937" text-anchor="middle">ET_REL, &lt;=48 sections</text>
+<text x="640.0" y="110" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1f2937" text-anchor="middle">ET_REL, &lt;=64 sections</text>
 <text x="640.0" y="126" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1f2937" text-anchor="middle">no GOT/PLT, -fno-pic</text>
 <rect x="790" y="65" width="200" height="90" rx="10" fill="#EAF7EE" stroke="#2E8B57" stroke-width="2"/>
 <text x="890.0" y="90" font-family="DejaVu Sans,sans-serif" font-size="14" font-weight="bold" fill="#2E8B57" text-anchor="middle">strip + objcopy</text>
@@ -52,7 +52,7 @@
 <text x="365.0" y="450" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1f2937" text-anchor="middle">lib_scan finds .lib files by undefined symbols</text>
 <text x="365.0" y="466" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1f2937" text-anchor="middle">closure -&gt; shared units / per-app libs</text>
 <rect x="640" y="405" width="350" height="95" rx="10" fill="#EAF7EE" stroke="#2E8B57" stroke-width="2"/>
-<text x="815.0" y="430" font-family="DejaVu Sans,sans-serif" font-size="15" font-weight="bold" fill="#2E8B57" text-anchor="middle">loader places + relocates</text>
+<text x="815.0" y="430" font-family="DejaVu Sans,sans-serif" font-size="15" font-weight="bold" fill="#2E8B57" text-anchor="middle">loader measures + streams to flash</text>
 <text x="815.0" y="450" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1f2937" text-anchor="middle">SCL reloc writes run addresses</text>
 <text x="815.0" y="466" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1f2937" text-anchor="middle">code Flash XIP/PSRAM/SRAM; data PSRAM/SRAM</text>
 <path d="M 240 155 L 365 405" fill="none" stroke="#475569" stroke-width="2.2" marker-end="url(#arr)"/>
@@ -61,7 +61,7 @@
 <text x="852.5" y="358.0" font-family="DejaVu Sans,sans-serif" font-size="11" font-weight="normal" fill="#475569" text-anchor="middle">lib files</text>
 <path d="M 540 452 L 640 452" fill="none" stroke="#475569" stroke-width="2.2" marker-end="url(#arr)"/>
 <text x="55" y="540" font-family="DejaVu Sans,sans-serif" font-size="14" font-weight="bold" fill="#111827" text-anchor="start">Key rules:</text>
-<text x="55" y="565" font-family="DejaVu Sans,sans-serif" font-size="12.5" font-weight="normal" fill="#1f2937" text-anchor="start">- Both: ELF relocatable (-r), -fno-pic, app_elf.ld (&lt;=48 sections), no TLS; run main via crt0 only in apps; libs found by symbols.</text>
+<text x="55" y="565" font-family="DejaVu Sans,sans-serif" font-size="12.5" font-weight="normal" fill="#1f2937" text-anchor="start">- Both: ELF relocatable (-r), -fno-pic, app_elf.ld (&lt;=64 sections), no TLS; run main via crt0 only in apps; libs found by symbols.</text>
 <text x="55" y="588" font-family="DejaVu Sans,sans-serif" font-size="12.5" font-weight="normal" fill="#1f2937" text-anchor="start">- ARM hard-float + -mlong-calls; RISC-V ilp32 soft-float + medany + mno-relax; C++ runtime from OS/supervisor; no -lm (m-ISA.lib for guests).</text>
-<text x="55" y="611" font-family="DejaVu Sans,sans-serif" font-size="12.5" font-weight="normal" fill="#1f2937" text-anchor="start">- Limits: app+per-app code &lt;= 256 KB PSRAM link buffer; shared lib globals &lt;= 64 KB slot window; files on root FAT32; executable code never in VRAM.</text>
+<text x="55" y="611" font-family="DejaVu Sans,sans-serif" font-size="12.5" font-weight="normal" fill="#1f2937" text-anchor="start">- Limits: cached code/exports stream to 12 MB Flash extents (no 256 KB PSRAM link cap); shared lib globals &lt;= 64 KB slot window; fallback RAM load &lt;= app-area gap/pool; files on root FAT32; executable code never in VRAM.</text>
 </svg>

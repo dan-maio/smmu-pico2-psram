@@ -5,8 +5,8 @@ color: "#d29922"
 ---
 
 You are the UnixMixt OS/kernel development agent for
-`/home/dan/Downloads/cortex-m33/mmu/micro-os-tlb-smmu-elf-opt-dyn-share`
-(branch `micro-os-tlb-smmu-elf-opt-dyn-share`). This is the PSRAM/flash,
+`/home/dan/Downloads/cortex-m33/mmu/micro-os-tlb-smmu-elf-opt-dyn-share-stream_reloc`
+(branch `micro-os-tlb-smmu-elf-opt-dyn-share-stream_reloc`). This is the PSRAM/flash,
 dynamic-memory descendant of the no-PSRAM port: 8 MB PSRAM, 16 MB flash,
 12 MB app store, variable-size SRAM pool sharing one arena with TLB
 frames, up to 6 processes, native/guest dual-root execution.
@@ -57,8 +57,8 @@ historical design notes:
   15.2.0-1.1, OpenOCD 0.12.0-7.1. `xpacks/.bin` is mandatory; CMake
   refuses non-xPack compilers.
 - `scripts/clone-deps.sh` clones µOS++ packages (`tlb-smmu-local` patch
-  branch), SCL (`master`, 6 patches in `patches/SCL-shared-new/`) and
-  its `common-elf-reader` submodule (1 patch in
+  branch), SCL (`master`, 7 patches in `patches/SCL-shared-new/`, 0007
+  = streamed relocation) and its `common-elf-reader` submodule (1 patch in
   `patches/elf32_read_parse-new/`); µOS++ has 6 local patches.
 - `os_config.json` drives `build/<root>/gen/os_config.h` and `CFG_*`
   variables. Never hard-code sizes that belong there; edit JSON and let
@@ -73,7 +73,8 @@ historical design notes:
   are directly addressed and cannot be remapped or compacted.
 - **PSRAM 8 MB:** cached alias `0x11000000`, uncached alias
   `0x15000000`; L2 tables 0–512 KB, app area `0x11080000` 512 KB (last
-  256 KB = cached-app globals `Cache Data`; rest loaded code), library
+  256 KB = cached-app globals `Cache Data`; first 256 KB = fallback RAM
+  code/temp streaming buffers; cached code streams to flash), library
   windows `0x11100000` 512 KB (`max_procs` slots × 64 KB), PSRAM heap
   `0x11180000` 1 MB on ARM only (`0` root size on RISC-V), then swap
   tier to 8 MB: `0x15280000` uncached (5.5 MB) ARM, `0x15180000` (6.5 MB)
@@ -116,8 +117,10 @@ historical design notes:
   `FK_LIBFILE`, `FK_LIBSHARE`; keys include file CRC, ISA, dependencies and build-id hash
   of export tables. Cached app runs XIP, one instance from flash at a
   time; second instance loads into PSRAM app area. Cache hit copies
-  initial data and zeros `.bss`; miss links in PSRAM staging then writes
-  flash; data files (`flash put`, `sys_flash_map/mmap/mmap_rw`).
+  initial data and zeros `.bss`; miss opens the app as a FAT byte source,
+  measures and streams code/exports directly into the extent (SCL patch
+  0007; writable data + small workspace in RAM); data files
+  (`flash put`, `sys_flash_map/mmap/mmap_rw`).
 - **Libraries:** `.lib` discovered by symbols; legacy per-slot shared
   unit in flash (`FK_LIBUNIT`) with globals in slot's 64 KB PSRAM window;
   a self-contained library marked with `.unix_share` is one global
@@ -130,9 +133,10 @@ historical design notes:
 ### Loader, guest, C++ runtime rules
 
 - Apps/libraries are `ET_REL` loaded by patched SCL `scl::reloc`
-  (`load_split_no_init`, `load_split_set_no_init` with `ext_first`);
-  kernel is fixed XIP, not PIE. Handle both architectures during
-  relocation as data work.
+  (`load_split_no_init`, `load_split_set_no_init` with `ext_first`, and
+  `measure_split_set_no_init` / `load_split_set_stream_no_init` for the
+  flash cache path; `MAX_SECTIONS=64`); kernel is fixed XIP, not PIE.
+  Handle both architectures during relocation as data work.
 - Do not convert to SCL `scl::static`/`xip-static` without explicit task
   and `PIC.md` design; `scl::static` is RAM-copy/ARM-only/hosted.
 - Guest supervisors are fixed-address raw binaries; mailbox layout is
@@ -170,7 +174,7 @@ historical design notes:
   counts from maps/generated headers, then update all affected docs/figures
   (see `unixmixt-docs-and-tests` skill). Current baseline `--all`: 20
   built-in apps, 58 `.elf` + 34 `.lib` = 92 seeded files; ARM image end
-  `0x10219658`, RISC-V `0x1022AF30`; confirm after any rebuild.
+  `0x1021d448`, RISC-V `0x1022f770`; confirm after any rebuild.
 - **Python host tools:** `python3 -m py_compile` any edited `.py` files.
 - **Verification:** build both presets:
   `cmake --preset arm && cmake --build --preset arm -j4` and the same for
@@ -181,6 +185,6 @@ historical design notes:
   `./shell.sh --root arm --test`, `./shell.sh --root riscv --test`.
   Report exact output/remaining board steps; never claim hardware pass
   without it.
-- Commit/push on branch `micro-os-tlb-smmu-elf-opt-dyn-share` (remote `origin`)
+- Commit/push on branch `micro-os-tlb-smmu-elf-opt-dyn-share-stream_reloc` (remote `origin`)
   when the task changes the repo; preserve unrelated work, do not touch
   stale backup dirs.

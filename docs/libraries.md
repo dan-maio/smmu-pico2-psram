@@ -62,7 +62,7 @@ objcopy <strip flags> x-ISA.lib.full x-ISA.lib
 | `-fno-pic` | required: the loader applies absolute and PC-relative relocations and builds no GOT or PLT |
 | `-I$(LIBUNIX)` | `unix.h` and the other libunix headers |
 | `-r` | a partial link: the output stays one relocatable object, placed and relocated at `exec` |
-| `-Wl,--force-group-allocation -T apps/app_elf.ld` | merge C and C++'s many small sections (COMDAT groups too) into a few: the loader takes at most 48 sections |
+| `-Wl,--force-group-allocation -T apps/app_elf.ld` | merge C and C++'s many small sections (COMDAT groups too) into a few: the loader takes at most 64 sections |
 
 **ARM** (`ARM_FLAGS`): `-mcpu=cortex-m33 -mthumb -mfloat-abi=hard
 -mfpu=fpv5-sp-d16 -mlong-calls`.
@@ -290,9 +290,13 @@ for cold/state-light libraries, not for libc or hot state.
   528-byte header); those of the libraries linked with an app, in the
   app's `Cache Data` block (uncached: its SRAM pool block).
 - The linked code of an app with its per-app libraries, and of each unit,
-  must fit in the app area's code part (256 KB). A file of at most 1 MB
-  (built in with `--all` / `--app`); it is read from its flash copy, so its
-  size takes no RAM (without the app store it must fit in the app area).
+  is streamed into a flash extent by SCL patch 0007
+  (`measure_split_set_no_init` / `load_split_set_stream_no_init`); it is no
+  longer limited by the 256 KB PSRAM code part. A file of at most 1 MB
+  (built in with `--all` / `--app`) is read from its flash copy, so its
+  size takes no RAM (without the app store it must fit in the PSRAM app
+  area as the fallback). Each `exec` still requires the extent to fit in
+  the 12 MB app store.
 
 **Install:** `./shell.sh --app path/x-arm.lib` builds it into the image
 (written to the card at every boot), or `./shell.sh --push path/x-arm.lib`
@@ -425,8 +429,10 @@ entry (`flash_dir_ent`).
 **Library files.** The first `exec` that looks at a library file copies it
 from the card into the store, in 512-byte reads; it prints `copying X to
 the app store (N KB)`. The copy is checked against the file's CRC. The
-linker reads the library from there (XIP), so a library needs no RAM but
-its linked code: `libc-arm.lib` (215,408 B = 210 KB) links in 122 KB of the app area.
+linker reads the library from there (XIP) or as a `memory_byte_source`, and
+streams the linked code straight into its flash extent: `libc-arm.lib`
+(215,408 B = 210 KB) links 122 KB of code in flash without a 122 KB RAM
+staging copy (`libc-riscv.lib` is 548 KB file / 176 KB linked).
 At each `exec` every file's CRC is computed again from the card (512 bytes
 at a time); a changed file gets a new copy and the old one is dropped.
 At boot, directory entries whose object header is unreadable with the
@@ -437,19 +443,25 @@ so reflashing an OS with a new store format does not leave stale entries.
 **Units.** A shared unit missing for the slot is linked by `exec`; it
 prints `linking X for slot N in flash (...)`.
 
-- Its code goes to its extent (it runs from flash).
+- Its code goes to its extent, streamed in 4 KB sectors (it runs from
+  flash; no full code buffer).
 - Its globals get a fixed range of the slot's window (first fit after the
   header). The initial image (`.data`, zeroed `.bss`) is kept in the
   extent, from a sector of its own.
-- After the code: the export table, `{hash, address, name offset}` per
-  export, then the names. Apps and other units are linked against it.
+- After the code (at a sector boundary): the export table, `{hash,
+  address, name offset}` per export, then the names; the table is streamed
+  with the same sink rather than built in RAM. Apps and other units are
+  linked against it.
 - Linking a newer copy of a unit for a slot (another OS build, a changed
   file, a relinked dependency) drops the older copies, with what was
   linked against them.
 
 **Global fixed-VA units.** A marked unit is linked once without a slot
-(`FK_LIBSHARE`). Its extent holds code, export table and a page-aligned
-zero-padded data template. `share_va` is allocated page-aligned from
+(`FK_LIBSHARE`). Its extent holds streamed code, streamed export table and
+a page-aligned zero-padded data template. The data image is relocated in
+the 64 KB slot window when it fits, else in a temporary PSRAM/SRAM block
+(`tmp_mem`), so the old 64 KB staging bound is gone; the fixed-VA window
+itself remains 15 MB. `share_va` is allocated page-aligned from
 `0x6F001000` upward inside the fixed window (0x6F000000 is the fixed
 `__unix_sys` word page), avoiding every live `FK_LIBSHARE` entry. The
 unit is in use while any active process has a reference to it; `lib rm`,
@@ -458,11 +470,13 @@ dependencies' extents/generations, so changing a dependency relinks it.
 
 ![A slot's window and the store entries behind it](figures/shlib-layout.svg)
 
-**The app.** The app and its per-app libraries are linked as one group
-(SCL `load_split_set_no_init`, the app last), against the slot's units and
-global fixed-VA units. Their code goes to the app's extent, their globals
-to the app's block of the PSRAM `Cache Data` area (which also holds
-`lib_hdr_t` if the app has no per-slot unit). The header records the units
+**The app.** The app and its per-app libraries are measured and streamed
+as one group (SCL `measure_split_set_no_init` /
+`load_split_set_stream_no_init`, the app last), against the slot's units
+and global fixed-VA units. Their code is streamed to the app's extent
+(no 256 KB RAM copy; app files come from a FAT `byte_source`), their
+globals go to the app's block of the PSRAM `Cache Data` area (which also
+holds `lib_hdr_t` if the app has no per-slot unit). The header records the units
 (extent, generation), each library file (name, size, CRC), the constructor
 arrays in order and `has_lib_hdr`. An app whose units are all global
 fixed-VA units has a global cache entry (slot 0).
@@ -555,7 +569,7 @@ C++ exceptions cross libraries on both ISAs:
 | `lib_window_base` | `os_config.json` | `0x11100000` | the windows' start (fixed: the swap follows them) |
 | `lib_window_kb` | `os_config.json` | 64 | one slot's window: the 528-byte header, then the globals of the slot's units (all apps of the slot), or of one uncached app's shared libraries |
 | `lib_area_kb` | `os_config.json` | 512 | PSRAM for the windows: `max_procs × lib_window_kb` must fit |
-| `app_area_kb` | `os_config.json` | 512 | half for linked code (an app with its per-app libraries, or a unit being linked), half (`Cache Data`) for cached apps' globals |
+| `app_area_kb` | `os_config.json` | 512 | half for fallback RAM-loaded code and temporary streaming buffers (FAT cluster map, SCL sink/scratch, exidx scratch), half (`Cache Data`) for cached apps' globals |
 | `DL_EXIDX_MAX` | `cmake/os-config.cmake` | `4 × max_procs` (at least 16) | registered unwind tables: an app and its units per slot |
 | `kMaxLibs` | `main.cpp` | 16 | libraries in one group (SCL `MAX_SET`; 15 found per app) |
 | `kMaxLibFiles` | `main.cpp` | 24 | library files of one ISA looked at |
@@ -567,7 +581,11 @@ C++ exceptions cross libraries on both ISAs:
 `reloc::load_split_set_no_init()`: the caller's resolver (OS, units) is
 asked before the group's modules. With it the lookup order above holds
 for libraries linked together, and an app linked last answers only what
-nothing else defines.
+nothing else defines. **Patch 0007** adds `measure_split_set_no_init()` and
+`load_split_set_stream_no_init()`: source-backed ELF reads, exact layout
+without copying, chunked relocation to an ascending run-address sink,
+streamed exports and `.ARM.exidx` sorting, so the flash cache path no
+longer stages all code or whole files in the PSRAM app area.
 
 ### Limits
 
@@ -576,9 +594,10 @@ nothing else defines.
 - Global fixed-VA libraries: one flash code copy and template for every
   slot; per process data pages live in VRAM (fixed VA), so every writable
   access traps (~2.1 µs native hit; guest trap + mailbox RPC) and touched
-  pages use SMMU frames/swap. Their initial data image must fit the 64 KB
-  slot window minus the 528-byte header (staging bound). Code still runs
-  from flash XIP; VRAM is data only.
+  pages use SMMU frames/swap. Their initial data image is relocated in a
+  temporary RAM block (the 64 KB slot window when it fits, else a
+  PSRAM/SRAM temp block) and must fit that block plus the 15 MB fixed VA
+  range. Code and exports stream to flash; VRAM is data only.
 - The fixed VA window reduces the automatic `mmap` span by 15 MB (240 MB
   auto + 15 MB fixed library data + 1 MB global SHM in the 256 MB window).
 - A library that imports from the app, or imports a per-slot unit, is
@@ -648,7 +667,7 @@ time, directories.
 | PSRAM offset | Size | Use |
 |---|---|---|
 | 0 – 512 KB | 512 KB | L2 page tables |
-| 512 KB – 1 MB | 512 KB | app area: 256 KB for loaded app and library code, 256 KB (`Cache Data`) for the globals of cached apps and their libraries |
+| 512 KB – 1 MB | 512 KB | app area: first 256 KB for fallback RAM-loaded code and temporary streaming buffers, last 256 KB (`Cache Data`) for the globals of cached apps and their libraries |
 | 1 MB – 1.5 MB | 512 KB (`lib_area_kb`) | library windows, `lib_window_kb` (64 KB) per slot |
 | 1.5 MB – 2.5 MB | 1 MB (`psram_heap_kb`) | ARM root: the apps' heap area (heaps grow there when the SRAM pool is full); swap on the RISC-V root |
 | 2.5 MB – 8 MB | 5.5 MB | swap tier on the ARM root (1,408 slots of 4 KB); the RISC-V root's starts at 1.5 MB (6.5 MB, 1,664 slots) |

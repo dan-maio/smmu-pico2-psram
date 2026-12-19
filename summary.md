@@ -1,15 +1,20 @@
 ---
-title: "RP2350-UnixMixt dyn-share: TLB, SMMU, shared apps, build and run"
-subtitle: "Summary of the shared fixed-VA library tree (micro-os-tlb-smmu-elf-opt-dyn-share)"
+title: "RP2350-UnixMixt dyn-share stream-reloc: TLB, SMMU, shared apps, build and run"
+subtitle: "Summary of the fixed-VA shared-library tree with streamed SCL relocation (micro-os-tlb-smmu-elf-opt-dyn-share-stream_reloc)"
 date: "19 December 2026"
 ---
 
 # 1. What this tree is
 
-`micro-os-tlb-smmu-elf-opt-dyn-share` (branch `micro-os-tlb-smmu-elf-opt-dyn-share`)
-is the sibling copy of the RP2350-UnixMixt dyn tree with **SMMU-aliased,
-fixed-virtual-address shared libraries** added on top of the existing
-PSRAM/flash/dynamic-memory OS.
+`micro-os-tlb-smmu-elf-opt-dyn-share-stream_reloc` (branch
+`micro-os-tlb-smmu-elf-opt-dyn-share-stream_reloc`) is the copy of the
+RP2350-UnixMixt dyn-share tree with **SMMU-aliased, fixed-virtual-address
+shared libraries** plus **streamed SCL relocation**: apps and libraries
+are measured and relocated from a `byte_source` (the FAT file or flash
+XIP), one chunk at a time, directly into the final flash extent (SCL
+patch 0007: `measure_split_set_no_init` / `load_split_set_stream_no_init`).
+The 256 KB PSRAM app-area code part is no longer a code-size limit; it is
+only the fallback RAM loader and temporary streaming workspace.
 
 The same C++ OS source (`tests/rp2350-unix-lite/main.cpp`) boots on the
 Waveshare RP2350-PiZero as either:
@@ -37,11 +42,14 @@ undefined symbols.
 | PSRAM layout | L2 tables 512 KB; app area 512 KB; library windows 512 KB; ARM heap area 1 MB; swap 5.5 / 6.5 MB |
 | Flash app store | 12 MB at `0x10400000`–`0x10FFFFFF` |
 | Seeded files (`--all`) | 92 files: 58 `.elf` + 34 `.lib` (20 built-in apps, 18 standalone examples, 20 library test apps; 17 libraries per ISA) |
-| ARM kernel image end | `0x10219658` (~2.10 MB; 2,150 KB) |
-| RISC-V kernel image end | `0x1022AF30` (~2.17 MB; 2,220 KB) |
+| ARM kernel image end | `0x1021d448` (~2.11 MB; 2,165 KB) |
+| RISC-V kernel image end | `0x1022f770` (~2.18 MB; 2,237 KB) |
 | `rv_sup` | 5,688 B SRAM at `0x2007C000`; 33,864 B `rv_sup_xip` at `0x103F0000` |
 | `arm_sup` | 19,008 B SRAM at `0x2007A000` (20 KB slot) |
-| Host portability gate | 41 passed, 0 failed |
+| Host portability gate | 42 passed, 0 failed (includes the `huge` fixture) |
+| Host stream-reloc test | byte-for-byte match with the RAM split loader on ARM/RISC-V, exidx, libraries and `huge` fixtures |
+| SCL stream patch | `patches/SCL-shared-new/0007-reloc-streamed-split-set.patch`; `MAX_SECTIONS` is now 64 |
+| Large-app fixture | `tests/rp2350-unix-mixt/huge/`: 8,000 functions, >300 KB loaded code, >500 KB `.elf`; not in `--all` (optional `--app`) |
 
 # 2. TLB and SMMU: the software MMU
 
@@ -152,15 +160,19 @@ in the PSRAM app area.
 ### How a fixed-VA shared library runs
 
 1. **Link once globally:** `unit_get()` allocates `share_va` page-aligned
-   from `0x6F001000`, avoiding live `FK_LIBSHARE` entries, and links the
-   unit with SCL `load_split_set_no_init`:
-   - code/runs at its new flash extent address (XIP);
+   from `0x6F001000`, avoiding live `FK_LIBSHARE` entries, and measures
+   then streams the unit with SCL `measure_split_set_no_init` /
+   `load_split_set_stream_no_init`:
+   - code runs at its new flash extent address (XIP), streamed there in
+     4 KB sectors without a full code buffer;
    - data runs at fixed `share_va`;
-   - `__unix_sys` resolves to the fixed `0x6F000000` word.
-   The extent stores the object header, code + sorted unwind + export table
-   with fixed addresses, and a **page-aligned zero-padded initial data
-   template**. The initial data staging bound is the 64 KB slot window minus
-   the 528-byte `lib_hdr_t` header.
+   - exports are streamed after the code; `__unix_sys` resolves to the fixed
+     `0x6F000000` word.
+   The extent stores the object header, streamed code + sorted unwind +
+   streamed export table with fixed addresses, and a **page-aligned
+   zero-padded initial data template**. Data is staged in the 64 KB slot
+   window when it fits, else in a temporary PSRAM/SRAM block (the fixed-VA
+   window itself remains 15 MB).
 
 2. **Cache entry:** an app receives a global cache entry (`slot = 0`) only
    when all its shared units are `FK_LIBSHARE`; otherwise its `FK_APP`
@@ -327,9 +339,13 @@ sector is scratch). Entry kinds: `FK_APP`, `FK_DATA`, `FK_LIBFILE`,
 - Cache hit: checks app identity, OS build id, library file CRCs and unit
   generations; copies per-slot unit globals to the PSRAM window (or copies
   nothing for fixed-VA units, which map from the flash template at launch).
-- Cache miss: links the app group and missing units in PSRAM staging,
-  writes the extent and directory entry through the SRAM flash writer
-  (Core 1 parked per XIP-off sector).
+- Cache miss: opens the app as a FAT `byte_source`, measures the app group
+  and missing units, and streams relocated code and exports directly into
+  the flash extent (SCL `measure_split_set_no_init` /
+  `load_split_set_stream_no_init` -> 4 KB sector sink); only writable
+  sections and the small streaming/exidx workspace use RAM. The extent and
+  directory entry are written through the SRAM flash writer (Core 1 parked
+  per XIP-off sector).
 - Eviction when full drops oldest unused entries: cached apps, library file
   copies, units (a dropped unit also drops bound apps).
 - **Stale-entry cleanup:** `g_build_id` includes the store object-header
@@ -345,9 +361,11 @@ sector is scratch). Entry kinds: `FK_APP`, `FK_DATA`, `FK_LIBFILE`,
 ![exec and shared-library flow](docs/figures/shlib-flow.svg){width=100%}
 
 1. **`exec APP.ELF [args]`** (shell command or `spawn`): choose a free
-   process slot (`max_procs = 6`); read the `.elf` from FAT32 root into
-   the largest free gap of the PSRAM app area (`0x11080000`, 512 KB); read
-   `.unix_needs` (`UNIX_APP_NEEDS`) for stack/heap/thread-stack/flags.
+   process slot (`max_procs = 6`); open the `.elf` as a FAT stream source
+   (no whole-file RAM copy on the cache path); read `.unix_needs`
+   (`UNIX_APP_NEEDS`) for stack/heap/thread-stack/flags. Only the fallback
+   path (cache disabled/failed) reads the whole file into the PSRAM app
+   area gap (`0x11080000`, first 256 KB).
 2. **Validate and classify:** ELF magic/`e_machine` (ARM 40 or RISC-V
    243) decides native vs guest; unsupported files are refused. Code may
    also use `UNIX_CODE_IN_SRAM` to run wholly from an SRAM pool block.
@@ -361,9 +379,11 @@ sector is scratch). Entry kinds: `FK_APP`, `FK_DATA`, `FK_LIBFILE`,
      shared units are `FK_LIBSHARE`) by file size/CRC/ISA/build id and
      library/unit keys;
    - hit: set up runtime pointers/header, copy per-slot globals;
-   - miss: link units and app + per-app libraries with SCL `scl::reloc`;
-     write code/templates/extents through the flash transaction; commit
-     the directory copy last.
+   - miss: measure and stream units and app + per-app libraries with SCL
+     `scl::reloc` (`measure_split_set_no_init` /
+     `load_split_set_stream_no_init`), writing code and exports directly
+     through the flash transaction and keeping globals in the slot window,
+     fixed-VA template or app `Cache Data`; commit the directory copy last.
 5. **Launch (`proc_launch`):** create `tlb_space_t` (ASID, L1/VMA tables
    on demand in PSRAM), allocate process SRAM blocks for globals+heap and
    main stack from the shared arena; for fixed-VA units call
@@ -386,7 +406,7 @@ sector is scratch). Entry kinds: `FK_APP`, `FK_DATA`, `FK_LIBFILE`,
 Prerequisites (once):
 
 ```sh
-cd /home/dan/Downloads/cortex-m33/mmu/micro-os-tlb-smmu-elf-opt-dyn-share
+cd /home/dan/Downloads/cortex-m33/mmu/micro-os-tlb-smmu-elf-opt-dyn-share-stream_reloc
 xpm install                # pinned ARM GCC, RISC-V GCC, OpenOCD in xpacks/.bin
 scripts/clone-deps.sh      # fetch µOS++ IIIe SMP and SCL clones into build/xpacks
 ```
@@ -411,7 +431,7 @@ Run the host-Linux portability/logic gate (apps, libraries, shims):
 
 ```sh
 make -C tests/rp2350-unix-mixt/host test
-# expected: Host tests: 41 passed, 0 failed
+# expected: Host tests: 42 passed, 0 failed
 ```
 
 Regenerate docs figures/PDFs if docs change:
@@ -457,9 +477,14 @@ app area 512 KB at `0x11080000`, library windows 512 KB at `0x11100000`
 ./shell.sh --cmd "free"
 ./shell.sh --cmd "lib ls"
 
-# Push a single file over the serial line (no reflash; limit 216 KB =
-# 221,184 B, the smaller root's configured pool)
+# Push a single file over the serial line (no reflash; `rx` buffers it in
+# the largest free SRAM-pool block: limit 216 KB = 221,184 B on RISC-V)
 ./shell.sh --push tests/rp2350-unix-mixt/libs/shx-arm.elf
+
+# Huge stream-reloc fixture: build and seed it in the image with --app
+# (not in --all); host stream test checks it without a board too:
+make -C tests/rp2350-unix-mixt/huge
+./shell.sh --root arm --all --test --app "$PWD/tests/rp2350-unix-mixt/huge/huge-arm.elf" --app "$PWD/tests/rp2350-unix-mixt/huge/huge-riscv.elf"
 ```
 
 The board tests are:
@@ -505,16 +530,18 @@ The next `exec` prints the fixed-VA link line and creates a new global
 
 ## Current verification status (19 December 2026)
 
-- Local builds: ARM and RISC-V presets pass; host gate `41 passed / 0 failed`.
-- ARM root: new image flashed; `./shell.sh --root arm --test` passed both
-  suites (`=== Shell Test Summary: 44 pass / 0 fail ===`; `--test: both
-  tests PASS`); log: `/tmp/arm-cppsh-test3.log`.
-- RISC-V root: new image flashed (a first flash attempt hit an OpenOCD
-  USB programming error and was retried); `./shell.sh --root riscv --test`
-  passed both suites (`=== Shell Test Summary: 44 pass / 0 fail ===`;
-  `--test: both tests PASS`); log: `/tmp/riscv-cppsh-test3.log`. Both new
-  concurrent pairs (`cb-arm`+`shx-arm` and `cb-riscv`+`shx-riscv`) and the
-  C++ `cppsh` fixed-VA tests passed on both roots.
+- Local builds: both `arm` and `riscv` presets pass; host portability gate
+  `42 passed / 0 failed`; host stream test compares the streamed loader
+  byte-for-byte with the RAM split loader on ARM/RISC-V, ARM exidx, data
+  and `huge` fixtures (scratch 64, 512 and 4120 bytes).
+- ARM root: `./shell.sh --root arm --all --test` passed both suites (`44
+  pass / 0 fail`; `46 pass / 0 fail` when `huge-arm.elf`/`huge-riscv.elf`
+  were seeded); log `/tmp/stream-arm-test-huge.log`.
+- RISC-V root: both presets build; the normal `--all` board suite was not
+  re-run after the last streaming fix (user will run board tests). When
+  both `huge` fixtures were seeded into the RISC-V kernel image the image
+  grew to ~3.7 MB and did not show a serial prompt; seeding them now
+  requires reduced `huge` sizes or `--app` on the ARM root / host test.
 
 # 7. Where to look in the tree
 
@@ -525,7 +552,8 @@ The next `exec` prints the fixed-VA link line and creates a new global
 | `tests/rp2350-unix-mixt/libs/shared/shc.c`, `libs/libcppsh/src/widget.cpp`, `libs/shx.c` | `.unix_share` test libraries and fixed-VA test app |
 | `docs/libraries.md` | shared-library build rules, fixed-VA flavor, store/cache behavior, fixtures |
 | `PIC.md` | PIC/GOT/SCL analysis and §8.8 implementation notes for fixed-VA shared libraries |
-| `docs/figures/app-load-link-run-workflow.svg` | one-exec load/link/run workflow diagram |
+| `docs/figures/app-load-link-run-workflow.svg` | one-exec load/link/run workflow diagram (streamed cache path + fallback) |
+| `tests/rp2350-unix-mixt/huge/` | large-app fixture (>300 KB code, >500 KB file) for streamed relocation |
 | `docs/figures/shlib-flow.svg`, `shlib-layout.svg`, `shlib-graph.svg` | shared-library flow, layout and test dependency graph |
 | `README.md`, `docs/ABSTRACT.md`, `docs/TLB-SMMU-MIXT.md` | full OS/docs reference and configuration tables |
 | `diagrams/`, `docs/figures/`, `docs/build-pdf.sh` | memory maps, diagrams and PDF build pipeline |

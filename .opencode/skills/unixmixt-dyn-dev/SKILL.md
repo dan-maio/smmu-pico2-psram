@@ -1,13 +1,13 @@
 ---
 name: "UnixMixt Dyn Development (PSRAM, Flash Store, Dynamic Memory)"
-description: "Work safely in RP2350-UnixMixt dyn (micro-os-tlb-smmu-elf-opt-dyn-share): two ARM/RISC-V roots, PSRAM app area/library windows/heap/swap, 16 MB flash and 12 MB app store/code cache/data files, dynamic SRAM arena and process memory learning, SCL reloc loader, guest supervisors, os_config.json, CMake presets, host portability gate, docs/figures/address bookkeeping and board tests. Use for any OS/kernel/loader/memory/flash/PSRAM/supervisor/build/script/doc change in this repository."
+description: "Work safely in RP2350-UnixMixt dyn (micro-os-tlb-smmu-elf-opt-dyn-share-stream_reloc): two ARM/RISC-V roots, PSRAM app area/library windows/heap/swap, 16 MB flash and 12 MB app store/code cache/data files, dynamic SRAM arena and process memory learning, SCL reloc loader, guest supervisors, os_config.json, CMake presets, host portability gate, docs/figures/address bookkeeping and board tests. Use for any OS/kernel/loader/memory/flash/PSRAM/supervisor/build/script/doc change in this repository."
 ---
 
 # UnixMixt Dyn Development
 
 Use this skill for every change in
-`/home/dan/Downloads/cortex-m33/mmu/micro-os-tlb-smmu-elf-opt-dyn-share`
-(branch `micro-os-tlb-smmu-elf-opt-dyn-share`). For new apps/libraries also load
+`/home/dan/Downloads/cortex-m33/mmu/micro-os-tlb-smmu-elf-opt-dyn-share-stream_reloc`
+(branch `micro-os-tlb-smmu-elf-opt-dyn-share-stream_reloc`). For new apps/libraries also load
 `unixmixt-portable-app`; for docs/counts/PDFs/tests load
 `unixmixt-docs-and-tests`.
 
@@ -60,9 +60,10 @@ maps and `main.cpp` before updating docs.
 - Pinned xPacks: ARM GCC 15.2.1-1.1.1, RISC-V GCC 15.2.0-1.1, OpenOCD
   0.12.0-7.1. CMake rejects a compiler outside `xpacks/.bin`.
 - `scripts/clone-deps.sh` builds/patches µOS++ packages (`tlb-smmu-local`,
-  6 patches), SCL-shared-new (`master`, 6 patches in
-  `patches/SCL-shared-new/`) and its `common-elf-reader` submodule
-  (1 patch in `patches/elf32_read_parse-new/`).
+  6 patches), SCL-shared-new (`master`, 7 patches in
+  `patches/SCL-shared-new/`, 0007 = streamed relocation) and its
+  `common-elf-reader` submodule (1 patch in
+  `patches/elf32_read_parse-new/`).
 - Board: Waveshare RP2350-PiZero, 250 MHz default, 520 KB SRAM, 8 MB
   PSRAM, 16 MB flash, SD FAT32 + raw swap partition. CMSIS-DAP XV-Link
   `0416:5951` for SWD flashing and UART0.
@@ -89,8 +90,9 @@ maps and `main.cpp` before updating docs.
 - **PSRAM 8 MB:** cached `0x11000000`, uncached `0x15000000`.
   - `0–512 KB`: L2 page tables (512 KB, 256 L2 tables).
   - `0x11080000` +512 KB (`app_area_kb`): last 256 KB `Cache Data`
-    (globals of cached apps), rest loaded app code/files (`app_area_blocks
-    96`).
+    (globals of cached apps); first 256 KB fallback RAM code + temporary
+    streaming buffers (`app_area_blocks 96`). Cached code streams into
+    flash (SCL patch 0007), not bounded by this 256 KB.
   - `0x11100000` +512 KB (`lib_area_kb`): per-slot library windows,
     `lib_window_kb` 64 KB each, `max_procs × 64 KB`; header 528 B then
     globals of slot units.
@@ -112,8 +114,10 @@ maps and `main.cpp` before updating docs.
   entries of 64 B; extents 4 KB; kinds `FK_APP`, `FK_DATA`, `FK_LIBUNIT`,
   `FK_LIBFILE`, `FK_LIBSHARE`; keys include file CRC/size/ISA/dependency units/build-id
   hash. Cached app runs XIP, one instance from flash at a time; another
-  `exec` loads into PSRAM app area. Cache hit copies initial `.data` and
-  zeros `.bss`; miss links in PSRAM staging and writes flash; data files
+  `exec` uses the PSRAM fallback. Cache hit copies initial `.data` and
+  zeros `.bss`; miss opens the app as a FAT `byte_source`, measures and
+  streams code/exports directly into the extent (patch 0007; only writable
+  data + temp workspace in RAM); data files
   (`flash put`, `sys_flash_map`, `sys_flash_mmap`, `sys_flash_mmap_rw`).
 - **Libraries:** `.lib` sources in `tests/rp2350-unix-mixt/libs/` built
   by its **Makefile** (not CMake `app_lib` — that rule is not in this
@@ -155,9 +159,12 @@ maps and `main.cpp` before updating docs.
 ### Loader, guest, C++ runtime
 
 - Apps/libraries are `ET_REL` loaded by patched SCL `scl::reloc`
-  (`load_split_no_init`, `load_split_set_no_init(ext_first)`); kernel is
+  (`load_split_no_init`, `load_split_set_no_init(ext_first)`, and the
+  source-backed `measure_split_set_no_init` /
+  `load_split_set_stream_no_init` for the flash cache path); kernel is
   fixed XIP. The loader relocates both ARM and RISC-V objects as data
-  work. `scl::static`/`xip-static` are not drop-in substitutes.
+  work. `MAX_SECTIONS=64`. `scl::static`/`xip-static` are not drop-in
+  substitutes.
 - Guest supervisors are raw binaries at fixed SRAM addresses; mailbox
   task slot is 80 B, max 11 tasks (1 KB mailbox), `guest_max_tasks ≥
   max_procs`. Keep `rv_bridge.h` and `guest_bridge.h` in sync (static
@@ -202,11 +209,15 @@ maps and `main.cpp` before updating docs.
   seeded files, 20 library test apps, 34 libraries. Built-in list comes
   from `BUILTIN_APPS` in `cmake/guest-apps.cmake`; `--all` also builds
   standalone examples and `libs/`. Verify counts if adding/removing any.
-- `EXTRA_APPS`/seeded file max from `seed-apps.py --max` is current
-  root's `sram_pool_kb*1024 - 1`; `xfer.py` push limit reads `os_config`
-  min of ARM/RISC-V pools, but runtime pool free block can still be
-  smaller. FAT names ≤63 chars, letters/digits/`-`/`_`, one dot, no
-  duplicates/`README.TXT`. `.lib` seeded max 1 MB.
+- `EXTRA_APPS`/seeded file max from `seed-apps.py --max` is now the app
+  store size (12 MB; the kernel image must still fit below it), because
+  cached code streams from FAT to flash. `xfer.py` push limit still reads
+  `os_config` min of ARM/RISC-V pools (216 KB) and runtime pool free block
+  can be smaller; large apps are seeded with `--app`. FAT names ≤63 chars,
+  letters/digits/`-`/`_`, one dot, no duplicates/`README.TXT`. `.lib`
+  seeded max 1 MB. Optional `huge` fixture (>300 KB code, >500 KB file) is
+  not in `--all`; build in `tests/rp2350-unix-mixt/huge/` and add with
+  `--app`, or run the host stream test.
 - Read `docs/new_app.md` and `docs/libraries.md` before touching app
   ABI/examples; run host gate for every app/library edit.
 
@@ -227,7 +238,7 @@ maps and `main.cpp` before updating docs.
   counts from `gen/seed_apps*.h`/README, `rv_sup_xip` size/address, then
   update all affected docs/figures/PDFs and grep old values.
 - Do not run `git diff --check` across binary PDFs; restrict to text.
-- Commit and push on branch `micro-os-tlb-smmu-elf-opt-dyn-share` (remote
+- Commit and push on branch `micro-os-tlb-smmu-elf-opt-dyn-share-stream_reloc` (remote
   `origin`) when the task changes repo; preserve unrelated work and never
   delete stale backup dirs (e.g. `(copy 1)`).
 
@@ -266,7 +277,7 @@ readers.
 | `micro-os-plus-iii is missing` | run `scripts/clone-deps.sh`; patches applied on branch `tlb-smmu-local` |
 | kernel link: image runs into app store / RAM overflow / RISC-V heap <46 KB | reduce `os_config` pools/stacks/frames/apps; check `unix.ld`/`unix_rv.ld` asserts |
 | `exec: ... needs N bytes of SRAM ...` | pool full/fragmented; `free`, `ps`, smaller needs, big data to VRAM/PSRAM heap; kill apps |
-| `exec: too big ... app area` | PSRAM code part full; `flash rm`/kill cached apps or use SD; check `free` |
+| `exec: too big ... app area` | fallback RAM code/file does not fit the PSRAM app-area gap or SRAM pool; cached path streams from FAT instead (`free` for fallback) |
 | flash cache miss hangs/lost keys | flash erase up to ~81 ms; don't type during fill; park guest/Core1 failure; check flash log |
 | `lib rm` refused | unit/app in use by running process; kill first |
 | guest `Core 1 did not leave scheduler` | native Core1 thread held interrupts during long SD swap/syscall; check timeouts/locks |

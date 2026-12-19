@@ -20,7 +20,7 @@
 <text x="950.0" y="108" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1f2937" text-anchor="middle">sections: .text .rodata .ARM.extab .ARM.exidx</text>
 <text x="950.0" y="124" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1f2937" text-anchor="middle">.init_array .fini_array .data .bss</text>
 <text x="950.0" y="140" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1f2937" text-anchor="middle">+ symtab + .rel text/rodata/data</text>
-<text x="950.0" y="156" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1f2937" text-anchor="middle">&lt;= 48 sections (C++ merged via --force-group-allocation)</text>
+<text x="950.0" y="156" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1f2937" text-anchor="middle">&lt;= 64 sections (C++ merged via --force-group-allocation)</text>
 <text x="950.0" y="172" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1f2937" text-anchor="middle">no fixed load addresses; loader relocates</text>
 <path d="M 330 127 L 390 127" fill="none" stroke="#475569" stroke-width="2.2" marker-end="url(#arr)"/>
 <path d="M 710 127 L 770 127" fill="none" stroke="#475569" stroke-width="2.2" marker-end="url(#arr)"/>
@@ -30,7 +30,7 @@
 <text x="300.0" y="294" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1f2937" text-anchor="middle">.text + .rodata + .ARM.exidx sorted (ARM) or .eh_frame (RV EH)</text>
 <text x="300.0" y="310" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1f2937" text-anchor="middle">module order: per-app libs, then APP last</text>
 <text x="300.0" y="326" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1f2937" text-anchor="middle">shared unit: its libs together + export table after code</text>
-<text x="300.0" y="342" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1f2937" text-anchor="middle">run address can differ from link buffer (Flash XIP)</text>
+<text x="300.0" y="342" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1f2937" text-anchor="middle">chunked sink to flash XIP (patch 0007); fallback link buffer</text>
 <rect x="610" y="235" width="540" height="180" rx="10" fill="#F2ECFB" stroke="#7A4FB5" stroke-width="2"/>
 <text x="880.0" y="259" font-family="DejaVu Sans,sans-serif" font-size="15" font-weight="bold" fill="#7A4FB5" text-anchor="middle">DATA arena (SHF_ALLOC + SHF_WRITE)</text>
 <text x="880.0" y="278" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1f2937" text-anchor="middle">PLACED BY loader / cache:</text>
@@ -59,7 +59,7 @@
 <rect x="800" y="450" width="330" height="130" rx="10" fill="#FFF4DD" stroke="#C98A1B" stroke-width="2"/>
 <text x="965.0" y="474" font-family="DejaVu Sans,sans-serif" font-size="14" font-weight="bold" fill="#C98A1B" text-anchor="middle">Build: APP + LIBS at exec</text>
 <text x="965.0" y="493" font-family="DejaVu Sans,sans-serif" font-size="11" font-weight="normal" fill="#1f2937" text-anchor="middle">app + per-app libs = one module_set</text>
-<text x="965.0" y="508" font-family="DejaVu Sans,sans-serif" font-size="11" font-weight="normal" fill="#1f2937" text-anchor="middle">load_split_set_no_init (code+data)</text>
+<text x="965.0" y="508" font-family="DejaVu Sans,sans-serif" font-size="11" font-weight="normal" fill="#1f2937" text-anchor="middle">load_split_set_stream_no_init (code stream + data)</text>
 <text x="965.0" y="523" font-family="DejaVu Sans,sans-serif" font-size="11" font-weight="normal" fill="#1f2937" text-anchor="middle">resolve: __unix_sys → OS/sup → units → group</text>
 <text x="965.0" y="538" font-family="DejaVu Sans,sans-serif" font-size="11" font-weight="normal" fill="#1f2937" text-anchor="middle">app last; shared units separate FK_LIBUNIT / FK_LIBSHARE</text>
 <text x="965.0" y="553" font-family="DejaVu Sans,sans-serif" font-size="11" font-weight="normal" fill="#1f2937" text-anchor="middle">fresh globals copied each exec</text>

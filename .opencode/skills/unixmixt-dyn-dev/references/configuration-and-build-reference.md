@@ -1,7 +1,7 @@
 # Configuration and build reference — dyn/PSRAM tree
 
-Verified against `micro-os-tlb-smmu-elf-opt-dyn-share` (branch
-`micro-os-tlb-smmu-elf-opt-dyn-share`) on 19 December 2026. Re-check with the
+Verified against `micro-os-tlb-smmu-elf-opt-dyn-share-stream_reloc` (branch
+`micro-os-tlb-smmu-elf-opt-dyn-share-stream_reloc`) on 19 December 2026. Re-check with the
 current tree before editing; update this file when build/config changes.
 
 ## 1. Tools, clones and patches
@@ -22,7 +22,7 @@ current tree before editing; update this file when build/config changes.
   - `micro-os-plus-iii-cortexm`, `micro-os-plus-iii-riscv`,
     `micro-os-plus-iii-devices-rp2xxx` branches `smp`;
   - `@dan-maio/SCL-shared-new` branch `master` + `common-elf-reader`
-    submodule, with 6 patches in `patches/SCL-shared-new/` (0001–0006)
+    submodule, with 7 patches in `patches/SCL-shared-new/` (0001–0007)
     and 1 patch in `patches/elf32_read_parse-new/`.
   - Overrides: `UOS_GIT_BASE`, `UOS_KERNEL_BRANCH`,
     `UOS_CORTEXM_BRANCH`, `UOS_RISCV_BRANCH`, `UOS_RP2XXX_BRANCH`,
@@ -61,7 +61,7 @@ editing the JSON triggers reconfigure. Missing/non-numeric values fail.
 | `sram.sram_pool_kb_riscv` | `216` | RISC-V root nominal pool contribution (rest of RAM stays µOS++ heap) |
 | `guest.guest_max_tasks` | `6` | mailbox guest tasks, `max_procs..11` (1 KB mailbox) |
 | `psram.app_area_base` | `"0x11080000"` | PSRAM app area base (cached alias) |
-| `psram.app_area_kb` | `512` | app area size; last 256 KB cached apps' globals (`Cache Data`), rest loaded code/files |
+| `psram.app_area_kb` | `512` | app area size; last 256 KB cached apps' globals (`Cache Data`), first 256 KB fallback RAM code/temp stream buffers (cached code streams to flash) |
 | `psram.app_area_align` | `32` | block alignment (power of 2, ≥8) |
 | `psram.app_area_blocks` | `96` | app-area block table entries |
 | `psram.lib_window_base` | `"0x11100000"` | fixed library-window base (must equal `0x11100000`) |
@@ -106,20 +106,21 @@ editing the JSON triggers reconfigure. Missing/non-numeric values fail.
     heap `.heap` `0x20071810` +`0x8000` (32 KB), boot stack `0x20079810`
     +`0x2000` to `0x2007B810` (2,032 B spare to `0x2007C000`); `rv_sup`
     8 KB at `0x2007C000`; mailbox `0x2007F000`; stack top `0x20080000`;
-    `__flash_image_end = 0x10219658`; `.rv_sup_xip` at `0x103F0000`
+    `__flash_image_end = 0x1021d448`; `.rv_sup_xip` at `0x103F0000`
     size `0x8448` (33,864 B), `rv_sup.bin` 5,688 B,
     `rv_sup_xip.bin` 33,864 B.
   - RISC-V root: RAM ends `0x2007A000`; `arm_sup` 20 KB at
     `0x2007A000` (`arm_sup.bin` 19,008 B); µOS++ heap from
     `0x2006D8D0` to limit `0x2007A000` (50,992 B); `__flash_image_end =
-    0x1022AF30`.
+    0x1022f770`.
   - Seeded files `--all`: `SEED_NAPPS = 92` = 58 `.elf` (20 built-in +
     18 standalone examples + 20 library test apps) + 34 `.lib` (17 per
     ISA).
     The boot self-test count depends on selection: with `--all`, README
     quotes ARM ~327 checks / RISC-V ~323 checks (counts marked
     first-boot skips vary); always record actual board output instead of
-    guessing. `test-shell.py --test` default checks plus shared-library
+    guessing. Host gate is 42/42; optional `huge` fixture (>300 KB code,
+    >500 KB file) is built separately and added with `--app`, not in `--all`. `test-shell.py --test` default checks plus shared-library
     checks; `--mat` adds 3 long solvers (run manually for exact count if
     needed).
 

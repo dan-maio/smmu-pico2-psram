@@ -4,7 +4,7 @@ subtitle: "A plain-English guide to the ARM root, the RISC-V root, building, fla
 date: "16 December 2026"
 ---
 
-*This copy belongs to `micro-os-tlb-smmu-elf-opt-dyn-share`: paths are relative to that folder, and the OS is built with CMake on µOS++ IIIe SMP, fetched by `scripts/clone-deps.sh` (Section 6.1).*
+*This copy belongs to `micro-os-tlb-smmu-elf-opt-dyn-share-stream_reloc`: paths are relative to that folder, and the OS is built with CMake on µOS++ IIIe SMP, fetched by `scripts/clone-deps.sh` (Section 6.1).*
 
 # 1. What This Is, in One Page
 
@@ -38,7 +38,7 @@ handful of lines differ, selected automatically by the compiler (Section 4).
 You pick the root when you start it:
 
 ```sh
-cd micro-os-tlb-smmu-elf-opt-dyn-share
+cd micro-os-tlb-smmu-elf-opt-dyn-share-stream_reloc
 xpm install                # once: compilers + OpenOCD (Section 6.1)
 scripts/clone-deps.sh      # once: fetch µOS++ (Section 6.1)
 ./shell.sh --root arm      # build, flash and talk to the ARM root
@@ -345,11 +345,11 @@ place it in SRAM as before.
 
 ## 6.2 The everyday way: `shell.sh`
 
-`shell.sh` is at the top of `micro-os-tlb-smmu-elf-opt-dyn-share`. The host tools it calls
+`shell.sh` is at the top of `micro-os-tlb-smmu-elf-opt-dyn-share-stream_reloc`. The host tools it calls
 are in `tests/rp2350-unix-mixt/`.
 
 ```sh
-cd micro-os-tlb-smmu-elf-opt-dyn-share
+cd micro-os-tlb-smmu-elf-opt-dyn-share-stream_reloc
 
 ./shell.sh --root arm            # build + flash ARM root (default: 5.5 MB PSRAM swap + SPI1 41.66 MHz)
 ./shell.sh --root riscv          # build + flash RISC-V root (default: 6.5 MB PSRAM swap + SPI1 41.66 MHz)
@@ -415,7 +415,7 @@ build the apps into the image, and `main.cpp` writes them at every boot:
   standalone examples CALC (`calc-arm.elf`), OPER (`oper-arm.elf`, `oper-riscv.elf`),
   TPC (`tpc-arm.elf`, `tpc-riscv.elf`) and TPC-SPLIT (`tsnd-arm.elf`, `trcv-arm.elf`,
   `tsnd-riscv.elf`, `trcv-riscv.elf`), and the C++ `.ELF` apps CPPDEMO and CPPEH
-  (`cppdemo-arm.elf`, `cppeh-arm.elf`: native on the ARM root, guests with `arm_sup`'s C++ runtime on the RISC-V root), `uosapi-arm.elf` (the µOS++ API, ARM root), FMAP (`fmap-arm.elf`, `fmap-riscv.elf`), INSRAM (`insram-arm.elf`, `insram-riscv.elf`: `UNIX_CODE_IN_SRAM`), and BIG (`big-arm.elf`, `big-riscv.elf`: a big app): 38 apps, plus the libraries of `libs/` and their test apps (34 `.lib` files and 20 `.elf` files, `docs/libraries.md`). `shell.sh`
+  (`cppdemo-arm.elf`, `cppeh-arm.elf`: native on the ARM root, guests with `arm_sup`'s C++ runtime on the RISC-V root), `uosapi-arm.elf` (the µOS++ API, ARM root), FMAP (`fmap-arm.elf`, `fmap-riscv.elf`), INSRAM (`insram-arm.elf`, `insram-riscv.elf`: `UNIX_CODE_IN_SRAM`), and BIG (`big-arm.elf`, `big-riscv.elf`: a big app): 38 apps, plus the libraries of `libs/` and their test apps (34 `.lib` files and 20 `.elf` files, `docs/libraries.md`). The optional `huge` fixture (`huge-arm.elf`, `huge-riscv.elf`, >300 KB code / >500 KB file) is built by its Makefile and added with `--app` for streamed-relocation tests, not in `--all`. `shell.sh`
   runs `make` in `tests/rp2350-unix-mixt/calc/`, `oper/`, `tpc/`,
   `tpc-split/`, `cppdemo/`, `cppeh/`, `uosapi/`, `fmap/`, `insram/`, `big/` and `libs/` first, then adds their `.ELF` files as with `--app`. Combined with `--app`, a file of the
   same name is refused as given twice.
@@ -436,8 +436,9 @@ build the apps into the image, and `main.cpp` writes them at every boot:
   from. The name is at most 63 characters of letters, digits, `-` and `_`,
   with one dot (`myapp-arm.elf`), and must not be one of
   the chosen built-in apps or `README.TXT`, and the file must be 1 byte to
-  the root's configured SRAM pool − 1 (266,239 B on ARM, 221,183 B on RISC-V), so it
-  can also be read without PSRAM, into the pool's largest free block. Otherwise the build stops with a message. The build doesn't check
+  the app store size (12 MB; the kernel image must stay below the store);
+  without PSRAM/cache the fallback load still needs the file in the pool's
+  largest free block. Otherwise the build stops with a message. The build doesn't check
   the app itself: `exec` does (an ARM or RISC-V ELF relocatable object).
 - **Only the chosen apps are compiled** and put in flash. The boot log
   lists them under `Installed apps (N):` (`N = 0` by default).
@@ -1071,11 +1072,12 @@ from `exec NAME args`).
   library marked `.unix_share` becomes one global fixed-VA `FK_LIBSHARE`
   entry mapped privately per process in `0x6F000000`–`0x6FEFFFFF`
   (`docs/libraries.md`; `PIC.md` §8.8).
-- **Size limit:** with PSRAM, the file fits in the largest free gap of the
-  512 KB PSRAM app area, where the code goes, and globals + heap and the main
-  stack in two blocks of the SRAM pool. Without PSRAM, the file and what the
-  loader places (+ heap + stack) must fit in the pool's largest free block
-  (`new_app.md` §7).
+- **Size limit:** with PSRAM and the flash cache, app files are opened as
+  FAT byte sources and code/exports are streamed directly into a flash
+  extent (SCL patch 0007); the 12 MB app store, not the 256 KB PSRAM code
+  part, is the limit. Globals + heap and the main stack still take blocks of
+  the SRAM pool. Fallback without cache/PSRAM reads the file into the
+  PSRAM app-area gap or the pool's largest free block (`new_app.md` §7).
 - **Stack:** 16 KB for the app's main thread (on a guest too), 4 KB for the
   second thread of a native app, unless it declares other sizes
   (`UNIX_APP_NEEDS`, `new_app.md` §13). Bigger data goes to VRAM, not the stack.

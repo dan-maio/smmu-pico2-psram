@@ -65,7 +65,7 @@ Reference sources in the tree:
      -fno-threadsafe-statics -fno-use-cxa-atexit`; add `-fexceptions
      -frtti` and RISC-V `app_elf_eh.ld` + crtbegin/crtend only for C++
      with runtime/exceptions.
-   - Do not drop `app_elf.ld`: `scl::reloc` caps sections at 48; script
+   - Do not drop `app_elf.ld`: `scl::reloc` caps sections at 64; script
      merges COMDAT/sections.
 3. **Built-in vs standalone:** built-ins are in `BUILTIN_APPS` of
    `cmake/guest-apps.cmake` (kinds `lite`, `mat`, `matcpp`, `shmcpp`);
@@ -109,11 +109,12 @@ Reference sources in the tree:
      margin ≥1 KB; killed runs learn with larger margin; stack magic
      damage warns and doubles next stack; learned values only grow). Ask
      for realistic minimums, especially guest/thread stacks.
-   - With PSRAM, app file loads into 512 KB PSRAM app area code part
-     (`0x11080000`, 256 KB, shared with other loaded code/files); cached
-     app code runs XIP from 12 MB flash store and globals in PSRAM
-     `Cache Data`; globals+heap and main stack are separate dynamic SRAM
-     pool blocks; ARM root can fall back to 1 MB PSRAM heap area for
+   - With PSRAM and the flash cache, the app file is opened as a FAT
+     `byte_source` and code/exports stream into the 12 MB flash store (SCL
+     patch 0007); globals stay in PSRAM `Cache Data`. The first 256 KB of
+     the PSRAM app area (`0x11080000`) is fallback RAM code/temp workspace,
+     not a code-size cap. Globals+heap and main stack are separate dynamic
+     SRAM pool blocks; ARM root can fall back to 1 MB PSRAM heap area for
      globals+heap. `free` shows current gaps/pool/app area/store.
    - `UNIX_CODE_IN_SRAM` forces full app into one SRAM block, never
      cached and cannot use libraries; use for SRAM-speed checks.
@@ -206,7 +207,7 @@ Reference sources in the tree:
    (Built-in/seed changes rebuild `gen/seed_apps*.h` and kernel images.)
 3. **Inspect ELF:** `readelf -h` REL + ARM/RISC-V; `readelf -x
    .unix_needs` intended sizes/flags; `nm -u` only expected runtime/OS/
-   library imports; section count under 48; file size vs limits; for
+   library imports; section count under 64; file size vs limits; for
    libraries `nm` uppercase own exports, localized libunix/libgcc.
 4. **Placement/memory:** check `free` conditions in docs; app code fit in
    PSRAM app area gap or flash cache; globals+heap+stack fit pool (ARM

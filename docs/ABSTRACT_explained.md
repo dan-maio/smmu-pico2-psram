@@ -4,7 +4,7 @@ subtitle: "Plain-English Technical Abstract: Virtual Memory, POSIX Shell, Multip
 date: "16 December 2026"
 ---
 
-*This copy belongs to `micro-os-tlb-smmu-elf-opt-dyn-share`: paths are relative to that folder, and the OS is built with CMake on µOS++ IIIe SMP, fetched by `scripts/clone-deps.sh` (Section 5.3).*
+*This copy belongs to `micro-os-tlb-smmu-elf-opt-dyn-share-stream_reloc`: paths are relative to that folder, and the OS is built with CMake on µOS++ IIIe SMP, fetched by `scripts/clone-deps.sh` (Section 5.3).*
 
 *Codebase involved:*
 
@@ -974,7 +974,7 @@ All host tools (`mux.py`, `term.py`, `xfer.py`) automatically
 ## 5.1 Everyday Launcher (`shell.sh`)
 
 ```sh
-cd micro-os-tlb-smmu-elf-opt-dyn-share
+cd micro-os-tlb-smmu-elf-opt-dyn-share-stream_reloc
 xpm install                          # once: compilers + OpenOCD (Section 5.3)
 scripts/clone-deps.sh                # once: fetch µOS++ (Section 5.3)
 
@@ -1438,29 +1438,31 @@ Every app on FAT32 Partition 1 is an **`.ELF` file**: the relocatable object
 the compiler makes with `-r` (`ET_REL`), with no packer and no host tool. At
 `exec`, the OS:
 
-- runs it from the flash code cache when it is there; else reads it into
-  the PSRAM app area (its 256 KB code part at `0x11080000`; without PSRAM,
-  into the largest free block of the **SRAM pool**: up to 324 KB on the ARM
-  root, 280 KB on the RISC-V root);
+- runs it from the flash code cache when it is there; on a miss it opens
+  the `.elf` as a FAT `byte_source` and streams relocated code directly
+  into the flash extent (SCL patch 0007 `measure_split_set_no_init` /
+  `load_split_set_stream_no_init`), so file and code are not limited by the
+  256 KB PSRAM app-area code part; the fallback without cache/PSRAM reads
+  the file into the PSRAM app area or the SRAM pool's largest free block;
 - runs it natively if its `e_machine` is the root's ISA, else as a guest on
   Core 1 — the app source does not need to know which root is booted;
-- places its code in the app area and its globals in **one block of the
-  SRAM pool**, followed by its heap (8 KB) and its main stack
-  (sizes from `UNIX_APP_NEEDS`, or the defaults; without PSRAM the code
-  goes in the block too); up to 6 apps run at once; it resolves its imports by name and
-  applies its relocations (SCL's `scl::reloc`; ARM `SHT_REL`, RISC-V
-  `SHT_RELA`);
+- places its code in flash (or the PSRAM fallback) and its globals in
+  **one block of the SRAM pool**, followed by its heap (8 KB) and its main
+  stack (sizes from `UNIX_APP_NEEDS`, or the defaults; without PSRAM the
+  code goes in the block too); up to 6 apps run at once; it resolves its
+  imports by name and applies its relocations (SCL's `scl::reloc`; ARM
+  `SHT_REL`, RISC-V `SHT_RELA`);
 - calls `app_entry (sys, arg)`: libunix's `crt0` keeps `sys` and calls
   `main (argc, argv)`. The value `main` returns is the exit code.
 
 *Codebase involved:*
 
 - `tests/rp2350-unix-lite/main.cpp` (`proc_spawn`, `elf_load`, `elf_placed_bytes`, `elf_needs`, `blk_alloc`, `proc_slot_t`)
-- SCL `scl::reloc` (`build/xpacks/@dan-maio/SCL-shared-new`, patches in `patches/SCL-shared-new/`)
+- SCL `scl::reloc` (`build/xpacks/@dan-maio/SCL-shared-new`, patches 0001–0007 in `patches/SCL-shared-new/`, including streamed `measure_split_set_no_init` / `load_split_set_stream_no_init`)
 - `tests/rp2350-unix-lite/libunix/crt0.c`
 - `unix_args_t`, `unix_api_t` in `tests/rp2350-unix-lite/unix_abi.h`
 
-*Explanation: The app file is what the compiler produces: sections, symbols and relocations, not yet at an address. The OS decides where the app goes (a block of the SRAM pool, and the PSRAM app area for its code), copies its sections there and fixes every address in it, so an app can use global variables, constant tables with pointers and C++ vtables. The ELF header's machine field says whether it is ARM or RISC-V code, which decides native execution or the guest supervisor.*
+*Explanation: The app file is what the compiler produces: sections, symbols and relocations, not yet at an address. On the flash-cache path the OS opens it as a FAT byte source, streams sections and relocations chunk by chunk into the flash extent (SCL patch 0007), and keeps only writable globals in RAM; on the fallback it reads the file into the PSRAM app area or SRAM pool and copies sections there. Either way every address is fixed at `exec`, so an app can use global variables, constant tables with pointers and C++ vtables. The ELF header's machine field says whether it is ARM or RISC-V code, which decides native execution or the guest supervisor.*
 
 **Stacks & float:** 16 KB main stack (4 KB for a native app's optional second
 thread, taken from the pool when the app creates it; an app can ask for
@@ -1510,7 +1512,7 @@ ISAs; CMake builds the built-in apps the same way. The main points:
 - **`-mlong-calls`** (ARM): an imported function is reached through a
   literal word, at any address.
 - **`-mno-relax`** (RISC-V): the loader does not shrink code like a linker.
-- **`apps/app_elf.ld`** merges the sections into a few (SCL loads at most 48
+- **`apps/app_elf.ld`** merges the sections into a few (SCL loads at most 64
   per object, and C++ makes one per inline function), puts RISC-V's
   small-data sections into `.data` / `.bss` (apps do not own `gp`) and drops
   `.eh_frame`; `apps/app_elf_eh.ld` keeps it, for RISC-V code built with
@@ -1594,7 +1596,7 @@ ISAs; CMake builds the built-in apps the same way. The main points:
 ```sh
 cd tests/rp2350-unix-mixt/oper     # an example: one C++ source, both ISAs
 make                               # oper-arm.elf (ARM) + oper-riscv.elf (RISC-V)
-cd ../../..                        # back to micro-os-tlb-smmu-elf-opt-dyn-share
+cd ../../..                        # back to micro-os-tlb-smmu-elf-opt-dyn-share-stream_reloc
 ./shell.sh --push tests/rp2350-unix-mixt/oper/oper-arm.elf
 ./shell.sh --push tests/rp2350-unix-mixt/oper/oper-riscv.elf
 # rp2350-arm:/# spawn oper-arm.elf oper-riscv.elf
@@ -1618,8 +1620,9 @@ from `rp2350-unix-mixt` (`oper-arm`/`oper-riscv`, `tpc-arm`/`tpc-riscv`, `tsnd-a
 §8.5), plus 7 more from `rp2350-unix-mixt` (`uosapi-arm`, the µOS++ API;
 `fmap-arm`/`fmap-riscv`, data files of the flash app store;
 `insram-arm`/`insram-riscv`, code in SRAM; `big-arm`/`big-riscv`, 1,000
-functions, over 40 KB), the 20 library test apps and the 34 libraries of
-`libs/` (10 apps and 17 libraries per ISA, Section 6.6).
+functions, over 40 KB; the optional `huge` fixture >300 KB code / >500 KB
+file for streamed relocation), the 20 library test apps and the 34
+libraries of `libs/` (10 apps and 17 libraries per ISA, Section 6.6).
 
 *Codebase involved:*
 
@@ -1763,7 +1766,7 @@ The fixtures (`tests/rp2350-unix-mixt/libs/`): a cycle (`c1`, `c2`,
 *Codebase involved:*
 
 - `tests/rp2350-unix-lite/main.cpp` (`lib_scan`, `app_link`, `unit_get`, `cache_build`, `cache_lookup`, `lib_hdr_t`, `cmd_lib`)
-- SCL `load_split_set_no_init` (`build/xpacks/@dan-maio/SCL-shared-new`)
+- SCL `load_split_set_no_init` / `load_split_set_stream_no_init` (patch 0007; `build/xpacks/@dan-maio/SCL-shared-new`)
 - `tests/rp2350-unix-mixt/libs/` (`Makefile`, the fixtures, `libc/sys.c`)
 - `docs/libraries.md`
 

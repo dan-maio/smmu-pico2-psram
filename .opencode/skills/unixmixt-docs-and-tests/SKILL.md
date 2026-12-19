@@ -6,8 +6,8 @@ description: "Keep RP2350-UnixMixt dyn documentation, figures, PDFs, seed/app/li
 # UnixMixt Documentation and Test Maintenance
 
 Repository:
-`/home/dan/Downloads/cortex-m33/mmu/micro-os-tlb-smmu-elf-opt-dyn-share`
-(branch `micro-os-tlb-smmu-elf-opt-dyn-share`). For OS/app changes also load
+`/home/dan/Downloads/cortex-m33/mmu/micro-os-tlb-smmu-elf-opt-dyn-share-stream_reloc`
+(branch `micro-os-tlb-smmu-elf-opt-dyn-share-stream_reloc`). For OS/app changes also load
 `unixmixt-dyn-dev` (and `unixmixt-portable-app` for apps/libraries).
 
 ## 1. Documentation map
@@ -30,7 +30,7 @@ Current docs (all `.md` with generated `.pdf` except `PIC` is root):
 | `example.md`, `execution_steps.md` | Worked examples, memory/address explanations, build/flash/setup steps |
 | `tests/rp2350-unix-mixt/host/README.md` | Host portability gate and shim rules |
 | `tests/rp2350-unix-mixt/shm_cpp/README.md` | C++ SHM pair example |
-| `docs/figures/*.svg`, `docs/figures/make-figures.py` | Generated figures/memory maps; regenerate when layout/addresses change |
+| `docs/figures/*.svg`, `docs/figures/make-figures.py` | Generated figures/memory maps; regenerate when layout/addresses change. `diagrams/*.dot` and `execution_steps_figures/*.svg` also carry memory/flow labels; keep them in sync with streaming relocation (patch 0007). |
 | `docs/build-pdf.sh`, `docs/pdf-style.typ` | PDF generator (pandoc + Typst) and style; root loop includes `example`, `execution_steps`, `PIC` |
 
 Keep details in detail references:
@@ -63,7 +63,7 @@ headers, `main.cpp`) before copying them.
    - 20 built-in apps; 18 standalone examples; 20 library test apps;
      34 libraries (17 per ISA); `--all` seeds **58 `.elf` + 34 `.lib` =
      92 files** (`SEED_NAPPS 92u`).
-   - ARM image end `0x10219658`; RISC-V `0x1022AF30`;
+   - ARM image end `0x1021d448`; RISC-V `0x1022f770`;
      `rv_sup_xip` at `0x103F0000` size `0x8448` (33,864 B);
      `rv_sup.bin` 5,688 B; `arm_sup.bin` 19,008 B.
    - SRAM arena ARM 388 KB (97 frames) / RV 344 KB (86), floor 64 KB
@@ -73,8 +73,10 @@ headers, `main.cpp`) before copying them.
    - Boot self-test counts with `--all` are quoted in README/ABSTRACT
      (~327 ARM / ~323 RISC-V, with first-boot skips varying); always
      record actual board output rather than assuming a hard count.
-   - Host gate currently 41 checks (verified 41 passed / 0 failed); run
-     and report actual summary line.
+   - Host gate currently 42 checks (verified 42 passed / 0 failed; includes
+     the `huge` fixture); the standalone `tests/reloc-stream-test.cpp` in
+     SCL compares streamed vs RAM relocation on ARM/RISC-V/exidx/huge.
+     Run and report actual summary lines.
    - `test-shell.py` default covers shell/FAT32, apps, `shm_cpp` pair,
      14 shared-library/multi-library app runs (including `shx`) plus the
      concurrent `cb` + `shx` pair for both ISAs, line editing; `--mat`
@@ -184,7 +186,7 @@ cmake --preset riscv && cmake --build --preset riscv -j4
 
 ## 5. Commit / release checks
 
-- Branch `micro-os-tlb-smmu-elf-opt-dyn-share`, remote `origin`; commit/push
+- Branch `micro-os-tlb-smmu-elf-opt-dyn-share-stream_reloc`, remote `origin`; commit/push
   when task changes repo (follow user scope; do not push unrelated work).
 - Preserve unrelated modified files; never delete stale backup dirs like
   `tests/.../solver (copy 1)`.

@@ -149,7 +149,7 @@ def mem_psram():
     s.text(410, 24, "PSRAM (8 MB): 0x11000000 cached, 0x15000000 uncached (offsets below)", 14, weight="bold")
     arm = [
         ("0 KB", 50, "vm", ["L2 page tables 512 KB", "256 x 2 KB: the 256 MB window"]),
-        ("512 KB", 50, "app", ["app area 512 KB (cached): 256 KB", "loaded code, 256 KB cached apps' globals"]),
+        ("512 KB", 50, "app", ["app area 512 KB (cached): 256 KB", "fallback/temp code, 256 KB Cache Data"]),
         ("1 MB", 50, "app", ["library data windows (cached)", "64 KB x max_procs, 512 KB"]),
         ("1.5 MB", 60, "app", ["apps' heap area 1 MB (cached)", "heaps grow here when the", "SRAM pool is full"]),
         ("2.5 MB", 200, "vm", ["swap tier 5.5 MB (uncached, DMA)", "1,408 slots: 4 KB VRAM pages",
@@ -174,7 +174,7 @@ def mem_flash():
     s = Svg(820, 560)
     s.text(410, 24, "Flash (16 MB at 0x10000000, executed in place through the 16 KB XIP cache)", 14, weight="bold")
     flash = [
-        ("0x10000000", 60, "os", ["kernel image (OpenOCD)", "~2.10 MB ARM / ~2.17 MB RISC-V (--all)"]),
+        ("0x10000000", 60, "os", ["kernel image (OpenOCD)", "~2.11 MB ARM / ~2.18 MB RISC-V (--all)"]),
         ("", 90, "free", ["free: room for the", "kernel to grow (~1.8 MB)"]),
         ("0x10400000", 290, "store", ["app store 12 MB", "(steps 3-5: code cache, data files)"]),
     ]
@@ -295,7 +295,7 @@ def slot_layout():
     s.text(40, 62, "With PSRAM (the usual case)", 12.5, "start", "bold")
     y = 74
     s.rect(40, y, 230, 54, "app")
-    s.lines(155, y + 27, ["PSRAM app area block", ".text .rodata .init/.fini_array", "sorted .ARM.exidx"], 10.5)
+    s.lines(155, y + 27, ["Flash code extent (XIP)", ".text .rodata + sorted exidx", "streamed from FAT; fallback PSRAM"], 10.5)
     s.rect(300, y, 90, 54, "app", fill="#cfe6c4")
     s.lines(345, y + 27, ["globals", ".data .bss"], 10.5)
     s.rect(390, y, 150, 54, "app", fill="#eef7ea")
@@ -306,9 +306,9 @@ def slot_layout():
     s.lines(745, y + 27, ["2nd stack", "4 KB"], 10.5)
     s.text(495, y + 72, "one block of the SRAM pool (sizes: UNIX_APP_NEEDS or the defaults)", 10.5, fill="#555")
     s.path(f"M300,{y + 62} L690,{y + 62}", stroke="#888")
-    s.text(155, y + 72, "code: one block per app", 10.5, fill="#555")
+    s.text(155, y + 72, "code: one flash extent per app (cached)", 10.5, fill="#555")
     s.text(745, y + 72, "own block", 10.5, fill="#555")
-    s.text(410, y + 94, "exec reads the file into the largest free gap of the app area; the gap then shrinks to the code",
+    s.text(410, y + 94, "cached code streams from FAT to flash; fallback loads code in the 256 KB PSRAM part/temp workspace",
            10.5, fill="#555", italic=True)
     # without PSRAM
     y = 210

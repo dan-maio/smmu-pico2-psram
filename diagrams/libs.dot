@@ -7,10 +7,10 @@ digraph libs {
   edge [fontname="DejaVu Sans", fontsize=7.5, color="#4a5560", penwidth=1.0, arrowsize=0.55];
 
   files [label="FAT32: name-arm.elf / name-riscv.elf\nname-isa.lib + data files", fillcolor="#ffedd5"];
-  e1 [label="1. read app into PSRAM app area\n(no PSRAM: SRAM pool); parse ELF,\n.unix_needs (stack/heap/flags)", fillcolor="#dbeafe"];
+  e1 [label="1. open app as FAT byte_source\n(no whole-file RAM copy); parse ELF,\n.unix_needs (stack/heap/flags)", fillcolor="#dbeafe"];
   e2 [label="2. library closure by symbols\nshared (per-slot / .unix_share fixed-VA)\nvs per-app libs", fillcolor="#dbeafe"];
   e3 [label="3. cache lookup for slot (or global slot 0)\nHIT: copy globals/map fixed VA, run from flash", fillcolor="#bbf7d0"];
-  e4 [label="4. MISS: link for flash code +\nPSRAM/fixed-VA globals; write extent + dir", fillcolor="#fde68a"];
+  e4 [label="4. MISS: measure + stream code/exports\nto flash extent (patch 0007);\nPSRAM/fixed-VA globals; dir last", fillcolor="#fde68a"];
   dir [label="Directory: 2 x 16 KB copies\n256 entries, CRC32, last commit", fillcolor="#ede9fe"];
   app [label="FK_APP: app + per-app libs\ncode flash / globals Cache Data\n(global slot 0 if only FK_LIBSHARE units)", fillcolor="#ddd6fe"];
   unit [label="FK_LIBUNIT per slot: shared lib\ncode flash / globals 64 KB window", fillcolor="#ddd6fe"];

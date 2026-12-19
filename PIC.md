@@ -105,10 +105,15 @@ flash at the unit's run address.
 
 Libraries are currently built as `ET_REL` with `-fno-pic` (`ELF_COMMON` in
 `tests/rp2350-unix-mixt/elf-app.mk`), partially linked with `-r`, and
-loaded by `scl::reloc`'s `load_split_set_no_init()`. The split loader puts
+loaded by `scl::reloc`'s `load_split_set_no_init()` or, on the flash-cache
+path, the source-backed `measure_split_set_no_init()` /
+`load_split_set_stream_no_init()` (patch 0007). The split loader puts
 non-writable sections (code, constants, unwind tables) in the code area and
 writable sections (`.data`, `.bss`, `.init_array`, `.fini_array`) in the data
-area. It applies **absolute and PC-relative relocations** to both.
+area. It applies **absolute and PC-relative relocations** to both. The
+streaming variant fills and relocates code one scratch-sized chunk at a
+time and feeds a strict run-address-ordered sink, so the linked code never
+needs a contiguous RAM buffer (the 12 MB flash extent is the target).
 
 Consequently:
 
@@ -136,7 +141,7 @@ as a file, about 122 KB of code and about 5 KB of globals.)
 | `lib_area_kb` | 512 KB | `6 × 64 KB`, cannot grow beyond the PSRAM map without moving the swap tier |
 | `kMaxLibFiles` | 24 per ISA | Upper bound on globally shared library code entries |
 | `kMaxLibs` / `MAX_SET` | 16 | A single app links at most this many library modules |
-| `MAX_SECTIONS` in `scl::reloc` | 48 | C++ sections are merged by `app_elf.ld`; new GOT-related sections must respect this |
+| `MAX_SECTIONS` in `scl::reloc` | 64 | C++ sections are merged by `app_elf.ld`; new GOT-related sections must respect this |
 | `DL_EXIDX_MAX` | `4 × max_procs`, at least 16 | Registered ARM unwind tables; shared code changes the ownership/refcount model |
 | `LIB_HDR_MAX` / `guest_bridge.h` | 16; task slot 80 B | Guest mailbox and header changes must keep both roots' layouts identical |
 
@@ -605,15 +610,19 @@ configuration switch.
 
 ## 5.3 `scl::reloc`: the loader already in the OS
 
-The project patched `scl::reloc` with patches 0001–0006:
+The project patched `scl::reloc` with patches 0001–0007:
 
 - `load_no_init()` / `load_split_no_init()` / `load_split_set_no_init()`;
+- `measure_split_set_no_init()` and `load_split_set_stream_no_init()`:
+  `loader::byte_source` inputs, chunked fill/relocate, a run-address sink
+  (4 KB flash-sector writer), source-backed symbols/sections and sorted
+  exidx collected in caller scratch;
 - code/data split with separate buffers and run addresses (`area{buf, run}`);
 - module groups with cyclic imports and `ext_first` resolution order;
 - ARM and RISC-V (`ET_REL`, SHT_REL/SHT_RELA) support;
 - `module::used`, `data_used`, `exidx_base/count`, `machine`;
 - sorted `.ARM.exidx` table at the end of code and `dl_exidx_register()`;
-- freestanding, no heap in the loader itself, fixed `MAX_SECTIONS = 48` and
+- freestanding, no heap in the loader itself, fixed `MAX_SECTIONS = 64` and
   `MAX_SET = 16`.
 
 It is the natural place for an ARM PIC experiment because:
@@ -905,7 +914,7 @@ keeps/merges C++ sections correctly. Important validation rules:
   exception tables must be understood in the per-slot data relocation
   pass. C++ `app_elf.ld` currently relies on orphan placement for
   `.data.rel.ro.*`; make the layout explicit (writable data per slot) and
-  re-check the 48-section cap and `--force-group-allocation`.
+  re-check the 64-section cap and `--force-group-allocation`.
 - TLS (`thread_local`) remains unsupported; the existing project avoids
   it. If added, TLS offsets/models (`TPOFF32`, `DTPOFF32`, `DTPMOD32`)
   would need per-thread, per-process handling and would not be solved by a
@@ -1684,8 +1693,8 @@ on every writable-data access, not a lack of page-table functionality.
 ## 8.8 Implemented in this tree
 
 The technique above is implemented in this copy
-(`micro-os-tlb-smmu-elf-opt-dyn-share/`, branch
-`micro-os-tlb-smmu-elf-opt-dyn-share`) on top of the dyn branch:
+(`micro-os-tlb-smmu-elf-opt-dyn-share-stream_reloc/`, branch
+`micro-os-tlb-smmu-elf-opt-dyn-share-stream_reloc`) on top of the dyn branch:
 
 - **SMMU fixed-VA window:** `tlb_smmu/include/tlb_smmu/posix.h` defines
   `TLB_LIB_FIXED_BASE = 0x6F000000`, `TLB_LIB_FIXED_SIZE = 15 MB`,
@@ -1725,6 +1734,14 @@ The technique above is implemented in this copy
   frames/swap/VMAs; `share_unref_all` releases refcounted ARM exidx
   registrations; `lib ls`, `lib rm`, eviction and drop cascades include
   the new kind.
+- **Streaming relocation patch 0007:** `measure_split_set_no_init()`
+  returns exact code/data/exidx sizes without copying sections; the sink
+  path checks every chunk is contiguous and in ascending run-address order,
+  carries 8 bytes across chunk boundaries for instruction/relocation edges,
+  handles RISC-V `PCREL_HI20`/`LO12` pairs and `.ARM.exidx` sorting, and
+  keeps `load_split_set_no_init()` unchanged for RAM loads and the fallback
+  path. The OS uses it for `cache_build` and `unit_get`; exports are also
+  streamed and large fixed-VA data can use a temporary staging block.
 - **Fixtures and tests:** `tests/rp2350-unix-mixt/libs/shared/shc.c`
   carries the marker and exports `shc_sum`, `shc_bump`, `shc_addr`;
   `libs/shx.c` checks the fixed address and fresh state.
@@ -1738,18 +1755,20 @@ The technique above is implemented in this copy
   fixed-VA units cache globally, and maps one shared unit in two fresh
   `tlb_space_t`s to prove private writes and an unchanged flash template.
   The host portability gate (`make -C tests/rp2350-unix-mixt/host test`)
-  passes 41/41; both `arm` and `riscv` CMake presets build; board
+  passes 42/42; both `arm` and `riscv` CMake presets build; board
   functional `--test` runs have been executed on this copy (no dedicated
   trap-cost timing benchmark yet).
 
 **Remaining limits in this implementation:** the initial data image of
-a marked unit must fit the 64 KB slot window minus the 528-byte header
-(staging buffer); `.init_array`/`.fini_array` live at fixed VRAM VAs (so
-supervisors read them through trapped accesses); a marked library that
-imports from a legacy per-slot unit is downgraded to per-slot as a unit;
-and no hot/big library (`libc`, libm, C++ exception-heavy code) has been
-converted or benchmarked on the board yet. The performance limits of
-8.3 and 8.6 still apply unchanged.
+a marked unit still needs a temporary contiguous buffer for relocation; it
+is staged in the 64 KB slot window when it fits and falls back to a
+temporary PSRAM/SRAM block for larger data (the fixed-VA window itself is
+15 MB); `.init_array`/`.fini_array` live at fixed VRAM VAs (so supervisors
+read them through trapped accesses); a marked library that imports from a
+legacy per-slot unit is downgraded to per-slot as a unit; and no hot/big
+library (`libc`, libm, C++ exception-heavy code) has been converted or
+benchmarked on the board yet. The performance limits of 8.3 and 8.6 still
+apply unchanged.
 
 # 9. What does *not* work well or remains unproven
 

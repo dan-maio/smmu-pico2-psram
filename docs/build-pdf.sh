@@ -6,6 +6,8 @@ cd "$(dirname "$0")" || exit 1
 ROOT=$(cd .. && pwd)
 # The figures (docs/figures/*.svg): drawn by make-figures.py, flow charts by Graphviz (dot).
 python3 figures/make-figures.py
+# Graphviz flow charts in diagrams/ (some diagrams/*.svg are drawn separately).
+for f in "$ROOT"/diagrams/*.dot; do dot -Tsvg "$f" -o "${f%.dot}.svg"; done
 
 pandoc_doc ()
 {
@@ -22,7 +24,7 @@ done
 pandoc_doc "$ROOT/README.md" "$ROOT/README.pdf" pdf-style.typ
 (
   cd "$ROOT" || exit 1
-  for doc in example execution_steps PIC; do
+  for doc in summary example execution_steps PIC; do
     pandoc_doc "$doc.md" "$doc.pdf" docs/pdf-style.typ
   done
 )

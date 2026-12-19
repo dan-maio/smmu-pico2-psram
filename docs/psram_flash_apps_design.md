@@ -38,7 +38,7 @@ itself (no probe needed), and Section 12 the questions that were open.
 | Fact | Where |
 |---|---|
 | Both roots run the kernel from flash (XIP): `main` and `proc_spawn` are at `0x1000xxxx`; only `libtlb_smmu` is copied to SRAM. (Some docs say the ARM root runs from SRAM: only true of the MMU code.) | `unix.ld`, `unix_rv.ld`; `nm` of both builds |
-| The kernel image takes about 2.10 MB of flash on the ARM root (`0x10000000`–`0x10219658`, `--all`: 58 apps and 34 libraries built in, with the µOS++ export table; 2.17 MB on the RISC-V root, ending at `0x1022AF30`). OpenOCD's `program` erases only the sectors it writes, so flash above the image survives a reflash. | `objdump -h`; `shell.sh` (`program $ELF verify`) |
+| The kernel image takes about 2.11 MB of flash on the ARM root (`0x10000000`–`0x1021d448`, `--all`: 58 apps and 34 libraries built in, with the µOS++ export table; 2.18 MB on the RISC-V root, ending at `0x1022f770`). OpenOCD's `program` erases only the sectors it writes, so flash above the image survives a reflash. | `objdump -h`; `shell.sh` (`program $ELF verify`) |
 | PSRAM (8 MB, QMI chip select 1) is mapped at `0x11000000` (cached) and `0x15000000` (uncached). Used today: 0–512 KB the L2 page tables (cached alias), 1–1.5 MB the library data windows (`docs/libraries.md`), on the ARM root 1.5–2.5 MB the apps' heap area, then the swap tier to 8 MB (5.5 MB on ARM, 6.5 MB on RISC-V) (uncached alias, DMA; it was 1–8 MB, 7 MB, before the libraries). 512 KB–1 MB is the app area, which `sdbench` borrows a 64 KB block of. | `tlb_smmu/src/ports/rp2350_uos_smp.cpp` |
 | Apps run privileged (ARM: MPU with `PRIVDEFENA`; RISC-V: M-mode, PMP entry 1 is RWX for all memory). Code may run from PSRAM or flash without protection changes. | `tlb_mpu.c`, `tlb_pmp_rv.c` |
 | VRAM (`0x60000000`) is emulated: every load / store traps (about 2 µs). It can hold data but never code. | `tlb_emulate.c`, `tlb_emulate_rv.c` |
@@ -123,7 +123,10 @@ to the code arena. `module::used` becomes one value per arena. A single
 arena stays possible (both the same), so the change is backward compatible.
 *As implemented: `load_no_init` is unchanged; patch 0004 adds
 `reloc::load_split_no_init` and patch 0005 `reloc::load_split_set_no_init`
-(a library group), each with a code area and a data area.*
+(a library group), each with a code area and a data area; patch 0006 adds
+`ext_first`; patch 0007 adds `measure_split_set_no_init` and
+`load_split_set_stream_no_init`, streaming code from a `byte_source` to a
+run-address sink (the flash extent) without a full code buffer.*
 
 Pointers between the two areas are plain absolute or PC-relative values:
 ARM uses `R_ARM_ABS32` literals (`-mlong-calls`), RISC-V `auipc` pairs that
@@ -143,13 +146,18 @@ or PSRAM are no problem.
     kept as long as the app stays in the cache.
 
   *As implemented: two allocators, a fixed split: the first 256 KB for
-  loaded code, the last 256 KB (`Cache Data`) for the cached apps'
-  globals.*
+  fallback RAM-loaded code and temporary streaming buffers, the last
+  256 KB (`Cache Data`) for the cached apps' globals. Cached apps no
+  longer copy their code or whole file into this first part; SCL patch
+  0007 streams code from the FAT `byte_source` straight to the flash
+  extent.*
 - Accessed through the **cached** alias only, so both cores see the same
   bytes; the swap DMA uses the uncached alias of other addresses.
-- **The file is read into the top of the largest free block** (implemented;
-  without PSRAM, into the SRAM pool's largest free block), so the file is
-  no longer limited to 40,959 B. An app's libraries are read below it (`libraries.md`).
+- **Fallback path:** the file is read into the top of the largest free
+  block (without PSRAM, into the SRAM pool's largest free block). The
+  normal cache path opens it as a FAT `byte_source` and streams relocation
+  directly to flash; an app's libraries use their flash XIP copies
+  (`libraries.md`).
 
 ## 4.3 Speed
 
@@ -269,11 +277,14 @@ masked); the QSPI pads, CS0's timing and CS1's registers are kept.*
    block (stack, heap), and start the app at its entry in flash. No
    relocation.
 3. **Miss:** choose a flash extent (Section 6.4) and a PSRAM globals block;
-   link the app for those two addresses in a RAM buffer (a free block of
-   the PSRAM app area); write the code, constants, unwind table and the
-   initial `.data` to flash with `flash_op`; write the directory entry last;
-   then run it as on a hit. A changed file has another key: its old entry
-   is dropped and its extent reused.
+   measure the app and per-app libraries with
+   `reloc::measure_split_set_no_init()`, then stream code, constants,
+   unwind table and streamed exports with
+   `reloc::load_split_set_stream_no_init()` through a 4 KB sector sink
+   directly into the extent; relocate writable sections in the PSRAM data
+   block (using a temporary block for large fixed-VA data); write the
+   directory entry last; then run it as on a hit. A changed file has
+   another key: its old entry is dropped and its extent reused.
 4. **Not cached, loaded instead** (code into the PSRAM app area, globals in
    the pool):
    - when the same app is already running from the cache (its globals block
@@ -378,7 +389,7 @@ stale or not, free space); `flash rm NAME`; `flash clear`.
 
 | Part | Change |
 |---|---|
-| SCL (patches 0004, 0005) | `load_split_no_init`, `load_split_set_no_init`: a code area and a data area |
+| SCL (patches 0004–0007) | `load_split_no_init`, `load_split_set_no_init`: code/data split; `measure_split_set_no_init`, `load_split_set_stream_no_init`: streamed code/exidx/exports to a sink |
 | `main.cpp` | process table + pool; the PSRAM app area; `exec` with the code cache; `flash`, `flash put`, `flash rm`, `flash clear`, `lib ls`, `lib rm`; `sys_flash_map`, `sys_flash_mmap`, `sys_flash_mmap_rw`; `free` shows pool, app area, store |
 | new `tlb_smmu/src/ports/flash_rp2350.cpp` (SRAM) | the flash-safe writer (planned as `flash_op.c`); `mu_flash_cmd` (any SPI command, e.g. the JEDEC id) |
 | `main.cpp` (planned as `app_store.cpp`) | Core 1 parking, the directory, extents, keys, build id |
@@ -388,12 +399,13 @@ stale or not, free space); `flash rm NAME`; `flash clear`.
 | `os_config.json` | `max_procs` and `guest_max_tasks` 8 (done at step 2: 6) |
 | `rv_sup`, `arm_sup` | park on `sup_halt_req` (for `flash_op`) |
 | `os_config.json` | done: every size is a key there (`sram_pool_kb_arm`, `sram_pool_kb_riscv`, `default_heap_kb`, `app_store_mb`, `app_area_kb`, ...), `gen/os_config.h` at configure time; `app_image_kb` went at step 2 |
-| tests | self-test: a big app (file > 40 KB, code > 24 KB), 8 processes, a cache miss then a hit (and after a changed file), a stale entry, `sys_flash_map` / `sys_flash_mmap`; the mixt scripts |
+| tests | self-test: a big app (file > 40 KB, code > 24 KB), 8 processes, a cache miss then a hit (and after a changed file), a stale entry, `sys_flash_map` / `sys_flash_mmap`; host stream test compares streamed and RAM output on ARM/RISC-V/exidx/huge fixtures; the mixt scripts (optional `huge` fixture >300 KB code) |
 
 # 9. Steps
 
-1. **SCL two arenas** and the PSRAM app area: loaded apps' code in PSRAM,
-   globals and stacks still in a fixed-size pool block. Measure speed.
+1. **SCL two arenas** and the PSRAM app area: fallback loaded apps' code in
+   PSRAM (cached code later streams to flash via patch 0007), globals and
+   stacks still in a fixed-size pool block. Measure speed.
 2. **Variable-size slots:** the pool allocator, `UNIX_APP_NEEDS`,
    `kMaxProcs` 8, second-thread stack on demand.
 3. **`flash_op`** alone, tested on a scratch sector of the store: erase,
@@ -408,7 +420,9 @@ the board, and committed on its own.
 **Step 1, as implemented** (QEMU tested; board: `--all` 89 pass / 0 fail on both roots):
 
 - SCL patch `0004`: `reloc::load_split_no_init (image, code, data,
-  resolve)`; each `reloc::area` has a buffer and a run address.
+  resolve)`; each `reloc::area` has a buffer and a run address. (The
+  streamed cache path uses patch 0007's
+  `measure_split_set_no_init` / `load_split_set_stream_no_init`.)
 - `main.cpp`: the PSRAM app area (`kAppAreaBase` `0x11080000`, 512 KB; a
   table of up to 96 used blocks (`app_area_blocks`), first fit); `exec` reads the file into the
   top of the largest free gap, places the code at its bottom (the gap then
@@ -458,8 +472,9 @@ the board, and committed on its own.
   (`-1` when the pool has no room) and freed at `thread_join` or when the
   process ends. Every block of a process is freed when it is reaped.
 - `rx` / `tx` borrow the pool's largest free block (no longer a free
-  slot), shrunk to the file. `xfer.py` stops above the smaller configured pool
-  (216 KB = 221,184 B); the seed limit is the root's configured pool − 1.
+  slot), shrunk to the file. `xfer.py` stops above the smaller configured
+  pool (216 KB = 221,184 B); the seed limit is the app store size (12 MB;
+  cached code streams from FAT to flash).
 - `free`: the line for the TLB frames is now `TLB Frames`; a new `Proc
   Pool` line shows the pool's use and its largest free block.
 - `UNIX_APP_NEEDS` and `unix_needs_t` in libunix / `unix_abi.h`;
@@ -561,17 +576,23 @@ RISC-V 150 pass / 0 fail):
   FNV-1a hash of the OS's export tables (`g_lib_exports`, `g_app_exports`,
   the µOS++ wrappers and exports) and of the guest supervisor's binary. A
   library that changed (size or CRC) also makes a miss.
-- **The PSRAM app area is split**: 256 KB for loaded code, 256 KB
-  (`Cache Data` in `free`) for the cached apps' globals blocks. Each
-  cached app has its block there, recorded in its entry and reserved again
-  at boot; above 48 cached apps the cache stays off until `flash clear`.
-- **`exec`, miss:** the libraries are measured in a temporary pool block,
-  then linked with the app for their flash addresses (the globals for the
-  PSRAM block), written (header, code, globals image), and the entry added;
-  the shell prints `caching NAME in flash`. **Hit:** the initial globals
-  are copied into the block, a pool block holds the heap and the main
-  stack, and the app runs from flash. One instance runs from flash at a
-  time: a second one loads into the app area as before.
+- **The PSRAM app area is split**: the first 256 KB is fallback RAM code
+  and temporary streaming workspace (FAT cluster map, SCL chunk sink,
+  exidx scratch), the last 256 KB (`Cache Data` in `free`) holds cached
+  apps' globals blocks. Cached app code streams into flash (patch 0007),
+  so it is not limited by the first half. Each cached app has its block
+  there, recorded in its entry and reserved again at boot; above 48 cached
+  apps the cache stays off until `flash clear`.
+- **`exec`, miss:** the app is opened as a FAT `byte_source`; libraries
+  are scanned and measured, units are streamed into their extents, and the
+  app group is measured with `measure_split_set_no_init()` then streamed
+  with `load_split_set_stream_no_init()` (code/exports to the extent,
+  writable sections into the PSRAM globals block). Temporary buffers
+  (workspace, 4 KB sink sector, SCL scratch, exidx entries, cluster map)
+  are borrowed from PSRAM/SRAM; the shell prints `caching NAME in flash`.
+  **Hit:** the initial globals are copied into the block, a pool block
+  holds the heap and main stack, and the app runs from flash. One instance
+  runs from flash at a time: a second one uses the PSRAM fallback.
 - **Data files:** `flash put FILE [NAME]`, `flash rm`, `flash clear`, and
   `flash` lists the store. Apps (and guests, through two new RPCs):
   `sys_flash_map` gives the XIP address, `sys_flash_mmap` a private

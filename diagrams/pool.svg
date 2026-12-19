@@ -54,7 +54,7 @@
 <rect x="440.00" y="505.00" width="350.00" height="55.00" rx="4" fill="#d1fae5" stroke="#059669" stroke-width="1"/>
 <text x="615" y="527" text-anchor="middle" font-family="DejaVu Sans" font-size="11.5" font-weight="bold" fill="#064e3b">thread_create / second thread</text>
 <text x="615" y="546" text-anchor="middle" font-family="DejaVu Sans" font-size="10.2" font-weight="normal" fill="#064e3b">takes a separate 4 KB stack block from s_pool</text>
-<text x="50" y="590" text-anchor="start" font-family="DejaVu Sans" font-size="10.8" font-weight="normal" fill="#475569">Code placement: cached app runs from flash (XIP); uncached app code in PSRAM app area;</text>
+<text x="50" y="590" text-anchor="start" font-family="DejaVu Sans" font-size="10.8" font-weight="normal" fill="#475569">Code placement: cached app code streams to flash (XIP, patch 0007); fallback RAM code/temp in PSRAM app area;</text>
 <text x="50" y="608" text-anchor="start" font-family="DejaVu Sans" font-size="10.8" font-weight="normal" fill="#475569">UNIX_CODE_IN_SRAM puts the whole app in its pool block; without PSRAM the whole app is in one pool block.</text>
 <text x="50" y="626" text-anchor="start" font-family="DejaVu Sans" font-size="10.8" font-weight="normal" fill="#475569">Partial block: globals in SRAM pool, code in PSRAM/flash; heap and stack from pool.</text>
 </svg>

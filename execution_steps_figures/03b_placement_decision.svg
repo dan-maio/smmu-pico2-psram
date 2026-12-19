@@ -32,10 +32,10 @@
 <path d="M 590 400 L 590 455" fill="none" stroke="#475569" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arr)"/>
 <text x="610" y="432" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#475569" text-anchor="middle">YES</text>
 <rect x="850" y="455" width="270" height="80" rx="12" ry="12" fill="#E8F1FB" stroke="#2F6FAB" stroke-width="2"/>
-<text x="985.0" y="483" font-family="DejaVu Sans,sans-serif" font-size="15" font-weight="bold" fill="#2F6FAB" text-anchor="middle">PSRAM app area</text>
-<text x="985.0" y="507" font-family="DejaVu Sans,sans-serif" font-size="13" font-weight="normal" fill="#1F2937" text-anchor="middle">link app + libs</text>
-<text x="985.0" y="525" font-family="DejaVu Sans,sans-serif" font-size="13" font-weight="normal" fill="#1F2937" text-anchor="middle">code in PSRAM</text>
-<text x="985.0" y="543" font-family="DejaVu Sans,sans-serif" font-size="13" font-weight="normal" fill="#1F2937" text-anchor="middle">globals in SRAM pool</text>
+<text x="985.0" y="483" font-family="DejaVu Sans,sans-serif" font-size="15" font-weight="bold" fill="#2F6FAB" text-anchor="middle">PSRAM app area / stream workspace</text>
+<text x="985.0" y="507" font-family="DejaVu Sans,sans-serif" font-size="13" font-weight="normal" fill="#1F2937" text-anchor="middle">stream app + libs</text>
+<text x="985.0" y="525" font-family="DejaVu Sans,sans-serif" font-size="13" font-weight="normal" fill="#1F2937" text-anchor="middle">code in Flash XIP</text>
+<text x="985.0" y="543" font-family="DejaVu Sans,sans-serif" font-size="13" font-weight="normal" fill="#1F2937" text-anchor="middle">globals in Cache Data / pool</text>
 <path d="M 750 495 L 850 495" fill="none" stroke="#475569" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arr)"/>
 <text x="800" y="483" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#475569" text-anchor="middle">NO</text>
 <rect x="430" y="575" width="320" height="55" rx="12" ry="12" fill="#EAF7EE" stroke="#2E8B57" stroke-width="2"/>

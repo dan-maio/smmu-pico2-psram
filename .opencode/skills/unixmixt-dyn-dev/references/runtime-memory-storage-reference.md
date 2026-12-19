@@ -87,7 +87,7 @@ Verified against current `tests/rp2350-unix-lite/main.cpp`, `os_config.json`,
 | Region | Cached address / size | Use |
 |---|---|---|
 | L2 page tables | `0x11000000`, 512 KB | 256 × 2 KB L2 tables |
-| App area | `0x11080000`, 512 KB (`app_area_kb`) | first 256 KB app code/file staging; last 256 KB `Cache Data` globals for cached apps; 96-block table, 32 B alignment; `sdbench` can borrow 64 KB |
+| App area | `0x11080000`, 512 KB (`app_area_kb`) | first 256 KB fallback RAM code + temporary stream buffers (FAT cluster map, SCL scratch/sink, exidx); last 256 KB `Cache Data` globals for cached apps; 96-block table, 32 B alignment; `sdbench` can borrow 64 KB. Cached code streams to flash |
 | Library windows | `0x11100000`, 512 KB (`lib_area_kb`) | `max_procs` × 64 KB (`lib_window_kb`); each slot header `lib_hdr_t` (528 B) + unit globals first-fit |
 | PSRAM heap (ARM only) | `0x11180000`, 1 MB (`psram_heap_kb`) | native/guest heap/globals fallback; RISC-V `PSRAM_HEAP_ROOT_KB=0`, region is swap |
 | Swap tier | ARM uncached `0x15280000` 5.5 MB; RISC-V `0x15180000` 6.5 MB | PSRAM swap slots; bitmap at top of PSRAM |
@@ -103,9 +103,9 @@ Verified against current `tests/rp2350-unix-lite/main.cpp`, `os_config.json`,
 
 - Kernel image XIP from `0x10000000`; ARM root also embeds `.rv_sup_xip`
   at `0x103F0000` (64 KB slot, currently 0x8448 B).
-- Current `--all` kernel ends: ARM `__flash_image_end = 0x10219658`
+- Current `--all` kernel ends: ARM `__flash_image_end = 0x1021d448`
   (`.text`+rodata etc; `.data` load addr follows; `.flash_end` at
-  `0x10219644`..`0x10219658`); RISC-V `0x1022AF30` (includes `.eh_frame`
+  `0x10219644`..`0x1021d448`); RISC-V `0x1022f770` (includes `.eh_frame`
   + `.psram_ram`/data load). Re-read from maps after any build.
 - App store 12 MB at `0x10400000`–`0x10FFFFFF`:
   - directory: two 16 KB copies (256 entries × 64 B + superblock) with
@@ -180,13 +180,15 @@ From `docs/dynamic_design.md` and code annotations:
 
 ## 4. Loader, libraries and C++ runtime
 
-- `scl::reloc` patched 0001–0006; apps/libraries ET_REL (`-r`,
+- `scl::reloc` patched 0001–0007; apps/libraries ET_REL (`-r`,
   `apps/app_elf.ld`, `--force-group-allocation`), RISC-V `app_elf_eh.ld`
   for EH. `load_split_no_init` splits `SHF_WRITE` data from code/rodata/
   unwind; group `load_split_set_no_init(ext_first=true)` links app and
-  libraries; sorted ARM `.ARM.exidx` table appended to code; RISC-V
-  `.eh_frame` registered per module crtbegin constructor; `module_set`
-  max 16, `MAX_SECTIONS` 48.
+  libraries; patch 0007 `measure_split_set_no_init` /
+  `load_split_set_stream_no_init` streams source-backed code/exidx/exports
+  to a run-address sink (flash extent) without a full code buffer; sorted
+  ARM `.ARM.exidx` table appended to code; RISC-V `.eh_frame` registered
+  per module crtbegin constructor; `module_set` max 16, `MAX_SECTIONS` 64.
 - Library lookup order: `__unix_sys` -> OS/supervisor -> shared units
   (exports in flash) -> group modules -> app last. Library files ≤24 per
   app scan (dynamic list now), closure ≤15 libs; cycles one unit; unit is
@@ -242,7 +244,7 @@ From `help` in `main.cpp`:
   apps/fixtures/test apps as Linux binaries/shared objects with
   `host/unix_host.h`; runs finite apps, signals, SHM pairs, `shm_cpp`
   loop/timeout/'x' exit, solvers (incl. 1000x1000), library tests. Current
-  gate has 41 checks (verified 41 passed / 0 failed); run it after every
+  gate has 42 checks (verified 42 passed / 0 failed); run it after every
   app/library/host-shim change.
 - **Boot self-test:** runs at boot unless `INTERACTIVE_SHELL=OFF` semantics
   (presets ON runs self-test then shell); prints `[PASS]`/`[SKIP]`/summary
@@ -274,13 +276,13 @@ From `help` in `main.cpp`:
 | Max process pool | 324 KB ARM / 280 KB RISC-V |
 | Max processes | 6 (`max_procs`, `guest_max_tasks` 6) |
 | Default app needs | stack 16 KB, heap 8 KB, thread stack 4 KB; `memstat` learns smaller next run in RAM |
-| PSRAM app area | 512 KB (`0x11080000`): 256 KB code staging + 256 KB cached globals |
+| PSRAM app area | 512 KB (`0x11080000`): 256 KB fallback RAM code/temp stream workspace + 256 KB cached globals |
 | Library windows | 512 KB (`0x11100000`): 6 × 64 KB (header 528 B + globals) |
 | PSRAM heap | ARM 1 MB (`0x11180000`); RISC-V 0 (all swap) |
 | PSRAM swap tier | 5.5 MB ARM / 6.5 MB RISC-V (uncached aliases above) |
 | Flash app store | 12 MB (`0x10400000`): 2×16 KB dirs + extents + scratch |
-| Seed limits | app ≤ root pool−1 B at build (`seed-apps.py`); `.lib` ≤1 MB; runtime free gap/block may be less |
-| Current `--all` | 20 built-in apps; 58 `.elf` + 34 `.lib` = 92 files; ARM end `0x10219658`, RV `0x1022AF30`; `rv_sup_xip` `0x103F0000` (0x8448 B) |
+| Seed limits | app ≤ app store size (`seed-apps.py --max`; kernel image must fit); `.lib` ≤1 MB; fallback RAM load still bounded by free gap/pool; push ≤216 KB |
+| Current `--all` | 20 built-in apps; 58 `.elf` + 34 `.lib` = 92 files; ARM end `0x1021d448`, RV `0x1022f770`; `rv_sup_xip` `0x103F0000` (0x8448 B) |
 
 
 ## Shared fixed-VA libraries (this `-share` copy)
@@ -303,4 +305,4 @@ From `help` in `main.cpp`:
   checks one global entry per ISA, valid fixed VA, global app cache entry,
   private pages in two address spaces, and spawns two different apps
   concurrently (`cb` + `shx`) on the same fixed-VA `shc` entry; host gate
-  41/41.
+  42/42.
