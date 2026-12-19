@@ -9724,13 +9724,33 @@ run_shell_cmd (const char* line, bool echo_prompt)
 
   if (std::strcmp (argv[0], "help") == 0)
     {
-      shprintf ("  Commands: uname, arch, ls, cat <f>, write <f> <txt>, rm <f|*.LOG>, echo <txt>,\n"
-                "            rx <f> <sz>, tx <f>, free, ps, shm [rm <n>|clear],\n"
-                "            exec <bin>, spawn <b1> [b2..], kill <pid|name|all> [...],\n"
-                "            wait, mux [on|off], vtest, sdbench, exit,\n"
-                "            flash [ls|test|check|put <f> [name]|rm <name>|clear|evtest|pctest],\n"
-                "            bench <app> [runs],\n"
-                "            lib [ls|rm <name.lib>], memstat\n");
+      /* One command per line; each shprintf() call stays well inside its
+       * 256-byte format buffer. */
+      shprintf ("  Commands:\n");
+      shprintf ("    uname\n");
+      shprintf ("    arch\n");
+      shprintf ("    ls\n");
+      shprintf ("    cat <f>\n");
+      shprintf ("    write <f> <txt>\n");
+      shprintf ("    rm <f|*.LOG>\n");
+      shprintf ("    echo <txt>\n");
+      shprintf ("    rx <f> <sz>\n");
+      shprintf ("    tx <f>\n");
+      shprintf ("    free\n");
+      shprintf ("    ps\n");
+      shprintf ("    shm [rm <n>|clear]\n");
+      shprintf ("    exec <bin>\n");
+      shprintf ("    spawn <b1> [b2..]\n");
+      shprintf ("    kill <pid|name|all> [...]\n");
+      shprintf ("    wait\n");
+      shprintf ("    mux [on|off]\n");
+      shprintf ("    vtest\n");
+      shprintf ("    sdbench\n");
+      shprintf ("    exit\n");
+      shprintf ("    flash [ls|test|check|put <f> [name]|rm <name>|clear|evtest|pctest]\n");
+      shprintf ("    bench <app> [runs]\n");
+      shprintf ("    lib [ls|rm <name.lib>]\n");
+      shprintf ("    memstat\n");
       return 0;
     }
   if (std::strcmp (argv[0], "memstat") == 0)
