@@ -9,10 +9,10 @@
 # in xpacks/.bin (`xpm install`).
 
 set (XPACKS_BIN "${PROJECT_SOURCE_DIR}/xpacks/.bin")
-foreach (_tool ARM_GCC:arm-none-eabi-gcc ARM_OBJCOPY:arm-none-eabi-objcopy
-               ARM_AR:arm-none-eabi-ar
-               RV_GCC:riscv-none-elf-gcc RV_OBJCOPY:riscv-none-elf-objcopy
-               RV_AR:riscv-none-elf-ar)
+foreach (_tool ARM_GCC:arm-none-eabi-gcc ARM_CXX:arm-none-eabi-g++
+               ARM_OBJCOPY:arm-none-eabi-objcopy ARM_AR:arm-none-eabi-ar
+               RV_GCC:riscv-none-elf-gcc RV_CXX:riscv-none-elf-g++
+               RV_OBJCOPY:riscv-none-elf-objcopy RV_AR:riscv-none-elf-ar)
   string (REPLACE ":" ";" _tool "${_tool}")
   list (GET _tool 0 _var)
   list (GET _tool 1 _name)
@@ -138,28 +138,63 @@ add_custom_command (
   VERBATIM)
 set (LIBUNIX_ARM_LIBS "${LIBUNIX_ARM_CRT0}" "${LIBUNIX_ARM_LIB}" "${LIBUNIX_ARM_GCC}")
 set (LIBUNIX_ARM_DEPS ${LIBUNIX_ARM_LIBS})
+# RISC-V libgcc without its DWARF unwinder, for C++ apps (the OS or
+# rv_sup has the one unwinder; its unwind-dw2-fde.o cannot live in an app).
+execute_process (
+  COMMAND "${RV_GCC}" ${RV_ARCH} -print-libgcc-file-name
+  OUTPUT_VARIABLE _rv_libgcc OUTPUT_STRIP_TRAILING_WHITESPACE)
+set (LIBUNIX_RV_GCC "${APPS_DIR}/libunix-rv/libgcc-app-rv.a")
+add_custom_command (
+  OUTPUT "${LIBUNIX_RV_GCC}"
+  COMMAND "${CMAKE_COMMAND}" -E make_directory "${APPS_DIR}/libunix-rv"
+  COMMAND "${CMAKE_COMMAND}" -E copy "${_rv_libgcc}" "${LIBUNIX_RV_GCC}"
+  COMMAND chmod u+w "${LIBUNIX_RV_GCC}"
+  COMMAND "${RV_AR}" d "${LIBUNIX_RV_GCC}" unwind-dw2.o unwind-dw2-fde.o unwind-sjlj.o unwind-c.o
+  DEPENDS "${_rv_libgcc}"
+  COMMENT "Building libgcc-app-rv.a (libgcc without the RISC-V unwinder)"
+  VERBATIM)
 set (LIBUNIX_RV_LIBS "${LIBUNIX_RV_CRT0}" "${LIBUNIX_RV_LIB}" -lgcc)
 set (LIBUNIX_RV_DEPS "${LIBUNIX_RV_CRT0}" "${LIBUNIX_RV_LIB}")
+set (LIBUNIX_ARM_CXX_LIBS ${LIBUNIX_ARM_LIBS})
+set (LIBUNIX_RV_CXX_LIBS "${LIBUNIX_RV_CRT0}" "${LIBUNIX_RV_LIB}" "${LIBUNIX_RV_GCC}")
 set (ARM_STRIP -R .ARM.attributes)
 set (RV_STRIP -R .riscv.attributes)
 
-# app_elf (<name> ARM|RV FAT <NAME.ELF> SOURCES <src...> DEPENDS <hdr...>)
-# builds ${APPS_DIR}/<name>.ELF: a C app with main (argc, argv), linked with
+# app_elf (<name> ARM|RV FAT <NAME.ELF> [LANG C|CXX] SOURCES <src...>
+#          DEPENDS <hdr...> [INCLUDES <dir...>])
+# builds ${APPS_DIR}/<name>.ELF: an app with main (argc, argv), linked with
 # crt0, libunix and libgcc into one relocatable object (-r; app_elf.ld
 # merges its sections), then stripped of what the loader does not use.
 # The OS loader places and links it at exec.
 function (app_elf name isa)
-  cmake_parse_arguments (G "" "FAT" "SOURCES;DEPENDS" ${ARGN})
+  cmake_parse_arguments (G "" "FAT;LANG" "SOURCES;DEPENDS;INCLUDES" ${ARGN})
+  if (NOT G_LANG)
+    set (G_LANG C)
+  endif ()
+  if (G_LANG STREQUAL "CXX")
+    set (_cc "${${isa}_CXX}")
+    set (_std -std=gnu++20 -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit)
+    set (_libs ${LIBUNIX_${isa}_CXX_LIBS})
+  else ()
+    set (_cc "${${isa}_GCC}")
+    set (_std -std=gnu11)
+    set (_libs ${LIBUNIX_${isa}_LIBS})
+  endif ()
+  set (_inc "")
+  foreach (_i ${G_INCLUDES})
+    list (APPEND _inc "-I${_i}")
+  endforeach ()
   set (full "${APPS_DIR}/${name}.elf.full")
   set (out "${APPS_DIR}/${name}.ELF")
   add_custom_command (
     OUTPUT "${out}"
-    COMMAND "${${isa}_GCC}" ${${isa}_ELF_CPU} ${ELF_COMMON} -std=gnu11
-            -I${LIBUNIX} -I${LITE} -r -Wl,--force-group-allocation
-            -T${LITE}/apps/app_elf.ld ${G_SOURCES} ${LIBUNIX_${isa}_LIBS} -o "${full}"
+    COMMAND "${_cc}" ${${isa}_ELF_CPU} ${ELF_COMMON} ${_std}
+            -I${LIBUNIX} -I${LITE} ${_inc} -r -Wl,--force-group-allocation
+            -T${LITE}/apps/app_elf.ld ${G_SOURCES} ${_libs} -o "${full}"
     COMMAND "${${isa}_OBJCOPY}" --strip-unneeded -R .comment ${${isa}_STRIP}
             "${full}" "${out}"
-    DEPENDS ${G_SOURCES} ${G_DEPENDS} ${LIBUNIX_${isa}_DEPS} "${LITE}/apps/app_elf.ld"
+    DEPENDS ${G_SOURCES} ${G_DEPENDS} ${LIBUNIX_${isa}_DEPS}
+            ${LIBUNIX_${isa}_GCC} "${LITE}/apps/app_elf.ld"
     COMMENT "Building app ${G_FAT} (${isa}, .ELF)"
     VERBATIM)
   set (SEED_APPS ${SEED_APPS} "${G_FAT}=${out}" PARENT_SCOPE)
@@ -175,7 +210,9 @@ set (BUILTIN_APPS
   hello-riscv:hello_rv:RV:lite prod-riscv:prod_rv:RV:lite cons-riscv:cons_rv:RV:lite
   case-riscv:case_rv:RV:lite vmem-riscv:vmem_rv:RV:lite smp-riscv:smpapp_rv:RV:lite
   quiet-riscv:quiet_rv:RV:lite
-  mat-arm:mat_arm:ARM:mat mat-riscv:mat_rv:RV:mat)
+  mat-arm:mat_arm:ARM:mat mat-riscv:mat_rv:RV:mat
+  smp_mat_cpp_arm:smp_mat_cpp_arm:ARM:matcpp
+  smp_mat_cpp_rv:smp_mat_cpp_rv:RV:matcpp)
 
 # APPS: which of them go into the image and onto the SD card. "all" (the
 # default), "none", or names like "hello-arm mat-riscv.elf" (spaces or
@@ -255,9 +292,14 @@ foreach (_e ${BUILTIN_APPS})
   if (NOT _f IN_LIST _want)
     continue ()
   endif ()
+  set (_lang_arg "")
   if (_kind STREQUAL "mat")
     set (_src "${MIXT}/solver/${_n}.c")
     set (_dep "${MIXT}/solver/mat_common.h" "${LITE}/unix_abi.h")
+  elseif (_kind STREQUAL "matcpp")
+    set (_src "${MIXT}/solver/smp_mat_cpp.cpp")
+    set (_dep "${MIXT}/solver/mat_common.h" "${LITE}/unix_abi.h")
+    set (_lang_arg LANG CXX)
   elseif (_isa STREQUAL "ARM")
     set (_src "${LITE}/apps/${_n}.c")
     set (_dep "${LITE}/unix_abi.h" "${LITE}/apps/ipc_ring.h")
@@ -267,7 +309,7 @@ foreach (_e ${BUILTIN_APPS})
   endif ()
   # main (argc, argv) with libunix; native on the root of its ISA, a guest
   # on Core 1 of the other root.
-  app_elf (${_n} ${_isa} FAT "${_f}.elf" SOURCES "${_src}"
+  app_elf (${_n} ${_isa} FAT "${_f}.elf" ${_lang_arg} SOURCES "${_src}"
            DEPENDS ${_dep} "${LIBUNIX}/unix.h")
 endforeach ()
 

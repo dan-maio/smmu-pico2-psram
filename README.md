@@ -49,9 +49,11 @@ sources gives two firmware images, called *roots*:
 Each image always carries the guest supervisor for the other ISA. It can
 also carry apps, which it writes to the SD card at every boot. By default
 `shell.sh` builds none; `--all` puts in all of them (Section 7.7):
-- the 16 built-in apps: 7 Arm and 7 RISC-V apps (`hello-arm.elf` …
-  `quiet-riscv.elf`), plus the two 1000x1000 solvers, `mat-arm.elf` and
-  `mat-riscv.elf`;
+- the 18 built-in apps: 7 Arm and 7 RISC-V apps (`hello-arm.elf` …
+  `quiet-riscv.elf`), the two 1000x1000 solvers, `mat-arm.elf` and
+  `mat-riscv.elf`, and the portable C++ two-thread solvers
+  `smp_mat_cpp_arm.elf` / `smp_mat_cpp_rv.elf` (both built from the same
+  `tests/rp2350-unix-mixt/solver/smp_mat_cpp.cpp`);
 - the standalone examples CALC, OPER, TPC and TPC-SPLIT, the C++ apps
   CPPDEMO and CPPEH, UOSAPI, an app that uses the µOS++ API, FMAP,
   which reads a data file of the flash app store, INSRAM, which asks
@@ -374,6 +376,7 @@ left (not an app, not a file on the card):
 |---|---|---|
 | 7 Arm apps + `mat_arm` | `tests/rp2350-unix-lite/apps/*.c`, `tests/rp2350-unix-mixt/solver/mat_arm.c` | Cortex-M33, hard float, `-Os -fno-pic -mlong-calls`, `-r`, `apps/app_elf.ld` |
 | 7 RISC-V apps + `mat_rv` | `tests/rp2350-unix-lite/apps_rv/*.c`, `solver/mat_rv.c` (+ `-lgcc`, soft float) | `rv32imac_zba_zbb_zbs`, `-Os -mcmodel=medany -mno-relax`, `-r`, `apps/app_elf.ld` |
+| `smp_mat_cpp_arm` / `smp_mat_cpp_rv` (C++) | one source, `tests/rp2350-unix-mixt/solver/smp_mat_cpp.cpp` | same CPU/ELF flags plus `-std=gnu++20 -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit`; RISC-V links `libgcc-app-rv.a` (without its DWARF unwinder) |
 | `rv_sup` (ARM root only; with the C/C++ runtime of RISC-V guests) | `tests/rp2350-unix-lite/rv_sup/` | `rv_sup.ld`: 8 KB at `0x2007C000` (SRAM), its C++ runtime (libsupc++, the DWARF unwinder) at `0x103F0000` (flash, in the ARM root's image) |
 | `arm_sup` (RISC-V root only; with the C++ runtime of ARM guests) | `tests/rp2350-unix-mixt/arm_sup/` | `arm_sup.ld`, at `0x2007A000` (20 KB) |
 
@@ -500,7 +503,7 @@ is tested with about 45 KB. Spend that margin with care.
 | `lib_area_kb` | yes, at most 4096 | must hold `max_procs × lib_window_kb`. Every KB comes off the PSRAM swap tier (8 MB − 1 MB − `lib_area_kb`). `main.cpp` names the swap size for 512 only (`PSRAM_SWAP_MB_STR`): another value stops the build there, add its text |
 | `flash_base` | **no** | the hardware's XIP address |
 | `flash_mb` | only to match the chip | 16 MB on this board. `free` and the flash writer (steps 3–5) use it; a value bigger than the chip would write past it. The build does not know the chip |
-| `app_store_base`, `app_store_mb` | with care | must stay above the kernel image (the link checks it): the image ends at 2,025 KB (ARM, with the µOS++ export table) and 2,097 KB (RISC-V) with `--all` (52 apps and 34 libraries; `libc-riscv.lib` alone is 548 KB), and on the ARM root `rv_sup`'s flash part takes the 64 KB at `0x103F0000`, so the 4 MB base leaves room. Moving or shrinking it loses what is stored there: cached code is rebuilt at the next `exec`, data files are gone |
+| `app_store_base`, `app_store_mb` | with care | must stay above the kernel image (the link checks it): the image ends at 2,121 KB (ARM, with the µOS++ export table) and 2,158 KB (RISC-V) with `--all` (54 apps and 34 libraries; `libc-riscv.lib` alone is 548 KB), and on the ARM root `rv_sup`'s flash part takes the 64 KB at `0x103F0000`, so the 4 MB base leaves room. Moving or shrinking it loses what is stored there: cached code is rebuilt at the next `exec`, data files are gone |
 
 **What the file does not set.** These are fixed in the code and the
 linker scripts, not in `os_config.json`: the PSRAM map (L2 tables
@@ -510,7 +513,7 @@ the mailbox (`0x2007A000` / `0x2007C000` up; `rv_sup`'s flash part at `0x103F000
 
 **After a change:** build both roots (`cmake --build --preset arm`,
 `--preset riscv`), which runs the three checks, then the boot self-test
-(`./shell.sh --root arm --all`: 302 checks, 0 fail; `--root riscv`: 298) and `--test` on the board.
+(`./shell.sh --root arm --all`: 304 checks, 0 fail; `--root riscv`: 300) and `--test` on the board.
 
 ## 6.7 What a build leaves
 
@@ -595,8 +598,8 @@ image is byte-identical whatever folder the project is in.
 
   | Image | ARM root | RISC-V root |
   |---|---|---|
-  | `--all` (52 apps + 34 libraries; `--test` implies it) | 302 (301 and 1 skipped on the first boot of an image) | 298 (294 and 4 skipped: the PSRAM heap and the PSRAM fallback, which the RISC-V root doesn't have, and on the first boot the flash-cache hit) |
-  | 16 built-in apps (`--apps all`) | 80, 31 skipped (expected) | 77, 27 skipped |
+  | `--all` (54 apps + 34 libraries; `--test` implies it) | 304 (303 and 1 skipped on the first boot of an image) | 300 (296 and 4 skipped: the PSRAM heap and the PSRAM fallback, which the RISC-V root doesn't have, and on the first boot the flash-cache hit) |
+  | 18 built-in apps (`--apps all`) | 82, 31 skipped (expected) | 79, 27 skipped |
   | no apps (the default) | 20, 75 skipped | 17, 71 skipped |
 
   The last two rows were counted before steps 3–5 and the later flash
@@ -767,17 +770,17 @@ build the apps into the image, and `main.cpp` writes them at every boot:
 
 ```sh
 ./shell.sh --root arm                                   # no app
-./shell.sh --root arm --all                             # all apps (27)
+./shell.sh --root arm --all                             # all files (88: 54 .elf + 34 .lib)
 ./shell.sh --root arm --apps "hello-arm mat-arm mat-riscv"     # only these 3 built-in apps
 ./shell.sh --root riscv --app ../myapp-arm.elf              # only your app
 ./shell.sh --root arm --apps "hello-arm hello-riscv" --app ~/x/a-arm.elf --app ~/x/b-arm.elf
 ```
 
-- **`--all`**: all apps. These are the 16 built-in apps, plus the
+- **`--all`**: all apps. These are the 18 built-in apps, plus the
   standalone examples CALC (`calc-arm.elf`), OPER (`oper-arm.elf`, `oper-riscv.elf`),
   TPC (`tpc-arm.elf`, `tpc-riscv.elf`) and TPC-SPLIT (`tsnd-arm.elf`, `trcv-arm.elf`,
   `tsnd-riscv.elf`, `trcv-riscv.elf`), and the C++ apps CPPDEMO and CPPEH
-  (`cppdemo-arm.elf`, `cppeh-arm.elf`: native on the ARM root, guests with `arm_sup`'s C++ runtime on the RISC-V root), `uosapi-arm.elf` (the µOS++ API: ARM root only; on the RISC-V root it is installed but refused at `exec`), FMAP (`fmap-arm.elf`, `fmap-riscv.elf`: the flash data file calls), INSRAM (`insram-arm.elf`, `insram-riscv.elf`: `UNIX_CODE_IN_SRAM`), and BIG (`big-arm.elf`, `big-riscv.elf`: a big app): 34 in all. `shell.sh`
+  (`cppdemo-arm.elf`, `cppeh-arm.elf`: native on the ARM root, guests with `arm_sup`'s C++ runtime on the RISC-V root), `uosapi-arm.elf` (the µOS++ API: ARM root only; on the RISC-V root it is installed but refused at `exec`), FMAP (`fmap-arm.elf`, `fmap-riscv.elf`: the flash data file calls), INSRAM (`insram-arm.elf`, `insram-riscv.elf`: `UNIX_CODE_IN_SRAM`), and BIG (`big-arm.elf`, `big-riscv.elf`: a big app): 36 apps in all, plus the 18 library test apps and 34 `.lib` fixtures. `shell.sh`
   runs `make` in `tests/rp2350-unix-mixt/calc/`, `oper/`, `tpc/`,
   `tpc-split/`, `cppdemo/`, `cppeh/`, `uosapi/`, `fmap/`, `insram/` and `big/` first, then adds their `.ELF` files as with `--app`. Combined with `--app`, a file of the
   same name is refused as given twice.
@@ -785,11 +788,11 @@ build the apps into the image, and `main.cpp` writes them at every boot:
   built-in apps. `--test` without `--root` builds nothing; it tests the
   running board as it is.
 - **`--apps "LIST"`** (CMake `APPS`): names of built-in apps, separated by
-  spaces or commas. Case and the `.elf` extension do not matter. `all` means all 16, and
+  spaces or commas. Case and the `.elf` extension do not matter. `all` means all 18, and
   `none` (the `shell.sh` default) means none. The names are
   `hello-arm vmem-arm smp-arm prod-arm cons-arm quiet-arm case-arm` (ARM),
   `hello-riscv prod-riscv cons-riscv case-riscv vmem-riscv smp-riscv quiet-riscv` (RISC-V) and
-  `mat-arm mat-riscv` (the solvers). An unknown name stops the configure step,
+  `mat-arm mat-riscv` and `smp_mat_cpp_arm smp_mat_cpp_rv` (the solvers). An unknown name stops the configure step,
   which then lists the known names.
 - **`--app FILE`** (CMake `EXTRA_APPS`, a `;` list of absolute paths; can be
   repeated): a prebuilt app or library, written to the card under its file

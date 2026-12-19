@@ -2,7 +2,7 @@
 
 Every C/C++ app and library in this project must build and run on a hosted
 Linux machine as well as on the RP2350. The rule follows the portable pattern
-used in `tests/rp2350-unix-mixt/solver/smp_mat_clean.c` / `smp_mat_cpp.cpp`:
+used in `tests/rp2350-unix-mixt/solver/smp_mat_cpp.cpp`:
 
 - guard UnixLite-only includes with `#ifndef __linux__` / `#else` and include
   `host/unix_host.h` on Linux;
@@ -23,7 +23,9 @@ make -C tests/rp2350-unix-mixt/host test     # build + run everything on Linux
 
 Outputs go to `build/host/{bin,lib,obj,run}`. `run_host_tests.py` runs all
 finite apps plus signal-terminated long-running apps, two-process SHM tests,
-the 1000x1000 solvers, all library fixtures and every library test app.
+the 1000x1000 C/C++ solvers (including the portable C++ two-thread block
+solver built for ARM and RISC-V from the same source), all library fixtures
+and every library test app.
 
 `host/unix_host.h` maps libunix on Linux:
 

@@ -57,11 +57,13 @@ tests/rp2350-unix-mixt/
   calc/        calc.c, Makefile          (calc-arm.elf)
   cppdemo/     cppdemo.cpp, Makefile     (cppdemo-arm.elf)
   cppeh/       cppeh.cpp, Makefile       (cppeh-arm.elf)
-  solver/      mat_arm.c, mat_rv.c       (mat-arm.elf, mat-riscv.elf: built-in, by CMake)
+  solver/      mat_arm.c, mat_rv.c, mat_common.h, smp_mat_cpp.cpp
+               (mat-arm.elf, mat-riscv.elf, smp_mat_cpp_arm.elf, smp_mat_cpp_rv.elf:
+                built-in, by CMake; the C++ solver builds both ISAs from one source)
 tests/rp2350-unix-lite/libunix/          the C library of the apps (Section 4)
 ```
 
-The 16 built-in apps (`tests/rp2350-unix-lite/apps/`, `apps_rv/` and
+The 18 built-in apps (`tests/rp2350-unix-lite/apps/`, `apps_rv/` and
 `tests/rp2350-unix-mixt/solver/`, built by CMake) are `.ELF` apps the same
 way: every app is an `.ELF`.
 
@@ -487,15 +489,17 @@ is the swap area. Put the card back and power on.
 
 `shell.sh` passes the files to CMake (`EXTRA_APPS`). They go into the
 image, and `main.cpp` writes them to the SD card at every boot. Or use
-`--all`, which puts all apps there: the 16 built-in ones plus the 11 `.ELF`
-apps of `tests/rp2350-unix-mixt/` (it runs their `make` itself):
+`--all`, which puts all apps there: the 18 built-in ones plus the standalone
+examples and library test apps of `tests/rp2350-unix-mixt/` (it runs their
+`make` itself):
 
 ```sh
-./shell.sh --root arm --all        # Installed apps (27)
+./shell.sh --root arm --all        # Installed apps (88: 54 .elf + 34 .lib)
 ```
 
 To make an app a built-in one compiled with the OS instead, add it to
-`BUILTIN_APPS` in `cmake/guest-apps.cmake` (as `mat-arm` and `mat-riscv`).
+`BUILTIN_APPS` in `cmake/guest-apps.cmake` (as `mat-arm`, `mat-riscv`, and
+the C++ `smp_mat_cpp_arm`/`smp_mat_cpp_rv` built from one source).
 `main.cpp` needs no change.
 
 ## 6.3 Run it

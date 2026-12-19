@@ -22,7 +22,7 @@
 # Apps on the SD card. By default shell.sh puts NO app there: an app gets
 # onto the card only with one of these (built into the image and written at
 # every boot), or with --push (copied once, no reflash):
-#   --all                              # all apps: the 16 built-in ones + the other apps and libraries
+#   --all                              # all apps: the 18 built-in ones + the other apps and libraries
 #                                      # CALC, OPER, TPC, TPC-SPLIT, CPPDEMO, CPPEH, UOSAPI, FMAP, INSRAM, BIG (make in
 #                                      # calc/, oper/, tpc/, tpc-split/, cppdemo/, cppeh/, uosapi/, fmap/, insram/, big/)
 #   --apps "hello-arm mat-arm mat-riscv"  # only these built-in apps

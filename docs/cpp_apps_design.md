@@ -444,8 +444,8 @@ The self-test's C++ group (2 checks per app): `exec cppdemo-arm.elf` /
 `cppeh-arm.elf`, then `wait`; the app returns the number of its failed checks,
 so exit 0 is a pass.
 
-**Board, 18 December 2026** (`--all`, 52 apps and 34 libraries): ARM root
-303 pass / 0 fail / 1 skipped; RISC-V root 296 pass / 0 fail / 4 skipped. Both include
+**Board, 18 December 2026** (`--all`, 54 apps and 34 libraries): ARM root
+305 pass / 0 fail / 1 skipped; RISC-V root 298 pass / 0 fail / 4 skipped. Both include
 a C++ app that ends the hard way (an uncaught exception; out of memory in `new`, after `new (std::nothrow)` returned null), for each ISA: then another app in its slot and the app normally again (6 checks per ISA, plus 1 for the guest: its heap grew from Core 0 and all came back; plus 1 on the RISC-V root: no ended process keeps unwind tables). The RISC-V C++ library apps (`cyc-fmif-c1-c2-cpp3`,
 `eh-cppeh-ehx`: a throw in `cppeh` caught in `ehx`, `sh-cppsh`, `sa`, `sb`,
 `nl`) pass natively on the RISC-V root and as guests with `rv_sup` on the

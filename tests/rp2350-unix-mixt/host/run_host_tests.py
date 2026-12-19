@@ -122,6 +122,7 @@ def main():
         ("tpc", 42, ("received 10/10 OK",)),
         ("mat_arm", 0, ("PASS",)),
         ("mat_rv", 0, ("PASS",)),
+        ("smp_mat_cpp", 0, ("[SMP-MAT] done:", "PASS", "0 check(s) failed")),
         ("uosapi", 0, ("failed checks = 0",)),
     ]
     for name, rc, markers in finite:
