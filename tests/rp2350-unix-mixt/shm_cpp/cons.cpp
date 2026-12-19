@@ -17,6 +17,9 @@ int
 main (int argc, char** argv)
 {
   using namespace shm_cpp;
+#ifdef __linux__
+  HostStdinGuard host_stdin;
+#endif
 
   const uint32_t timeout_ms
       = (argc > 1) ? parse_ms (argv[1], kConsumerTimeoutMs)

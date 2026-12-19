@@ -41,7 +41,9 @@ cmake --preset arm && cmake --build --preset arm
 # type x in either the producer or consumer window to exit
 ```
 
-On host Linux (type `x` on stdin of either process to exit):
+On host Linux (type `x` on stdin of either process to exit; a real terminal
+is switched to non-canonical mode so no RETURN is needed, and restored on
+exit):
 
 ```sh
 make -C tests/rp2350-unix-mixt/host

@@ -21,6 +21,9 @@ int
 main (int argc, char** argv)
 {
   using namespace shm_cpp;
+#ifdef __linux__
+  HostStdinGuard host_stdin;
+#endif
 
   const uint32_t delay_ms = (argc > 1) ? parse_ms (argv[1], 0u) : 0u;
   Shared*        sh       = open ();

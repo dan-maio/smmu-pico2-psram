@@ -35,6 +35,7 @@
 #include <sys/select.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <termios.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -207,6 +208,39 @@ sys_thread_join (int tid)
   (void)pthread_join (g_host_threads[i].thread, NULL);
   g_host_threads[i].started = 0;
   return g_host_threads[i].rc;
+}
+
+/* Put a real terminal stdin into non-canonical mode so one key ('x')
+ * reaches the app immediately without waiting for RETURN; restore it on
+ * exit so the invoking shell is left as it was.  Pipes are unaffected. */
+static struct termios g_host_stdin_saved;
+static int             g_host_stdin_raw = 0;
+
+static inline void
+host_stdin_raw (void)
+{
+  if (!g_host_stdin_raw && isatty (STDIN_FILENO))
+    {
+      if (tcgetattr (STDIN_FILENO, &g_host_stdin_saved) == 0)
+        {
+          struct termios t = g_host_stdin_saved;
+          t.c_lflag &= ~(tcflag_t)ICANON;
+          t.c_cc[VMIN]  = 0;
+          t.c_cc[VTIME] = 0;
+          if (tcsetattr (STDIN_FILENO, TCSANOW, &t) == 0)
+            g_host_stdin_raw = 1;
+        }
+    }
+}
+
+static inline void
+host_stdin_restore (void)
+{
+  if (g_host_stdin_raw)
+    {
+      (void)tcsetattr (STDIN_FILENO, TCSANOW, &g_host_stdin_saved);
+      g_host_stdin_raw = 0;
+    }
 }
 
 /* Non-blocking keyboard input for the host apps (stdin). */

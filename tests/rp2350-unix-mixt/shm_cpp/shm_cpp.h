@@ -107,6 +107,16 @@ namespace shm_cpp
     return c == 'x' || c == 'X';
   }
 
+#ifdef __linux__
+  /* RAII guard: put a host terminal in non-canonical mode and restore it
+   * when the app returns (a pipe/stdin redirect is left untouched). */
+  struct HostStdinGuard
+  {
+    HostStdinGuard () { host_stdin_raw (); }
+    ~HostStdinGuard () { host_stdin_restore (); }
+  };
+#endif
+
   inline uint32_t
   parse_ms (const char* text, uint32_t fallback)
   {
