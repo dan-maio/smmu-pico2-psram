@@ -215,9 +215,11 @@ maps and `main.cpp` before updating docs.
   `os_config` min of ARM/RISC-V pools (216 KB) and runtime pool free block
   can be smaller; large apps are seeded with `--app`. FAT names ≤63 chars,
   letters/digits/`-`/`_`, one dot, no duplicates/`README.TXT`. `.lib`
-  seeded max 1 MB. Optional `huge` fixture (>300 KB code, >500 KB file) is
-  not in `--all`; build in `tests/rp2350-unix-mixt/huge/` and add with
-  `--app`, or run the host stream test.
+  seeded max 1 MB. Optional `huge` fixture (8,000 functions / 32,768-word
+  table; >300 KB loaded code, >500 KB file; not in `--all`) is built in
+  `tests/rp2350-unix-mixt/huge/` and added with `--app`, or checked by the
+  host stream test. The reduced fixture passed ARM board tests; RISC-V
+  board validation remains pending user run.
 - Read `docs/new_app.md` and `docs/libraries.md` before touching app
   ABI/examples; run host gate for every app/library edit.
 

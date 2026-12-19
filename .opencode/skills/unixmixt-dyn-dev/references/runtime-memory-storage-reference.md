@@ -96,8 +96,8 @@ Verified against current `tests/rp2350-unix-lite/main.cpp`, `os_config.json`,
   `psram_heap_kb` are validated by `cmake/os-config.cmake`; derived
   `PSRAM_HEAP_BASE`, `PSRAM_HEAP_ROOT_KB`, `TLB_PSRAM_SWAP_OFF`.
 - PSRAM is direct cached memory (slower on XIP-cache miss); it can hold
-  code (loaded apps) and data/heap; not VRAM semantics. PSRAM shares the
-  16 KB XIP cache with flash.
+  fallback-loaded code and data/heap (cached app code streams from FAT to
+  flash); not VRAM semantics. PSRAM shares the 16 KB XIP cache with flash.
 
 ### Flash (`0x10000000`, 16 MB)
 
@@ -124,9 +124,12 @@ Verified against current `tests/rp2350-unix-lite/main.cpp`, `os_config.json`,
     instance loads from PSRAM app area; cached app globals single block
     in PSRAM `Cache Data`;
   - cache hit copies initial `.data` from flash to PSRAM globals block,
-    zeroes `.bss`, allocates stack/heap, starts entry; miss links in PSRAM
-    staging, writes code/constants/unwind table/initial `.data` to flash,
-    directory entry last;
+    zeroes `.bss`, allocates stack/heap, starts entry; miss opens the app
+    as a FAT `byte_source`, measures with `measure_split_set_no_init`, and
+    streams code/constants/unwind table/exports via
+    `load_split_set_stream_no_init` (patch 0007) into the flash extent;
+    initial `.data` goes to the PSRAM globals block and the directory entry
+    is written last; fallback without the cache links in PSRAM staging;
   - not cached if already running, store full after evicting idle
     entries, or `UNIX_CODE_IN_SRAM`;
   - eviction order when full: cached apps, library file copies, units (not

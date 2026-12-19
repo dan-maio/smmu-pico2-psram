@@ -209,9 +209,11 @@ Reference sources in the tree:
    .unix_needs` intended sizes/flags; `nm -u` only expected runtime/OS/
    library imports; section count under 64; file size vs limits; for
    libraries `nm` uppercase own exports, localized libunix/libgcc.
-4. **Placement/memory:** check `free` conditions in docs; app code fit in
-   PSRAM app area gap or flash cache; globals+heap+stack fit pool (ARM
-   fallback PSRAM heap); libraries fit 64 KB slot window; seed limit.
+4. **Placement/memory:** check `free` conditions in docs; cached app code
+   streams from FAT into the flash app store (fallback code must fit the
+   PSRAM app area gap or SRAM pool); globals+heap+stack fit pool (ARM
+   fallback PSRAM heap); libraries fit 64 KB slot window; seed limit is
+   the 12 MB app store; `--push` remains 216 KB.
 5. **Guest fallback:** no-thread fallback tested, progress lines present,
    `sys_should_stop()` polled, block VRAM copies, no raw huge stack.
 6. **Docs/counts:** if seeded set/counts/image end changes, use

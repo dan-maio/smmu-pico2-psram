@@ -31,7 +31,7 @@ Current docs (all `.md` with generated `.pdf` except `PIC` is root):
 | `tests/rp2350-unix-mixt/host/README.md` | Host portability gate and shim rules |
 | `tests/rp2350-unix-mixt/shm_cpp/README.md` | C++ SHM pair example |
 | `docs/figures/*.svg`, `docs/figures/make-figures.py` | Generated figures/memory maps; regenerate when layout/addresses change. `diagrams/*.dot` and `execution_steps_figures/*.svg` also carry memory/flow labels; keep them in sync with streaming relocation (patch 0007). |
-| `docs/build-pdf.sh`, `docs/pdf-style.typ` | PDF generator (pandoc + Typst) and style; root loop includes `example`, `execution_steps`, `PIC` |
+| `docs/build-pdf.sh`, `docs/pdf-style.typ` | PDF generator (pandoc + Typst) and style; root loop includes `summary`, `example`, `execution_steps`, `PIC`, and regenerates figures/diagrams |
 
 Keep details in detail references:
 `../unixmixt-dyn-dev/references/configuration-and-build-reference.md` and
@@ -102,8 +102,8 @@ headers, `main.cpp`) before copying them.
    `python3 docs/figures/make-figures.py` (run from docs or as script
    expects; inspect `git diff` for SVGs).
 4. Regenerate PDFs with existing convention (`docs/build-pdf.sh`, pandoc
-   + typst). The script generates all figures and PDFs (docs + README +
-   root `example`, `execution_steps`, `PIC`). For a single changed doc,
+   + typst). The script generates all figures, Graphviz diagrams, and PDFs
+   (docs + README + root `summary`, `example`, `execution_steps`, `PIC`). For a single changed doc,
    use the same `pandoc_doc` options from `docs/build-pdf.sh` to avoid
    regenerating unrelated PDFs; if a full run changes unaffected PDFs only
    by metadata/timestamps, restore unaffected generated PDFs rather than

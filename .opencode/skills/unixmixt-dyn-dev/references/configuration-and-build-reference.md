@@ -120,9 +120,10 @@ editing the JSON triggers reconfigure. Missing/non-numeric values fail.
     quotes ARM ~327 checks / RISC-V ~323 checks (counts marked
     first-boot skips vary); always record actual board output instead of
     guessing. Host gate is 42/42; optional `huge` fixture (>300 KB code,
-    >500 KB file) is built separately and added with `--app`, not in `--all`. `test-shell.py --test` default checks plus shared-library
-    checks; `--mat` adds 3 long solvers (run manually for exact count if
-    needed).
+    >500 KB file) is built separately and added with `--app`, not in
+    `--all`. `test-shell.py` default checks cover shell/FAT32, apps,
+    `shm_cpp`, and shared-library tests; `--mat` adds 3 long solvers (run
+    manually for exact count if needed).
 
 ## 4. CMake options (`CMakeLists.txt`)
 
@@ -204,7 +205,7 @@ ELF/toolchain flags:
 | `tests/rp2350-unix-mixt/{arm_sup,shared}/`, `tests/rp2350-unix-lite/rv_sup/` | guest supervisors, bridge headers, exports |
 | `shell.sh` | build/flash/reset/test/push/pull/attach orchestration |
 | `scripts/clone-deps.sh`, `scripts/format-sdcard.sh` | dependency clone/patch, SD MBR/FAT32+swap format |
-| `patches/` | local µOS++ (6), SCL (6), common-elf-reader (1) patches |
+| `patches/` | local µOS++ (6), SCL (7, 0001–0007), common-elf-reader (1) patches |
 | `docs/build-pdf.sh` | figures + all docs/PDFs via pandoc+typst (`PIC` in root loop) |
 
 ## 6. Generated files and outputs (`build/<root>/`)
