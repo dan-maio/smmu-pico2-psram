@@ -53,8 +53,8 @@
 <line x1="516.0" y1="220.0" x2="520.0" y2="220.0" stroke="#888" stroke-width="1"/>
 <text x="655.0" y="332.5" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="11.5" text-anchor="middle" font-weight="bold" fill="#222">swap tier 6.5 MB (uncached, DMA)</text>
 <text x="655.0" y="346.8" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="11.5" text-anchor="middle" font-weight="normal" fill="#222">1,664 slots</text>
-<text x="655.0" y="361.2" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="11.5" text-anchor="middle" font-weight="normal" fill="#222">(no heap area: native RISC-V</text>
-<text x="655.0" y="375.6" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="11.5" text-anchor="middle" font-weight="normal" fill="#222">apps have no heap)</text>
+<text x="655.0" y="361.2" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="11.5" text-anchor="middle" font-weight="normal" fill="#222">(no PSRAM heap area: RISC-V</text>
+<text x="655.0" y="375.6" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="11.5" text-anchor="middle" font-weight="normal" fill="#222">heaps stay in the SRAM pool)</text>
 <text x="514.0" y="484.0" font-family="DejaVu Sans Mono, Menlo, monospace" font-size="10.5" text-anchor="end" font-weight="normal" fill="#444">8 MB</text>
 <line x1="516.0" y1="480.0" x2="520.0" y2="480.0" stroke="#888" stroke-width="1"/>
 <text x="410.0" y="530.0" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" font-weight="normal" fill="#555">os_config.json: lib_area_kb and psram_heap_kb; the swap starts after them (libtlb_smmu: TLB_PSRAM_SWAP_OFF).</text>

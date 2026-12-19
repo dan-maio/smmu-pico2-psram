@@ -4,7 +4,7 @@ subtitle: "Plain-English Technical Abstract: Virtual Memory, POSIX Shell, Multip
 date: "16 December 2026"
 ---
 
-*This copy belongs to `micro-os-tlb-smmu-elf-opt`: paths are relative to that folder, and the OS is built with CMake on µOS++ IIIe SMP, fetched by `scripts/clone-deps.sh` (Section 5.3).*
+*This copy belongs to `micro-os-tlb-smmu-elf-opt-dyn-share`: paths are relative to that folder, and the OS is built with CMake on µOS++ IIIe SMP, fetched by `scripts/clone-deps.sh` (Section 5.3).*
 
 *Codebase involved:*
 
@@ -93,8 +93,9 @@ C library libunix. The OS places and links it at `exec` (SCL's
 `scl::reloc`). C++ apps of both ISAs get global objects, `new` / `delete`,
 exceptions and RTTI on both roots. Apps share libraries (`.lib` files)
 that `exec` finds from their symbols and links once per process slot into
-flash, among them all of newlib (`libc-arm.lib`, `libc-riscv.lib`)
-(Section 6).
+flash, among them all of newlib (`libc-arm.lib`, `libc-riscv.lib`); a
+self-contained library marked `.unix_share` is instead one global
+fixed-VA SMMU-aliased library per ISA (Section 6).
 
 *Codebase involved:*
 
@@ -144,7 +145,7 @@ flash, among them all of newlib (`libc-arm.lib`, `libc-riscv.lib`)
 - `uos_smp.h`
 - ports `rp2350_uos_smp.cpp` and `rp2350_uos_smp_rv.cpp`
 
-*Explanation: Threads are not pinned to one core; µOS++ SMP schedules them on either core. Core 1 can be switched between ISAs at runtime through the `ARCHSEL` register. The built-in self-test passes all 71 checks on both roots in about six seconds.*
+*Explanation: Threads are not pinned to one core; µOS++ SMP schedules them on either core. Core 1 can be switched between ISAs at runtime through the `ARCHSEL` register. The full `--all` boot self-test passes 325 checks on the ARM root (324 pass + 1 skipped) and 321 on the RISC-V root (317 pass + 4 skipped).*
 
 *Codebase involved:*
 
@@ -364,7 +365,9 @@ wear**.
   `tlb_munmap`, `tlb_mprotect`, `tlb_msync`, `tlb_madvise`, `tlb_vmalloc`,
   `tlb_vfree`, plus **named shared memory** (`tlb_shm_open`/`close`/`unlink`)
   in the global ASID-0 window `0x6FF00000`–`0x6FFFFFFF` (1 MB) visible at the
-  exact same virtual address to all Arm and RISC-V apps.
+  exact same virtual address to all Arm and RISC-V apps. The 15 MB below it
+  (`0x6F000000`–`0x6FEFFFFF`) is reserved for globally shared fixed-VA
+  library data mapped privately per process (Section 6.6).
 
 *Codebase involved:*
 
@@ -373,7 +376,13 @@ wear**.
 - backend interface `include/tlb_smmu/backend.h`
 - syscall wrappers in `unix_abi.h` and `main.cpp`
 
-*Explanation: The library exposes Linux-like memory APIs for mapping ranges, changing protection, syncing, advising, and allocating virtual memory. Named shared-memory segments live in a special global 1 MB region, so processes on either ISA map the same virtual address to the same physical frames.*
+*Explanation: The library exposes Linux-like memory APIs for mapping ranges, changing protection, syncing, advising, and allocating virtual memory. Named shared-memory segments live in a special global 1 MB region, so processes on either ISA map the same virtual address to the same physical frames. The 15 MB immediately below it is reserved for the fixed virtual data addresses of `.unix_share` shared libraries; each process maps those pages privately copy-on-write.*
+
+*Codebase involved:*
+
+- `tlb_smmu/include/tlb_smmu/posix.h` (`TLB_LIB_FIXED_BASE/SIZE/END`, `TLB_MAP_LIB`)
+- `tlb_smmu/src/tlb_vma.c` (`find_free_va_l`, `tlb_mmap_in` overlap guard)
+- `tests/rp2350-unix-lite/main.cpp` (`share_map_process`, `share_va_alloc`)
 
 ## 2.6 Mechanics & Operation Diagram (With a Real Worked Example)
 
@@ -692,7 +701,7 @@ Arm apps (`.ELF`, `e_machine` = ARM) run natively as unpinned SMP threads
 
 Launching a RISC-V app takes Core 1 offline via
   `scheduler::cpu_online(1, false)`, loads the Hazard3 guest supervisor
-  (`rv_sup.bin`, 5.3 KB at `0x2007C000`; its C++ runtime runs from flash at
+  (`rv_sup.bin`, 5,688 B at `0x2007C000`; its C++ runtime runs from flash at
   `0x103F0000`), sets `ARCHSEL = 0x2`, resets Core 1, and
   serves its syscalls/VRAM traps through the shared `0x2007F000` mailbox.
 
@@ -965,7 +974,7 @@ All host tools (`mux.py`, `term.py`, `xfer.py`) automatically
 ## 5.1 Everyday Launcher (`shell.sh`)
 
 ```sh
-cd micro-os-tlb-smmu-elf-opt
+cd micro-os-tlb-smmu-elf-opt-dyn-share
 xpm install                          # once: compilers + OpenOCD (Section 5.3)
 scripts/clone-deps.sh                # once: fetch µOS++ (Section 5.3)
 
@@ -1585,7 +1594,7 @@ ISAs; CMake builds the built-in apps the same way. The main points:
 ```sh
 cd tests/rp2350-unix-mixt/oper     # an example: one C++ source, both ISAs
 make                               # oper-arm.elf (ARM) + oper-riscv.elf (RISC-V)
-cd ../../..                        # back to micro-os-tlb-smmu-elf-opt
+cd ../../..                        # back to micro-os-tlb-smmu-elf-opt-dyn-share
 ./shell.sh --push tests/rp2350-unix-mixt/oper/oper-arm.elf
 ./shell.sh --push tests/rp2350-unix-mixt/oper/oper-riscv.elf
 # rp2350-arm:/# spawn oper-arm.elf oper-riscv.elf
@@ -1600,7 +1609,7 @@ cd ../../..                        # back to micro-os-tlb-smmu-elf-opt
 
 *Explanation: `make` builds the same source twice, once per ISA, into two `.ELF` files. The host tool sends each over UART to the board's FAT32 filesystem; then the shell runs both at once, one natively and one as a guest on Core 1. A new app: copy the folder, rename, and change the source and the Makefile's names; step by step in `docs/new_app.md`.*
 
-## 6.5 Built-In Apps and Libraries (56 `.elf` and 34 `.lib` files)
+## 6.5 Built-In Apps and Libraries (58 `.elf` and 34 `.lib` files)
 
 When built in (`shell.sh --all`, or `--apps`), every boot seeds these apps
 onto FAT32 Partition 1: the 20 built-in apps (7 ARM + 7 RISC-V from `rp2350-unix-lite`; `mat-arm`/`mat-riscv` and the portable C++ `smp_mat_cpp_arm`/`smp_mat_cpp_rv` from `rp2350-unix-mixt/solver`; the portable C++ SHM producer/consumer loop `shm_cpp_prod-arm`/`shm_cpp_cons-riscv` from `rp2350-unix-mixt/shm_cpp`, which exits on `'x'` sent or received), and 11
@@ -1729,8 +1738,12 @@ imports. Nothing is declared ahead of time:
 - **Sharing:** a library that imports nothing from the app is **shared**:
   linked once per process slot into the flash app store, its code run from
   flash, its globals in the slot's PSRAM window (64 KB), fresh for each
-  process. One that imports from the app (a callback) is linked with that
-  app. A cycle of libraries is linked as one unit.
+  process. A self-contained library marked with `.unix_share` is a global
+  fixed-VA SMMU-aliased library (`FK_LIBSHARE`): one flash code copy for
+  every slot, its writable data at a fixed VRAM VA (`0x6F000000`–
+  `0x6FEFFFFF`) mapped privately per process (`docs/libraries.md`, `PIC.md`
+  section 8.8). One that imports from the app (a callback) is linked with
+  that app. A cycle of libraries is linked as one unit.
 - **Running:** the libraries' constructors run before the app's, a library
   after those it imports from; destructors in reverse at exit. C++
   exceptions cross libraries on both ISAs.
@@ -1742,9 +1755,10 @@ imports. Nothing is declared ahead of time:
 
 The fixtures (`tests/rp2350-unix-mixt/libs/`): a cycle (`c1`, `c2`,
 `cpp3`), exceptions thrown in one library and caught in another (`cppeh`,
-`ehx`), a library shared by two apps (`shp`, used by `sa` and `sb`), one
-that calls back into its app (`cbk`), libm (`m-arm.lib`, `m-riscv.lib`)
-and newlib. Details: `docs/libraries.md`.
+`ehx`), a per-slot library shared by two apps (`shp`, used by `sa` and
+`sb`), a fixed-VA globally shared library (`shc`, used by `sb`, `cb` and
+`shx`), one that calls back into its app (`cbk`), libm (`m-arm.lib`,
+`m-riscv.lib`) and newlib. Details: `docs/libraries.md`.
 
 *Codebase involved:*
 
@@ -1753,7 +1767,7 @@ and newlib. Details: `docs/libraries.md`.
 - `tests/rp2350-unix-mixt/libs/` (`Makefile`, the fixtures, `libc/sys.c`)
 - `docs/libraries.md`
 
-*Explanation: A library is just more relocatable code. When an app starts, the OS looks at the names the app needs but nobody has given it, finds the library files that define them, and links them; libraries used by several apps are linked once per process slot and kept in flash, so the next app in that slot only has to copy their initial variables. A library that calls back into one app must be linked with that app, since its code needs that app's addresses.*
+*Explanation: A library is just more relocatable code. When an app starts, the OS looks at the names the app needs but nobody has given it, finds the library files that define them, and links them. Ordinary shared libraries are linked once per process slot and kept in flash, so the next app in that slot only has to copy their initial variables. A self-contained library carrying the `.unix_share` marker is linked once globally for all slots with fixed flash code and fixed virtual data addresses; each process maps private copy-on-write data pages at those addresses, so the shared code needs no PIC/GOT but each writable-data access traps in the SMMU. A library that calls back into one app must be linked with that app, since its code needs that app's addresses.*
 
 # 7. Performance Optimizations & Measured Impact
 
@@ -2002,7 +2016,7 @@ optimized step by step:
 
 *Explanation: This is the ordinary filesystem partition where applications and user files live, separate from raw swap storage.*
 
-- **Guest Supervisor:** A small resident monitor (`rv_sup.bin`, 2.9 KB, or `arm_sup.bin`, 18 KB with the C++ runtime of ARM guests) loaded into top SRAM when Core 1 switches to the opposite ISA; it runs guest apps cooperatively and forwards their syscalls and VRAM traps through the shared `0x2007F000` mailbox.
+- **Guest Supervisor:** A small resident monitor (`rv_sup.bin`, 5,688 B, or `arm_sup.bin`, 19,008 B with the C++ runtime of ARM guests) loaded into top SRAM when Core 1 switches to the opposite ISA; it runs guest apps cooperatively and forwards their syscalls and VRAM traps through the shared `0x2007F000` mailbox.
 
 *Codebase involved:*
 

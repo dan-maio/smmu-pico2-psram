@@ -9,7 +9,7 @@ digraph trap {
   dec   [label=<<b>2. Decode and lock</b><br/>va, size, op, ASID, CPU; SIO spinlock 31>, fillcolor="#dbe9f6", color="#4a78a8"];
   tlb   [label=<<b>3. Per-core Soft-TLB</b> (SRAM, 16 sets x 2 ways)<br/>set = (VPN ^ VPN&gt;&gt;4 ^ ASID) &amp; 0xF<br/>tag = ASID&lt;&lt;16 | VPN>, fillcolor="#fbe5cc", color="#c07a24"];
   walk  [label=<<b>4. Two-level page walk</b><br/>l1[L1] in SRAM -&gt; 2 KB L2 table in PSRAM<br/>pte: RESIDENT, ZERO or SWAPPED(slot)>, fillcolor="#fbe5cc", color="#c07a24"];
-  evict [label=<<b>5. Take a frame (Clock-LRU, 32 frames)</b><br/>victim: REF bit clear; shoot it down in both TLBs<br/>dirty -&gt; swap out: PSRAM DMA ~71 µs, or SD ~2.1 ms>, fillcolor="#fbe5cc", color="#c07a24"];
+  evict [label=<<b>5. Take a frame (Clock-LRU; arena floor 16, up to 97/86 frames)</b><br/>victim: REF bit clear; shoot it down in both TLBs<br/>dirty -&gt; swap out: PSRAM DMA ~71 µs, or SD ~2.1 ms>, fillcolor="#fbe5cc", color="#c07a24"];
   fill  [label=<<b>6. Fill the frame</b><br/>ZERO: memset 4 KB<br/>SWAPPED: PSRAM DMA ~89 µs, or SD ~1.16 ms>, fillcolor="#fbe5cc", color="#c07a24"];
   ins   [label=<Insert (tag, frame, prot) into the TLB>, fillcolor="#f4f4f4", color="#9a9a9a"];
   emu   [label=<<b>7. Emulate and resume</b><br/>address = frame + offset (real SRAM)<br/>load / store / FPU / atomic; unlock; PC += length>, fillcolor="#dff0d8", color="#4f8a3c"];

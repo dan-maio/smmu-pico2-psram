@@ -4,7 +4,7 @@ subtitle: "Plain-English Technical Abstract: Virtual Memory, POSIX Shell, Multip
 date: "16 December 2026"
 ---
 
-*This copy belongs to `micro-os-tlb-smmu-elf-opt`: paths are relative to that folder, and the OS is built with CMake on µOS++ IIIe SMP, fetched by `scripts/clone-deps.sh` (Section 5.3).*
+*This copy belongs to `micro-os-tlb-smmu-elf-opt-dyn-share`: paths are relative to that folder, and the OS is built with CMake on µOS++ IIIe SMP, fetched by `scripts/clone-deps.sh` (Section 5.3).*
 
 # 1. Executive Summary
 
@@ -27,8 +27,9 @@ C library libunix. The OS places and links it at `exec` (SCL's
 `scl::reloc`). C++ apps of both ISAs get global objects, `new` / `delete`,
 exceptions and RTTI on both roots. Apps share libraries (`.lib` files)
 that `exec` finds from their symbols and links once per process slot into
-flash, among them all of newlib (`libc-arm.lib`, `libc-riscv.lib`)
-(Section 6).
+flash, among them all of newlib (`libc-arm.lib`, `libc-riscv.lib`); a
+self-contained library marked `.unix_share` is instead one global
+fixed-VA SMMU-aliased library per ISA (Section 6).
 
 | Capability | Design | Hardware-Verified Result (250 MHz) |
 |---|---|---|
@@ -110,7 +111,9 @@ wear**.
   `tlb_munmap`, `tlb_mprotect`, `tlb_msync`, `tlb_madvise`, `tlb_vmalloc`,
   `tlb_vfree`, plus **named shared memory** (`tlb_shm_open`/`close`/`unlink`)
   in the global ASID-0 window `0x6FF00000`–`0x6FFFFFFF` (1 MB) visible at the
-  exact same virtual address to all Arm and RISC-V apps.
+  exact same virtual address to all Arm and RISC-V apps. The 15 MB below it
+  (`0x6F000000`–`0x6FEFFFFF`) is reserved for globally shared fixed-VA
+  library data mapped privately per process (Section 6.6).
 
 ## 2.6 Mechanics & Operation Diagram (With a Real Worked Example)
 
@@ -207,7 +210,7 @@ selects `ROOT_RV = 1`):
   threads across both cores (`AFF=0+1`). Launching a RISC-V app takes Core 1
   offline via
   `scheduler::cpu_online(1, false)`, loads the Hazard3 guest supervisor
-  (`rv_sup.bin`, 5.3 KB at `0x2007C000`; its C++ runtime runs from flash at
+  (`rv_sup.bin`, 5,688 B at `0x2007C000`; its C++ runtime runs from flash at
   `0x103F0000`), sets `ARCHSEL = 0x2`, resets Core 1, and
   serves its syscalls/VRAM traps through the shared `0x2007F000` mailbox. When
   the last RISC-V app exits or is killed, Core 1 automatically switches back to
@@ -282,7 +285,7 @@ channels are completely decoupled from CPU count:
 ## 5.1 Everyday Launcher (`shell.sh`)
 
 ```sh
-cd micro-os-tlb-smmu-elf-opt
+cd micro-os-tlb-smmu-elf-opt-dyn-share
 xpm install                          # once: compilers + OpenOCD (Section 5.3)
 scripts/clone-deps.sh                # once: fetch µOS++ (Section 5.3)
 
@@ -552,7 +555,7 @@ ISAs; CMake builds the built-in apps the same way. The main points:
 ```sh
 cd tests/rp2350-unix-mixt/oper     # an example: one C++ source, both ISAs
 make                               # oper-arm.elf (ARM) + oper-riscv.elf (RISC-V)
-cd ../../..                        # back to micro-os-tlb-smmu-elf-opt
+cd ../../..                        # back to micro-os-tlb-smmu-elf-opt-dyn-share
 ./shell.sh --push tests/rp2350-unix-mixt/oper/oper-arm.elf
 ./shell.sh --push tests/rp2350-unix-mixt/oper/oper-riscv.elf
 # rp2350-arm:/# spawn oper-arm.elf oper-riscv.elf
@@ -616,9 +619,10 @@ imports. Nothing is declared ahead of time:
 
 The fixtures (`tests/rp2350-unix-mixt/libs/`): a cycle (`c1`, `c2`,
 `cpp3`), exceptions thrown in one library and caught in another (`cppeh`,
-`ehx`), a library shared by two apps (`shp`, used by `sa` and `sb`), one
-that calls back into its app (`cbk`), libm (`m-arm.lib`, `m-riscv.lib`)
-and newlib. Details: `docs/libraries.md`.
+`ehx`), a per-slot library shared by two apps (`shp`, used by `sa` and
+`sb`), a fixed-VA globally shared library (`shc`, used by `sb`, `cb` and
+`shx`), one that calls back into its app (`cbk`), libm (`m-arm.lib`,
+`m-riscv.lib`) and newlib. Details: `docs/libraries.md`.
 
 # 7. Performance Optimizations & Measured Impact
 
@@ -675,7 +679,7 @@ optimized step by step:
 - **CMSIS-DAP / XV-Link:** The USB debug probe (`0416:5951`) providing both SWD flashing/debugging and a USB-to-UART serial bridge (`/dev/ttyACMx`).
 - **DMA (Direct Memory Access):** RP2350 hardware engine (`0x50000000`) that copies blocks of memory without CPU loops. Channel 0 copies 4 KB swap pages between SRAM and 125 MHz PSRAM at up to 56 MB/s.
 - **FAT32 (Partition 1):** Standard file-system partition on the microSD card storing the seeded `.ELF` apps, user files, and logs (`ls`, `cat`, `write`, `rm`, `--push`, `--pull`).
-- **Guest Supervisor:** A small resident monitor (`rv_sup.bin`, 2.9 KB, or `arm_sup.bin`, 18 KB with the C++ runtime of ARM guests) loaded into top SRAM when Core 1 switches to the opposite ISA; it runs guest apps cooperatively and forwards their syscalls and VRAM traps through the shared `0x2007F000` mailbox.
+- **Guest Supervisor:** A small resident monitor (`rv_sup.bin`, 5,688 B, or `arm_sup.bin`, 19,008 B with the C++ runtime of ARM guests) loaded into top SRAM when Core 1 switches to the opposite ISA; it runs guest apps cooperatively and forwards their syscalls and VRAM traps through the shared `0x2007F000` mailbox.
 - **ISA (Instruction Set Architecture):** The machine-language "vocabulary" a CPU understands (its instructions, registers, and binary encoding). The RP2350 supports two different ISAs on the same silicon: **Arm Thumb-2** (Cortex-M33) and **RISC-V RV32** (Hazard3).
 - **L1 / L2 Page Tables:** Two-level virtual-to-physical translation hierarchy: a 1 KB L1 directory per space points to 2 KB L2 tables (allocated lazily on first touch in PSRAM, `0 B` SRAM overhead), each mapping 1 MB (256 × 4 KB pages).
 - **MMU / SMMU:** Memory Management Unit / Software MMU. Because RP2350 lacks a hardware MMU, `libtlb_smmu` emulates one in software by trapping accesses to `0x60000000`–`0x6FFFFFFF` and translating them in software.

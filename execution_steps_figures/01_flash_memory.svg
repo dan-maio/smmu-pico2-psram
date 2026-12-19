@@ -22,7 +22,7 @@
 <rect x="392" y="265" width="286" height="195" rx="12" ry="12" fill="#FFF4DD" stroke="#C98A1B" stroke-width="2"/>
 <text x="535.0" y="293" font-family="DejaVu Sans,sans-serif" font-size="15" font-weight="bold" fill="#C98A1B" text-anchor="middle">App store @ 0x10400000 (12 MB)</text>
 <text x="535.0" y="317" font-family="DejaVu Sans,sans-serif" font-size="13" font-weight="normal" fill="#1F2937" text-anchor="middle">FK_APP: cached app code+data</text>
-<text x="535.0" y="335" font-family="DejaVu Sans,sans-serif" font-size="13" font-weight="normal" fill="#1F2937" text-anchor="middle">FK_LIBUNIT: linked shared lib</text>
+<text x="535.0" y="335" font-family="DejaVu Sans,sans-serif" font-size="13" font-weight="normal" fill="#1F2937" text-anchor="middle">FK_LIBUNIT per slot / FK_LIBSHARE global fixed-VA</text>
 <text x="535.0" y="353" font-family="DejaVu Sans,sans-serif" font-size="13" font-weight="normal" fill="#1F2937" text-anchor="middle">FK_LIBFILE: .lib copy</text>
 <text x="535.0" y="371" font-family="DejaVu Sans,sans-serif" font-size="13" font-weight="normal" fill="#1F2937" text-anchor="middle">data files (flash put)</text>
 <text x="535.0" y="389" font-family="DejaVu Sans,sans-serif" font-size="13" font-weight="normal" fill="#1F2937" text-anchor="middle">directory (CRC, written last)</text>
@@ -56,8 +56,8 @@
 <rect x="982" y="415" width="156" height="140" rx="12" ry="12" fill="#EAF7EE" stroke="#2E8B57" stroke-width="2"/>
 <text x="1060.0" y="443" font-family="DejaVu Sans,sans-serif" font-size="13" font-weight="bold" fill="#2E8B57" text-anchor="middle">SRAM</text>
 <text x="1060.0" y="467" font-family="DejaVu Sans,sans-serif" font-size="11" font-weight="normal" fill="#1F2937" text-anchor="middle">process table</text>
-<text x="1060.0" y="483" font-family="DejaVu Sans,sans-serif" font-size="11" font-weight="normal" fill="#1F2937" text-anchor="middle">pool 212/164 KB</text>
-<text x="1060.0" y="499" font-family="DejaVu Sans,sans-serif" font-size="11" font-weight="normal" fill="#1F2937" text-anchor="middle">32 VRAM frames</text>
+<text x="1060.0" y="483" font-family="DejaVu Sans,sans-serif" font-size="11" font-weight="normal" fill="#1F2937" text-anchor="middle">SRAM arena 388/344 KB (pool up to 324/280)</text>
+<text x="1060.0" y="499" font-family="DejaVu Sans,sans-serif" font-size="11" font-weight="normal" fill="#1F2937" text-anchor="middle">TLB frames 64 KB floor (up to 97/86)</text>
 <text x="1060.0" y="515" font-family="DejaVu Sans,sans-serif" font-size="11" font-weight="normal" fill="#1F2937" text-anchor="middle">supervisor+mailbox</text>
 <path d="M 330 160 L 370 160" fill="none" stroke="#475569" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arr)"/>
 <path d="M 700 160 L 735 160" fill="none" stroke="#475569" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arr)"/>

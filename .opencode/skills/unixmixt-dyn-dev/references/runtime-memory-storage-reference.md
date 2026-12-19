@@ -3,7 +3,7 @@
 Verified against current `tests/rp2350-unix-lite/main.cpp`, `os_config.json`,
 `tlb_smmu`, `docs/dynamic_design.md` (implemented annotations),
 `docs/psram_flash_apps_design.md`, `docs/libraries.md`, `docs/new_app.md`,
-`docs/PIC.md` and README. Use this as a map; re-check source for changes.
+`PIC.md` and README. Use this as a map; re-check source for changes.
 
 ## 1. Hardware and software MMU
 
@@ -36,11 +36,12 @@ Verified against current `tests/rp2350-unix-lite/main.cpp`, `os_config.json`,
   - RISC-V root: `arm_sup` 20 KB at `0x2007A000`; mailbox `0x2007F000`;
     stack top `0x20080000`.
 - Core kernel data: ARM `.data` at `0x20000000`, `.bss` at `0x20007000`,
-  µOS++ heap 32 KB (`0x20071118..0x20079118`) and boot stack 8 KB
-  (`0x20079118..0x2007b118`); spare ~3.9 KB below top on ARM.
+  ending `0x20071810`; µOS++ heap 32 KB
+  (`0x20071810..0x20079810`) and boot stack 8 KB
+  (`0x20079810..0x2007B810`); spare 2,032 B below `0x2007C000` on ARM.
   RISC-V `.data` around `0x20000290`, `.bss` from `0x20007000`, irq/boot
-  stacks then µOS++ heap from `0x2006c8d0` to `0x2007a000` (~55 KB;
-  self-test peak ~41.6 KB; link requires ≥46 KB).
+  stacks (16 KB) then µOS++ heap from `0x2006D8D0` to `0x2007A000`
+  (50,992 B; self-test peak ~41.6 KB; link requires ≥46 KB).
 - **Dynamic arena** (`s_sram`): `kArenaBytes = (FRAMES_KB +
   SRAM_POOL_KB) * 1024`: ARM 388 KB (97 frames), RISC-V 344 KB
   (86 frames). Pool blocks and TLB frames share it:
@@ -66,7 +67,7 @@ Verified against current `tests/rp2350-unix-lite/main.cpp`, `os_config.json`,
   - guest heap starts fixed, grows via `RV_RPC_HEAP_GROW` up to 4 regions
     borrowed like native (pool then PSRAM heap on ARM), counted/freed at
     process end;
-  - process table entries now ~768 B ARM / 720 B RISC-V (VRAM L1/VMA
+  - process table entries now ~900 B ARM / 852 B RISC-V (VRAM L1/VMA
     tables on demand in PSRAM).
 - **`memstat` / learned sizes:** `memstat` and end-of-self-test print what
   each app used (main stack, second stack, heap) and what next run gets.
@@ -114,7 +115,9 @@ Verified against current `tests/rp2350-unix-lite/main.cpp`, `os_config.json`,
     store reserved scratch (`kFlashScratchOff`); erase on reuse;
   - entry kinds: `FK_APP` (linked app + per-app libs), `FK_DATA` (data
     file), `FK_LIBUNIT` (linked library unit for one slot), `FK_LIBFILE`
-    (raw `.lib` file XIP copy);
+    (raw `.lib` file XIP copy), `FK_LIBSHARE` (global fixed-VA library
+    unit); stale entries with an unreadable header/unknown kind are
+    dropped at boot before cached apps are counted;
   - keys include name/size/CRC32/ISA, dependency units extent+generation,
     slot where applicable, build-id hash of OS/supervisor export tables;
   - one cached instance of an app runs from flash at a time; second
@@ -202,9 +205,10 @@ From `docs/dynamic_design.md` and code annotations:
   on ARM root: 8 KB raw at `0x2007C000`, its libsupc++/DWARF unwinder/flash
   XIP at `0x103F0000`; `rv_sup_fde/unwind-dw2-fde.o` malloc/free renamed
   to no-op allocator.
-- Shared library PIC analysis: `docs/PIC.md` (current default per-slot
-  `-fno-pic` units; ARM could use single-pic-base `r10`/GOT with redesign;
-  RISC-V separate version options; `scl::static` not drop-in).
+- Shared library analysis: `PIC.md` (legacy per-slot `-fno-pic` units,
+  plus implemented `.unix_share`/`FK_LIBSHARE` fixed-VA flavor in §8.8;
+  ARM could use single-pic-base `r10`/GOT with redesign; RISC-V separate
+  version options; `scl::static` not drop-in).
 
 ## 5. Shell commands and useful diagnostics
 

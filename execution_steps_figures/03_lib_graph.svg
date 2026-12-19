@@ -16,7 +16,7 @@
 <text x="980.0" y="98" font-family="DejaVu Sans,sans-serif" font-size="16" font-weight="bold" fill="#7A4FB5" text-anchor="middle">classify</text>
 <text x="980.0" y="122" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1F2937" text-anchor="middle">app_dep[q]: lib imports app</text>
 <text x="980.0" y="139" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1F2937" text-anchor="middle">per-app = app_dep or reaches one</text>
-<text x="980.0" y="156" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1F2937" text-anchor="middle">shared = all others</text>
+<text x="980.0" y="156" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1F2937" text-anchor="middle">shared = all others; .unix_share + marked deps -> global fixed-VA</text>
 <path d="M 370 130 L 420 130" fill="none" stroke="#475569" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arr)"/>
 <path d="M 760 130 L 810 130" fill="none" stroke="#475569" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arr)"/>
 <rect x="60" y="250" width="229.60000000000002" height="38" rx="8" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.5"/>
@@ -30,7 +30,7 @@
 <rect x="330" y="400" width="150" height="54" rx="27.0" ry="27.0" fill="#FFF4DD" stroke="#C98A1B" stroke-width="2"/>
 <text x="405.0" y="432.04" font-family="DejaVu Sans,sans-serif" font-size="14" font-weight="bold" fill="#C98A1B" text-anchor="middle">cbk (per-app)</text>
 <rect x="560" y="400" width="150" height="54" rx="27.0" ry="27.0" fill="#E8F1FB" stroke="#2F6FAB" stroke-width="2"/>
-<text x="635.0" y="432.04" font-family="DejaVu Sans,sans-serif" font-size="14" font-weight="bold" fill="#2F6FAB" text-anchor="middle">shc (shared)</text>
+<text x="635.0" y="432.04" font-family="DejaVu Sans,sans-serif" font-size="14" font-weight="bold" fill="#2F6FAB" text-anchor="middle">shc (global fixed-VA)</text>
 <path d="M 230 320 L 330 317" fill="none" stroke="#475569" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arr)"/>
 <text x="280" y="305" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#475569" text-anchor="middle">imports</text>
 <path d="M 480 317 L 560 317" fill="none" stroke="#475569" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arr)"/>
@@ -47,7 +47,7 @@
 <text x="814" y="322" font-family="DejaVu Sans,sans-serif" font-size="13" font-weight="normal" fill="#334155" text-anchor="start">Outputs in lib_scan_t:</text>
 <text x="814" y="340" font-family="DejaVu Sans,sans-serif" font-size="13" font-weight="normal" fill="#334155" text-anchor="start">- f[], size[], name[], crc[]</text>
 <text x="814" y="358" font-family="DejaVu Sans,sans-serif" font-size="13" font-weight="normal" fill="#334155" text-anchor="start">- dep[q][d], reach[q][d]</text>
-<text x="814" y="376" font-family="DejaVu Sans,sans-serif" font-size="13" font-weight="normal" fill="#334155" text-anchor="start">- app_dep[], shared[], napp</text>
+<text x="814" y="376" font-family="DejaVu Sans,sans-serif" font-size="13" font-weight="normal" fill="#334155" text-anchor="start">- app_dep[], shared[], share[], unit_share[], napp</text>
 <text x="814" y="394" font-family="DejaVu Sans,sans-serif" font-size="13" font-weight="normal" fill="#334155" text-anchor="start">- unit[], nunits, uorder[]</text>
 <text x="814" y="412" font-family="DejaVu Sans,sans-serif" font-size="13" font-weight="normal" fill="#334155" text-anchor="start">- files_lo</text>
 </svg>

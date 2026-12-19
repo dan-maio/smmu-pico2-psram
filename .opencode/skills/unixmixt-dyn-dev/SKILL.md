@@ -24,7 +24,7 @@ planning paragraphs:
 | `scl::reloc`, C++ runtime, native/guest cases | `docs/cpp_apps_design.md`, `docs/elf_combinations.md` |
 | PSRAM app area, flash writer, code cache, data files, store, libraries, µOS++ API | `docs/psram_flash_apps_design.md` (read *as implemented* notes in §9; intro is historical) |
 | Dynamic memory/counts analysis and what is actually implemented | `docs/dynamic_design.md` (only `*Implemented...*` paragraphs apply; most of §5 is still design) |
-| Shared-code/PIC feasibility and two-version strategy | `docs/PIC.md` |
+| Shared-code/PIC feasibility and two-version strategy | `PIC.md` |
 | Full OS shell, SMMU, guest switch, OpenOCD, app-writing handbook | `docs/TLB-SMMU-MIXT.md` |
 | High-level overview/memory/performance/counts | `docs/ABSTRACT.md`, `docs/ABSTRACT_explained.md`, `example.md`, `execution_steps.md` |
 | Host Linux gate | `tests/rp2350-unix-mixt/host/README.md`, `host/unix_host.h` |
@@ -40,15 +40,11 @@ Detailed verified references in this skill:
   library windows, PSRAM heap/swap, app store/code cache/data files,
   libraries, guest supervisors/mailbox/RPC and shell commands.
 
-**Current code/config is authoritative** over stale sentences. Known
-stale spots in historical docs: `docs/psram_flash_apps_design.md` says
-"Nothing here is implemented yet" at the top and "No flash-write code
-exists" in §2 (steps 1–5 are implemented; see §9), `docs/dynamic_design.md`
-says "Nothing here is implemented" in the intro though many §5/§10.5
-items have *Implemented* notes, `shell.sh` header still says 18 built-in
-apps while `BUILTIN_APPS`/README have 20, and a few README limits still
-show older pool-derived numbers. Verify current values with `os_config.json`,
-`cmake/guest-apps.cmake`, maps and `main.cpp` before updating docs.
+**Current code/config is authoritative.** Design docs keep historical
+sections; use their *as implemented* / *Implemented* notes for current
+behavior. `shell.sh` header still says 18 built-in apps (current 20).
+Verify current values with `os_config.json`, `cmake/guest-apps.cmake`,
+maps and `main.cpp` before updating docs.
 
 ## 2. Hard facts
 
@@ -81,7 +77,7 @@ show older pool-derived numbers. Verify current values with `os_config.json`,
   RISC-V. Top reserve: `rv_sup` 8 KB at `0x2007C000` (ARM root) or
   `arm_sup` 20 KB at `0x2007A000` (RISC-V root), mailbox 1 KB at
   `0x2007F000`, supervisor stack top `0x20080000`. ARM µOS++ heap 32 KB
-  + boot stack 8 KB in linker script; RISC-V heap is rest of RAM (~55 KB
+  + boot stack 8 KB in linker script; RISC-V heap is rest of RAM (~50 KB
   at current config, link requires ≥46 KB, self-test peak ~41.6 KB).
 - **SRAM arena:** `frames_kb 128 + sram_pool_kb_root` = **388 KB ARM /
   344 KB RISC-V** (97/86 4 KB frames when pool empty). TLB frames can be
@@ -114,7 +110,7 @@ show older pool-derived numbers. Verify current values with `os_config.json`,
   drop typed UART bytes.
 - **App store:** two 16 KB directory copies + CRC superblocks, 256
   entries of 64 B; extents 4 KB; kinds `FK_APP`, `FK_DATA`, `FK_LIBUNIT`,
-  `FK_LIBFILE`; keys include file CRC/size/ISA/dependency units/build-id
+  `FK_LIBFILE`, `FK_LIBSHARE`; keys include file CRC/size/ISA/dependency units/build-id
   hash. Cached app runs XIP, one instance from flash at a time; another
   `exec` loads into PSRAM app area. Cache hit copies initial `.data` and
   zeros `.bss`; miss links in PSRAM staging and writes flash; data files
@@ -132,7 +128,7 @@ show older pool-derived numbers. Verify current values with `os_config.json`,
   `TLB_MAP_LIB`), mapped copy-on-write per process after
   `tlb_space_init`; `shc` is the test library, `shx` its test app; code
   never runs from VRAM and every writable-data access traps. Current
-  loader is non-PIC `scl::reloc`; see `docs/PIC.md` (section 8.8 for the
+  loader is non-PIC `scl::reloc`; see `PIC.md` (section 8.8 for the
   implemented SMMU-aliased technique) for PIC possibilities and ARM/RISC-V
   two-version strategy.
 - **Dynamic features implemented so far** (check annotations in
@@ -201,7 +197,7 @@ show older pool-derived numbers. Verify current values with `os_config.json`,
 - Source changes alter embedded seed arrays and can move image ends.
   Rebuild both presets; update every current address/count doc figure
   (see `unixmixt-docs-and-tests`).
-- Current `--all` baseline: 20 built-in apps, 58 `.elf` + 34 `.lib` = 90
+- Current `--all` baseline: 20 built-in apps, 58 `.elf` + 34 `.lib` = 92
   seeded files, 20 library test apps, 34 libraries. Built-in list comes
   from `BUILTIN_APPS` in `cmake/guest-apps.cmake`; `--all` also builds
   standalone examples and `libs/`. Verify counts if adding/removing any.

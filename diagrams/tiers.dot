@@ -9,7 +9,7 @@ digraph tiers {
   cpu [label="CPU load/store to 0x60000000+", fillcolor="#e2e8f0"];
   trap [label="MPU / PMP trap -> software MMU handler", fillcolor="#ede9fe"];
   tlb [label="Soft-TLB (32 entries/core, tag ASID+VPN)", fillcolor="#dbeafe"];
-  frames [label="SRAM frames - Tier 1\n32 x 4 KB = 128 KB, hot cache", fillcolor="#bfdbfe"];
+  frames [label="SRAM frames - Tier 1\n64-388 KB ARM / 64-344 KB RV\n(shared arena, floor 16 frames)", fillcolor="#bfdbfe"];
   bitmap [label="Swap bitmap 32 KB\nPSRAM slots first", fillcolor="#dbeafe"];
   pswap [label="PSRAM fast swap - Tier 2\nARM: 5.5 MB slots 0..1407\nRISC-V: 6.5 MB slots 0..1663", fillcolor="#a7f3d0"];
   sswap [label="SD Partition 2 - Tier 3\nslots 1408+ (ARM) / 1664+ (RV)\nto 262,143 (~1 GB total)", fillcolor="#fed7aa"];

@@ -6,12 +6,16 @@ date: "19 December 2026"
 
 # 1. Question and short answer
 
-Today a library file is copied to flash once (`FK_LIBFILE`), but its
-**linked code is still linked once per process slot** (`FK_LIBUNIT`: up to
-`max_procs` = 6 copies). Two apps in the same slot share a unit; apps in
-different slots do not. The globals of a unit live in that slot's 64 KB
-PSRAM library window, and the unit's code is linked specifically for those
-addresses.
+Today a library file is copied to flash once (`FK_LIBFILE`). For an
+ordinary library, its **linked code is still linked once per process slot**
+(`FK_LIBUNIT`: up to `max_procs` = 6 copies). Two apps in the same slot
+share a unit; apps in different slots do not. The globals of a unit live
+in that slot's 64 KB PSRAM library window, and the unit's code is linked
+specifically for those addresses. A self-contained library marked with
+`.unix_share` instead uses the implemented global fixed-VA flavor
+(`FK_LIBSHARE`, Section 8.8): one flash code copy for every slot and
+private copy-on-write VRAM data at fixed VAs per process, at the cost of
+an SMMU trap on every writable-data access.
 
 The question analysed here is whether the RP2350 UnixMixt OS, its SMMU
 architecture (`libtlb_smmu`) and its SCL loader can instead keep **one
@@ -80,7 +84,8 @@ From `docs/libraries.md` and `tests/rp2350-unix-lite/main.cpp`:
 |---|---|---|---|
 | `FK_LIBFILE` | file name, size, CRC | The `.lib` file exactly as on the card | Yes: one copy per library file and ISA |
 | `FK_LIBUNIT` | library file CRCs, imported unit extents/generations, **slot**, minus in-use pinning | Code, sorted `.ARM.exidx`, export table, initial globals image; linked for one slot's run addresses | **No**: one unit per slot; `reserved[0] = slot + 1` |
-| `FK_APP` | app file, library CRCs, unit refs, OS build; slot if it uses units | The app and its per-app libraries, linked together | Per app; bound to a slot when it uses units |
+| `FK_LIBSHARE` | library file CRCs, imported unit extents/generations, ISA/build/share flavor; **no slot** | Code, sorted `.ARM.exidx`, export table, page-aligned initial data template, fixed `share_va` | Yes: one global entry per ISA/root build (`.unix_share` flavor, Section 8.8) |
+| `FK_APP` | app file, library CRCs, unit refs, OS build; slot if it uses per-slot units | The app and its per-app libraries, linked together | Per app; bound to a slot when it uses per-slot units, global (`slot = 0`) when all its shared units are `FK_LIBSHARE` |
 
 A slot's library window is:
 
@@ -119,8 +124,8 @@ The raw `.lib` file is already one flash copy; what is duplicated is the
 units, each with its own code and its own export table. In the built-in
 test set (`--all`: 58 apps, 34 libraries) this is still well inside the
 12 MB app store, but the duplication is real and grows with the number of
-slots and large libraries. (`libc-arm.lib` alone is 215 KB as a file,
-about 122 KB of code and about 5 KB of globals.)
+slots and large libraries. (`libc-arm.lib` alone is 215,408 B = 210 KB
+as a file, about 122 KB of code and about 5 KB of globals.)
 
 ## 2.3 Limits that shape any replacement
 
@@ -986,7 +991,7 @@ A shared-code version needs at least:
 
 | Area | Change |
 |---|---|
-| Store kinds | Add a global code kind (e.g. `FK_LIBCODE`, hypothetical) or split `FK_LIBUNIT` into a global code part and a slot-local state part; keep `FK_LIBFILE` for raw card files |
+| Store kinds | Add a global code kind — implemented as `FK_LIBSHARE` (5) in §8.8 — or split `FK_LIBUNIT` into a global code part and a slot-local state part; keep `FK_LIBFILE` for raw card files |
 | Keys | Global code key = member files + imported global code entries + OS build + ISA; remove slot from code key. Slot-local state is not a flash object unless initial data is stored in the code entry |
 | Export table | Symbol entries must distinguish functions (fixed global code address) from data (per-slot block-relative address or per-slot export table), and include dependency/version info |
 | Pinning/eviction | A global code entry is pinned by any live unit/app in any slot; dropping it invalidates/drops all bound apps/units across slots; a slot window range is freed when its process ends |
@@ -1432,8 +1437,8 @@ or a base register to indirect to per-slot addresses:
    `0x6F000000`–`0x6FEFFFFF` area (15 MB) or another reserved range below
    `0x6FF00000`; it must be reserved from the app auto-`mmap` allocator
    and checked against `MAP_FIXED`. **Implemented as this default range
-   (`TLB_LIB_FIXED_BASE`/`SIZE`, `TLB_MAP_LIB`) in the sibling `-share`
-   copy; see 8.8.**
+   (`TLB_LIB_FIXED_BASE`/`SIZE`, `TLB_MAP_LIB`) in this `-share` copy;
+   see 8.8.**
 2. Link the library **once** for:
    - a single fixed flash code/rodata address (the extent where the global
      code entry will be written), and
@@ -1678,8 +1683,8 @@ on every writable-data access, not a lack of page-table functionality.
 
 ## 8.8 Implemented in this tree
 
-The technique above is implemented in the sibling copy
-`micro-os-tlb-smmu-elf-opt-dyn-share/` (branch
+The technique above is implemented in this copy
+(`micro-os-tlb-smmu-elf-opt-dyn-share/`, branch
 `micro-os-tlb-smmu-elf-opt-dyn-share`) on top of the dyn branch:
 
 - **SMMU fixed-VA window:** `tlb_smmu/include/tlb_smmu/posix.h` defines
@@ -1729,8 +1734,9 @@ The technique above is implemented in the sibling copy
   fixed-VA units cache globally, and maps one shared unit in two fresh
   `tlb_space_t`s to prove private writes and an unchanged flash template.
   The host portability gate (`make -C tests/rp2350-unix-mixt/host test`)
-  passes 41/41; both `arm` and `riscv` CMake presets build. No board
-  timing run was made in this copy.
+  passes 41/41; both `arm` and `riscv` CMake presets build; board
+  functional `--test` runs have been executed on this copy (no dedicated
+  trap-cost timing benchmark yet).
 
 **Remaining limits in this implementation:** the initial data image of
 a marked unit must fit the 64 KB slot window minus the 528-byte header
@@ -1840,10 +1846,11 @@ A staged plan minimises risk and produces useful go/no-go evidence:
     `TLB_MAP_ANON|PRIVATE|FIXED`; patch `__unix_sys` with `tlb_write`;
     run two slots on both roots and measure accesses/guest cost. Use this
     only to validate cold/state-light viability; do not move libc/hot
-    libraries onto this path without measurements. **Implemented in the
-    sibling `-share` copy with the `.unix_share` marker, `FK_LIBSHARE`
+    libraries onto this path without measurements. **Implemented in
+    this `-share` copy with the `.unix_share` marker, `FK_LIBSHARE`
     global store entry, fixed-VA mapping and tests; see 8.8 (host/build
-    verified, board timing still to be measured).**
+    and board functional tests verified; trap timing still to be
+    measured).**
 
 Acceptance tests for any future implementation should include: two slots
 running the same library concurrently with different globals; a library
@@ -1855,20 +1862,21 @@ write only at code provisioning; and a size/performance comparison against
 the current per-slot units. For the SMMU-aliased variant also measure
 native trap cost, guest RPC cost, page-in/swap and SRAM-frame pressure.
 Test the ARM and RISC-V versions for their own chosen PIC/legacy flavors.
-All board runs remain the user's test step; this analysis made no runtime
-changes and ran only host toolchain checks.
+The analysis itself made no runtime changes and ran only host toolchain
+checks; board functional tests for the implemented `-share` copy are noted in
+§8.8.
 
 # 11. Decision summary
 
 | Question | Decision / recommendation |
 |---|---|
-| Keep one code copy per slot for now? | **Yes** for both ISAs; current `scl::reloc` per-slot units are the supported model |
+| Keep one code copy per slot for now? | **Yes** for ordinary libraries on both ISAs; current `scl::reloc` per-slot units remain the default, while marked `.unix_share` cold/state-light libraries use the implemented global fixed-VA `FK_LIBSHARE` flavor (Section 8.8) |
 | Use `scl::static` for global sharing? | **No**; wrong model (full RAM copy, main GOT patching, hosted containers, ARM/ET_DYN only) |
 | Can ARM do it later? | **Yes, with a designed ABI and loader/store change**: single-pic-base `r10` (or `r9`), slot-wide GOT base with fixed offsets/monolithic bundle, extended `scl::reloc`/new loader, fixed-register invariant across OS/runtime/supervisor, per-slot GOT/data relocation, careful C++ metadata |
 | Can RISC-V do it now? | **Not with the stock toolchain/standard PIC.** A separate RISC-V version can use: (A) a custom base-register GOT ABI (compiler/rewriter + rebuilt runtime; matches ARM capability), (B) limited `gp` small-data (±2 KB; not libc/general), (C) explicit context-pointer/stateless code (works today; source contract), or (D) stay per-slot (current model) |
 | Two versions with different PIC methods? | **Yes.** `name-arm.lib` and `name-riscv.lib` are already independent builds; each ISA can have its own flags/loader/flash entry/register convention. Mark the flavor in each library (e.g. ELF note + store key) if PIC and legacy per-slot flavors coexist, and dispatch by `e_machine` + flavor. Code is still shared only within the same ISA/version/root build, never across ARM and RISC-V |
-| Does the SMMU help? | **Yes, functionally, via a separate technique; no for speed.** VRAM is software-emulated for data only and code cannot run there. But the real per-ASID `tlb_space_t`/`tlb_mmap_in` CoW implementation can map fixed library data VAs to private frames in every slot (Section 8), allowing non-PIC code to be linked once on both ISAs. Every writable-data access traps (~2.1 µs native TLB hit; guest RPC/more), so it is only for cold/state-light libraries or compatibility experiments, not libc/hot libraries |
+| Does the SMMU help? | **Yes, functionally, via a separate technique; no for speed.** VRAM is software-emulated for data only and code cannot run there. The real per-ASID `tlb_space_t`/`tlb_mmap_in` CoW implementation maps fixed library data VAs to private frames in every slot (Section 8), allowing non-PIC code to be linked once on both ISAs; this is implemented as the `.unix_share`/`FK_LIBSHARE` flavor (Section 8.8). Every writable-data access traps (~2.1 µs native TLB hit; guest RPC/more), so it is only for cold/state-light libraries or compatibility experiments, not libc/hot libraries |
 | Narrow alternative? | **Stateless/context-pointer libraries** (no writable globals, state passed by pointer) can share code on both ISAs after source/API changes, but that is not the general `.lib` model; on RISC-V it is the least invasive sharing option |
 | What must change if ARM pilot succeeds? | Build flags, loader relocation/GOT support, new global code store entry/key/pinning, export metadata, `lib_hdr_t`/guest mailbox, window/GOT budget, fixed-register runtime/supervisor rebuild, C++ exception/typeinfo policy, tests/benchmarks |
 | What must change for a RISC-V shared version? | For general libraries: custom base-register PIC ABI/codegen + relocation/loader plugin + rebuilt newlib/libm/libgcc + runtime/supervisor register preservation; for small/stateless libraries: context-pointer or GP-small-data contract and build/loader flavor marker |
-| What would the SMMU-aliased technique change? | Linker/store: one global link per library at fixed flash code + fixed VRAM data VAs and a shared read-only data template; loader: create/map fixed VMAs in `p->space` with `tlb_mmap_in(TLB_MAP_FIXED|PRIVATE|DIRECT/ANON)` and `tlb_write` patches after `tlb_space_init`; reserve fixed VA range; guest fixed `__unix_sys`/API pointer bridge; keep app-importing libs per-app; no PIC compiler/ABI change; performance measured before use. **Status in the sibling `-share` copy: implemented for marked cold/state-light libraries (`FK_LIBSHARE`, `TLB_MAP_LIB`, `.unix_share`, tests); see 8.8** |
+| What would the SMMU-aliased technique change? | Linker/store: one global link per library at fixed flash code + fixed VRAM data VAs and a shared read-only data template; loader: create/map fixed VMAs in `p->space` with `tlb_mmap_in(TLB_MAP_FIXED|PRIVATE|DIRECT/ANON)` and `tlb_write` patches after `tlb_space_init`; reserve fixed VA range; guest fixed `__unix_sys`/API pointer bridge; keep app-importing libs per-app; no PIC compiler/ABI change; performance measured before use. **Status in this `-share` copy: implemented for marked cold/state-light libraries (`FK_LIBSHARE`, `TLB_MAP_LIB`, `.unix_share`, tests); see 8.8** |

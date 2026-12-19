@@ -131,7 +131,7 @@ Native apps: OS exports `malloc/free/calloc/realloc`, `new`/`delete` forms,
 exceptions/RTTI (`__cxa_*`, `__gxx_personality_*`, typeinfo), `__unix_exit`,
 `__errno`, mem/string helpers, math `sinf cosf logf sqrtf log` (ARM root via
 `g_app_exports`/`g_lib_exports`; RISC-V runtime with frame symbols); ARM
-root native also µOS++ export table `g_uos_exports` (660 symbols, +72 KB
+root native also µOS++ export table `g_uos_exports` (661 symbols, +72 KB
 flash; tied to kernel build; no µOS++ API on RISC-V root/guests).
 Guests: same class from `arm_sup` / `rv_sup`; guest math from
 `m-arm.lib`/`m-riscv.lib` (or explicit library), not `-lm` in app.
@@ -155,6 +155,6 @@ newlib and `m-*` math built by `libs/Makefile` special rules.
 | Imports | OS/supervisor or other same-ISA library; app-defined imports -> linked with app; cycles one unit |
 | Math | don't link `-lm` into general lib; guest `m-isa.lib`, native OS math |
 | C++ | no-EH flags default; EH requires `-fexceptions -frtti`; RISC-V needs `app_elf_eh.ld` + crtbegin/crtend and localize `__dso_handle` |
-| Placement | files cached `FK_LIBFILE`; shared unit per slot `FK_LIBUNIT` code XIP + globals in 64 KB PSRAM window; per-app libs with app; second slot instance same app uses PSRAM mode |
+| Placement | files cached `FK_LIBFILE`; per-slot shared unit `FK_LIBUNIT` code XIP + globals in 64 KB PSRAM window; marked `.unix_share` self-contained library is one global `FK_LIBSHARE` (code XIP + data template, private fixed-VA mapping in `0x6F000000`–`0x6FEFFFFF`); per-app libs with app; second slot instance same app uses PSRAM mode |
 | Newlib | `libc-arm.lib` / `libc-riscv.lib` built from newlib-nano objects, allocator/syscall shim, `__errno` from OS; imports `malloc/free/calloc/realloc`, `__errno`, `__unix_exit`, `__unix_sys` (ARM also `__aeabi_unwind_cpp_pr0`); `calls.sh` checks ARM short calls |
 | Host | all fixture sources must build as Linux `.so` and pass host gate |

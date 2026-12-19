@@ -22,7 +22,7 @@ test bookkeeping). Read `unixmixt-dyn-dev` first for build/config rules.
   ARM/RISC-V native/guest combinations and limits.
 - `docs/psram_flash_apps_design.md` — PSRAM app area, flash cache/data
   files/store/libraries (see implemented §9 notes).
-- `docs/PIC.md` — shared-code PIC constraints/two-version analysis; do not
+- `PIC.md` — shared-code PIC constraints/two-version analysis; do not
   switch the loader to PIC/Scl static as a side effect.
 - `tests/rp2350-unix-mixt/host/README.md`, `host/unix_host.h` — Linux
   portability shim and gate.
@@ -159,12 +159,17 @@ Reference sources in the tree:
   `--localize-symbol=__dso_handle`; test both ISAs and native/guest cases.
 - Runtime placement: library files copied to flash `FK_LIBFILE`; shared
   units `FK_LIBUNIT` linked per slot (code XIP in store, globals in slot's
-  64 KB PSRAM window); per-app libraries linked with app extent/globals;
-  `lib ls`/`lib rm NAME`; first app/library changed invalidates dependent
-  units/apps; same export name in two libs first found wins (keep distinct).
+  64 KB PSRAM window); a self-contained library carrying a non-empty
+  `.unix_share` section becomes one global `FK_LIBSHARE` per ISA: flash
+  code XIP + page-aligned data template, writable data mapped privately
+  at fixed VRAM VA `0x6F001000+` in `0x6F000000`–`0x6FEFFFFF`
+  (`docs/libraries.md` §"Globally shared fixed-VA flavor"); per-app
+  libraries linked with app extent/globals; `lib ls`/`lib rm NAME`; first
+  app/library changed invalidates dependent units/apps; same export name
+  in two libs first found wins (keep distinct).
 - Host gate builds every fixture as Linux `.so` from same sources and
   links test apps; guard target-only code (e.g. newlib shim).
-- PIC/shared-code alternatives: see `docs/PIC.md`. Do not change `.lib`
+- PIC/shared-code alternatives: see `PIC.md`. Do not change `.lib`
   ABI, loader or link flags to PIC unless explicitly requested.
 
 ## 4. CMake / Makefile integration (summary)
@@ -212,10 +217,10 @@ Reference sources in the tree:
    `unixmixt-docs-and-tests` skill; update docs/figures/PDFs.
 7. **Python host tools:** `python3 -m py_compile tests/rp2350-unix-mixt/*.py`
    for edited scripts; `git diff --check` on text files only.
-8. **Board (user-run):** provide
+8. **Board (user-run unless explicitly authorized):** provide
    `./shell.sh --root arm --test`, `./shell.sh --root riscv --test`, or
    `--mux` + `exec app.elf`; close other serial readers; focus pane in
-   `--mux` for key input; don't claim board pass without user output.
+   `--mux` for key input; when explicitly authorized run and report actual output/logs, otherwise don't claim board pass without user output.
 
 ## 6. Known traps
 

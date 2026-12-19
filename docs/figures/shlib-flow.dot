@@ -1,21 +1,21 @@
 // exec of an app that uses libraries: from its undefined symbols to a running process.
 digraph shlibflow {
   graph [rankdir=TB, fontname="DejaVu Sans", nodesep=0.3, ranksep=0.25, bgcolor=white,
-         label="exec: libraries found by symbol, shared per slot, linked with the app when they import from it", labelloc=t, fontsize=14];
+         label="exec: libraries found by symbol; per-slot FK_LIBUNIT or global fixed-VA FK_LIBSHARE (.unix_share); app-importing libs linked with the app", labelloc=t, fontsize=14];
   node  [shape=box, style="rounded,filled", fontname="DejaVu Sans", fontsize=10.5, margin="0.16,0.06"];
   edge  [fontname="DejaVu Sans", fontsize=9.5, color="#666666"];
 
   rd    [label=<<b>exec app</b>: the app file read into the PSRAM app area, a slot chosen>, fillcolor="#dbe9f6", color="#4a78a8"];
-  hit   [label=<<b>cached for this slot?</b><br/>same file and OS build, its units live,<br/>every library file unchanged (CRC)>, shape=diamond, fillcolor="#f4f4f4", color="#9a9a9a"];
+  hit   [label=<<b>cached for this slot?</b> (or global slot 0<br/>if all shared units are FK_LIBSHARE)<br/>same file/build, units live, files unchanged>, shape=diamond, fillcolor="#f4f4f4", color="#9a9a9a"];
   miss  [label=<<b>1. Missing</b>: the app's undefined symbols the OS (or arm_sup) does not give>, fillcolor="#dbe9f6", color="#4a78a8"];
   files [label=<<b>2. Library files</b> of the app's ISA on the card (*-arm.lib / *-riscv.lib, at most 24),<br/>each from its flash copy (FK_LIBFILE), made the first time>, fillcolor="#f6dede", color="#a84a4a"];
   clos  [label=<<b>3. Closure</b>: each missing name from the first file that defines it,<br/>then that file's own imports, the same way (at most 15 libraries)>, fillcolor="#dbe9f6", color="#4a78a8"];
-  cls   [label=<<b>4. Classify</b>: a library that imports from the app, and every library that<br/>reaches one, is <b>per app</b>; the others are <b>shared</b>. Cycles make <b>units</b>>, fillcolor="#fff6c8", color="#b39400"];
-  units [label=<<b>5. Shared units</b>, dependencies first: found in the store for this slot,<br/>or linked now (code in flash, globals at a fixed place of the slot's window)>, fillcolor="#dff0d8", color="#4f8a3c"];
+  cls   [label=<<b>4. Classify</b>: app-importing libs (and those reaching one) are <b>per app</b>;<br/>others are <b>shared</b>. Marked .unix_share self-contained units become<br/><b>global fixed-VA FK_LIBSHARE</b>; cycles make one <b>unit</b>>, fillcolor="#fff6c8", color="#b39400"];
+  units [label=<<b>5. Shared units</b>, dependencies first: per-slot FK_LIBUNIT (code flash, globals in slot window)<br/>or global FK_LIBSHARE (code XIP + page-aligned data template, fixed share_va at 0x6F001000+)>, fillcolor="#dff0d8", color="#4f8a3c"];
   app   [label=<<b>6. The app</b> + its per-app libraries as one group (the app last):<br/>imports go to the OS, then the units, then the group>, fillcolor="#dff0d8", color="#4f8a3c"];
-  wr    [label=<<b>7. Written</b>: the app's extent (FK_APP, bound to the slot, lists its units)>, fillcolor="#f6dede", color="#a84a4a"];
-  unc   [label=<<b>No app store, or a step failed</b>: the same classes, linked in the<br/>PSRAM app area for this run only (shared ones as one group, globals in the window)>, fillcolor="#fbe5cc", color="#c07a24"];
-  setup [label=<<b>8. Start</b>: the units' globals copied into the window, the app's into its block;<br/>the window header lists every library's constructors and unwind table>, fillcolor="#dff0d8", color="#4f8a3c"];
+  wr    [label=<<b>7. Written</b>: the app's extent (FK_APP; slot-bound if it uses FK_LIBUNIT,<br/>global slot 0 if all shared units are FK_LIBSHARE)>, fillcolor="#f6dede", color="#a84a4a"];
+  unc   [label=<<b>No app store, or a step failed</b>: marker ignored; linked in the PSRAM app area<br/>for this run only (per-slot shared group + window globals)>, fillcolor="#fbe5cc", color="#c07a24"];
+  setup [label=<<b>8. Start</b>: per-slot globals copied into the window; FK_LIBSHARE data mapped at fixed VA CoW<br/>after tlb_space_init + fixed __unix_sys page patched; header lists ctors/unwind>, fillcolor="#dff0d8", color="#4f8a3c"];
   run   [label=<<b>9. Run</b>: library constructors (dependencies first), the app's,<br/>main; at exit the app's destructors, then the libraries' in reverse>, fillcolor="#e8dff5", color="#7a5aa8"];
 
   rd -> hit;

@@ -11,7 +11,7 @@ digraph fault {
   s3 [label="3. Handler decodes instruction (load/store, size, VA, PC)\ntakes SIO spinlock 31, finds process space / ASID", fillcolor="#ede9fe"];
   s4 [label="4. Soft-TLB lookup in SRAM\nset = (VPN ^ VPN>>4 ^ ASID) & 15, tag = (ASID << 16) | VPN", fillcolor="#dbeafe"];
   s5 [label="5. Miss: walk L1 (SRAM) -> lazy L2 (PSRAM) -> PTE", fillcolor="#d1fae5"];
-  s6 [label="6. Page not present: allocate one of 32 SRAM frames.\nIf full: Clock-LRU victim -> shoot down both cores' TLBs,\nwrite dirty victim to PSRAM or SD swap", fillcolor="#fef3c7"];
+  s6 [label="6. Page not present: allocate one of the SRAM arena frames (floor 16; up to 97 ARM / 86 RV).\nIf full: Clock-LRU victim -> shoot down both cores' TLBs,\nwrite dirty victim to PSRAM or SD swap", fillcolor="#fef3c7"];
   s7 [label="7. Fill new SRAM frame: zero (ANON), read back from\nPSRAM/SD swap, or copy from flash (DIRECT/CoW)", fillcolor="#d1fae5"];
   s8 [label="8. Insert (ASID, VPN, frame, prot) into soft-TLB", fillcolor="#dbeafe"];
   s9 [label="9. Handler performs the load/store itself on\nframe_base + page_offset; advances PC; unlocks; returns", fillcolor="#dcfce7"];

@@ -110,37 +110,36 @@ def column(svg, x, y, w, title, regions, end_addr, addr_w=88):
 # ---------------------------------------------------------------- memory maps
 def mem_sram():
     s = Svg(820, 700)
-    s.text(410, 24, "SRAM (512 KB at 0x20000000): the OS's data and the process pool", 14, weight="bold")
+    s.text(410, 24, "SRAM (520 KB at 0x20000000; lower 512 KB used, top 8 KB untouched): OS data, supervisors, arena", 13, weight="bold")
     arm = [
-        ("0x20000000", 30, "os", [".data / .bss of the OS"]),
-        ("0x20007000", 112, "vm", ["TLB page frames (s_frames)", "128 KB: 32 frames of 4 KB",
-                                   "hold the resident VRAM pages"]),
-        ("0x20027000", 150, "app", ["SRAM pool (s_pool) 184 KB", "one block per process:",
-                                    "globals + heap + main stack", "(+ code without PSRAM);",
-                                    "2nd-thread stacks, rx / tx buffer"]),
-        ("0x20055000", 64, "os", ["rest of .bss: process table", "6 x 3,088 B, TLB, buffers"]),
-        ("0x2006D9A0", 52, "os", ["µOS++ heap 32 KB", "(the shell's 16 KB stack)"]),
-        ("0x200759A0", 26, "os", ["boot stack 8 KB"]),
-        ("0x200779A0", 52, "free", ["free 25 KB"]),
-        ("0x2007E000", 30, "guest", ["rv_sup 4 KB", "(RISC-V guests on Core 1)"]),
-        ("0x2007F000", 30, "guest", ["mailbox 1 KB + rv_sup stack 3 KB"]),
+        ("0x20000000", 30, "os", [".data + hot MMU + flash writer + pad: 28 KB"]),
+        ("0x20007000", 200, "vm", ["SRAM arena s_sram: 388 KB (97 x 4 KB)",
+                                   "TLB frames (min 64 KB / 16 frames) + process pool",
+                                   "(up to 324 KB ARM): blocks for globals,",
+                                   "heap, main stack, 2nd-thread stack, rx/tx"]),
+        ("0x20068000", 40, "os", ["other .bss + s_procs[6] (900 B each)",
+                                  "tlb_g, stacks, cache/store state"]),
+        ("0x20071810", 34, "os", ["µOS++ heap 32 KB (.heap)"]),
+        ("0x20079810", 26, "os", ["boot stack 8 KB (.stack)"]),
+        ("0x2007B810", 20, "free", ["spare 2,032 B"]),
+        ("0x2007C000", 34, "guest", ["rv_sup 8 KB (uses 5,688 B)"]),
+        ("0x2007F000", 30, "guest", ["mailbox 1 KB + guest stack 3 KB"]),
     ]
     rv = [
-        ("0x20000000", 40, "os", [".data / .bss of the OS"]),
-        ("0x2000A6C0", 140, "app", ["SRAM pool (s_pool) 164 KB", "one block per process:",
-                                    "globals + heap + main stack", "(+ code without PSRAM);",
-                                    "2nd-thread stacks, rx / tx buffer"]),
-        ("0x200336C0", 30, "os", ["process table 6 x 3,040 B, ..."]),
-        ("0x2003A000", 112, "vm", ["TLB page frames (s_frames)", "128 KB: 32 frames of 4 KB"]),
-        ("0x2005A000", 64, "os", ["rest of .bss,", "irq + boot stacks (16 KB)"]),
-        ("0x2006F050", 60, "os", ["µOS++ heap 44 KB", "(the rest of RAM)"]),
-        ("0x2007A000", 70, "guest", ["arm_sup 20 KB", "(ARM guests on Core 1,", "their C++ runtime)"]),
-        ("0x2007F000", 30, "guest", ["mailbox 1 KB + arm_sup stack 3 KB"]),
+        ("0x20000000", 40, "os", [".data / .bss + stacks: OS data, tlb_g"]),
+        ("0x2000D000", 190, "vm", ["SRAM arena s_sram: 344 KB (86 x 4 KB)",
+                                   "TLB frames (min 64 KB / 16 frames) + process pool",
+                                   "(up to 280 KB RISC-V): blocks for globals,",
+                                   "heap, main stack, 2nd-thread stack, rx/tx"]),
+        ("0x20063000", 30, "os", ["rest of .bss + tlb_g, buffers"]),
+        ("0x200698D0", 34, "os", ["irq stack 8 KB + boot stack 8 KB"]),
+        ("0x2006D8D0", 60, "os", ["µOS++ heap ~50 KB (to 0x2007A000)"]),
+        ("0x2007A000", 70, "guest", ["arm_sup 20 KB (uses 19,008 B),", "mailbox 1 KB + 3 KB stack"]),
     ]
     column(s, 120, 70, 270, "ARM root", arm, "0x20080000")
     column(s, 530, 70, 270, "RISC-V root", rv, "0x20080000")
     s.text(410, 655, "The OS's code runs from flash (only libtlb_smmu's hot code is in SRAM). "
-           "Up to 6 processes share the pool (step 2).", 11, fill="#555")
+           "TLB frames and the process pool share one arena dynamically; up to 6 processes.", 11, fill="#555")
     legend(s, 150, 684, ["os", "app", "vm", "guest", "free"])
     s.save("mem-sram")
 
@@ -161,7 +160,7 @@ def mem_psram():
         ("512 KB", 50, "app", ["app area 512 KB (cached)", "the same split"]),
         ("1 MB", 50, "app", ["library data windows (cached)", "64 KB x max_procs, 512 KB"]),
         ("1.5 MB", 260, "vm", ["swap tier 6.5 MB (uncached, DMA)", "1,664 slots",
-                               "(no heap area: native RISC-V", "apps have no heap)"]),
+                               "(no PSRAM heap area: RISC-V", "heaps stay in the SRAM pool)"]),
     ]
     column(s, 110, 70, 270, "ARM root", arm, "8 MB")
     column(s, 520, 70, 270, "RISC-V root", rv, "8 MB")
@@ -185,9 +184,9 @@ def mem_flash():
     store = [
         ("0x10400000", 34, "store", ["directory, copy A 16 KB"]),
         ("0x10404000", 34, "store", ["directory, copy B 16 KB"]),
-        ("0x10408000", 56, "app", ["app code cache: an extent per app", "header, code, globals image"]),
-        ("", 56, "app", ["its libraries' code,", "linked with that app"]),
-        ("", 50, "store", ["data files (flash put)", "XIP pointer or VRAM view"]),
+        ("0x10408000", 56, "app", ["FK_APP app code cache: extent per app", "header, code, globals image"]),
+        ("", 56, "app", ["FK_LIBUNIT per slot / FK_LIBSHARE global", "fixed-VA library code + data template"]),
+        ("", 50, "store", ["FK_LIBFILE copies + FK_DATA data files", "XIP pointer or VRAM view"]),
         ("", 60, "free", ["free 4 KB sectors"]),
     ]
     column(s, zx, zy, zw, "the app store, in detail", store, "0x10FFFFFF")
@@ -203,17 +202,17 @@ def mem_vram():
     s = Svg(820, 420)
     s.text(410, 24, "VRAM (the 256 MB window at 0x60000000: trapped, per ASID)", 14, weight="bold")
     vram = [
-        ("0x60000000", 230, "vm", ["private to each process (its ASID)", "mmap, sys_vmalloc, .vram_bss",
-                                   "(the self-test's 16 MB .vram_bss too)",
-                                   "flash data files mapped",
-                                   "read-only (sys_flash_mmap)"]),
+        ("0x60000000", 180, "vm", ["private to each process (its ASID): 240 MB auto",
+                                   "mmap, sys_vmalloc, .vram_bss, flash data files"]),
+        ("0x6F000000", 50, "vm", ["fixed-VA library data: 15 MB (0x6F000000-0x6FEFFFFF)",
+                                  "__unix_sys page @0x6F000000; .unix_share CoW data @0x6F001000+"]),
         ("0x6FF00000", 50, "vm", ["shared memory 1 MB (shm_open)", "all apps, ASID 0"]),
     ]
     column(s, 130, 70, 290, "virtual addresses", vram, "0x70000000")
     # backing chain
     bx = 540
     s.text(bx + 110, 82, "where a page lives", 13, weight="bold")
-    boxes = [("vm", ["SRAM frames", "32 x 4 KB, resident"]), ("vm", ["PSRAM swap tier", "5.5 / 6.5 MB, DMA ~71-89 µs"]),
+    boxes = [("vm", ["SRAM frames", "64-388 KB (16-97 frames)"]), ("vm", ["PSRAM swap tier", "5.5 / 6.5 MB, DMA ~71-89 µs"]),
              ("store", ["SD card partition 2", "1 GB, ~1-2 ms a page"])]
     y = 100
     for i, (k, l) in enumerate(boxes):
@@ -258,7 +257,7 @@ def va_bits():
     s.text(410, yb + 38, "VPN = (va - 0x60000000) >> 12   (16 bits: 0..65535)   example: 0x0205 (page 517)",
            11.5, mono=True)
     s.rect(160, yb + 56, 500, 50, "free", rx=4, dash=False)
-    s.text(410, yb + 76, "0x60000000 - 0x6FEFFFFF: private to the process (ASID 1..65535)", 11.5, mono=True)
+    s.text(410, yb + 76, "0x60000000 - 0x6FEFFFFF: private (240 MB auto + 15 MB fixed-VA libs)", 11.5, mono=True)
     s.text(410, yb + 95, "0x6FF00000 - 0x6FFFFFFF: global shared memory (ASID 0)", 11.5, mono=True)
     s.save("va-bits")
 

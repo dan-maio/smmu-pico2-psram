@@ -19,8 +19,8 @@ digraph overview {
   }
   subgraph cluster_sram {
     label="SRAM 520 KB"; style="rounded,filled"; fillcolor="#eff6ff"; color="#3b82f6";
-    tbl [label="Process table 6\n+ pool 204 KB", fillcolor="#dbeafe"];
-    frames [label="Frames 32 x 4 KB\nlive VRAM pages", fillcolor="#bfdbfe"];
+    tbl [label="Process table 6\n+ SRAM arena/pool", fillcolor="#dbeafe"];
+    frames [label="SRAM frames (floor 64 KB,\nup to 97/86 idle)", fillcolor="#bfdbfe"];
     mmu [label="MMU state: TLB,\nL1, swap bitmap", fillcolor="#dbeafe"];
   }
   subgraph cluster_psram {

@@ -102,17 +102,18 @@ editing the JSON triggers reconfigure. Missing/non-numeric values fail.
   - RISC-V `unix_rv.ld`: `__flash_image_end ≤ __os_app_store_base`;
     `_Heap_Begin + 46K ≤ _Heap_Limit` (µOS++ heap must keep ≥46 KB).
 - Current `--all` memory/image baseline (verified from maps/build):
-  - ARM root: RAM ends `0x2007C000`; µOS++ heap `.heap` at
-    `0x20071118` +`0x8000` (32 KB), stack +`0x2000`; `rv_sup` 8 KB at
-    `0x2007C000`; mailbox `0x2007F000`; stack top `0x20080000`;
+  - ARM root: RAM ends `0x2007C000`; `.bss` ends `0x20071810`; µOS++
+    heap `.heap` `0x20071810` +`0x8000` (32 KB), boot stack `0x20079810`
+    +`0x2000` to `0x2007B810` (2,032 B spare to `0x2007C000`); `rv_sup`
+    8 KB at `0x2007C000`; mailbox `0x2007F000`; stack top `0x20080000`;
     `__flash_image_end = 0x102193AC`; `.rv_sup_xip` at `0x103F0000`
     size `0x8448` (33,864 B), `rv_sup.bin` 5,688 B,
     `rv_sup_xip.bin` 33,864 B.
   - RISC-V root: RAM ends `0x2007A000`; `arm_sup` 20 KB at
     `0x2007A000` (`arm_sup.bin` 19,008 B); µOS++ heap from
-    `0x2006c8d0` to limit `0x2007a000` (~55 KB); `__flash_image_end =
+    `0x2006D8D0` to limit `0x2007A000` (50,992 B); `__flash_image_end =
     0x1022AE00`.
-  - Seeded files `--all`: `SEED_NAPPS = 90` = 58 `.elf` (20 built-in +
+  - Seeded files `--all`: `SEED_NAPPS = 92` = 58 `.elf` (20 built-in +
     18 standalone examples + 20 library test apps) + 34 `.lib` (17 per
     ISA).
     The boot self-test count depends on selection: with `--all`, README
@@ -210,7 +211,7 @@ ELF/toolchain flags:
 | Path | Produced by | Contents |
 |---|---|---|
 | `gen/os_config.h` | `cmake/os-config.cmake` | profile + derived defines |
-| `gen/seed_apps.h` (ARM) / `gen/seed_apps_rv.h` (RV) | `cmake/seed-apps.py` via `guest-apps.cmake` | supervisor bytes, seeded file arrays, `g_seed_apps[]`, `SEED_NAPPS` (90 with `--all`) |
+| `gen/seed_apps.h` (ARM) / `gen/seed_apps_rv.h` (RV) | `cmake/seed-apps.py` via `guest-apps.cmake` | supervisor bytes, seeded file arrays, `g_seed_apps[]`, `SEED_NAPPS` (92 with `--all`) |
 | `gen/uos_exports.S` | `cmake/gen-uos-exports.py` | sorted µOS++ export table + count |
 | `apps/*.ELF`, `apps/*.elf.full` | `app_elf()` | stripped relocatable built-in apps |
 | `apps/libunix-{arm,rv}/`, `apps/libunix-*.a`, `apps/libgcc-app-*.a` | guest-apps custom commands | libunix objects/archive and libgcc without unwinder |
@@ -277,11 +278,11 @@ less.
   - 17 libraries per ISA (34 total): C `fmif`, `myl1`, `myl2`, `prov`,
     `cons`, `shc`, `cbk`, `c1`, `c2`; C++ `cpp3`, `cppsh`, `shp`, `shq`;
     EH `cppeh`, `ehx`; math `m`; newlib `libc`.
-  - Test apps: 9 per ISA (18 total): `myl-fmif-myl1-myl2`, `pc-prov-cons`,
+  - Test apps: 10 per ISA (20 total): `myl-fmif-myl1-myl2`, `pc-prov-cons`,
     `cyc-fmif-c1-c2-cpp3`, `eh-cppeh-ehx`, `sh-cppsh`, `sa`, `sb`, `cb`,
-    `nl`.
-- Total `--all`: **58 `.elf` + 34 `.lib` = 90 seeded files**
-  (`SEED_NAPPS 90`), matching README.
+    `shx`, `nl`.
+- Total `--all`: **58 `.elf` + 34 `.lib` = 92 seeded files**
+  (`SEED_NAPPS 92u` in generated headers), matching README.
 - `--all` standalone/library files are built by Makefiles only; CMake
   embeds them via `EXTRA_APPS` as data arrays, not CMake source targets.
 - `README.md` sections 6.4/7.7/8 are the primary current counts/tree
@@ -289,15 +290,10 @@ less.
 
 ## 9. Known doc/script drift to watch
 
-- `shell.sh` header says 18 built-in apps (current 20).
-- `README.md` some "164 KB push" and old pool-−1 numbers predate current
-  `sram_pool_kb_*`/`xfer.py` dynamic limit; verify with `xfer.py`/config.
-- `docs/psram_flash_apps_design.md` intro says not implemented; see §9
-  as-implemented notes and current code.
-- `docs/dynamic_design.md` intro says nothing implemented; many §5/§10.5
-  items are implemented (see annotations).
-- `README.md` folder tree mentions "four µOS++ patches" while
-  `patches/micro-os-plus-iii/` currently has six files; count files when
-  updating docs.
+- `docs/psram_flash_apps_design.md` and `docs/dynamic_design.md` keep
+  historical design text; look for the *as implemented* / *Implemented*
+  annotations for current behavior.
+- `shell.sh` header says 18 built-in apps (current 20); treat the build
+  list and generated seed arrays as authoritative.
 - Always trust current `os_config.json`, CMake files, maps, `main.cpp`,
   `unix_abi.h` and actual board/host test output for exact numbers.

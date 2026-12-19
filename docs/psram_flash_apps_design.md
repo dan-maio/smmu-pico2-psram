@@ -28,8 +28,10 @@ The choices (decided):
 4. **Variable-size slots:** each process takes from one SRAM pool only what
    it needs (stack, heap), instead of a fixed 44 KB; more processes run.
 
-Nothing here is implemented yet. Section 11 lists what the OS finds out by
-itself (no probe needed), and Section 12 the questions still open.
+**Status:** steps 1–5 described here were subsequently implemented; §9
+carries the as-implemented notes, while the earlier sections keep the
+original design rationale. Section 11 lists what the OS finds out by
+itself (no probe needed), and Section 12 the questions that were open.
 
 # 2. Facts this design rests on (checked in the code)
 
@@ -41,7 +43,7 @@ itself (no probe needed), and Section 12 the questions still open.
 | Apps run privileged (ARM: MPU with `PRIVDEFENA`; RISC-V: M-mode, PMP entry 1 is RWX for all memory). Code may run from PSRAM or flash without protection changes. | `tlb_mpu.c`, `tlb_pmp_rv.c` |
 | VRAM (`0x60000000`) is emulated: every load / store traps (about 2 µs). It can hold data but never code. | `tlb_emulate.c`, `tlb_emulate_rv.c` |
 | `libtlb_smmu` already maps a direct ROM / flash pointer into VRAM (`TLB_MAP_DIRECT`, `TLB_SRC_DIRECT`): a fault copies the 4 KB page from the source into a frame; a clean page is dropped on eviction (only dirty pages are written back); a write to a private mapping is copy-on-write. | `posix.h`, `tlb_vma.c`, `tlb_core.c` (fill, `evict`) |
-| No flash-write code exists in the project. | `grep` |
+| At the time of this design, no flash-write code existed in the project; the SRAM flash writer is now implemented (§9, steps 3–5). | `grep` |
 | `max_procs` = 4 and `guest_max_tasks` = 4 by default before step 2 (6 and 6 now) (`os_config.json`; `kMaxProcs`, `RV_MAX_TASKS`; mailbox at `0x2007F000`, 1 KB: 72 B + 80 B per task), 8 terminal channels, 16 address spaces (`TLB_MAX_SPACES`). | `os_config.json`, `main.cpp`, `guest_bridge.h`, `rv_bridge.h`, `tlb_smmu.h` |
 | A process's threads take their stacks from the slot (`th_stack_address`); a guest's stack top is passed in its task slot. Any address works. | `main.cpp` |
 
@@ -408,7 +410,7 @@ the board, and committed on its own.
 - SCL patch `0004`: `reloc::load_split_no_init (image, code, data,
   resolve)`; each `reloc::area` has a buffer and a run address.
 - `main.cpp`: the PSRAM app area (`kAppAreaBase` `0x11080000`, 512 KB; a
-  table of up to 16 used blocks, first fit); `exec` reads the file into the
+  table of up to 96 used blocks (`app_area_blocks`), first fit); `exec` reads the file into the
   top of the largest free gap, places the code at its bottom (the gap then
   shrinks to the code) and the globals in the slot's image area, whose rest
   stays the heap (24 KB, as before). Without PSRAM, `exec` loads as before.
@@ -430,7 +432,7 @@ the board, and committed on its own.
 - `os_config.json`: `app_image_kb` is gone; `default_stack_kb` 16,
   `thread_stack_kb` 4, `default_heap_kb` 8; the pool is per root,
   `sram_pool_kb_arm` 184 and `sram_pool_kb_riscv` 164 (so the RISC-V
-  µOS++ heap keeps the rest of RAM: 53,168 B then, 44,3,912 B after steps
+  µOS++ heap keeps the rest of RAM: 53,168 B then, 44,976 B after steps
   3–5). libtlb_smmu's thread binds
   are sized from the file: `TLB_MAX_THREAD_BINDS` = `max_procs × (2 +
   uos_threads_per_proc)` = 24 (configure refuses more than 64).
@@ -456,8 +458,8 @@ the board, and committed on its own.
   (`-1` when the pool has no room) and freed at `thread_join` or when the
   process ends. Every block of a process is freed when it is reaped.
 - `rx` / `tx` borrow the pool's largest free block (no longer a free
-  slot), shrunk to the file. `xfer.py` stops above the smaller pool
-  (164 KB); the seed limit is the root's pool − 1.
+  slot), shrunk to the file. `xfer.py` stops above the smaller configured pool
+  (216 KB = 221,184 B); the seed limit is the root's configured pool − 1.
 - `free`: the line for the TLB frames is now `TLB Frames`; a new `Proc
   Pool` line shows the pool's use and its largest free block.
 - `UNIX_APP_NEEDS` and `unix_needs_t` in libunix / `unix_abi.h`;
@@ -658,7 +660,7 @@ image. Everything `flash_op` needs, the OS reads on the board itself:
 | App store location and size | **done:** `0x10400000`, 12 MB, shared by all apps |
 | Directory | **decided:** 256 entries (apps and data files) |
 | Default needs of an app | **decided:** main stack 16 KB, heap 8 KB, second-thread stack 4 KB |
-| Pool size | **decided:** 184 KB on ARM, 164 KB on RISC-V (its µOS++ heap keeps the rest); the ARM pool went to 204 KB on 18 December 2026, with the SRAM left free, then to 212 KB the same day, when the PSRAM test at boot stopped keeping 8 KB of its own |
+| Pool size | **decided history:** 184 KB on ARM, 164 KB on RISC-V, then 204 KB and 212 KB on 18 December 2026; current as-implemented form is the shared SRAM arena 388/344 KB (97/86 frames) with a pool up to 324/280 KB (`docs/dynamic_design.md` §10.5, `os_config.json` `sram_pool_kb_*`) |
 | Max processes | **decided:** 6 (8 was proposed) |
 
 
@@ -666,21 +668,22 @@ image. Everything `flash_op` needs, the OS reads on the board itself:
 
 **Libraries, stage A (implemented, `libraries.md`):** `.lib` files on the
 SD card, loaded at each exec. Their code comes after the app's code in
-its PSRAM app-area block (not flash yet), and their globals go in the
-slot's 64 KB PSRAM window. Stage B (the flash writer) is done (step 3).
-Stage C is done only in part: a cached app carries its libraries' code in
-its own extent (step 4); there is no store of libraries on their own (the
-per-slot copies below were not built, as decided). `lib ls` lists the
-`.lib` files and the cached apps linked with each; `lib rm NAME` drops
-those apps (the file stays). newlib as `libc-arm.lib` waits for per-slot
-libraries. Differences from the
+the PSRAM app-area block or, with the flash store, in their own per-slot
+extent; globals go in the slot's 64 KB PSRAM window. Stage B (the flash
+writer) is done (step 3). Stage C is implemented too: `FK_LIBUNIT`
+per-slot units are cached in flash and a cached app carries its per-app
+libraries in its `FK_APP` extent; self-contained `.unix_share` libraries
+use one global fixed-VA `FK_LIBSHARE` entry per ISA. Newlib is built as
+`libc-arm.lib` / `libc-riscv.lib` per-slot libraries, and `lib ls` /
+`lib rm NAME` manage files, units and linked apps. Differences from the
 plan below, as agreed:
 - **Cycles are supported.** Mutually importing libraries are loaded as one
   group (SCL patch 0005).
-- **Each library gets its own copy per process.** A library is loaded
-  again for every exec.
-- **The RISC-V root has libraries too**, the C ones only. RISC-V apps have
-  no C++ runtime.
+- **Each library gets its own copy per process** on the legacy per-slot
+  path; self-contained libraries marked `.unix_share` are one global
+  `FK_LIBSHARE` fixed-VA entry per ISA (`docs/libraries.md`).
+- **The RISC-V root has libraries too** (including C++ runtime/exception
+  libraries; `libs/Makefile` builds both ISAs).
 
 Replaces the earlier mutex/semaphore proposal: apps get the whole µOS++
 API instead.
@@ -689,12 +692,15 @@ API instead.
 
 - The OS: code in flash (XIP), data in SRAM; it does not use VRAM.
 - Apps and libraries: code and constants in flash, each at its own flash
-  address (no MMU: code cannot run from VRAM). Same addresses are shared
-  only by VRAM data (per ASID).
+  address (no MMU: code cannot run from VRAM). Ordinary library data lives
+  in the slot's PSRAM window; marked `.unix_share` libraries map their
+  writable data at fixed VRAM VAs privately per ASID (code still XIP in
+  flash, never VRAM).
 - Direct memory (SRAM, PSRAM at its cached address) holds `.data`, `.bss`,
-  stacks and the heap. VRAM (trapped, about 2 µs an access) only for what
-  an app asks for explicitly (`mmap`, `sys_vmalloc`, `.vram_bss`): data
-  bigger than its direct memory, or used rarely or in bulk (`sys_vread` /
+  stacks and the heap. VRAM (trapped, about 2 µs an access) holds what an
+  app asks for explicitly (`mmap`, `sys_vmalloc`, `.vram_bss`) and, in the
+  later `.unix_share` flavor, private fixed-VA shared-library data pages:
+  data bigger than direct memory, or used rarely or in bulk (`sys_vread` /
   `sys_vwrite`); a guide: above about 32 KB a buffer.
 - ARM first; RISC-V later (the design works for both).
 
@@ -721,7 +727,9 @@ API instead.
   `max_procs` copies of a library; the 12 MB store holds plenty.
 - **Libraries that use libraries:** linked for the same slot, so their
   addresses are fixed too; the loader orders them by their imports and
-  refuses a cycle.
+  groups cycles into one unit. Later, self-contained libraries carrying
+  `.unix_share` gained the global fixed-VA `FK_LIBSHARE` flavor
+  (`docs/libraries.md`, `PIC.md` §8.8).
 
 ## Deploying, loading, unloading
 
@@ -752,7 +760,7 @@ clocks, `this_thread`) and its C API (`os_*`).
 - **The export table.** `cmake/gen-uos-exports.py` reads the global
   symbols of the kernel's µOS++ objects (`src/rtos`, `src/libcpp`,
   `src/memory`, `src/utils`) and writes `gen/uos_exports.S`: name and
-  address, sorted. That is 660 symbols on ARM. `exec` looks names up by
+  address, sorted. That is 661 symbols on ARM. `exec` looks names up by
   binary search, after the OS's own table (`g_app_exports`) and the
   wrappers (below). The table keeps the whole API in the image: +72 KB
   of flash on ARM. The RISC-V root builds the table but does not use it,

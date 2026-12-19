@@ -25,6 +25,6 @@
 <path d="M147.5,154 Q147.5,164 157.5,164 L312.5,164 Q322.5,164 322.5,174 Q322.5,164 332.5,164 L487.5,164 Q497.5,164 497.5,154" stroke="#444" stroke-width="1" fill="none"/>
 <text x="410.0" y="192.0" font-family="DejaVu Sans Mono, Menlo, monospace" font-size="11.5" text-anchor="middle" font-weight="normal" fill="#222">VPN = (va - 0x60000000) &gt;&gt; 12   (16 bits: 0..65535)   example: 0x0205 (page 517)</text>
 <rect x="160.0" y="210.0" width="500.0" height="50.0" rx="4" fill="#f4f4f4" stroke="#9a9a9a" stroke-width="1.2"/>
-<text x="410.0" y="230.0" font-family="DejaVu Sans Mono, Menlo, monospace" font-size="11.5" text-anchor="middle" font-weight="normal" fill="#222">0x60000000 - 0x6FEFFFFF: private to the process (ASID 1..65535)</text>
+<text x="410.0" y="230.0" font-family="DejaVu Sans Mono, Menlo, monospace" font-size="11.5" text-anchor="middle" font-weight="normal" fill="#222">0x60000000 - 0x6FEFFFFF: private (240 MB auto + 15 MB fixed-VA libs)</text>
 <text x="410.0" y="249.0" font-family="DejaVu Sans Mono, Menlo, monospace" font-size="11.5" text-anchor="middle" font-weight="normal" fill="#222">0x6FF00000 - 0x6FFFFFFF: global shared memory (ASID 0)</text>
 </svg>

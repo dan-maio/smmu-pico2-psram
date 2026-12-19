@@ -70,7 +70,7 @@ The 20 built-in apps (`tests/rp2350-unix-lite/apps/`, `apps_rv/`,
 `tests/rp2350-unix-mixt/solver/` and `shm_cpp/`, built by CMake) are `.ELF`
 apps the same way: every app is an `.ELF`.
 
-All commands below run from the project folder `micro-os-tlb-smmu-elf-opt/`,
+All commands below run from the project folder `micro-os-tlb-smmu-elf-opt-dyn-share/`,
 unless a step says otherwise.
 
 # 2. The rules every app follows
@@ -83,7 +83,7 @@ unless a step says otherwise.
 | No C library (`-ffreestanding -nostdlib`): libunix gives `printf`, the string functions and the calls into the OS | there is no newlib on the board for apps |
 | Global and static variables are fine | `.data` and `.bss` are placed in the process's block of the SRAM pool |
 | C or C++, on both ISAs: global objects, `new` / `delete`, exceptions and RTTI when the app is built for them | the C++ runtime (`new`, `__cxa_*`, the unwinder) is not in the app: it is in each root's OS for native apps, in `arm_sup` / `rv_sup` for guests (Section 12) |
-| With PSRAM: the file fits in the largest free gap of the 512 KB PSRAM app area (`free`), and globals + heap + main stack in free blocks of the **SRAM pool** (up to 324 KB ARM, 280 KB RISC-V: an SRAM arena it shares with the TLB frames; shared by up to 6 apps): globals + heap in one, the main stack in another (on the ARM root globals + heap may go to the PSRAM heap area). Without PSRAM: the file, and what the loader places + heap + stack, must fit in the pool's largest free block. Built-in apps: at most the root's pool − 1 B; pushed: 164 KB | `exec` reads the file into the app area (or the pool) and places the sections from the start (Section 7) |
+| With PSRAM: the file fits in the largest free gap of the 512 KB PSRAM app area (`free`), and globals + heap + main stack in free blocks of the **SRAM pool** (up to 324 KB ARM, 280 KB RISC-V: an SRAM arena it shares with the TLB frames; shared by up to 6 apps): globals + heap in one, the main stack in another (on the ARM root globals + heap may go to the PSRAM heap area). Without PSRAM: the file, and what the loader places + heap + stack, must fit in the pool's largest free block. Built-in apps: at most the root's configured pool − 1 B; pushed: 216 KB (221,184 B) | `exec` reads the file into the app area (or the pool) and places the sections from the start (Section 7) |
 | Stack 16 KB, heap 8 KB, second-thread stack 4 KB, unless the app declares other sizes with `UNIX_APP_NEEDS` (Section 13) | `exec` sizes the app's pool block from the declaration |
 | A file name `name-arm.elf` / `name-riscv.elf` (at most 63 characters; with libraries `name-lib1-lib2-arm.elf`), e.g. `tpc-riscv.elf` | the convention for every app (`libraries.md`); the board's FAT32 code reads long names in the root folder |
 | Check `sys_should_stop()` in long loops | that is how `kill` and Ctrl-C stop an app |
@@ -276,7 +276,7 @@ $B/riscv-none-elf-objdump -d oper-riscv.elf | grep -E "<__(addsf3|mulsf3)>:"
 
 | | `oper-arm.elf` | `oper-riscv.elf` |
 |---|---|---|
-| file | 4,808 B | 20,3,912 B |
+| file | 4,808 B | 20,976 B |
 | placed in the slot (code, data, `.bss`) | 3,068 B | 7,940 B |
 | imports (`nm -u`) | none | none |
 | `add<float>` | `vadd.f32`: one FPU instruction | a call to `__addsf3` (libgcc) |
@@ -503,7 +503,7 @@ board runs and nothing else has the serial port open (quit `--mux` /
 
 `xfer.py` sends the file with the shell's `rx` command, in 64-byte chunks
 checked with CRC32. The board checks a CRC32 of the whole file, then
-writes it to FAT32 under the same name. `xfer.py` sends at most 164 KB
+writes it to FAT32 under the same name. `xfer.py` sends at most 216 KB (221,184 B)
 per file (the smaller root's SRAM pool): the board receives into the
 largest free block of its pool, so `rx` fails (`RX_ERR`) when running apps
 leave no block big enough.
@@ -638,7 +638,7 @@ size.
 
 | App | File | Placed |
 |---|---|---|
-| `oper-arm.elf` / `oper-riscv.elf` | 4,808 / 20,3,912 B | 3,068 / 7,940 B |
+| `oper-arm.elf` / `oper-riscv.elf` | 4,808 / 20,976 B | 3,068 / 7,940 B |
 | `tpc-arm.elf` / `tpc-riscv.elf` | 6,888 / 24,048 B | 3,336 / 8,912 B |
 | `tsnd-arm.elf` / `tsnd-riscv.elf` | 7,340 / 24,868 B | 3,580 / 9,264 B |
 | `mat-arm.elf` / `mat-riscv.elf` | 9,060 / 29,740 B | 5,464 / 10,880 B |

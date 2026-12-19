@@ -37,9 +37,9 @@ historical design notes:
 - `docs/TLB-SMMU-MIXT.md`, `docs/ABSTRACT.md`, `docs/ABSTRACT_explained.md`,
   `example.md`, `execution_steps.md` — full SMMU/OS handbook, memory map,
   performance, build/flashing and OpenOCD.
-- `docs/PIC.md` — shared-code PIC analysis; ARM/RISC-V two-version
-  strategy; current loader stays per-slot `-fno-pic` unless the task says
-  otherwise.
+- `PIC.md` — shared-code PIC analysis; ARM/RISC-V two-version strategy;
+  `§8.8` documents the implemented `.unix_share`/`FK_LIBSHARE` fixed-VA
+  flavor on top of legacy per-slot `-fno-pic` units.
 - Source-of-truth when docs and code disagree: `os_config.json`,
   `cmake/os-config.cmake`, `CMakeLists.txt`, `cmake/guest-apps.cmake`,
   `tests/rp2350-unix-lite/main.cpp`, `tests/rp2350-unix-lite/unix_abi.h`,
@@ -113,16 +113,19 @@ historical design notes:
   `docs/dynamic_design.md` §5/§10.5.
 - **Flash app store:** 12 MB, 256 directory entries (two 16 KB copies +
   CRC superblock), extents 4 KB; kinds `FK_APP`, `FK_DATA`, `FK_LIBUNIT`,
-  `FK_LIBFILE`; keys include file CRC, ISA, dependencies and build-id hash
+  `FK_LIBFILE`, `FK_LIBSHARE`; keys include file CRC, ISA, dependencies and build-id hash
   of export tables. Cached app runs XIP, one instance from flash at a
   time; second instance loads into PSRAM app area. Cache hit copies
   initial data and zeros `.bss`; miss links in PSRAM staging then writes
   flash; data files (`flash put`, `sys_flash_map/mmap/mmap_rw`).
-- **Libraries:** `.lib` discovered by symbols, shared unit per slot in
-  flash (`FK_LIBUNIT`) with globals in slot's 64 KB PSRAM window; per-app
-  libraries linked with app; cycles supported as one unit; `lib ls`/`lib
-  rm`; newlib `libc-{arm,riscv}.lib`, guest math `m-*.lib`; current default
-  is non-PIC `scl::reloc`; PIC possibilities are documented in `PIC.md`.
+- **Libraries:** `.lib` discovered by symbols; legacy per-slot shared
+  unit in flash (`FK_LIBUNIT`) with globals in slot's 64 KB PSRAM window;
+  a self-contained library marked with `.unix_share` is one global
+  `FK_LIBSHARE` entry per ISA (code XIP + data template, fixed-VA private
+  mapping in `0x6F000000`–`0x6FEFFFFF`, `TLB_MAP_LIB`); per-app libraries
+  linked with app; cycles supported as one unit; `lib ls`/`lib rm`; newlib
+  `libc-{arm,riscv}.lib`, guest math `m-*.lib`; current default is
+  non-PIC `scl::reloc`; PIC possibilities are documented in `PIC.md`.
 
 ### Loader, guest, C++ runtime rules
 
@@ -166,7 +169,7 @@ historical design notes:
   rebuild both presets, read `__flash_image_end` and `rv_sup_xip`/seed
   counts from maps/generated headers, then update all affected docs/figures
   (see `unixmixt-docs-and-tests` skill). Current baseline `--all`: 20
-  built-in apps, 58 `.elf` + 34 `.lib` = 90 seeded files; ARM image end
+  built-in apps, 58 `.elf` + 34 `.lib` = 92 seeded files; ARM image end
   `0x102193AC`, RISC-V `0x1022AE00`; confirm after any rebuild.
 - **Python host tools:** `python3 -m py_compile` any edited `.py` files.
 - **Verification:** build both presets:

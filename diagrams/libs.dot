@@ -8,12 +8,13 @@ digraph libs {
 
   files [label="FAT32: name-arm.elf / name-riscv.elf\nname-isa.lib + data files", fillcolor="#ffedd5"];
   e1 [label="1. read app into PSRAM app area\n(no PSRAM: SRAM pool); parse ELF,\n.unix_needs (stack/heap/flags)", fillcolor="#dbeafe"];
-  e2 [label="2. library closure by symbols\nshared units vs per-app libs", fillcolor="#dbeafe"];
-  e3 [label="3. cache lookup for slot\nHIT: copy globals, run from flash", fillcolor="#bbf7d0"];
-  e4 [label="4. MISS: link for flash code +\nPSRAM globals; write extent + dir", fillcolor="#fde68a"];
+  e2 [label="2. library closure by symbols\nshared (per-slot / .unix_share fixed-VA)\nvs per-app libs", fillcolor="#dbeafe"];
+  e3 [label="3. cache lookup for slot (or global slot 0)\nHIT: copy globals/map fixed VA, run from flash", fillcolor="#bbf7d0"];
+  e4 [label="4. MISS: link for flash code +\nPSRAM/fixed-VA globals; write extent + dir", fillcolor="#fde68a"];
   dir [label="Directory: 2 x 16 KB copies\n256 entries, CRC32, last commit", fillcolor="#ede9fe"];
-  app [label="FK_APP: app + per-app libs\ncode flash / globals Cache Data", fillcolor="#ddd6fe"];
+  app [label="FK_APP: app + per-app libs\ncode flash / globals Cache Data\n(global slot 0 if only FK_LIBSHARE units)", fillcolor="#ddd6fe"];
   unit [label="FK_LIBUNIT per slot: shared lib\ncode flash / globals 64 KB window", fillcolor="#ddd6fe"];
+  share [label="FK_LIBSHARE global fixed-VA lib (.unix_share)\ncode XIP + data template; per-process CoW data 0x6F001000+", fillcolor="#c7d2fe"];
   libf [label="FK_LIBFILE / FK_DATA copies\ndata files for flash_map/mmap", fillcolor="#ede9fe"];
   pool [label="SRAM pool block per process\nheap + stack (+ 2nd stack block)", fillcolor="#bfdbfe"];
   run [label="running: flash/PSRAM/SRAM code\nnative threads or Core 1 guest", fillcolor="#dcfce7"];
@@ -26,14 +27,18 @@ digraph libs {
   e4 -> dir [label="commit"];
   e4 -> app [label="write"];
   e4 -> unit [label="write"];
+  e4 -> share [label="write"];
   e2 -> unit [label="link"];
+  e2 -> share [label="link"];
   files -> libf [label="copy"];
   e1 -> pool [label="alloc"];
   e3 -> pool [label="alloc"];
   app -> run;
   unit -> run;
+  share -> run;
   pool -> run;
   dir -> app [style=invis];
   app -> unit [style=invis];
+  share -> run [style=invis];
   unit -> libf [style=invis];
 }

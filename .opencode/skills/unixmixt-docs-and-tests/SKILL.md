@@ -25,7 +25,7 @@ Current docs (all `.md` with generated `.pdf` except `PIC` is root):
 | `docs/psram_flash_apps_design.md` | PSRAM app area/flash writer/code cache/data files/store/guests/libraries/µOS++ API; historical intro + as-implemented §9 notes |
 | `docs/libraries.md` | `.lib` build/rules, shared units, flash store, newlib, PSRAM, fixtures/tests |
 | `docs/dynamic_design.md` | Dynamic SRAM/PSRAM/count analysis; only paragraphs marked *Implemented* reflect current code; §10.5 has latest implemented sizes/learning/arena/guest growth |
-| `docs/PIC.md` | Shared-library PIC/GOT/PLT/`scl::static` analysis and ARM/RISC-V two-version strategies |
+| `PIC.md` | Shared-library PIC/GOT/PLT/`scl::static` analysis and ARM/RISC-V two-version strategies |
 | `example.md`, `execution_steps.md` | Worked examples, memory/address explanations, build/flash/setup steps |
 | `tests/rp2350-unix-mixt/host/README.md` | Host portability gate and shim rules |
 | `tests/rp2350-unix-mixt/shm_cpp/README.md` | C++ SHM pair example |
@@ -36,14 +36,12 @@ Keep details in detail references:
 `../unixmixt-dyn-dev/references/configuration-and-build-reference.md` and
 `../unixmixt-dyn-dev/references/runtime-memory-storage-reference.md`.
 
-**Stale-doc caution:** `psram_flash_apps_design.md` opening paragraphs say
-"Nothing here is implemented yet"/"No flash-write code exists" (steps 1–5
-are implemented; see §9); `dynamic_design.md` intro says nothing
-implemented but many §5/§10.5 items have *Implemented* notes; `shell.sh`
-header says 18 built-in apps (current 20); some README push/pool numbers
-are older than current `os_config.json`/`xfer.py`; README folder tree says
-"four µOS++ patches" with six patch files. Verify against current source
-before copying numbers.
+**Stale-doc caution:** design docs (`psram_flash_apps_design.md`,
+`dynamic_design.md`) keep historical analysis sections; use their
+*as implemented* / *Implemented* notes for current behavior. `shell.sh`
+header still says 18 built-in apps (current 20). Always verify numbers
+against current source (`os_config.json`, CMake, maps, generated seed
+headers, `main.cpp`) before copying them.
 
 ## 2. Source of truth for numbers and addresses
 
@@ -61,9 +59,9 @@ before copying numbers.
    - app/library lists from `tests/rp2350-unix-mixt/libs/Makefile`,
      `cmake/guest-apps.cmake`, `shell.sh --all` list and README §7.7.
 3. Current baseline (verified 19 Dec 2026):
-   - 20 built-in apps; 34 libraries (17 per ISA); 20 library test apps;
-     `--all` seeds **58 `.elf` + 34 `.lib` = 92 files**
-     (`SEED_NAPPS 90`).
+   - 20 built-in apps; 18 standalone examples; 20 library test apps;
+     34 libraries (17 per ISA); `--all` seeds **58 `.elf` + 34 `.lib` =
+     92 files** (`SEED_NAPPS 92u`).
    - ARM image end `0x102193AC`; RISC-V `0x1022AE00`;
      `rv_sup_xip` at `0x103F0000` size `0x8448` (33,864 B);
      `rv_sup.bin` 5,688 B; `arm_sup.bin` 19,008 B.
@@ -77,8 +75,9 @@ before copying numbers.
    - Host gate currently 41 checks (verified 41 passed / 0 failed); run
      and report actual summary line.
    - `test-shell.py` default covers shell/FAT32, apps, `shm_cpp` pair,
-     14 shared-library apps, line editing; `--mat` adds `mat-arm`,
-     `mat-riscv`, native `smp_mat_cpp`; exact count printed in summary.
+     14 shared-library/multi-library app runs (including `shx` for both
+     ISAs), line editing; `--mat` adds `mat-arm`, `mat-riscv`, native
+     `smp_mat_cpp`; exact count printed in summary.
 4. Do not silently change counts/paths in only one file: grep old values
    and update all affected docs, figure script, generated figures/PDFs.
 
@@ -168,15 +167,17 @@ cmake --preset riscv && cmake --build --preset riscv -j4
   `ipc0` at `0x6ff00000`, headless `/XXX.TXT`, keyboard `case`, free
   `N/N` 97/97 ARM or 86/86 RISC-V, SD errors 0) then `test-shell.py`
   (shell/FAT32, hello/wait, smp kill, prod+cons, `shm_cpp` pair/timeout,
-  vtest, ps/free, line editing, 14 shared-library apps; `--mat` adds 3
+  vtest, ps/free, line editing, 14 shared-library/multi-library app runs
+  (including `shx`); `--mat` adds 3
   long solvers).
 - `shell.sh --test` automation can lose typed input during flash erase;
   do not type during cache fill/park (up to ~81 ms sector erase measured).
 - In `--mux`, panes have independent scrollback (PgUp/PgDn/wheel) and
   focus (Ctrl-W/F2/click); **focus the app pane before pressing `'x'`**
   for `shm_cpp`; plain shell input goes to root shell.
-- Do not claim board pass without user-reported output; provide exact
-  commands and expected `[PASS]`/summary markers.
+- When tests are authorized, run them and report exact output/logs;
+  otherwise do not claim a board pass without user-reported output; provide
+  exact commands and expected `[PASS]`/summary markers.
 
 ## 5. Commit / release checks
 

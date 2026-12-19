@@ -290,7 +290,7 @@ them from `m-arm.lib` / `m-riscv.lib` (`libs/m`): libm's `sinf`, `cosf`,
 code, RISC-V about 24 KB, soft float). It is found by symbol like any
 library; app names don't list it. `m-riscv.lib` (73,684 B) reaches the
 card with `--all` or `--app` (libraries up to 1 MB), or with
-`shell.sh --push` (up to 164 KB) when the pool has a block that big free.
+`shell.sh --push` (up to 216 KB = 221,184 B) when the pool has a block that big free.
 
 ## Shared libraries
 
@@ -386,9 +386,13 @@ entry (`flash_dir_ent`).
 from the card into the store, in 512-byte reads; it prints `copying X to
 the app store (N KB)`. The copy is checked against the file's CRC. The
 linker reads the library from there (XIP), so a library needs no RAM but
-its linked code: `libc-arm.lib` (215 KB) links in 122 KB of the app area.
+its linked code: `libc-arm.lib` (215,408 B = 210 KB) links in 122 KB of the app area.
 At each `exec` every file's CRC is computed again from the card (512 bytes
 at a time); a changed file gets a new copy and the old one is dropped.
+At boot, directory entries whose object header is unreadable with the
+current `flash_obj_hdr` layout (for example entries left by an older OS
+image) are dropped in one directory commit before cached apps are counted,
+so reflashing an OS with a new store format does not leave stale entries.
 
 **Units.** A shared unit missing for the slot is linked by `exec`; it
 prints `linking X for slot N in flash (...)`.
@@ -548,10 +552,10 @@ nothing else defines.
 ## newlib: libc-arm.lib, libc-riscv.lib
 
 `libs/libc` builds all of newlib-nano's libc as one library per ISA:
-- `libc-arm.lib` (`libc_nano.a` of the ARM compiler, hard float): 215 KB
-  file, 122 KB of code, 5 KB of globals;
-- `libc-riscv.lib` (rv32imac, soft float): 560 KB file, 176 KB of code
-  and constants, 5 KB of globals.
+- `libc-arm.lib` (`libc_nano.a` of the ARM compiler, hard float): 215,408 B
+  (210 KB) file, 122 KB of code, 5 KB of globals;
+- `libc-riscv.lib` (rv32imac, soft float): 560,692 B (548 KB) file, 176 KB
+  of code and constants, 5 KB of globals.
 
 An app that links neither libunix nor newlib (`nl-arm.elf`,
 `nl-riscv.elf`: crt0 and libgcc only) gets `printf`, `fopen`, `strtod`,
@@ -658,8 +662,9 @@ The expected values come from the sources, in each app's call order: they
 were checked by building the same sources for the PC and running them. The
 boot self-test runs every test app on both roots, the root's natively and
 the other's as guests (3 checks each: exec, its checks pass, the app area
-is as before). The shared-library apps run twice each (linked, then a
-hit); checks count `shp`'s per-slot copies (at most one per slot) and
+is as before). The `sa`, `sb`, `cb`, `shx` and `nl` apps run twice each (linked, then
+a hit); the other library test apps run once. Checks count `shp`'s per-slot
+copies (at most one per slot) and
 `shc`'s global fixed-VA entries (one per ISA, fixed VA in the window, and
 a two-address-space test proving private pages and an unchanged flash
 template). The library test apps are 20 (`shx` added for the fixed-VA

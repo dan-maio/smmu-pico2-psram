@@ -3,7 +3,7 @@
 ## Current build categories
 
 This tree (`micro-os-tlb-smmu-elf-opt-dyn-share`) does **not** have the old
-`app_lib`/`lib_*_fixtures`/`math_lib` CMake rules. Current split:
+`app_lib`/`lib_*_fiytures`/`math_lib` CMake rules. Current split:
 
 | Category | Built by | Output / use |
 |---|---|---|
@@ -142,7 +142,7 @@ grep -n 'SEED_NAPPS' build/arm/gen/seed_apps.h build/riscv/gen/seed_apps_rv.h
   plain shell input goes to root shell; timeout test
   `exec shm_cpp_cons-riscv.elf 150` then `kill`.
 - `--all` current baseline: 20 built-in apps + standalone/library files
-  = 58 `.elf` + 34 `.lib` = 90 seeded (`SEED_NAPPS 90`); image ends
+  = 58 `.elf` + 34 `.lib` = 92 seeded (`SEED_NAPPS 92u`); image ends
   currently ARM `0x102193AC`, RISC-V `0x1022AE00`; always update from
   actual builds after changes and sweep docs/figures/PDFs.
 - Python syntax: `python3 -m py_compile <edited.py>`.

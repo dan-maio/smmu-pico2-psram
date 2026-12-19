@@ -4,7 +4,7 @@ subtitle: "A plain-English guide to the ARM root, the RISC-V root, building, fla
 date: "16 December 2026"
 ---
 
-*This copy belongs to `micro-os-tlb-smmu-elf-opt`: paths are relative to that folder, and the OS is built with CMake on µOS++ IIIe SMP, fetched by `scripts/clone-deps.sh` (Section 6.1).*
+*This copy belongs to `micro-os-tlb-smmu-elf-opt-dyn-share`: paths are relative to that folder, and the OS is built with CMake on µOS++ IIIe SMP, fetched by `scripts/clone-deps.sh` (Section 6.1).*
 
 # 1. What This Is, in One Page
 
@@ -38,7 +38,7 @@ handful of lines differ, selected automatically by the compiler (Section 4).
 You pick the root when you start it:
 
 ```sh
-cd micro-os-tlb-smmu-elf-opt
+cd micro-os-tlb-smmu-elf-opt-dyn-share
 xpm install                # once: compilers + OpenOCD (Section 6.1)
 scripts/clone-deps.sh      # once: fetch µOS++ (Section 6.1)
 ./shell.sh --root arm      # build, flash and talk to the ARM root
@@ -127,12 +127,12 @@ The CMake images of this folder were flashed and used on the board with
 **SRAM use** (the CMake builds, `--all`). ARM root: RAM is 496 KB
 (`0x20000000`–`0x2007C000`; the top 16 KB are for the RISC-V guest
 supervisor, 8 KB, the mailbox and its stack). `.data` + `.bss` end at
-`0x200710B8`, then the 32 KB µOS++ heap and the 8 KB stack, top
-`0x2007B0B8`: 3,912 B stay free. RISC-V root: RAM is 488 KB
+`0x20071810`, then the 32 KB µOS++ heap (`0x20071810`–`0x20079810`) and
+the 8 KB stack (to `0x2007B810`): 2,032 B stay free. RISC-V root: RAM is 488 KB
 (`0x20000000`–`0x2007A000`; the top 24 KB are `arm_sup`, 20 KB with the C++
 runtime of ARM guests, the mailbox and its stack). `.data` + `.bss` end,
 then the irq and boot stacks (16 KB), and the rest is the
-µOS++ heap: 55,168 B (up to `0x2007A000`; peak use 41,600 B). The kernel code stays in
+µOS++ heap: 50,992 B (from `0x2006D8D0` to `0x2007A000`; peak use 41,600 B). The kernel code stays in
 flash on both. The apps' memory is the SRAM pool inside `.bss`: one arena with the TLB
 frames (`s_sram`, 388 KB on ARM, 344 KB on RISC-V), of which the pool may
 take all but the TLB's 64 KB floor; per process a globals + heap block and
@@ -345,11 +345,11 @@ place it in SRAM as before.
 
 ## 6.2 The everyday way: `shell.sh`
 
-`shell.sh` is at the top of `micro-os-tlb-smmu-elf-opt`. The host tools it calls
+`shell.sh` is at the top of `micro-os-tlb-smmu-elf-opt-dyn-share`. The host tools it calls
 are in `tests/rp2350-unix-mixt/`.
 
 ```sh
-cd micro-os-tlb-smmu-elf-opt
+cd micro-os-tlb-smmu-elf-opt-dyn-share
 
 ./shell.sh --root arm            # build + flash ARM root (default: 5.5 MB PSRAM swap + SPI1 41.66 MHz)
 ./shell.sh --root riscv          # build + flash RISC-V root (default: 6.5 MB PSRAM swap + SPI1 41.66 MHz)
@@ -415,7 +415,7 @@ build the apps into the image, and `main.cpp` writes them at every boot:
   standalone examples CALC (`calc-arm.elf`), OPER (`oper-arm.elf`, `oper-riscv.elf`),
   TPC (`tpc-arm.elf`, `tpc-riscv.elf`) and TPC-SPLIT (`tsnd-arm.elf`, `trcv-arm.elf`,
   `tsnd-riscv.elf`, `trcv-riscv.elf`), and the C++ `.ELF` apps CPPDEMO and CPPEH
-  (`cppdemo-arm.elf`, `cppeh-arm.elf`: native on the ARM root, guests with `arm_sup`'s C++ runtime on the RISC-V root), `uosapi-arm.elf` (the µOS++ API, ARM root), FMAP (`fmap-arm.elf`, `fmap-riscv.elf`), INSRAM (`insram-arm.elf`, `insram-riscv.elf`: `UNIX_CODE_IN_SRAM`), and BIG (`big-arm.elf`, `big-riscv.elf`: a big app): 38 apps, plus the libraries of `libs/` and their test apps (34 `.lib` files and 18 `.elf` files, `docs/libraries.md`). `shell.sh`
+  (`cppdemo-arm.elf`, `cppeh-arm.elf`: native on the ARM root, guests with `arm_sup`'s C++ runtime on the RISC-V root), `uosapi-arm.elf` (the µOS++ API, ARM root), FMAP (`fmap-arm.elf`, `fmap-riscv.elf`), INSRAM (`insram-arm.elf`, `insram-riscv.elf`: `UNIX_CODE_IN_SRAM`), and BIG (`big-arm.elf`, `big-riscv.elf`: a big app): 38 apps, plus the libraries of `libs/` and their test apps (34 `.lib` files and 20 `.elf` files, `docs/libraries.md`). `shell.sh`
   runs `make` in `tests/rp2350-unix-mixt/calc/`, `oper/`, `tpc/`,
   `tpc-split/`, `cppdemo/`, `cppeh/`, `uosapi/`, `fmap/`, `insram/`, `big/` and `libs/` first, then adds their `.ELF` files as with `--app`. Combined with `--app`, a file of the
   same name is refused as given twice.
@@ -436,7 +436,7 @@ build the apps into the image, and `main.cpp` writes them at every boot:
   from. The name is at most 63 characters of letters, digits, `-` and `_`,
   with one dot (`myapp-arm.elf`), and must not be one of
   the chosen built-in apps or `README.TXT`, and the file must be 1 byte to
-  the root's SRAM pool − 1 (188,415 B on ARM, 167,935 B on RISC-V), so it
+  the root's configured SRAM pool − 1 (266,239 B on ARM, 221,183 B on RISC-V), so it
   can also be read without PSRAM, into the pool's largest free block. Otherwise the build stops with a message. The build doesn't check
   the app itself: `exec` does (an ARM or RISC-V ELF relocatable object).
 - **Only the chosen apps are compiled** and put in flash. The boot log
@@ -677,7 +677,7 @@ interactive apps.
 
 `mux.py` opens `/dev/ttyACM0` in exclusive mode (after that, no other
 program can open it and steal bytes), waits until the board shows an idle shell prompt (the
-boot self-test runs first, up to 120 s), sends `mux on`, and draws:
+boot self-test runs first, up to 300 s), sends `mux on`, and draws:
 
 - the **shell** window on the left (about half of the width, full height);
 - one window per app on the right, stacked, **appearing automatically**
@@ -760,7 +760,7 @@ The OS keeps running meanwhile: a pushed app can be run with `exec` at once.
 
 | Way | Reflash? | Notes |
 |---|---|---|
-| `xfer.py push` (`./shell.sh --push FILE [NAME]`) | no | over the serial line; the card stays in the board; at most **164 KB** per file (`xfer.py`: the board receives into the largest free block of its SRAM pool; running apps can leave less) |
+| `xfer.py push` (`./shell.sh --push FILE [NAME]`) | no | over the serial line; the card stays in the board; at most **216 KB** (221,184 B) per file (`xfer.py`: the board receives into the largest free block of its SRAM pool; running apps can leave less) |
 | SD card in a PC card reader | no | partition 1 is ordinary FAT32: copy the files, put the card back, reset the board; no size limit |
 | built into the firmware (`./shell.sh --root … --app FILE`, 6.2.1) | yes | the way `hello-arm.elf` … `mat-riscv.elf` get there |
 
@@ -832,7 +832,7 @@ to ~6 s), we uncovered and fixed a subtle hardware/driver quirk of the
   `shell.sh`: ensures `term.py` / `mux.py` opens the port and completes the
   baud bounce *before* byte #1 of the boot log is sent.
 - **Immediate `FATAL:` detection** (`mux.py`): if the board prints a `FATAL:`
-  boot error, `mux.py` prints it and exits immediately instead of waiting 120 s.
+  boot error, `mux.py` prints it and exits immediately instead of waiting 300 s.
 - **Automatic probe device discovery** (`shell.sh`): resolves
   `/dev/serial/by-id/*XV-Link*` automatically (or accepts `--dev /dev/ttyACMx` /
   `DEV=...`), so `ttyACM0` → `ttyACM1` renumbering works seamlessly.
@@ -1066,7 +1066,11 @@ from `exec NAME args`).
 - **No C library** from the toolchain linked in: libunix gives `printf`,
   the string functions and the calls into the OS (`new_app.md` §4). All of
   newlib is available as a library instead (`libc-arm.lib`,
-  `libc-riscv.lib`, `docs/libraries.md`).
+  `libc-riscv.lib`, `docs/libraries.md`). Shared libraries are found by
+  symbol; ordinary ones are linked per process slot, while a self-contained
+  library marked `.unix_share` becomes one global fixed-VA `FK_LIBSHARE`
+  entry mapped privately per process in `0x6F000000`–`0x6FEFFFFF`
+  (`docs/libraries.md`; `PIC.md` §8.8).
 - **Size limit:** with PSRAM, the file fits in the largest free gap of the
   512 KB PSRAM app area, where the code goes, and globals + heap and the main
   stack in two blocks of the SRAM pool. Without PSRAM, the file and what the
@@ -1148,7 +1152,7 @@ memory, the same ASID and the same swap.
 | `tpc-split/` | `tsnd-arm.elf`, `trcv-arm.elf`, `tsnd-riscv.elf`, `trcv-riscv.elf` | two apps, any ISA pair, two mailboxes in named shared memory |
 | `calc/` | `calc-arm.elf` | ARM build only: a C program with `main` and `printf` (libunix); an FPU sum over 8 MB of virtual memory |
 | `cppdemo/`, `cppeh/` | `cppdemo-arm.elf`, `cppeh-arm.elf` | ARM C++ with a runtime: global objects, `new` / `delete`; exceptions and RTTI (both roots) |
-| `libs/` | 17 libraries per ISA (`*-arm.lib`, `*-riscv.lib`) and 9 test apps per ISA | shared libraries, C++ with exceptions on both ISAs, newlib (`docs/libraries.md`) |
+| `libs/` | 17 libraries per ISA (`*-arm.lib`, `*-riscv.lib`) and 10 test apps per ISA | shared libraries (per-slot and `.unix_share` fixed-VA), C++ with exceptions on both ISAs, newlib (`docs/libraries.md`) |
 
 In short: copy a folder, rename the source and the names in the Makefile,
 run `make` there (it uses the compilers in `xpacks/.bin`, libunix and
@@ -1328,7 +1332,7 @@ prebuilt with `--app FILE.ELF`, or simply copied to a running board with
 | `cmake --preset`: `... is missing: run scripts/clone-deps.sh first.` | µOS++ not fetched yet | run `scripts/clone-deps.sh` |
 | `cmake --preset`: `xpacks/.bin/... is missing` or `The compiler is ..., not the xPack` | tools not installed, or an old build folder | run `xpm install`, then `cmake --fresh --preset <root>` |
 | `shell.sh` stops right after "Flashing..." (older versions) | RISC-V image: OpenOCD exit code 1 after `reset run` | fixed: `shell.sh` now checks `Verified OK` |
-| `--mux`: `ERROR: board did not respond` | your own serial terminal is also open on `/dev/ttyACM0` | close it and retry; `mux.py` waits up to 120 s for the idle prompt |
+| `--mux`: `ERROR: board did not respond` | your own serial terminal is also open on `/dev/ttyACM0` | close it and retry; `mux.py` waits up to 300 s for the idle prompt |
 | Nothing on `/dev/ttyACM0` during `run.sh` | the probe is busy with OpenOCD | expected; read `run.log` or `s_pass`/`s_fail` over SWD |
 | `run.sh` ends without `RESULT:` | the shell finished on Core 1 | read `s_fail`/`s_pass` over SWD (7.4) |
 | OpenOCD cannot flash after a RISC-V run | Arm debug ports unavailable | rescue reset (7.1), then flash |

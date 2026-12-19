@@ -48,7 +48,7 @@
 <path fill="#fbe5cc" stroke="#c07a24" d="M486.46,-337C486.46,-337 127.54,-337 127.54,-337 121.54,-337 115.54,-331 115.54,-325 115.54,-325 115.54,-313 115.54,-313 115.54,-307 121.54,-301 127.54,-301 127.54,-301 486.46,-301 486.46,-301 492.46,-301 498.46,-307 498.46,-313 498.46,-313 498.46,-325 498.46,-325 498.46,-331 492.46,-337 486.46,-337"/>
 <text xml:space="preserve" text-anchor="start" x="128.5" y="-320.55" font-family="DejaVu Sans" font-weight="bold" font-size="11.00">1. Read</text>
 <text xml:space="preserve" text-anchor="start" x="175" y="-320.55" font-family="DejaVu Sans" font-size="11.00"> the file into the largest free gap of the PSRAM app area</text>
-<text xml:space="preserve" text-anchor="start" x="142.38" y="-309.55" font-family="DejaVu Sans" font-size="11.00">(without PSRAM: into the slot&#39;s image + main stack, 40 KB)</text>
+<text xml:space="preserve" text-anchor="start" x="136.75" y="-309.55" font-family="DejaVu Sans" font-size="11.00">(without PSRAM: into the largest free block of the SRAM pool)</text>
 </g>
 <!-- elf&#45;&gt;s1 -->
 <g id="edge8" class="edge">
@@ -73,9 +73,10 @@
 <!-- s3 -->
 <g id="node5" class="node">
 <title>s3</title>
-<path fill="#dbe9f6" stroke="#4a78a8" d="M500.34,-223C500.34,-223 113.66,-223 113.66,-223 107.66,-223 101.66,-217 101.66,-211 101.66,-211 101.66,-199 101.66,-199 101.66,-193 107.66,-187 113.66,-187 113.66,-187 500.34,-187 500.34,-187 506.34,-187 512.34,-193 512.34,-199 512.34,-199 512.34,-211 512.34,-211 512.34,-217 506.34,-223 500.34,-223"/>
-<text xml:space="preserve" text-anchor="start" x="114.62" y="-202.3" font-family="DejaVu Sans" font-weight="bold" font-size="11.00">3. Check</text>
-<text xml:space="preserve" text-anchor="start" x="167.88" y="-202.3" font-family="DejaVu Sans" font-size="11.00">: the code fits below the file, the globals in the 24 KB image</text>
+<path fill="#dbe9f6" stroke="#4a78a8" d="M555.09,-223C555.09,-223 58.91,-223 58.91,-223 52.91,-223 46.92,-217 46.92,-211 46.92,-211 46.92,-199 46.92,-199 46.92,-193 52.92,-187 58.92,-187 58.92,-187 555.09,-187 555.09,-187 561.09,-187 567.09,-193 567.09,-199 567.09,-199 567.09,-211 567.09,-211 567.09,-217 561.09,-223 555.09,-223"/>
+<text xml:space="preserve" text-anchor="start" x="59.88" y="-206.55" font-family="DejaVu Sans" font-weight="bold" font-size="11.00">3. Check</text>
+<text xml:space="preserve" text-anchor="start" x="113.12" y="-206.55" font-family="DejaVu Sans" font-size="11.00">: the code fits below the file; globals + heap + stack fit in the SRAM pool blocks</text>
+<text xml:space="preserve" text-anchor="start" x="147.25" y="-195.55" font-family="DejaVu Sans" font-size="11.00">(or in the flash code cache path when the store is usable)</text>
 </g>
 <!-- s2&#45;&gt;s3 -->
 <g id="edge3" class="edge">
@@ -86,10 +87,10 @@
 <!-- s4 -->
 <g id="node6" class="node">
 <title>s4</title>
-<path fill="#dff0d8" stroke="#4f8a3c" d="M508.96,-166C508.96,-166 105.04,-166 105.04,-166 99.04,-166 93.04,-160 93.04,-154 93.04,-154 93.04,-142 93.04,-142 93.04,-136 99.04,-130 105.04,-130 105.04,-130 508.96,-130 508.96,-130 514.96,-130 520.96,-136 520.96,-142 520.96,-142 520.96,-154 520.96,-154 520.96,-160 514.96,-166 508.96,-166"/>
-<text xml:space="preserve" text-anchor="start" x="106" y="-149.55" font-family="DejaVu Sans" font-weight="bold" font-size="11.00">4. scl::reloc</text>
-<text xml:space="preserve" text-anchor="start" x="178.75" y="-149.55" font-family="DejaVu Sans" font-size="11.00">: code to the app area, globals to the slot image, zero .bss,</text>
-<text xml:space="preserve" text-anchor="start" x="117.62" y="-138.55" font-family="DejaVu Sans" font-size="11.00">resolve the imports by name, apply the relocations, sort .ARM.exidx</text>
+<path fill="#dff0d8" stroke="#4f8a3c" d="M541.59,-166C541.59,-166 72.41,-166 72.41,-166 66.41,-166 60.41,-160 60.41,-154 60.41,-154 60.41,-142 60.41,-142 60.41,-136 66.41,-130 72.41,-130 72.41,-130 541.59,-130 541.59,-130 547.59,-130 553.59,-136 553.59,-142 553.59,-142 553.59,-154 553.59,-154 553.59,-160 547.59,-166 541.59,-166"/>
+<text xml:space="preserve" text-anchor="start" x="73.38" y="-149.55" font-family="DejaVu Sans" font-weight="bold" font-size="11.00">4. scl::reloc</text>
+<text xml:space="preserve" text-anchor="start" x="146.12" y="-149.55" font-family="DejaVu Sans" font-size="11.00">: code to the app area (or flash cache), globals to the SRAM pool block,</text>
+<text xml:space="preserve" text-anchor="start" x="110.5" y="-138.55" font-family="DejaVu Sans" font-size="11.00">zero .bss, resolve imports by name, apply relocations, sort .ARM.exidx</text>
 </g>
 <!-- s3&#45;&gt;s4 -->
 <g id="edge4" class="edge">
@@ -100,10 +101,10 @@
 <!-- s5 -->
 <g id="node7" class="node">
 <title>s5</title>
-<path fill="#dff0d8" stroke="#4f8a3c" d="M499.96,-109C499.96,-109 114.04,-109 114.04,-109 108.04,-109 102.04,-103 102.04,-97 102.04,-97 102.04,-85 102.04,-85 102.04,-79 108.04,-73 114.04,-73 114.04,-73 499.96,-73 499.96,-73 505.96,-73 511.96,-79 511.96,-85 511.96,-85 511.96,-97 511.96,-97 511.96,-103 505.96,-109 499.96,-109"/>
-<text xml:space="preserve" text-anchor="start" x="155.88" y="-92.55" font-family="DejaVu Sans" font-weight="bold" font-size="11.00">5. Record</text>
-<text xml:space="preserve" text-anchor="start" x="214.38" y="-92.55" font-family="DejaVu Sans" font-size="11.00"> app_entry, .init_array, .fini_array, the heap;</text>
-<text xml:space="preserve" text-anchor="start" x="115" y="-81.55" font-family="DejaVu Sans" font-size="11.00">set libunix&#39;s __unix_sys; build argc / argv; the gap shrinks to the code</text>
+<path fill="#dff0d8" stroke="#4f8a3c" d="M501.84,-109C501.84,-109 112.16,-109 112.16,-109 106.16,-109 100.16,-103 100.16,-97 100.16,-97 100.16,-85 100.16,-85 100.16,-79 106.16,-73 112.16,-73 112.16,-73 501.84,-73 501.84,-73 507.84,-73 513.84,-79 513.84,-85 513.84,-85 513.84,-97 513.84,-97 513.84,-103 507.84,-109 501.84,-109"/>
+<text xml:space="preserve" text-anchor="start" x="125.88" y="-92.55" font-family="DejaVu Sans" font-weight="bold" font-size="11.00">5. Record</text>
+<text xml:space="preserve" text-anchor="start" x="184.38" y="-92.55" font-family="DejaVu Sans" font-size="11.00"> app_entry, .init_array, .fini_array, heap/stack pointers;</text>
+<text xml:space="preserve" text-anchor="start" x="113.12" y="-81.55" font-family="DejaVu Sans" font-size="11.00">set libunix&#39;s __unix_sys (or fixed 0x6F000000 bridge); build argc / argv</text>
 </g>
 <!-- s4&#45;&gt;s5 -->
 <g id="edge5" class="edge">

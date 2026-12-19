@@ -28,10 +28,12 @@ very different sizes, so a big process can run beside small ones, as many
 as fit.** Section 10 analyses exactly that, with today's numbers; the rest
 of the document is the wider picture it draws from.
 
-This document is an analysis: what is fixed today (measured in this copy's
-code and images), what can become dynamic, what cannot, what it costs, and
-in which order to do it. Nothing here is implemented. Section 9 lists the
-decisions that are yours.
+This document is an analysis: what is fixed in the starting point
+(measured in this tree's code and images), what can become dynamic, what
+cannot, what it costs, and in which order to do it. Several items have
+since been implemented in this `-share` copy and are marked *Implemented*
+inline and in §10.5; unmarked proposals remain analysis. Section 9 lists
+the decisions that were open at the time.
 
 # 2. Facts this rests on
 
@@ -201,7 +203,7 @@ the link.
   and run in reverse order, the list empty after.*
 - *`memstat` app table (was a fixed 72 entries on the OS heap): now grows
   on demand from the OS heap (`memstat_ensure_l`), with no fixed app cap;
-  this is in the sibling `-share` copy.*
+  this is in this `-share` copy.*
 - *RISC-V unwind tables (18): a list from the process's heap; a module
   deregistering its table frees its node; the rest go at the process's end
   (the existing check: no ended process keeps one).*
@@ -216,7 +218,9 @@ sized by the build from `max_procs`), libraries in one app's group
 (`LIB_HDR_MAX` = `scl::reloc`'s `MAX_SET`, the guests' library header),
 heap regions (the guest runtimes' `RT_HEAP_RGNS`), the command line
 (`unix_args_t`, the app ABI). A process-table entry went from 964 to
-768 B (ARM; 916 to 720 B on RISC-V).*
+900 B (ARM; 916 to 852 B on RISC-V), the latest +132 B being the
+`.unix_share` process reference array (`shares[LIB_HDR_MAX]`) in this
+`-share` copy.*
 
 ## 5.5 The TLB space on demand
 
@@ -262,8 +266,8 @@ the pool can hold up to 324 / 276 KB.
 
 **After §5.4** (about 2.9 KB more per root): on RISC-V 4 KB more went to
 the arena (`sram_pool_kb_riscv` 216: 344 KB, 86 frames, pool up to
-280 KB), its µOS++ heap staying 55,168 B (peak use 41,600 B); on ARM it
-stays free, less than a frame: 3,912 B above the stack.
+280 KB), its µOS++ heap standing at 50,992 B (peak use 41,600 B); on ARM
+2,032 B stay free above the stack.
 
 ## 5.7 Guests
 
@@ -446,7 +450,7 @@ PSRAM together have no room.
 ## 10.5 Order for this goal
 
 1. Measure (stack high-water mark, heap peak per app). *Implemented
-   (branch `micro-os-tlb-smmu-elf-opt-dyn`, and the sibling `-share` copy
+   (base branch `micro-os-tlb-smmu-elf-opt-dyn`, and this `-share` copy
    with dynamic table growth): `memstat`, also printed at the
    end of the self-test. Each run is measured when it is reaped and kept
    per app as the most over its runs: the main stack and the second

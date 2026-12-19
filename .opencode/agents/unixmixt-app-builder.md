@@ -27,7 +27,7 @@ Read the relevant docs before changing behavior:
 - `docs/cpp_apps_design.md` — `scl::reloc`, C++ runtime, ARM/RISC-V and
   native/guest cases.
 - `docs/elf_combinations.md` — four combinations and their limits.
-- `docs/PIC.md` — shared-code PIC analysis and two-version strategy; the
+- `PIC.md` — shared-code PIC analysis and two-version strategy; the
   current default remains per-slot linked units.
 - `tests/rp2350-unix-mixt/host/README.md` and
   `tests/rp2350-unix-mixt/host/unix_host.h` — Linux portability gate.
@@ -69,9 +69,14 @@ docs (some say "not implemented yet" and keep later *implemented* notes).
    - C++ without EH: `-fno-exceptions -fno-rtti -fno-threadsafe-statics
      -fno-use-cxa-atexit`; C++ EH: `-fexceptions -frtti`; RISC-V EH also
      needs `app_elf_eh.ld`, `crtbegin-rv.o` first, `crtend-rv.o` last.
-   - For shared-library PIC work read `PIC.md` first: current loader is
-     `scl::reloc` `-fno-pic` per-slot; do not silently replace it with
-     `scl::static` or change ABI without an explicit design.
+   - Shared-library flavors: legacy per-slot `FK_LIBUNIT` with globals in
+     the slot's 64 KB PSRAM window, and the opt-in global fixed-VA
+     `FK_LIBSHARE` flavor selected by a non-empty `.unix_share` ELF
+     section in a self-contained library (code XIP + fixed-VA private
+     data in `0x6F000000`–`0x6FEFFFFF`; see `docs/libraries.md` and
+     `PIC.md` §8.8). Current loader is `scl::reloc` `-fno-pic`; do not
+     silently replace it with `scl::static` or change ABI without an
+     explicit design.
 3. **PSRAM/flash-aware app memory and I/O**:
    - With PSRAM, an app file is read into the 512 KB PSRAM app area's code
      part (`0x11080000`, 256 KB); cached apps run code XIP from the 12 MB
@@ -141,7 +146,7 @@ docs (some say "not implemented yet" and keep later *implemented* notes).
   section count ≤48 (`scl::reloc` limit). `app_elf.ld` merges C/C++
   sections; do not omit it.
 - **Seeded files/counts/addresses**: `--all` currently seeds 20 built-in
-  apps plus 36 standalone/library-test apps and 34 libraries = 92 files
+  apps plus 38 standalone/library-test apps and 34 libraries = 92 files
   (58 `.elf` + 34 `.lib`). The kernel image ends are link-time facts
   (current `--all` baseline: ARM `0x102193AC`, RISC-V `0x1022AE00`, with
   `rv_sup_xip` at `0x103F0000`). If app/library bytes change, rebuild both
@@ -150,7 +155,7 @@ docs (some say "not implemented yet" and keep later *implemented* notes).
 - Python edits: `python3 -m py_compile <file>`. Text diff check:
   `git diff --check -- '*.md' '*.py' '*.h' '*.cpp' '*.c' '*.cmake' Makefile`
   (avoid binary PDFs).
-- Board tests are user-run by default; provide exact commands:
+- Board tests are user-run unless explicitly authorized; when run, report exact output/logs. Exact commands:
   `./shell.sh --root arm --test`, `./shell.sh --root riscv --test`,
   `./shell.sh --root arm --mux`, `./shell.sh --root riscv --mux`.
   In `--mux`, focus the app pane before sending `'x'`/Ctrl-C to it.

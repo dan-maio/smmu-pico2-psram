@@ -50,7 +50,7 @@
 <text x="479" y="572" text-anchor="middle" font-family="DejaVu Sans" font-size="10.2" font-weight="bold" fill="#7c3aed">ARCHSEL 0x3 &lt;-&gt; 0x1</text>
 <rect x="500" y="461" width="300" height="108" rx="7" fill="#fde68a" stroke="#b45309" stroke-width="1.1"/>
 <text x="650" y="482" text-anchor="middle" font-family="DejaVu Sans" font-size="11.5" font-weight="bold" fill="#78350f">Core 1 - Cortex-M33 ARM guest</text>
-<text x="650" y="500" text-anchor="middle" font-family="DejaVu Sans" font-size="10.2" font-weight="normal" fill="#78350f">arm_sup 20 KB @0x2007A000 (uses 18,744 B)</text>
+<text x="650" y="500" text-anchor="middle" font-family="DejaVu Sans" font-size="10.2" font-weight="normal" fill="#78350f">arm_sup 20 KB @0x2007A000 (uses 19,008 B)</text>
 <text x="650" y="516" text-anchor="middle" font-family="DejaVu Sans" font-size="10.2" font-weight="normal" fill="#78350f">includes C++ runtime + ARM unwinder in SRAM</text>
 <text x="650" y="532" text-anchor="middle" font-family="DejaVu Sans" font-size="10.2" font-weight="normal" fill="#78350f">ARM guest tasks &lt;= 6, cooperative scheduler</text>
 <text x="650" y="548" text-anchor="middle" font-family="DejaVu Sans" font-size="10.2" font-weight="normal" fill="#78350f">guest code flash/PSRAM/SRAM + pool block</text>

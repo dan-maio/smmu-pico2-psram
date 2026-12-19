@@ -1,33 +1,211 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="820" height="465" viewBox="0 0 820 465">
-<defs><marker id="a" markerWidth="9" markerHeight="9" refX="8" refY="4.5" orient="auto"><path d="M0,0 L9,4.5 L0,9 z" fill="#475569"/></marker></defs>
-<rect width="820" height="465" fill="white"/>
-<text x="410.0" y="32" text-anchor="middle" font-family="DejaVu Sans" font-size="18" font-weight="bold" fill="#0f172a">Figure 2 - Each medium's role (elf-opt)</text>
-<text x="410.0" y="54" text-anchor="middle" font-family="DejaVu Sans" font-size="12" fill="#475569">How Flash, SRAM, PSRAM and the SD card cooperate for apps and VRAM</text>
-<rect x="220" y="66" width="380" height="46" rx="7" fill="#e2e8f0" stroke="#64748b" stroke-width="1.1"/>
-<text x="410" y="85" text-anchor="middle" font-family="DejaVu Sans" font-size="11.7" font-weight="bold" fill="#1e293b">RP2350 - 2 cores</text>
-<text x="410" y="101" text-anchor="middle" font-family="DejaVu Sans" font-size="10.8" font-weight="normal" fill="#334155">Core 0: native uOS++ + shell + proxy  |  Core 1: native SMP or guest ISA</text>
-<rect x="25" y="128" width="370" height="91" rx="7" fill="#f3e8ff" stroke="#8b5cf6" stroke-width="1.1"/>
-<text x="210.0" y="152" text-anchor="middle" font-family="DejaVu Sans" font-size="11.8" font-weight="bold" fill="#4c1d95">16 MB Flash (XIP @0x10000000)</text>
-<text x="210.0" y="169" text-anchor="middle" font-family="DejaVu Sans" font-size="10.6" font-weight="normal" fill="#4c1d95">Kernel XIP + rv_sup_xip @0x103F0000 (ARM)</text>
-<text x="210.0" y="186" text-anchor="middle" font-family="DejaVu Sans" font-size="10.6" font-weight="normal" fill="#4c1d95">App store 12 MB: code cache (apps + libs),</text>
-<text x="210.0" y="203" text-anchor="middle" font-family="DejaVu Sans" font-size="10.6" font-weight="normal" fill="#4c1d95">library copies + data files; written on miss/put</text>
-<rect x="425" y="128" width="370" height="91" rx="7" fill="#ecfdf5" stroke="#10b981" stroke-width="1.1"/>
-<text x="610.0" y="152" text-anchor="middle" font-family="DejaVu Sans" font-size="11.3" font-weight="bold" fill="#065f46">8 MB PSRAM: cached 0x11000000, uncached 0x15000000</text>
-<text x="610.0" y="169" text-anchor="middle" font-family="DejaVu Sans" font-size="10.6" font-weight="normal" fill="#065f46">0-0.5 MB L2 tables | 0.5-1 MB app area</text>
-<text x="610.0" y="186" text-anchor="middle" font-family="DejaVu Sans" font-size="10.6" font-weight="normal" fill="#065f46">1-1.5 MB lib windows (64 KB/slot)</text>
-<text x="610.0" y="203" text-anchor="middle" font-family="DejaVu Sans" font-size="10.6" font-weight="normal" fill="#065f46">1.5-2.5 MB ARM heap | swap 5.5/6.5 MB (DMA)</text>
-<rect x="25" y="250" width="370" height="91" rx="7" fill="#eff6ff" stroke="#3b82f6" stroke-width="1.1"/>
-<text x="210.0" y="274" text-anchor="middle" font-family="DejaVu Sans" font-size="12.0" font-weight="bold" fill="#1e3a8a">520 KB Internal SRAM</text>
-<text x="210.0" y="291" text-anchor="middle" font-family="DejaVu Sans" font-size="10.7" font-weight="normal" fill="#1e3a8a">Process table 6 (~3.2 KB each) + s_pool 204 KB ARM / 164 KB RV</text>
-<text x="210.0" y="308" text-anchor="middle" font-family="DejaVu Sans" font-size="10.7" font-weight="normal" fill="#1e3a8a">32 VRAM frames x 4 KB = 128 KB live page cache</text>
-<text x="210.0" y="325" text-anchor="middle" font-family="DejaVu Sans" font-size="10.7" font-weight="normal" fill="#1e3a8a">soft-TLBs, L1 dirs, 32 KB swap bitmap, guest sup + mailbox</text>
-<rect x="425" y="250" width="370" height="91" rx="7" fill="#fff7ed" stroke="#f59e0b" stroke-width="1.1"/>
-<text x="610.0" y="274" text-anchor="middle" font-family="DejaVu Sans" font-size="12.0" font-weight="bold" fill="#7c2d12">microSD card</text>
-<text x="610.0" y="291" text-anchor="middle" font-family="DejaVu Sans" font-size="10.7" font-weight="normal" fill="#7c2d12">Part 1 FAT32: .elf apps, .lib libraries, data files, user files</text>
-<text x="610.0" y="308" text-anchor="middle" font-family="DejaVu Sans" font-size="10.7" font-weight="normal" fill="#7c2d12">Part 2 raw swap (type 0x82, up to 1 GB): cold VRAM slots</text>
-<text x="610.0" y="325" text-anchor="middle" font-family="DejaVu Sans" font-size="10.7" font-weight="normal" fill="#7c2d12">4 KB page = 8 sectors; SPI1 default or opt-in PIO SDIO</text>
-<text x="24" y="374" text-anchor="start" font-family="DejaVu Sans" font-size="10.9" font-weight="normal" fill="#475569">exec: FAT32 .elf/.lib -&gt; PSRAM app area -&gt; cache miss links &amp; writes flash store;</text>
-<text x="24" y="392" text-anchor="start" font-family="DejaVu Sans" font-size="10.9" font-weight="normal" fill="#475569">globals -&gt; PSRAM Cache Data / library window; heap + stack -&gt; SRAM pool block.</text>
-<text x="24" y="410" text-anchor="start" font-family="DejaVu Sans" font-size="10.9" font-weight="normal" fill="#475569">VRAM trap: MPU/PMP -&gt; soft-TLB -&gt; SRAM frames; L2 page tables in PSRAM;</text>
-<text x="24" y="428" text-anchor="start" font-family="DejaVu Sans" font-size="10.9" font-weight="normal" fill="#475569">dirty eviction -&gt; PSRAM swap -&gt; SD cold swap; code runs from flash/PSRAM/SRAM, never VRAM.</text>
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN"
+ "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">
+<!-- Generated by graphviz version 16.1.3 (0)
+ -->
+<!-- Title: overview Pages: 1 -->
+<svg width="703pt" height="436pt"
+ viewBox="0.00 0.00 703.00 436.00" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">
+<g id="graph0" class="graph" transform="scale(1 1) rotate(0) translate(7.2 429.2)">
+<title>overview</title>
+<polygon fill="white" stroke="none" points="-7.2,7.2 -7.2,-429.2 696.2,-429.2 696.2,7.2 -7.2,7.2"/>
+<text xml:space="preserve" text-anchor="middle" x="344.5" y="-409.45" font-family="DejaVu Sans" font-size="9.00">Figure 2 &#45; Each medium&#39;s role (elf&#45;opt)</text>
+<g id="clust1" class="cluster">
+<title>cluster_flash</title>
+<path fill="#f3e8ff" stroke="#8b5cf6" d="M113,-124.25C113,-124.25 301,-124.25 301,-124.25 307,-124.25 313,-130.25 313,-136.25 313,-136.25 313,-202.75 313,-202.75 313,-208.75 307,-214.75 301,-214.75 301,-214.75 113,-214.75 113,-214.75 107,-214.75 101,-208.75 101,-202.75 101,-202.75 101,-136.25 101,-136.25 101,-130.25 107,-124.25 113,-124.25"/>
+<text xml:space="preserve" text-anchor="middle" x="207" y="-202.2" font-family="DejaVu Sans" font-size="9.00">16 MB Flash (XIP)</text>
+</g>
+<g id="clust2" class="cluster">
+<title>cluster_cpu</title>
+<path fill="#f8fafc" stroke="#64748b" d="M20,-8C20,-8 188,-8 188,-8 194,-8 200,-14 200,-20 200,-20 200,-86.5 200,-86.5 200,-92.5 194,-98.5 188,-98.5 188,-98.5 20,-98.5 20,-98.5 14,-98.5 8,-92.5 8,-86.5 8,-86.5 8,-20 8,-20 8,-14 14,-8 20,-8"/>
+<text xml:space="preserve" text-anchor="middle" x="104" y="-85.95" font-family="DejaVu Sans" font-size="9.00">RP2350 &#45; 2 cores</text>
+</g>
+<g id="clust3" class="cluster">
+<title>cluster_sram</title>
+<path fill="#eff6ff" stroke="#3b82f6" d="M387,-240.5C387,-240.5 563,-240.5 563,-240.5 569,-240.5 575,-246.5 575,-252.5 575,-252.5 575,-382.75 575,-382.75 575,-388.75 569,-394.75 563,-394.75 563,-394.75 387,-394.75 387,-394.75 381,-394.75 375,-388.75 375,-382.75 375,-382.75 375,-252.5 375,-252.5 375,-246.5 381,-240.5 387,-240.5"/>
+<text xml:space="preserve" text-anchor="middle" x="475" y="-382.2" font-family="DejaVu Sans" font-size="9.00">SRAM 520 KB</text>
+</g>
+<g id="clust4" class="cluster">
+<title>cluster_psram</title>
+<path fill="#ecfdf5" stroke="#10b981" d="M408,-8C408,-8 669,-8 669,-8 675,-8 681,-14 681,-20 681,-20 681,-202.75 681,-202.75 681,-208.75 675,-214.75 669,-214.75 669,-214.75 408,-214.75 408,-214.75 402,-214.75 396,-208.75 396,-202.75 396,-202.75 396,-20 396,-20 396,-14 402,-8 408,-8"/>
+<text xml:space="preserve" text-anchor="middle" x="538.5" y="-202.2" font-family="DejaVu Sans" font-size="9.00">8 MB PSRAM</text>
+</g>
+<g id="clust5" class="cluster">
+<title>cluster_sd</title>
+<path fill="#fff7ed" stroke="#f59e0b" d="M220,-8C220,-8 376,-8 376,-8 382,-8 388,-14 388,-20 388,-20 388,-86.5 388,-86.5 388,-92.5 382,-98.5 376,-98.5 376,-98.5 220,-98.5 220,-98.5 214,-98.5 208,-92.5 208,-86.5 208,-86.5 208,-20 208,-20 208,-14 214,-8 220,-8"/>
+<text xml:space="preserve" text-anchor="middle" x="298" y="-85.95" font-family="DejaVu Sans" font-size="9.00">microSD</text>
+</g>
+<!-- flash -->
+<g id="node1" class="node">
+<title>flash</title>
+<path fill="#ede9fe" stroke="#5b6770" d="M293.42,-168.25C293.42,-168.25 222.59,-168.25 222.59,-168.25 216.59,-168.25 210.59,-162.25 210.59,-156.25 210.59,-156.25 210.59,-144.25 210.59,-144.25 210.59,-138.25 216.59,-132.25 222.59,-132.25 222.59,-132.25 293.42,-132.25 293.42,-132.25 299.42,-132.25 305.42,-138.25 305.42,-144.25 305.42,-144.25 305.42,-156.25 305.42,-156.25 305.42,-162.25 299.42,-168.25 293.42,-168.25"/>
+<text xml:space="preserve" text-anchor="middle" x="258" y="-147.43" font-family="DejaVu Sans" font-size="8.50">Kernel + rv_sup_xip</text>
+</g>
+<!-- fat32 -->
+<g id="node13" class="node">
+<title>fat32</title>
+<path fill="#ffedd5" stroke="#5b6770" d="M367.54,-52C367.54,-52 294.46,-52 294.46,-52 288.46,-52 282.46,-46 282.46,-40 282.46,-40 282.46,-28 282.46,-28 282.46,-22 288.46,-16 294.46,-16 294.46,-16 367.54,-16 367.54,-16 373.54,-16 379.54,-22 379.54,-28 379.54,-28 379.54,-40 379.54,-40 379.54,-46 373.54,-52 367.54,-52"/>
+<text xml:space="preserve" text-anchor="middle" x="331" y="-31.18" font-family="DejaVu Sans" font-size="8.50">FAT32: apps/.lib/files</text>
+</g>
+<!-- flash&#45;&gt;fat32 -->
+<g id="edge2" class="edge">
+<title>flash&#45;&gt;fat32</title>
+<path fill="none" stroke="#4a5560" stroke-width="1.1" d="M269.09,-131.9C281.7,-112.16 302.36,-79.83 316.3,-58"/>
+<polygon fill="#4a5560" stroke="#4a5560" stroke-width="1.1" points="317.81,-59.22 319.15,-53.54 314.57,-57.14 317.81,-59.22"/>
+<text xml:space="preserve" text-anchor="middle" x="292.32" y="-109.12" font-family="DejaVu Sans" font-size="7.50">seed</text>
+</g>
+<!-- store -->
+<g id="node2" class="node">
+<title>store</title>
+<path fill="#ede9fe" stroke="#5b6770" d="M186.79,-168.25C186.79,-168.25 121.21,-168.25 121.21,-168.25 115.21,-168.25 109.21,-162.25 109.21,-156.25 109.21,-156.25 109.21,-144.25 109.21,-144.25 109.21,-138.25 115.21,-132.25 121.21,-132.25 121.21,-132.25 186.79,-132.25 186.79,-132.25 192.79,-132.25 198.79,-138.25 198.79,-144.25 198.79,-144.25 198.79,-156.25 198.79,-156.25 198.79,-162.25 192.79,-168.25 186.79,-168.25"/>
+<text xml:space="preserve" text-anchor="middle" x="154" y="-152.68" font-family="DejaVu Sans" font-size="8.50">App store 12 MB</text>
+<text xml:space="preserve" text-anchor="middle" x="154" y="-142.18" font-family="DejaVu Sans" font-size="8.50">code cache + data</text>
+</g>
+<!-- cpu0 -->
+<g id="node3" class="node">
+<title>cpu0</title>
+<path fill="#e2e8f0" stroke="#5b6770" d="M78.29,-52C78.29,-52 27.71,-52 27.71,-52 21.71,-52 15.71,-46 15.71,-40 15.71,-40 15.71,-28 15.71,-28 15.71,-22 21.71,-16 27.71,-16 27.71,-16 78.29,-16 78.29,-16 84.29,-16 90.29,-22 90.29,-28 90.29,-28 90.29,-40 90.29,-40 90.29,-46 84.29,-52 78.29,-52"/>
+<text xml:space="preserve" text-anchor="middle" x="53" y="-36.42" font-family="DejaVu Sans" font-size="8.50">Core 0: uOS++</text>
+<text xml:space="preserve" text-anchor="middle" x="53" y="-25.93" font-family="DejaVu Sans" font-size="8.50">shell + proxy</text>
+</g>
+<!-- store&#45;&gt;cpu0 -->
+<g id="edge5" class="edge">
+<title>store&#45;&gt;cpu0</title>
+<path fill="none" stroke="#4a5560" stroke-width="1.1" stroke-dasharray="5,2" d="M138.66,-131.9C121.06,-111.99 92.14,-79.28 72.84,-57.44"/>
+<polygon fill="#4a5560" stroke="#4a5560" stroke-width="1.1" points="74.34,-56.23 69.26,-53.39 71.46,-58.78 74.34,-56.23"/>
+<text xml:space="preserve" text-anchor="middle" x="137.28" y="-109.12" font-family="DejaVu Sans" font-size="7.50">run XIP</text>
+</g>
+<!-- cpu1 -->
+<g id="node4" class="node">
+<title>cpu1</title>
+<path fill="#e2e8f0" stroke="#5b6770" d="M179.91,-52C179.91,-52 130.09,-52 130.09,-52 124.09,-52 118.09,-46 118.09,-40 118.09,-40 118.09,-28 118.09,-28 118.09,-22 124.09,-16 130.09,-16 130.09,-16 179.91,-16 179.91,-16 185.91,-16 191.91,-22 191.91,-28 191.91,-28 191.91,-40 191.91,-40 191.91,-46 185.91,-52 179.91,-52"/>
+<text xml:space="preserve" text-anchor="middle" x="155" y="-36.42" font-family="DejaVu Sans" font-size="8.50">Core 1: SMP or</text>
+<text xml:space="preserve" text-anchor="middle" x="155" y="-25.93" font-family="DejaVu Sans" font-size="8.50">guest sup</text>
+</g>
+<!-- cpu0&#45;&gt;cpu1 -->
+<g id="edge1" class="edge">
+<title>cpu0&#45;&gt;cpu1</title>
+<path fill="none" stroke="#94a3b8" stroke-width="1.1" stroke-dasharray="5,2" d="M90.69,-34C97.19,-34 104,-34 110.66,-34"/>
+<polygon fill="#94a3b8" stroke="#94a3b8" stroke-width="1.1" points="110.64,-35.93 116.14,-34 110.64,-32.08 110.64,-35.93"/>
+<text xml:space="preserve" text-anchor="middle" x="104.19" y="-39.62" font-family="DejaVu Sans" font-size="7.50">SMP</text>
+</g>
+<!-- tbl -->
+<g id="node5" class="node">
+<title>tbl</title>
+<path fill="#dbeafe" stroke="#5b6770" d="M462.92,-348.25C462.92,-348.25 395.08,-348.25 395.08,-348.25 389.08,-348.25 383.08,-342.25 383.08,-336.25 383.08,-336.25 383.08,-324.25 383.08,-324.25 383.08,-318.25 389.08,-312.25 395.08,-312.25 395.08,-312.25 462.92,-312.25 462.92,-312.25 468.92,-312.25 474.92,-318.25 474.92,-324.25 474.92,-324.25 474.92,-336.25 474.92,-336.25 474.92,-342.25 468.92,-348.25 462.92,-348.25"/>
+<text xml:space="preserve" text-anchor="middle" x="429" y="-332.68" font-family="DejaVu Sans" font-size="8.50">Process table 6</text>
+<text xml:space="preserve" text-anchor="middle" x="429" y="-322.18" font-family="DejaVu Sans" font-size="8.50">+ SRAM arena/pool</text>
+</g>
+<!-- frames -->
+<g id="node6" class="node">
+<title>frames</title>
+<path fill="#bfdbfe" stroke="#5b6770" d="M494.67,-284.5C494.67,-284.5 395.33,-284.5 395.33,-284.5 389.33,-284.5 383.33,-278.5 383.33,-272.5 383.33,-272.5 383.33,-260.5 383.33,-260.5 383.33,-254.5 389.33,-248.5 395.33,-248.5 395.33,-248.5 494.67,-248.5 494.67,-248.5 500.67,-248.5 506.67,-254.5 506.67,-260.5 506.67,-260.5 506.67,-272.5 506.67,-272.5 506.67,-278.5 500.67,-284.5 494.67,-284.5"/>
+<text xml:space="preserve" text-anchor="middle" x="445" y="-268.93" font-family="DejaVu Sans" font-size="8.50">SRAM frames (floor 64 KB,</text>
+<text xml:space="preserve" text-anchor="middle" x="445" y="-258.43" font-family="DejaVu Sans" font-size="8.50">up to 97/86 idle)</text>
+</g>
+<!-- tbl&#45;&gt;frames -->
+<g id="edge6" class="edge">
+<title>tbl&#45;&gt;frames</title>
+<path fill="none" stroke="#4a5560" stroke-width="1.1" d="M433.46,-312.05C435.12,-305.63 437.04,-298.21 438.83,-291.3"/>
+<polygon fill="#4a5560" stroke="#4a5560" stroke-width="1.1" points="440.63,-292.03 440.15,-286.22 436.91,-291.06 440.63,-292.03"/>
+<text xml:space="preserve" text-anchor="middle" x="445.46" y="-296.12" font-family="DejaVu Sans" font-size="7.50">trap</text>
+</g>
+<!-- pswap -->
+<g id="node12" class="node">
+<title>pswap</title>
+<path fill="#a7f3d0" stroke="#5b6770" d="M474.04,-168.25C474.04,-168.25 415.96,-168.25 415.96,-168.25 409.96,-168.25 403.96,-162.25 403.96,-156.25 403.96,-156.25 403.96,-144.25 403.96,-144.25 403.96,-138.25 409.96,-132.25 415.96,-132.25 415.96,-132.25 474.04,-132.25 474.04,-132.25 480.04,-132.25 486.04,-138.25 486.04,-144.25 486.04,-144.25 486.04,-156.25 486.04,-156.25 486.04,-162.25 480.04,-168.25 474.04,-168.25"/>
+<text xml:space="preserve" text-anchor="middle" x="445" y="-147.43" font-family="DejaVu Sans" font-size="8.50">Swap 5.5/6.5 MB</text>
+</g>
+<!-- frames&#45;&gt;pswap -->
+<g id="edge8" class="edge">
+<title>frames&#45;&gt;pswap</title>
+<path fill="none" stroke="#4a5560" stroke-width="1.1" d="M445,-248.15C445,-228.74 445,-197.18 445,-175.38"/>
+<polygon fill="#4a5560" stroke="#4a5560" stroke-width="1.1" points="446.93,-175.56 445,-170.06 443.08,-175.56 446.93,-175.56"/>
+<text xml:space="preserve" text-anchor="middle" x="454.38" y="-225.38" font-family="DejaVu Sans" font-size="7.50">swap</text>
+</g>
+<!-- sswap -->
+<g id="node14" class="node">
+<title>sswap</title>
+<path fill="#fed7aa" stroke="#5b6770" d="M258,-52C258,-52 228,-52 228,-52 222,-52 216,-46 216,-40 216,-40 216,-28 216,-28 216,-22 222,-16 228,-16 228,-16 258,-16 258,-16 264,-16 270,-22 270,-28 270,-28 270,-40 270,-40 270,-46 264,-52 258,-52"/>
+<text xml:space="preserve" text-anchor="middle" x="243" y="-31.18" font-family="DejaVu Sans" font-size="8.50">Cold swap</text>
+</g>
+<!-- frames&#45;&gt;sswap -->
+<g id="edge10" class="edge">
+<title>frames&#45;&gt;sswap</title>
+<path fill="none" stroke="#4a5560" stroke-width="1.1" stroke-dasharray="5,2" d="M417.94,-248.02C405.05,-238.97 389.88,-227.21 378,-214.75 344.35,-179.46 350.97,-158.23 316,-124.25 300.84,-109.52 290.24,-114.13 276,-98.5 265.52,-87.01 257.4,-71.57 251.84,-58.79"/>
+<polygon fill="#4a5560" stroke="#4a5560" stroke-width="1.1" points="253.7,-58.26 249.8,-53.93 250.15,-59.74 253.7,-58.26"/>
+<text xml:space="preserve" text-anchor="middle" x="385.5" y="-148" font-family="DejaVu Sans" font-size="7.50">cold</text>
+</g>
+<!-- mmu -->
+<g id="node7" class="node">
+<title>mmu</title>
+<path fill="#dbeafe" stroke="#5b6770" d="M554.91,-348.25C554.91,-348.25 499.08,-348.25 499.08,-348.25 493.08,-348.25 487.08,-342.25 487.08,-336.25 487.08,-336.25 487.08,-324.25 487.08,-324.25 487.08,-318.25 493.08,-312.25 499.08,-312.25 499.08,-312.25 554.91,-312.25 554.91,-312.25 560.91,-312.25 566.91,-318.25 566.91,-324.25 566.91,-324.25 566.91,-336.25 566.91,-336.25 566.91,-342.25 560.91,-348.25 554.91,-348.25"/>
+<text xml:space="preserve" text-anchor="middle" x="527" y="-332.68" font-family="DejaVu Sans" font-size="8.50">MMU state: TLB,</text>
+<text xml:space="preserve" text-anchor="middle" x="527" y="-322.18" font-family="DejaVu Sans" font-size="8.50">L1, swap bitmap</text>
+</g>
+<!-- l2 -->
+<g id="node8" class="node">
+<title>l2</title>
+<path fill="#d1fae5" stroke="#5b6770" d="M660.66,-168.25C660.66,-168.25 603.34,-168.25 603.34,-168.25 597.34,-168.25 591.34,-162.25 591.34,-156.25 591.34,-156.25 591.34,-144.25 591.34,-144.25 591.34,-138.25 597.34,-132.25 603.34,-132.25 603.34,-132.25 660.66,-132.25 660.66,-132.25 666.66,-132.25 672.66,-138.25 672.66,-144.25 672.66,-144.25 672.66,-156.25 672.66,-156.25 672.66,-162.25 666.66,-168.25 660.66,-168.25"/>
+<text xml:space="preserve" text-anchor="middle" x="632" y="-147.43" font-family="DejaVu Sans" font-size="8.50">L2 tables 512 KB</text>
+</g>
+<!-- mmu&#45;&gt;l2 -->
+<g id="edge7" class="edge">
+<title>mmu&#45;&gt;l2</title>
+<path fill="none" stroke="#4a5560" stroke-width="1.1" d="M537.26,-311.86C556.23,-279.69 596.82,-210.88 618.19,-174.66"/>
+<polygon fill="#4a5560" stroke="#4a5560" stroke-width="1.1" points="619.72,-175.86 620.85,-170.15 616.4,-173.91 619.72,-175.86"/>
+<text xml:space="preserve" text-anchor="middle" x="586.38" y="-264.25" font-family="DejaVu Sans" font-size="7.50">walk</text>
+</g>
+<!-- appa -->
+<g id="node9" class="node">
+<title>appa</title>
+<path fill="#d1fae5" stroke="#5b6770" d="M567.66,-168.25C567.66,-168.25 510.33,-168.25 510.33,-168.25 504.33,-168.25 498.33,-162.25 498.33,-156.25 498.33,-156.25 498.33,-144.25 498.33,-144.25 498.33,-138.25 504.33,-132.25 510.33,-132.25 510.33,-132.25 567.66,-132.25 567.66,-132.25 573.66,-132.25 579.66,-138.25 579.66,-144.25 579.66,-144.25 579.66,-156.25 579.66,-156.25 579.66,-162.25 573.66,-168.25 567.66,-168.25"/>
+<text xml:space="preserve" text-anchor="middle" x="539" y="-147.43" font-family="DejaVu Sans" font-size="8.50">App area 512 KB</text>
+</g>
+<!-- appa&#45;&gt;store -->
+<g id="edge4" class="edge">
+<title>appa&#45;&gt;store</title>
+<path fill="none" stroke="#4a5560" stroke-width="1.1" d="M531.06,-168.67C523.45,-183.72 510.41,-203.96 492,-213.19 463.49,-227.48 233.78,-226.91 205,-213.19 188.23,-205.19 175.18,-188.68 166.49,-174.58"/>
+<polygon fill="#4a5560" stroke="#4a5560" stroke-width="1.1" points="168.32,-173.91 163.87,-170.15 165.01,-175.87 168.32,-173.91"/>
+<text xml:space="preserve" text-anchor="middle" x="266" y="-225.38" font-family="DejaVu Sans" font-size="7.50">cache miss</text>
+</g>
+<!-- libw -->
+<g id="node10" class="node">
+<title>libw</title>
+<path fill="#d1fae5" stroke="#5b6770" d="M530.04,-52C530.04,-52 459.96,-52 459.96,-52 453.96,-52 447.96,-46 447.96,-40 447.96,-40 447.96,-28 447.96,-28 447.96,-22 453.96,-16 459.96,-16 459.96,-16 530.04,-16 530.04,-16 536.04,-16 542.04,-22 542.04,-28 542.04,-28 542.04,-40 542.04,-40 542.04,-46 536.04,-52 530.04,-52"/>
+<text xml:space="preserve" text-anchor="middle" x="495" y="-31.18" font-family="DejaVu Sans" font-size="8.50">Lib windows 512 KB</text>
+</g>
+<!-- appa&#45;&gt;libw -->
+<g id="edge11" class="edge">
+<title>appa&#45;&gt;libw</title>
+<path fill="none" stroke="#4a5560" stroke-width="1.1" stroke-dasharray="1,5" d="M532.32,-131.9C524.78,-112.32 512.48,-80.38 504.07,-58.56"/>
+<polygon fill="#4a5560" stroke="#4a5560" stroke-width="1.1" points="505.97,-58.14 502.2,-53.69 502.38,-59.52 505.97,-58.14"/>
+</g>
+<!-- pheap -->
+<g id="node11" class="node">
+<title>pheap</title>
+<path fill="#d1fae5" stroke="#5b6770" d="M627.91,-52C627.91,-52 566.09,-52 566.09,-52 560.09,-52 554.09,-46 554.09,-40 554.09,-40 554.09,-28 554.09,-28 554.09,-22 560.09,-16 566.09,-16 566.09,-16 627.91,-16 627.91,-16 633.91,-16 639.91,-22 639.91,-28 639.91,-28 639.91,-40 639.91,-40 639.91,-46 633.91,-52 627.91,-52"/>
+<text xml:space="preserve" text-anchor="middle" x="597" y="-31.18" font-family="DejaVu Sans" font-size="8.50">Heap 1 MB (ARM)</text>
+</g>
+<!-- appa&#45;&gt;pheap -->
+<g id="edge12" class="edge">
+<title>appa&#45;&gt;pheap</title>
+<path fill="none" stroke="#4a5560" stroke-width="1.1" stroke-dasharray="1,5" d="M547.81,-131.9C557.79,-112.24 574.1,-80.11 585.18,-58.28"/>
+<polygon fill="#4a5560" stroke="#4a5560" stroke-width="1.1" points="586.77,-59.4 587.54,-53.63 583.34,-57.66 586.77,-59.4"/>
+</g>
+<!-- pswap&#45;&gt;sswap -->
+<g id="edge9" class="edge">
+<title>pswap&#45;&gt;sswap</title>
+<path fill="none" stroke="#4a5560" stroke-width="1.1" stroke-dasharray="5,2" d="M403.72,-136.54C375.63,-127.95 337.62,-116.4 304,-106.5 291.58,-102.84 286.02,-106.69 276,-98.5 263.63,-88.39 255.36,-72.42 250.19,-59.02"/>
+<polygon fill="#4a5560" stroke="#4a5560" stroke-width="1.1" points="252.01,-58.38 248.33,-53.86 248.39,-59.69 252.01,-58.38"/>
+<text xml:space="preserve" text-anchor="middle" x="342.45" y="-109.12" font-family="DejaVu Sans" font-size="7.50">spill</text>
+</g>
+<!-- fat32&#45;&gt;appa -->
+<g id="edge3" class="edge">
+<title>fat32&#45;&gt;appa</title>
+<path fill="none" stroke="#4a5560" stroke-width="1.1" d="M343.58,-52.39C354.92,-66.83 372.88,-86.82 393,-98.5 432.32,-121.32 449.64,-107.74 492,-124.25 495.44,-125.59 498.96,-127.13 502.44,-128.76"/>
+<polygon fill="#4a5560" stroke="#4a5560" stroke-width="1.1" points="501.36,-130.37 507.15,-131.05 503.05,-126.91 501.36,-130.37"/>
+<text xml:space="preserve" text-anchor="middle" x="479.27" y="-109.12" font-family="DejaVu Sans" font-size="7.50">exec read</text>
+</g>
+</g>
 </svg>

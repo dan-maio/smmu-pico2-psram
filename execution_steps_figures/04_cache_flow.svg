@@ -31,7 +31,7 @@
 <path d="M 870 85 L 920 85" fill="none" stroke="#475569" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arr)"/>
 <rect x="620" y="150" width="520" height="120" rx="12" ry="12" fill="#FFF4DD" stroke="#C98A1B" stroke-width="2"/>
 <text x="880.0" y="178" font-family="DejaVu Sans,sans-serif" font-size="16" font-weight="bold" fill="#C98A1B" text-anchor="middle">cache_build (miss)</text>
-<text x="880.0" y="202" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1F2937" text-anchor="middle">1. lib_scan → shared units via unit_get (FK_LIBUNIT per slot)</text>
+<text x="880.0" y="202" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1F2937" text-anchor="middle">1. lib_scan → shared units via unit_get (FK_LIBUNIT per slot / FK_LIBSHARE global fixed-VA)</text>
 <text x="880.0" y="219" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1F2937" text-anchor="middle">2. app + per-app libs app_link for Flash address (PSRAM temp code buffer)</text>
 <text x="880.0" y="236" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1F2937" text-anchor="middle">3. allocate SRAM heap+stack &amp; PSRAM Cache Data globals block &amp; Flash extent</text>
 <text x="880.0" y="253" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1F2937" text-anchor="middle">4. write header+code+initial globals; directory entry FK_APP last</text>
@@ -44,8 +44,8 @@
 <path d="M 980 270 L 980 310" fill="none" stroke="#C94A46" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arrred)"/>
 <text x="1030" y="292" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#475569" text-anchor="middle">any fail</text>
 <rect x="30" y="420" width="1010.8000000000001" height="54" rx="8" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.5"/>
-<text x="44" y="442" font-family="DejaVu Sans,sans-serif" font-size="13" font-weight="normal" fill="#334155" text-anchor="start">App store entries:    FK_APP = linked app + per-app libs + metadata;    FK_LIBUNIT = shared unit per slot (code+exports+init globals);</text>
-<text x="44" y="460" font-family="DejaVu Sans,sans-serif" font-size="13" font-weight="normal" fill="#334155" text-anchor="start">                       FK_LIBFILE = raw .lib copy;    directory entry written last with CRC; old/non-running entries evicted when full.</text>
+<text x="44" y="442" font-family="DejaVu Sans,sans-serif" font-size="13" font-weight="normal" fill="#334155" text-anchor="start">App store entries:    FK_APP = linked app + per-app libs + metadata;    FK_LIBUNIT = shared unit per slot (code+exports+init globals); FK_LIBSHARE = global fixed-VA unit (code+data template);</text>
+<text x="44" y="460" font-family="DejaVu Sans,sans-serif" font-size="13" font-weight="normal" fill="#334155" text-anchor="start">                       FK_LIBFILE = raw .lib copy; FK_LIBSHARE = global fixed-VA unit; directory entry written last with CRC; old/non-running entries evicted when full.</text>
 <rect x="30" y="500" width="988.96" height="72" rx="8" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.5"/>
 <text x="44" y="522" font-family="DejaVu Sans,sans-serif" font-size="13" font-weight="normal" fill="#334155" text-anchor="start">Shared library unit key: library files CRCs + imported units (extent,generation) + slot + build_id.</text>
 <text x="44" y="540" font-family="DejaVu Sans,sans-serif" font-size="13" font-weight="normal" fill="#334155" text-anchor="start">App key also checks: every shared unit still present &amp; same, every library file same CRC, slot binding, and globals block owned.</text>

@@ -3,7 +3,7 @@
 This page explains, in plain words, what is special about an `.ELF` app in
 each of the four cases: an app of one ISA (ARM or RISC-V) on a root of
 the same or the other ISA. It describes the current tree (branch
-`micro-os-tlb-smmu-elf-opt`). For a step-by-step guide to writing an app, see
+`micro-os-tlb-smmu-elf-opt-dyn-share`). For a step-by-step guide to writing an app, see
 `new_app.md`. For the C++ design, see `cpp_apps_design.md`.
 
 ## 1. The words used here
@@ -146,8 +146,9 @@ is slower. `sys_vread` / `sys_vwrite` (one call per block) help most there.
 - Without PSRAM: the file must fit in the pool's largest free block, and
   what the loader places (code, data, bss, the merged unwind table) + heap
   + stack must fit in it too.
-- Built-in apps: at most the root's pool − 1 byte. Pushed files: at most
-  164 KB (`xfer.py`; `rx` / `tx` borrow the pool's largest free block).
+- Built-in apps: at most the root's configured pool − 1 byte (266,239 B
+  ARM, 221,183 B RISC-V). Pushed files: at most 216 KB (221,184 B;
+  `xfer.py`; `rx` / `tx` borrow the pool's largest free block).
 - The main stack is 16 KB unless the app declares another size.
 
 ## 4. Each combination in detail
@@ -302,7 +303,7 @@ is slower. `sys_vread` / `sys_vwrite` (one call per block) help most there.
 - **Memory cost:** `arm_sup` moved to `0x2007A000` and is now 20 KB
   (18,256 bytes used, built with `--gc-sections`).
   - The RISC-V root's RAM in `unix_rv.ld` went from 496 KB to 488 KB.
-  - Its µOS++ heap is 55,168 B now (up to `0x2007A000`). The boot
+  - Its µOS++ heap is 50,992 B now (from `0x2006D8D0` to `0x2007A000`). The boot
     and the self-test use at most 41,600 B of it (9.17).
 - **QEMU results:**
   - `cppdemo-arm.elf` reports 0 failed checks, and its heap is fully freed at
@@ -364,9 +365,9 @@ is slower. `sys_vread` / `sys_vwrite` (one call per block) help most there.
 - **`./shell.sh --app` / `--all`** put apps on the card at build time.
   `--all` takes the `*.elf` and `*.lib` files of the example folders.
 - **`./shell.sh --push FILE`** sends one file over the serial line. The
-  limit is 164 KB per file (`xfer.py`: the smaller root's pool; a library
+  limit is 216 KB (221,184 B) per file (`xfer.py`: the smaller root's configured pool; a library
   built in with `--app` / `--all` may be up to 1 MB, its linked code at
-  most the app area's 256 KB code part: `libc-riscv.lib` is a 560 KB file,
+  most the app area's 256 KB code part: `libc-riscv.lib` is a 548 KB (560,692 B) file,
   176 KB linked).
   - The board has no fixed transfer buffer: `rx` / `tx` borrow the largest
     free block of the SRAM pool, shrunk to the file.
@@ -383,14 +384,15 @@ is slower. `sys_vread` / `sys_vwrite` (one call per block) help most there.
   `uosapi-arm.elf`, the µOS++ API (4 checks: the app, its exit, the OS
   heap unchanged, no thread left), the 10 ARM library test apps natively
   and the 10 RISC-V ones as guests with `rv_sup`'s C++ runtime (3 checks
-  per run; `sa`, `sb`, `cb`, `nl` run twice, `libraries.md`), one copy of
-  `shp` per slot for each ISA, `rv_sup`'s flash part at the address
+  per run; `sa`, `sb`, `cb`, `shx`, `nl` run twice, `libraries.md`), one copy of
+  `shp` per slot for each ISA, one global fixed-VA `shc` entry per ISA,
+  `rv_sup`'s flash part at the address
   it was linked for, and a C++ app that ends the hard way (an uncaught exception; out of memory in `new`, after `new (std::nothrow)` returned null), for each ISA: then another app in its slot and the app normally again (6 checks per ISA, plus 1 for the guest: its heap grew from Core 0 and all came back; plus 1 on the RISC-V root: no ended process keeps unwind tables). Memory placement (`dynamic_design.md` §10): 3 checks on the SRAM pool (small blocks at its top, a big block below them), 4 on the SRAM arena the pool shares with the TLB frames (§5.1), 2 frame checks (after the SHM test and at the end, both roots) and 2 on the PSRAM fallback (ARM root).
 - **RISC-V root: 321 checks** with `--all` (317 and 4 skipped: the PSRAM
   heap and the PSRAM fallback (3), which this root doesn't have, and on
   the first boot of an image the flash-cache hit). `cppdemo-arm.elf`, `cppeh-arm.elf` and the 10 ARM
   library test apps run as guests on Core 1 with `arm_sup`'s runtime; the
-  9 RISC-V ones natively, with the kernel's (exceptions included).
+  10 RISC-V ones natively, with the kernel's (exceptions included).
   `uosapi-arm.elf` is only installed (1 check): the RISC-V root has no
   µOS++ API for apps.
 - Both roots, the flash app store (steps 3–5):
@@ -622,20 +624,29 @@ PSRAM app area and only the globals, the heap and the stack use the pool.
 - **How to relax:** a bigger array (8 bytes per entry per slot), or a list
   on the slot heap.
 
-### 9.14 Shared libraries: one copy per slot
+### 9.14 Shared libraries: per-slot copies vs fixed-VA global flavor
 
-- **What:** a shared library has up to one copy per process slot in the
-  flash app store (6 slots: up to 6 copies), each linked for its slot's
-  window; a library that imports from its app is linked again with each
-  app that uses it. At most 24 library files per ISA on the card and 15
-  libraries per app.
-- **Why:** a library's globals sit at a fixed address in its slot's PSRAM
-  window, and its code is linked to those addresses: two slots can't
-  share one copy of the code without a register base for the globals
-  (no GOT, `-fno-pic`).
-- **How to relax:** position-independent libraries (`-fPIC` with a
-  per-process data base) would allow one copy in flash for all slots, at
-  the cost of a slower access to every global.
+- **What:** an ordinary shared library (`FK_LIBUNIT`) has up to one copy
+  per process slot in the flash app store (6 slots: up to 6 copies), each
+  linked for its slot's PSRAM window; a library that imports from its app
+  is linked again with each app that uses it. A self-contained library
+  whose members carry the `.unix_share` ELF marker and import only other
+  marked/OS libraries becomes one global `FK_LIBSHARE` entry per ISA:
+  one flash code copy and data template, with writable data mapped
+  privately at a fixed VRAM VA in `0x6F000000`–`0x6FEFFFFF` (see
+  `docs/libraries.md` and `PIC.md` §8.8). At most 24 library files per ISA
+  on the card and 15 libraries per app.
+- **Why:** a per-slot library's globals sit at a fixed address in its
+  slot's PSRAM window, and its code is linked to those addresses: two slots
+  can't share one copy of the code without a register base for the globals
+  (no GOT, `-fno-pic`). The fixed-VA flavor avoids that by fixing the data
+  addresses too, so non-PIC code is identical in every process; each
+  process maps those VAs to private CoW pages, paying an SMMU trap on every
+  writable-data access. Code still runs XIP from flash; VRAM is data-only.
+- **How to relax further:** position-independent libraries (`-fPIC` with a
+  per-process data base) would also allow one copy in flash for all slots
+  without the SMMU data trap, at the cost of a slower access to every
+  global and a new ABI/register contract (`PIC.md`).
 
 ### 9.15 First-fit slot heap, and no memory protection between apps
 
@@ -671,7 +682,7 @@ PSRAM app area and only the globals, the heap and the stack use the pool.
 ### 9.17 The RISC-V root's heap budget
 
 - **What:** the RISC-V root's µOS++ heap is what's left between its
-  `.bss` + stacks and `arm_sup`. It is 55,168 B now (with `max_procs` 6),
+  `.bss` + stacks and `arm_sup`. It is 50,992 B now (with `max_procs` 6),
   and its peak use over the whole `--all` self-test is 41,600 B (printed
   as `OS heap: peak ...` before the totals).
 - **Why:**
@@ -724,5 +735,5 @@ PSRAM app area and only the globals, the heap and the stack use the pool.
    `app_entry`, then the destructors), since the libraries.
 3. **Step 2 memory (answered).** `arm_sup` grew to 18,256 bytes used in a
    20 KB area at `0x2007A000`. The RISC-V root's RAM went from 496 KB to
-   488 KB, and its µOS++ heap is 55,168 B now (up to `0x2007A000`):
+   488 KB, and its µOS++ heap is 50,992 B now (from `0x2006D8D0` to `0x2007A000`):
    enough to boot, but static buffers must stay small (9.17).

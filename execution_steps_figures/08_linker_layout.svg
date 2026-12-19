@@ -61,8 +61,8 @@
 <text x="965.0" y="493" font-family="DejaVu Sans,sans-serif" font-size="11" font-weight="normal" fill="#1f2937" text-anchor="middle">app + per-app libs = one module_set</text>
 <text x="965.0" y="508" font-family="DejaVu Sans,sans-serif" font-size="11" font-weight="normal" fill="#1f2937" text-anchor="middle">load_split_set_no_init (code+data)</text>
 <text x="965.0" y="523" font-family="DejaVu Sans,sans-serif" font-size="11" font-weight="normal" fill="#1f2937" text-anchor="middle">resolve: __unix_sys → OS/sup → units → group</text>
-<text x="965.0" y="538" font-family="DejaVu Sans,sans-serif" font-size="11" font-weight="normal" fill="#1f2937" text-anchor="middle">app last; shared units separate FK_LIBUNIT</text>
+<text x="965.0" y="538" font-family="DejaVu Sans,sans-serif" font-size="11" font-weight="normal" fill="#1f2937" text-anchor="middle">app last; shared units separate FK_LIBUNIT / FK_LIBSHARE</text>
 <text x="965.0" y="553" font-family="DejaVu Sans,sans-serif" font-size="11" font-weight="normal" fill="#1f2937" text-anchor="middle">fresh globals copied each exec</text>
-<text x="30" y="620" font-family="DejaVu Sans,sans-serif" font-size="12.5" font-weight="normal" fill="#1f2937" text-anchor="start">Example: sa-arm.elf imports shp/shq (shared) → one app ext + FK_LIBUNITs; cb-arm.elf imports cbk which imports app globals → cbk linked inside app extent.</text>
+<text x="30" y="620" font-family="DejaVu Sans,sans-serif" font-size="12.5" font-weight="normal" fill="#1f2937" text-anchor="start">Example: sa-arm.elf imports shp/shq (per-slot shared) → one app ext + FK_LIBUNITs; cb-arm.elf imports cbk (per-app) + shc (global fixed-VA FK_LIBSHARE) → cbk inside app extent.</text>
 <text x="30" y="642" font-family="DejaVu Sans,sans-serif" font-size="12.5" font-weight="normal" fill="#1f2937" text-anchor="start">Kernel/supervisor scripts (unix.ld, unix_rv.ld, arm_sup.ld, rv_sup.ld) do use fixed MEMORY addresses; app/library script app_elf.ld deliberately does not.</text>
 </svg>
