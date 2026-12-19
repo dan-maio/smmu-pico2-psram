@@ -15,7 +15,7 @@
 <text x="385" y="95" text-anchor="middle" font-family="DejaVu Sans" font-size="12.5" font-weight="bold" fill="#1e3a8a">1. exec: symbol closure</text>
 <text x="385" y="116" text-anchor="middle" font-family="DejaVu Sans" font-size="10.5" font-weight="normal" fill="#1e3a8a">app imports = symbols OS/supervisor</text>
 <text x="385" y="132" text-anchor="middle" font-family="DejaVu Sans" font-size="10.5" font-weight="normal" fill="#1e3a8a">does not give -&gt; scan ISA .lib files</text>
-<text x="385" y="148" text-anchor="middle" font-family="DejaVu Sans" font-size="10.5" font-weight="normal" fill="#1e3a8a">(&lt;=24 files, &lt;=15 libs)</text>
+<text x="385" y="148" text-anchor="middle" font-family="DejaVu Sans" font-size="10.5" font-weight="normal" fill="#1e3a8a">(dynamic files, ≤15 libs)</text>
 <text x="385" y="164" text-anchor="middle" font-family="DejaVu Sans" font-size="10.5" font-weight="normal" fill="#1e3a8a">follow each library imports recursively</text>
 <text x="385" y="180" text-anchor="middle" font-family="DejaVu Sans" font-size="10.5" font-weight="normal" fill="#1e3a8a">cycle = one linked unit</text>
 <line x1="523" y1="136" x2="550" y2="136" stroke="#475569" stroke-width="1.4" marker-end="url(#arr)"/>

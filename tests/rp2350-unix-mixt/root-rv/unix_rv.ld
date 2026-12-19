@@ -143,7 +143,7 @@ SECTIONS
   } > RAM
   _Heap_Limit = ORIGIN(RAM) + LENGTH(RAM);
   end = _Heap_Begin;
-  /* The heap is what is left of RAM (56,992 B on the board, 18 December
+  /* The heap is what is left of RAM (50,992 B on the board, 19 December
    * 2026). Its peak use over the whole --all self-test is 41,600 B (the
    * self-test prints "OS heap: peak ..."): the threads' stacks, 2 KB at
    * least each on RISC-V. Below the peak the boot stops with bad_alloc.

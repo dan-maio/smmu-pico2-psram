@@ -85,7 +85,8 @@ passed the host stream test (`measure`/`load_split_set_stream_no_init`
 compared byte-for-byte with the RAM loader on ARM/RISC-V, exidx and huge
 fixtures), the host portability gate (`42/42`), and the ARM board
 `--all --test` (44/44, and 46/46 with `huge-arm.elf`/`huge-riscv.elf`
-seeded).
+seeded); the RISC-V full board rerun after the final streaming fix is still
+pending.
 
 The four steps, each described below:
 
@@ -549,7 +550,7 @@ largest free block. What is left with today's values (the `--all` build):
 
 | Root | Spare SRAM | So |
 |---|---|---|
-| ARM | 2,032 B above the stack top (RAM ends at `0x2007C000`; the µOS++ heap is 32 KB at `0x20071810`–`0x20079810`, the boot stack 8 KB to `0x2007B810`, peak use over the self-test 27,120 B) | almost nothing: the rest went to the arena (388 KB) |
+| ARM | 2,160 B above the stack top (RAM ends at `0x2007C000`; the µOS++ heap is 32 KB at `0x20071790`–`0x20079790`, the boot stack 8 KB to `0x2007B790`, peak use over the self-test 27,120 B) | almost nothing: the rest went to the arena (388 KB) |
 | RISC-V | the µOS++ heap is the rest of RAM between the boot stacks and `arm_sup`: 50,992 B (`0x2006D8D0`–`0x2007A000`); its peak use over the self-test is 41,600 B (its threads' stacks; below that it stops with `bad_alloc`), and the link refuses less than 46 KB | about 5 KB to spend on pool or frames |
 
 The RISC-V heap is used at run time (µOS++, `new`). The ARM root runs
@@ -561,12 +562,12 @@ is tested with about 45 KB. Spend that margin with care.
 | Key | Change freely? | What a change does |
 |---|---|---|
 | `frames_kb` | yes, within the SRAM budget | fewer frames: more VRAM pages swapped to PSRAM/SD (slower); more: less SRAM for the rest. The boot self-test, `mux.py --test` and `test-shell.py` follow the value (they check that all frames are free, `N/N`) |
-| `max_procs` | yes, 3 to 11 | set `guest_max_tasks` to the same value (configure stops if it is smaller; at most 11, the mailbox). Each process costs a table entry (about 1 KB of SRAM; on RISC-V it comes off the µOS++ heap), `2 + uos_threads_per_proc` thread binds and 2 unwind-table entries (`DL_EXIDX_MAX`, sized by the build). More processes do not make the pool bigger: they share it. **8, ARM root:** tested on the board (`--all`: 186 pass, 8 apps at once; with PSRAM 8 `case` apps take 164,352 B of the pool). **8, RISC-V root** (measured when an entry was about 3 KB, before its VRAM tables moved to PSRAM; now the two extra entries take about 2 KB, not tested): the two extra entries took 8 KB of its µOS++ heap (44,976 to 36,720 B) and the boot stopped with `bad_alloc`; lower `sram_pool_kb_riscv` to about 156 KB, and the self-test then spawns the 7 `case` apps the pool holds (it spawns as many as fit, up to `max_procs`). Without PSRAM an app's code is in its block too, so it spawns 6. Above 8, an app gets no `mux` terminal (8 channels). Below 3 the tests fail. 6 is the default, tested on both roots |
+| `max_procs` | yes, 3 to 11 | set `guest_max_tasks` to the same value (configure stops if it is smaller; at most 11, the mailbox). Each process costs a table entry (about 1 KB of SRAM; on RISC-V it comes off the µOS++ heap), `2 + uos_threads_per_proc` thread binds and 4 unwind-table entries (`DL_EXIDX_MAX = 4 × max_procs`, at least 16, sized by the build). More processes do not make the pool bigger: they share it. **8, ARM root:** tested on the board (`--all`: 186 pass, 8 apps at once; with PSRAM 8 `case` apps take 164,352 B of the pool). **8, RISC-V root** (measured when an entry was about 3 KB, before its VRAM tables moved to PSRAM; now the entry is 852 B, two extra take about 1.7 KB, not tested): the two extra entries took 8 KB of its µOS++ heap (44,976 to 36,720 B) and the boot stopped with `bad_alloc`; lower `sram_pool_kb_riscv` to about 156 KB, and the self-test then spawns the 7 `case` apps the pool holds (it spawns as many as fit, up to `max_procs`). Without PSRAM an app's code is in its block too, so it spawns 6. Above 8, an app gets no `mux` terminal (8 channels). Below 3 the tests fail. 6 is the default, tested on both roots |
 | `default_stack_kb` | with care | the main-thread stack of every app that declares none, native or guest. The built-in apps are tested with 16 KB; a stack overflow is not caught at build time and can corrupt memory at run time |
 | `thread_stack_kb` | with care | the second thread of a native app that declares none (`tpc-arm`, the two-thread tests); tested with 4 KB, same risk |
 | `default_heap_kb` | with care | the heap of an ARM app that declares none: `new` / `malloc` fail when it is full. The built-in apps are tested with 8 KB (`uosapi-arm.elf` declares 16 KB) |
 | `uos_threads_per_proc` | yes, within the binds | configure checks `max_procs × (2 + n) ≤ 64`. Each costs 24 B of SRAM per process and a thread bind; the threads' stacks come from the app's heap, 4 KB each unless the app asks for another size. Only 2 has been tested |
-| `sram_pool_kb_arm`, `sram_pool_kb_riscv` | yes, within the SRAM budget | smaller: fewer apps at once, and a smaller largest app without PSRAM (the seed limit follows: the build stops if a built-in app no longer fits). ARM: bigger until the link overflows. RISC-V: every KB comes off the µOS++ heap |
+| `sram_pool_kb_arm`, `sram_pool_kb_riscv` | yes, within the SRAM budget | smaller: fewer apps at once and a smaller largest app without PSRAM. The seed limit no longer follows the pool (seeded files are up to the app store size; the linker still checks the kernel image fits below the store). ARM: bigger until the link overflows. RISC-V: every KB comes off the µOS++ heap |
 | `guest_max_tasks` | yes, from `max_procs` to 11 | above `max_procs` it only costs 80 B of mailbox and a few words in `rv_sup` / `arm_sup` per task, unused |
 | `app_area_base`, `app_area_kb` | yes, inside the gap, at least 320 KB | the last 256 KB are the cached apps' globals (`Cache Data`, fixed); the first 256 KB hold only the fallback RAM loader, temporary streaming buffers and `sdbench`'s 64 KB block. Cached app files and streamed code are no longer bounded by this part (they stream from FAT into flash); a fallback app bigger than the largest free gap, or with no 4 KB gap left, is refused or loaded into the SRAM pool. Below `0x11080000` are the L2 tables, from `0x11100000` the library windows: configure refuses both |
 | `app_area_align` | yes, 8 or more | must be at least the largest section alignment in the apps' code (8 for the unwind table); 32 is safe. Bigger wastes up to that much per app |

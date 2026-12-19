@@ -6,7 +6,7 @@
 <text x="200.0" y="98" font-family="DejaVu Sans,sans-serif" font-size="16" font-weight="bold" fill="#2F6FAB" text-anchor="middle">lib_scan inputs</text>
 <text x="200.0" y="122" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1F2937" text-anchor="middle">app undefined symbols</text>
 <text x="200.0" y="139" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1F2937" text-anchor="middle">minus OS/supervisor exports</text>
-<text x="200.0" y="156" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1F2937" text-anchor="middle">card files *-arm.lib / *-riscv.lib (≤24)</text>
+<text x="200.0" y="156" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1F2937" text-anchor="middle">card files *-arm.lib / *-riscv.lib (dynamic)</text>
 <rect x="420" y="70" width="340" height="120" rx="12" ry="12" fill="#FFF4DD" stroke="#C98A1B" stroke-width="2"/>
 <text x="590.0" y="98" font-family="DejaVu Sans,sans-serif" font-size="16" font-weight="bold" fill="#C98A1B" text-anchor="middle">closure graph</text>
 <text x="590.0" y="122" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1F2937" text-anchor="middle">for each missing symbol: first lib defines it</text>

@@ -119,9 +119,9 @@ def mem_sram():
                                    "heap, main stack, 2nd-thread stack, rx/tx"]),
         ("0x20068000", 40, "os", ["other .bss + s_procs[6] (900 B each)",
                                   "tlb_g, stacks, cache/store state"]),
-        ("0x20071810", 34, "os", ["µOS++ heap 32 KB (.heap)"]),
-        ("0x20079810", 26, "os", ["boot stack 8 KB (.stack)"]),
-        ("0x2007B810", 20, "free", ["spare 2,032 B"]),
+        ("0x20071790", 34, "os", ["µOS++ heap 32 KB (.heap)"]),
+        ("0x20079790", 26, "os", ["boot stack 8 KB (.stack)"]),
+        ("0x2007B790", 20, "free", ["spare 2,160 B"]),
         ("0x2007C000", 34, "guest", ["rv_sup 8 KB (uses 5,688 B)"]),
         ("0x2007F000", 30, "guest", ["mailbox 1 KB + guest stack 3 KB"]),
     ]

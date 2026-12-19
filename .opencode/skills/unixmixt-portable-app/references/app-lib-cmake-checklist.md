@@ -45,7 +45,7 @@ This tree (`micro-os-tlb-smmu-elf-opt-dyn-share-stream_reloc`) does **not** have
    archives, then strips. It appends to `SEED_APPS`/`SEED_BINS`.
 4. `seed-apps.py` embeds the files and checks FAT name (`[A-Za-z0-9_-]+`
    with ≤1 dot, ≤63 chars), no duplicates/`README.TXT`, app max
-   `CFG_SRAM_POOL_KB*1024 - 1`. `SEED_NAPPS` changes; kernel relinks.
+   the app store size (`CFG_APP_STORE_MB*1024*1024`). `SEED_NAPPS` changes; kernel relinks.
 5. Add test expectations in `tests/rp2350-unix-mixt/test-shell.py` /
    `mux.py` if board-tested; add to host gate if portable; update docs/
    figures/counts/image ends.

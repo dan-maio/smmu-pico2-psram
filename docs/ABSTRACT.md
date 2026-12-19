@@ -400,7 +400,7 @@ folder, and CMake recompiles only what the change affects:
 
 4. **The apps:** `cmake/guest-apps.cmake` (`app_elf()`) builds libunix for
    both ISAs, then every app of `apps/`, `apps_rv/`, `solver/` and
-   `tests/rp2350-unix-mixt/` into a relocatable `.ELF` (at most the root's SRAM pool − 1 B).
+   `tests/rp2350-unix-mixt/` into a relocatable `.ELF` (at most the 12 MB app store size; the kernel image must fit below it).
    Then `cmake/seed-apps.py` packs them into `build/<root>/gen/seed_apps.h`
    (`seed_apps_rv.h` for the RISC-V root), so the board seeds FAT32
    Partition 1 at boot. Only the apps chosen with `APPS` / `EXTRA_APPS` are

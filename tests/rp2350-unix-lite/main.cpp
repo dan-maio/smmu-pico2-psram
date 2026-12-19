@@ -12291,8 +12291,8 @@ os_main (int argc, char* argv[])
    * for keys until it is killed), each in its own block of the SRAM pool;
    * killed, they give every block back. With PSRAM a case app takes only
    * its globals (52 B) + heap + main stack: 8 take 164,352 B, so up to
-   * max_procs 8 every slot is filled on the ARM root (184 KB pool) and on
-   * a RISC-V root with the default 164 KB pool. Without PSRAM each block holds the app's code too
+   * max_procs 8 every slot is filled on the ARM root (260 KB pool) and on
+   * a RISC-V root with the default 216 KB pool. Without PSRAM each block holds the app's code too
    * (about 25 KB each): 6 take 154,560 B, so at most 6 are spawned. */
   if (need (6, "max_procs apps at once", { N_CASE, G_CASE }))
     {

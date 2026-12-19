@@ -179,7 +179,7 @@ Reference sources in the tree:
   (`<FAT>:<build>:<ISA>:<kind>`); add source/kind branch for new layout
   and dependencies; `app_elf()` builds `build/<root>/apps/<name>.ELF` and
   appends to `SEED_APPS`. `APPS=all` includes it; `seed-apps.py` validates
-  FAT name, duplicate and max size `CFG_SRAM_POOL_KB*1024-1`.
+  FAT name, duplicate and max size `CFG_APP_STORE_MB*1024*1024`.
 - Built-in library fixtures are **not** in CMake `guest-apps.cmake` here:
   add to `tests/rp2350-unix-mixt/libs/Makefile` (`C_LIBS`/`CXX_LIBS`/
   `EH_LIBS`, `SRC_<name>`, build rules, test app `*_TESTS`), then

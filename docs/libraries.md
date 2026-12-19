@@ -379,8 +379,9 @@ looked up: a call inside a library stays inside it.
 1. **Missing:** the app's imports that what runs it doesn't give. None:
    no library is looked at.
 2. **Files:** the card's library files of the app's ISA (`*-arm.lib` or
-   `*-riscv.lib`, at most 24). With the app store each is used from its
-   flash copy ("The store", below), else read into the app area.
+   `*-riscv.lib`; listed dynamically into the workspace, no fixed 24-file
+   cap). With the app store each is used from its flash copy ("The store",
+   below), else read into the app area.
 3. **Closure:** each missing name is taken from the first file that
    defines it; that file's own imports are then looked up the same way,
    until nothing more is found. At most 15 libraries per app. A name no
@@ -514,7 +515,7 @@ linked against it.
 
 When the cache is off or the flash isn't ready, or a step of the cache
 build fails, `exec` links the same classes for this run only, in the
-PSRAM app area:
+PSRAM app area (fallback):
 
 - the shared libraries as one group, their code after the app's, their
   globals in the slot's window after the header;
@@ -572,7 +573,7 @@ C++ exceptions cross libraries on both ISAs:
 | `app_area_kb` | `os_config.json` | 512 | half for fallback RAM-loaded code and temporary streaming buffers (FAT cluster map, SCL sink/scratch, exidx scratch), half (`Cache Data`) for cached apps' globals |
 | `DL_EXIDX_MAX` | `cmake/os-config.cmake` | `4 × max_procs` (at least 16) | registered unwind tables: an app and its units per slot |
 | `kMaxLibs` | `main.cpp` | 16 | libraries in one group (SCL `MAX_SET`; 15 found per app) |
-| `kMaxLibFiles` | `main.cpp` | 24 | library files of one ISA looked at |
+| library files looked at | `main.cpp` | dynamic | Root `*-arm.lib`/`*-riscv.lib` files listed into the workspace; no fixed 24-file cap |
 | `LIB_HDR_MAX` | `guest_bridge.h` | 16 | constructor entries and unwind ranges in the header |
 | `LIB_MAX` | `cmake/seed-apps.py` | 1 MB | the largest `.lib` built into the image (`--all`, `--app`) |
 | `TLB_LIB_FIXED_BASE/SIZE` | `tlb_smmu/include/tlb_smmu/posix.h` | `0x6F000000`, 15 MB | fixed VA data window for global fixed-VA libraries; page 0 is the shared `__unix_sys` word; auto `mmap` skips it and only `TLB_MAP_LIB` may map in it |

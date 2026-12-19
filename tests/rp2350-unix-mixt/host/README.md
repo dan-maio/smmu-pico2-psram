@@ -26,7 +26,8 @@ finite apps plus signal-terminated long-running apps, two-process SHM tests
 (including the portable C++ ARM-producer / RISC-V-consumer `shm_cpp` loop
 example, its short-timeout reply, and exit on `'x'` sent or received), the 1000x1000 C/C++ solvers (including the
 portable C++ two-thread block solver built for ARM and RISC-V from the same
-source), all library fixtures and every library test app.
+source), all library fixtures and every library test app, plus the
+`huge` stream-reloc fixture (current gate: 42 passed, 0 failed).
 
 `host/unix_host.h` maps libunix on Linux:
 

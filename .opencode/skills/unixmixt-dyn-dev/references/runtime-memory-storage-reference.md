@@ -36,9 +36,9 @@ Verified against current `tests/rp2350-unix-lite/main.cpp`, `os_config.json`,
   - RISC-V root: `arm_sup` 20 KB at `0x2007A000`; mailbox `0x2007F000`;
     stack top `0x20080000`.
 - Core kernel data: ARM `.data` at `0x20000000`, `.bss` at `0x20007000`,
-  ending `0x20071810`; µOS++ heap 32 KB
-  (`0x20071810..0x20079810`) and boot stack 8 KB
-  (`0x20079810..0x2007B810`); spare 2,032 B below `0x2007C000` on ARM.
+  ending `0x20071790`; µOS++ heap 32 KB
+  (`0x20071790..0x20079790`) and boot stack 8 KB
+  (`0x20079790..0x2007B790`); spare 2,160 B below `0x2007C000` on ARM.
   RISC-V `.data` around `0x20000290`, `.bss` from `0x20007000`, irq/boot
   stacks (16 KB) then µOS++ heap from `0x2006D8D0` to `0x2007A000`
   (50,992 B; self-test peak ~41.6 KB; link requires ≥46 KB).
@@ -190,8 +190,8 @@ From `docs/dynamic_design.md` and code annotations:
   ARM `.ARM.exidx` table appended to code; RISC-V `.eh_frame` registered
   per module crtbegin constructor; `module_set` max 16, `MAX_SECTIONS` 64.
 - Library lookup order: `__unix_sys` -> OS/supervisor -> shared units
-  (exports in flash) -> group modules -> app last. Library files ≤24 per
-  app scan (dynamic list now), closure ≤15 libs; cycles one unit; unit is
+  (exports in flash) -> group modules -> app last. Root library files are
+  listed dynamically (no fixed 24-file cap), closure ≤15 libs; cycles one unit; unit is
   per slot; app-importing library linked with app; same symbol duplicate
   first file wins.
 - Unit export table `{hash, address, name}`; unit globals get window range

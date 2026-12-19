@@ -14,7 +14,7 @@
 <line x1="170" y1="113.75" x2="178" y2="113.75" stroke="#94a3b8" stroke-width="1"/>
 <text x="166" y="117.75" text-anchor="end" font-family="DejaVu Sans Mono" font-size="11" fill="#334155">0x20007000</text>
 <line x1="358" y1="136.7" x2="380" y2="128.7" stroke="#94a3b8" stroke-width="1" stroke-dasharray="3,2"/>
-<text x="386" y="122.7" font-family="DejaVu Sans" font-size="11.2" font-weight="bold" fill="#0f172a">other .bss + s_procs[6]: 6 x 852 B at 0x2000AFA8; tables/stacks</text>
+<text x="386" y="122.7" font-family="DejaVu Sans" font-size="11.2" font-weight="bold" fill="#0f172a">other .bss + s_procs[6]: 6 x 852 B at 0x2000AF28; tables/stacks</text>
 <rect x="178" y="144.40" width="180" height="439.26" fill="#bfdbfe" stroke="#64748b" stroke-width="1"/>
 <text x="268.0" y="364.0" text-anchor="middle" font-family="DejaVu Sans" font-size="10.5" font-weight="bold" fill="#0f172a">s_sram: SRAM arena</text>
 <line x1="170" y1="144.40" x2="178" y2="144.40" stroke="#94a3b8" stroke-width="1"/>

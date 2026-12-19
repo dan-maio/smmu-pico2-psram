@@ -132,7 +132,7 @@ An app is an `.ELF` relocatable file with `main(argc, argv)` via libunix
 `crt0`; a library is an `.lib` relocatable file with no crt0/main. Exports
 are a library's own defined globals; imports are its undefined symbols.
 `exec` discovers libraries from the app's missing imports and builds the
-dependency closure (at most 24 `.lib` files of the ISA scanned, at most
+dependency closure (the ISA `.lib` files listed dynamically, at most
 15 libraries used; cycles are grouped into one unit).
 
 ## Per-app, per-slot, and global fixed-VA libraries
@@ -539,9 +539,14 @@ The next `exec` prints the fixed-VA link line and creates a new global
   were seeded); log `/tmp/stream-arm-test-huge.log`.
 - RISC-V root: both presets build; the normal `--all` board suite was not
   re-run after the last streaming fix (user will run board tests). When
-  both `huge` fixtures were seeded into the RISC-V kernel image the image
-  grew to ~3.7 MB and did not show a serial prompt; seeding them now
-  requires reduced `huge` sizes or `--app` on the ARM root / host test.
+  both original (larger) `huge` fixtures were seeded into the RISC-V kernel
+  image the image grew to ~3.7 MB and did not show a serial prompt. The
+  fixtures were then reduced to 8,000 functions / 32,768 table words
+  (306,944 B ARM / 363,616 B RISC-V loaded code; ~574 / ~672 KB files);
+  the reduced fixtures passed the host stream test and the ARM board with
+  `--app`, but have not yet been retested on the RISC-V board. The normal
+  RISC-V image builds and boots; the full RISC-V board suite after the
+  final streaming fix remains to be run.
 
 # 7. Where to look in the tree
 

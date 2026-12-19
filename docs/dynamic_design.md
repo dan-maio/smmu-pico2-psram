@@ -51,24 +51,25 @@ the decisions that were open at the time.
 
 | Part | Size | Fixed by |
 |---|---:|---|
-| `.data` + hot code | 28 KB | the image |
-| `s_frames` (TLB frames) | 128 KB | `frames_kb` |
-| `s_pool` (process pool) | 212 KB | `sram_pool_kb_arm` |
-| `s_procs[6]` (process table) | 19,440 B (3,240 B each; 2,316 B of it is the TLB space: L1 table 1.5 KB, 32 VMAs 768 B) | `max_procs` |
-| `g_swap_bitmap` | 32 KB (1 bit per 4 KB of a 1 GB swap) | `TLB_MAX_SWAP_SLOTS` |
-| `tlb_g` | 10,192 B | `TLB_MAX_FRAMES`, `TLB_MAX_SPACES` |
-| fixed stacks (guest proxy 4 KB, idle1 2 KB, core1 MSP 4 KB, spin 2 KB) | 12 KB | source |
-| µOS++ heap | 32 KB (peak use 21,640 B) | `unix.ld` |
+| `.data` + hot code (+ alignment to `0x20007000`) | 28,672 B (`.data` 26,704 B) | the image |
+| `s_sram` (SRAM arena: TLB frames + process pool) | 388 KB (`0x20007000`–`0x20068000`) | `frames_kb` + `sram_pool_kb_arm` (128 + 260 KB) |
+| other `.bss` before `s_procs` (guest-proxy stack 4 KB, spin stack 2 KB, loader/scan tables) | 9,072 B | source |
+| `s_procs[6]` (process table) | 5,400 B (900 B each; the VRAM tables are in PSRAM) | `max_procs` |
+| other `.bss` after `s_procs` (`tlb_g` 7,932 B, core1/shell stacks, SHM, cache/store state) | 24,328 B | source, `TLB_MAX_FRAMES`, `TLB_MAX_SPACES` |
+| µOS++ heap | 32 KB (peak use 27,120 B) | `unix.ld` |
 | boot stack | 8 KB | `unix.ld` |
-| free | 1,576 B | |
-| top: `rv_sup` 8 KB, mailbox, guest stack | 16 KB | `unix.ld`, `guest_bridge.h` |
+| spare | 2,160 B | |
+| top: `rv_sup` 8 KB slot (uses 5,688 B), 4 KB gap, mailbox 1 KB, guest stack 3 KB | 16 KB | `unix.ld`, `guest_bridge.h` |
 
-The RISC-V root is the same with a 164 KB pool and the µOS++ heap as the
-rest (56,992 B, peak 41,600 B), and `arm_sup` (20 KB) at the top.
+The swap bitmap (32 KB for a 1 GB swap, 1 bit per 4 KB) is no longer in SRAM:
+the port reserves it at the top of PSRAM at boot (§5.6). The RISC-V root is
+the same with a 216 KB pool (its `s_sram` arena is 344 KB), the µOS++ heap as
+the rest (50,992 B, peak 41,600 B), and `arm_sup` (19,008 B in a 20 KB slot)
+at the top.
 
 **So, of about 500 KB, three users have a fixed share**: frames 128 KB,
-pool 212 / 164 KB, OS heap 32 / 57 KB. At boot, while no app runs, the
-pool's 212 KB are empty; with one big app, the frames' 128 KB may be cold.
+pool 260 / 216 KB, OS heap 32 / 50 KB. At boot, while no app runs, the
+pool's 260 KB are empty; with one big app, the frames' 128 KB may be cold.
 
 ## 2.2 PSRAM today (8 MB)
 
@@ -88,22 +89,22 @@ hardware or protocol.
 
 | What | Value | Kind | Where | Dynamic? |
 |---|---|---|---|---|
-| SRAM: frames / pool / OS heap | 128 / 212 / 32 KB (ARM) | P | `os_config.json`, `unix.ld` | yes (§5.1) |
-| PSRAM: L2 / app code / cached globals / lib windows / heap / swap | 512 K / 256 K / 256 K / 6×64 K / 1 M / rest | P | `os_config.json` | yes (§5.2) |
+| SRAM: frames / pool / OS heap | 128 / 260 / 32 KB (ARM; RISC-V 128 / 216 / ~50 KB) | P | `os_config.json`, `unix.ld` | yes (§5.1) |
+| PSRAM: L2 / app area (fallback code/temp + Cache Data) / lib windows / heap / swap | 512 K / 512 K (256 K + 256 K) / 6×64 K / 1 M / rest | P | `os_config.json` | yes (§5.2) |
 | processes | 6 (`max_procs`) | C | `s_procs[kMaxProcs]` | yes (§5.3) |
 | guest tasks (mailbox) | 6, at most 11 (1 KB mailbox) | C, X | `guest_bridge.h` | yes, with a mailbox in pool memory (§5.7) |
 | address spaces | 16 (`TLB_MAX_SPACES`) | C | `tlb_smmu.h` | yes: software ASIDs (§5.3) |
 | app terminals (PTYs) | 8 (`kMaxAppTtys`) | C | `main.cpp`, `mux.py` | yes: the channel is a byte (§5.3) |
 | threads per process | 2 + 2 µOS++ (`kMaxThreadsPerProc`) | A | `proc_slot_t` | yes (§5.4) |
-| thread binds in the TLB | 16 (`TLB_MAX_THREAD_BINDS`) | C | ports | yes (§5.4) |
-| libraries per app / files looked at | 16 / 24 (`kMaxLibs`, `kMaxLibFiles`, `LIB_HDR_MAX`) | A | `main.cpp` | yes (§5.4) |
-| unwind tables per process (RISC-V) | 18 | A | `eh_frames[]` | yes (§5.4) |
+| thread binds in the TLB | 24 (`TLB_MAX_THREAD_BINDS` = `max_procs × (2 + uos_threads_per_proc)`) | C | ports | yes (§5.4) |
+| libraries per app / files looked at | 16 / dynamic (`kMaxLibs`, `LIB_HDR_MAX`) | A | `main.cpp` | yes (§5.4) |
+| unwind tables per process (RISC-V) | dynamic list from the process heap (was 18) | A | `proc_slot_t::eh` | yes (§5.4, implemented) |
 | heap regions a heap may grow by | 7 (`kHeapGrowRegions`) | A | `xheap[]` | yes (§5.4) |
-| `atexit` entries | 16 | A | `atx[]` | yes (§5.4) |
+| `atexit` entries | dynamic list from the process heap (was 16) | A | `app_atexit_push` | yes (§5.4, implemented) |
 | VMAs per space | 32 (`TLB_MAX_VMAS`, 768 B per space) | A | `tlb_space_t` | yes (§5.5) |
 | L1 table per space | 256 entries, 1.5 KB, always | A | `tlb_space_t` | on demand (§5.5) |
-| frames | 32 (max 512) | C | `TLB_MAX_FRAMES` | yes (§5.1) |
-| swap bitmap | 32 KB for 1 GB, whatever the card | P | `g_swap_bitmap` | sized at boot (§5.6) |
+| frames | 32 frames = 128 KB (max 512 frames) | C | `TLB_MAX_FRAMES` | yes (§5.1) |
+| swap bitmap | 32 KB for 1 GB (in PSRAM, sized at boot) | P | `g_swap_bitmap` | sized at boot (§5.6, implemented) |
 | SHM regions | 16 × 1 MB | C | `posix.h` | yes (§5.5) |
 | pool / app-area / PSRAM-heap block tables | `kPoolBlocks`, 96, `kPsramHeapBlocks` | C | `blk_t` arrays | yes (§5.1) |
 | code-cache entries in PSRAM | 48 (`kMaxCachedApps`) | C | `s_cdata_v` | yes (§5.2) |
@@ -176,7 +177,7 @@ windows, heaps that grow, and the swap tier.
 ## 5.3 No fixed number of processes
 
 - `s_procs[kMaxProcs]` becomes entries allocated from the SRAM manager
-  (3,240 B each today; about 1 KB with §5.5), found by pid in a small
+  (900 B each on ARM / 852 B on RISC-V today; it was 3,240 B before §5.5 moved the VRAM tables to PSRAM), found by pid in a small
   table that grows.
 - The other caps follow:
   - **address spaces** (`TLB_MAX_SPACES` 16): the ASID is a software tag
@@ -194,8 +195,8 @@ Threads, thread binds, libraries, unwind tables, heap regions, `atexit`
 entries: each array in `proc_slot_t` becomes a small list taken from the
 **process's own memory** (its block, or its heap), so it dies with the
 process and costs nothing to an app that does not use it. The loader's
-`kMaxLibs` / `kMaxLibFiles` become lists from the OS heap for the time of
-the link.
+`kMaxLibs` stays one module-set size; the library file list is dynamic
+(workspace/app area) for the time of the link.
 
 *Implemented where no other side shares the size:*
 
@@ -206,13 +207,14 @@ the link.
 - *`memstat` app table (was a fixed 72 entries on the OS heap): now grows
   on demand from the OS heap (`memstat_ensure_l`), with no fixed app cap;
   this is in this `-share` copy.*
-- *RISC-V unwind tables (18): a list from the process's heap; a module
+- *RISC-V unwind tables (was 18): a list from the process's heap; a module
   deregistering its table frees its node; the rest go at the process's end
   (the existing check: no ended process keeps one).*
-- *The library files `exec` looks at (24, a 1,728 B static table): counted
-  first, then listed in the app area below the module sets, with the
-  table of store entries the exec pins (no limit, no SRAM; the pins table
-  goes back to a small one on every way out of the link).*
+- *The library files `exec` looks at (was 24, a 1,728 B static table): counted
+  first, then listed dynamically in the workspace/app area below the module
+  sets, with the table of store entries the exec pins (no fixed 24-file
+  cap; the pins table goes back to a small one on every way out of the
+  link).*
 
 *Left as they are, because another side uses the same size: threads per
 process and their binds (the guests' mailbox and the TLB port's table,
@@ -239,9 +241,10 @@ path). Its VMA table is another, taken at its first mapping: up to 85
 VMAs instead of 32 (`TLB_MAX_VMAS` = what fits in one table), scanned only
 up to the highest one in use (`vma_hw`). `tlb_space_destroy` gives all of
 them back (and any L2 table left without a counted entry). A space costs
-16 B of SRAM, not 2.3 KB: a process-table entry went from 3,088 to 964 B
-on the ARM root (3,040 to 916 B on RISC-V), and the kernel's own space in
-`tlb_g` shrank too. A page walk now reads its L1 entry from PSRAM (cached,
+16 B of SRAM, not 2.3 KB: a process-table entry is 900 B on ARM / 852 B on
+RISC-V (it was 3,088 B on ARM / 3,040 B on RISC-V before the reductions;
+the `.unix_share` reference array is included), and the kernel's own space
+in `tlb_g` shrank too. A page walk now reads its L1 entry from PSRAM (cached,
 like the L2 tables). Self-test (3 checks): a new space holds no table; its
 first mapping takes the VMA table, its first page the L1 table and an L2
 table; destroyed, the 3 tables go back and its frame is free. The SHM
@@ -249,8 +252,8 @@ regions are global (`tlb_shm.c`), not per space: left as they are.*
 
 ## 5.6 The swap bitmap sized from the card
 
-`g_swap_bitmap` is 32 KB of SRAM for a 1 GB partition, whatever the card.
-It becomes a block sized from the partition found at boot, in PSRAM (it is
+`g_swap_bitmap` was 32 KB of SRAM for a 1 GB partition, whatever the card.
+It is now a block sized from the partition found at boot, in PSRAM (it is
 touched once per swap-out, not per access).
 
 *Implemented: the port reserves the bitmap at the top of PSRAM at init,
@@ -264,12 +267,13 @@ before the TLB starts, `tlb_init` zeroes the bitmap after.*
 (6 entries and the kernel's space) on each root: 48 KB went to the arena
 (`sram_pool_kb_arm` 212 → 260, `sram_pool_kb_riscv` 164 → 212). The arena
 is now 388 KB on the ARM root (97 frames), 340 KB on the RISC-V root (85);
-the pool can hold up to 324 / 276 KB.
+the pool can hold up to 324 / 276 KB at that step; after §5.4 it is
+324 / 280 KB.
 
 **After §5.4** (about 2.9 KB more per root): on RISC-V 4 KB more went to
 the arena (`sram_pool_kb_riscv` 216: 344 KB, 86 frames, pool up to
 280 KB), its µOS++ heap standing at 50,992 B (peak use 41,600 B); on ARM
-2,032 B stay free above the stack.
+2,160 B stay free above the stack.
 
 ## 5.7 Guests
 
@@ -386,7 +390,8 @@ The apps of `--all`, read from their files:
 
 So the pool is filled by **defaults, not by need**: a small app reserves
 24 KB, of which it most likely uses a few KB (nobody measures it yet).
-The 212 KB pool holds 8 of them; `max_procs` stops at 6.
+The 260 KB ARM pool holds 10 of them (the 216 KB RISC-V pool 9);
+`max_procs` stops at 6.
 
 ## 10.2 Where a big app fails beside small ones
 
@@ -394,13 +399,13 @@ First fit, one block per process. Six small apps start (24 KB each, at
 0, 24, ... 120 KB); the 1st, 3rd and 5th end:
 
 ```
-pool 212 KB:  [free 24][app2][free 24][app4][free 24][app6][free 68]
+pool 260 KB:  [free 24][app2][free 24][app4][free 24][app6][free 116]
 ```
 
-140 KB are free, but the largest free block is 68 KB. A big app whose
-first block is 100 KB (e.g. 80 KB of `.bss` arrays + its stack) is refused,
-although the memory is there: **fragmentation**, which cannot be repaired
-(no compaction, Section 4). A big *heap* is already fine (it grows by
+188 KB are free, but the largest free block is 116 KB. A big app whose
+first block is 136 KB (e.g. 112 KB of `.bss` arrays + 8 KB first heap +
+16 KB stack) is refused, although the memory is there: **fragmentation**,
+which cannot be repaired (no compaction, Section 4). A big *heap* is already fine (it grows by
 regions); what fails is anything that must be one block.
 
 ## 10.3 What makes the mix work
@@ -419,8 +424,9 @@ Five changes, each small, in order of effect:
 3. **No single block per process.** Stack, globals and first heap become
    separate blocks, each placed where it fits. Only the biggest of them
    must be contiguous, not their sum. In 10.2 the big app's 16 KB stack
-   then fits a 24 KB hole, but its 80 KB `.bss` still needs one 80 KB
-   block, and the largest hole is 68 KB: that is what 4 and 5 are for.
+   then fits a 24 KB hole, but its 120 KB globals + first heap still needs
+   one 120 KB block, and the largest hole is 116 KB: that is what 4 and 5 are
+   for.
 4. **Place by size, so big holes stay big.** Small blocks (stacks, small
    heaps, below e.g. 8 KB) are taken from the top of the pool, packed
    best-fit; big ones from the bottom, first-fit. Small apps then crowd at
@@ -515,8 +521,8 @@ PSRAM together have no room.
    are not enough.
 
    *Implemented (first form of §5.1): the TLB frames (`frames_kb`) and
-   the process pool (`sram_pool_kb`) are one SRAM arena, `s_sram`: 340 KB
-   on the ARM root (85 frames), 292 KB on the RISC-V root (73). The TLB
+   the process pool (`sram_pool_kb`) are one SRAM arena, `s_sram`: 388 KB
+   on the ARM root (97 frames), 344 KB on the RISC-V root (86). The TLB
    uses every frame that no pool block covers. When the pool takes a
    block, `tlb_frames_lend` takes the frames under it out of the TLB
    (a frame shared by two blocks is counted twice: `lent` in its
@@ -525,8 +531,9 @@ PSRAM together have no room.
    or the floor, makes the pool's allocation fail. `blk_free` /
    `blk_shrink` give back the frames no block covers any more. The TLB
    always keeps `frames_min_kb` (64 KB, 16 frames), so the pool can hold
-   up to 276 KB (ARM) / 228 KB (RISC-V) instead of 212 / 164 KB, and an
-   idle system gives the VRAM cache 340 / 292 KB instead of 128 KB. No
+   up to 324 KB (ARM) / 280 KB (RISC-V) instead of the initially fixed
+   212 / 164 KB, and an idle system gives the VRAM cache 388 / 344 KB
+   instead of 128 KB. No
    reclaimer thread is needed: the frames are taken back when the pool
    allocates, under the pool's lock, then the TLB's. `free` shows the
    TLB's frames now and the pool's maximum. Self-test (4 checks): an

@@ -180,9 +180,10 @@ has no libraries (they need the app area).*
   only: name, pid, threads, address space, input ring, C++ state; about
   0.6 KB per entry) and a **process pool**: one SRAM area of `POOL_KB`
   (CMake option; 184 KB on both roots to start with, the same SRAM as
-  today). *As implemented: about 3 KB per entry (the thread objects and
-  the TLB space are most of it), and `os_config.json` keys
-  `sram_pool_kb_arm` 184 / `sram_pool_kb_riscv` 164 (Section 9).*
+  today). *As implemented: 900 B per entry on ARM, 852 B on RISC-V (the
+  thread objects and the TLB space are most of it), and `os_config.json` keys
+  `sram_pool_kb_arm` 260 / `sram_pool_kb_riscv` 216, in the shared `s_sram`
+  arena (Section 9 and `dynamic_design.md` §10.5).*
 - Each process takes **one contiguous block** from the pool at `exec`,
   sized from what it needs:
 
@@ -227,8 +228,9 @@ UNIX_APP_NEEDS (.stack = 8192, .heap = 32768, .thread_stack = 4096);
 
 A typical app today uses well under its 44 KB: HELLO places 8 KB of code
 and data and needs no heap. With its code in flash and the defaults, it
-takes about 24 KB from the pool (16 KB stack, 8 KB heap), so the 212 KB pool holds the 6
-processes the table allows (8 in this proposal), with room left; an app that needs 100 KB of
+takes about 24 KB from the pool (16 KB stack, 8 KB heap), so the 260 KB ARM
+pool (216 KB RISC-V) holds the 6 processes the table allows (8 in this
+proposal), with room left; an app that needs 100 KB of
 heap can have it, alone.
 
 # 6. Flash
@@ -424,8 +426,9 @@ the board, and committed on its own.
   streamed cache path uses patch 0007's
   `measure_split_set_no_init` / `load_split_set_stream_no_init`.)
 - `main.cpp`: the PSRAM app area (`kAppAreaBase` `0x11080000`, 512 KB; a
-  table of up to 96 used blocks (`app_area_blocks`), first fit); `exec` reads the file into the
-  top of the largest free gap, places the code at its bottom (the gap then
+  table of up to 96 used blocks (`app_area_blocks`), first fit); `exec`'s
+  fallback reads the file into the top of the largest free gap, places the
+  code at its bottom (the gap then
   shrinks to the code) and the globals in the slot's image area, whose rest
   stays the heap (24 KB, as before). Without PSRAM, `exec` loads as before.
   `proc_slot_t::code_base` / `code_blk`; the block is freed and the unwind
@@ -445,13 +448,14 @@ the board, and committed on its own.
   `guest_max_tasks` 6 (mailbox 552 B); `spawn` takes up to 6 names.
 - `os_config.json`: `app_image_kb` is gone; `default_stack_kb` 16,
   `thread_stack_kb` 4, `default_heap_kb` 8; the pool is per root,
-  `sram_pool_kb_arm` 184 and `sram_pool_kb_riscv` 164 (so the RISC-V
-  µOS++ heap keeps the rest of RAM: 53,168 B then, 44,976 B after steps
-  3–5). libtlb_smmu's thread binds
+  `sram_pool_kb_arm` 184 and `sram_pool_kb_riscv` 164 at step 2 (later
+  moved to 260 / 216 in the shared arena; so the RISC-V µOS++ heap keeps
+  the rest of RAM: 53,168 B then, 44,976 B after steps 3–5, 50,992 B now). libtlb_smmu's thread binds
   are sized from the file: `TLB_MAX_THREAD_BINDS` = `max_procs × (2 +
   uos_threads_per_proc)` = 24 (configure refuses more than 64).
 - `main.cpp`: the process table entry is bookkeeping only (2,980 B on
-  ARM, 2,932 B on RISC-V; the threads' `os::rtos::thread` objects, the
+  ARM, 2,932 B on RISC-V at step 2; 900 / 852 B now; the threads'
+  `os::rtos::thread` objects, the
   TLB space and the input ring are most of it). One allocator serves the
   PSRAM app area and the SRAM pool (`blk_area_t`: first fit, a sorted
   table of used blocks, alignment per area: 32 B for the pool; up to

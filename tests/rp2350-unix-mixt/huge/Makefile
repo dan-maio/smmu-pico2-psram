@@ -1,7 +1,8 @@
 # Makefile - builds huge-arm.elf and huge-riscv.elf on their own, without the
 # OS build. HUGE is bigger than the PSRAM app area: gen.py writes huge_gen.c
-# (8,000 functions and a 192 KB constant table), so its loaded code is over
-# 380 KB and its file over 600 KB. It checks every function and table word
+# (8,000 functions and a 128 KB constant table), so its loaded code is over
+# 300 KB (306,944 B ARM / 363,616 B RISC-V) and its file over 500 KB. It
+# checks every function and table word
 # and returns its failed checks. The flags are in ../elf-app.mk.
 #
 #   make            # huge-arm.elf huge-riscv.elf

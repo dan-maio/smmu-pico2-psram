@@ -13,7 +13,7 @@
 <text x="70.0" y="217.2" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="17.6" font-weight="normal" fill="#374151" text-anchor="start">APP.ELF as a FAT byte_source (no full RAM copy), read UNIX_APP_NEEDS / argv.</text>
 <rect x="770.0" y="135.0" width="690.0" height="190.0" rx="12" fill="#fff6c8" stroke="#b39400" stroke-width="2.5"/>
 <text x="790.0" y="167.0" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="22" font-weight="bold" fill="#1f2937" text-anchor="start">2 · Discover shared libraries</text>
-<text x="790.0" y="194.0" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="17.6" font-weight="normal" fill="#374151" text-anchor="start">Scan the card’s *-arm.lib / *-riscv.lib (≤24) for missing imports,</text>
+<text x="790.0" y="194.0" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="17.6" font-weight="normal" fill="#374151" text-anchor="start">Scan the card’s *-arm.lib / *-riscv.lib (dynamic, closure ≤15) for imports,</text>
 <text x="790.0" y="217.2" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="17.6" font-weight="normal" fill="#374151" text-anchor="start">build the closure (≤15). A self-contained library with a .unix_share</text>
 <text x="790.0" y="240.5" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="17.6" font-weight="normal" fill="#374151" text-anchor="start">marker becomes a global fixed-VA unit; app-importing or dependent</text>
 <text x="790.0" y="263.7" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="17.6" font-weight="normal" fill="#374151" text-anchor="start">legacy units remain per-slot or per-app.</text>

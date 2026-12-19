@@ -35,16 +35,16 @@
 <!-- miss -->
 <g id="node3" class="node">
 <title>miss</title>
-<path fill="#dbe9f6" stroke="#4a78a8" d="M781.91,-519.28C781.91,-519.28 380.88,-519.28 380.88,-519.28 374.88,-519.28 368.88,-513.28 368.88,-507.28 368.88,-507.28 368.88,-495.28 368.88,-495.28 368.88,-489.28 374.88,-483.28 380.88,-483.28 380.88,-483.28 781.91,-483.28 781.91,-483.28 787.91,-483.28 793.91,-489.28 793.91,-495.28 793.91,-495.28 793.91,-507.28 793.91,-507.28 793.91,-513.28 787.91,-519.28 781.91,-519.28"/>
-<text xml:space="preserve" text-anchor="start" x="380.39" y="-498.68" font-family="DejaVu Sans" font-weight="bold" font-size="10.50">1. Missing</text>
-<text xml:space="preserve" text-anchor="start" x="440.39" y="-498.68" font-family="DejaVu Sans" font-size="10.50">: the app&#39;s undefined symbols the OS (or arm_sup) does not give</text>
+<path fill="#dbe9f6" stroke="#4a78a8" d="M775.91,-519.28C775.91,-519.28 374.88,-519.28 374.88,-519.28 368.88,-519.28 362.88,-513.28 362.88,-507.28 362.88,-507.28 362.88,-495.28 362.88,-495.28 362.88,-489.28 368.88,-483.28 374.88,-483.28 374.88,-483.28 775.91,-483.28 775.91,-483.28 781.91,-483.28 787.91,-489.28 787.91,-495.28 787.91,-495.28 787.91,-507.28 787.91,-507.28 787.91,-513.28 781.91,-519.28 775.91,-519.28"/>
+<text xml:space="preserve" text-anchor="start" x="374.39" y="-498.68" font-family="DejaVu Sans" font-weight="bold" font-size="10.50">1. Missing</text>
+<text xml:space="preserve" text-anchor="start" x="434.39" y="-498.68" font-family="DejaVu Sans" font-size="10.50">: the app&#39;s undefined symbols the OS (or arm_sup) does not give</text>
 </g>
 <!-- hit&#45;&gt;miss -->
 <g id="edge3" class="edge">
 <title>hit&#45;&gt;miss</title>
-<path fill="none" stroke="#666666" d="M658.87,-555.63C644.6,-545.81 629.17,-535.18 615.86,-526.01"/>
-<polygon fill="#666666" stroke="#666666" points="618.06,-523.28 607.83,-520.49 614.09,-529.04 618.06,-523.28"/>
-<text xml:space="preserve" text-anchor="middle" x="641.29" y="-530.5" font-family="DejaVu Sans" font-size="9.50"> &#160;no</text>
+<path fill="none" stroke="#666666" d="M657.36,-556.12C642.08,-546.08 625.45,-535.16 611.2,-525.8"/>
+<polygon fill="#666666" stroke="#666666" points="613.29,-522.99 603.01,-520.42 609.45,-528.84 613.29,-522.99"/>
+<text xml:space="preserve" text-anchor="middle" x="637.75" y="-530.5" font-family="DejaVu Sans" font-size="9.50"> &#160;no</text>
 </g>
 <!-- setup -->
 <g id="node11" class="node">
@@ -64,30 +64,30 @@
 <!-- files -->
 <g id="node4" class="node">
 <title>files</title>
-<path fill="#f6dede" stroke="#a84a4a" d="M780.29,-464.28C780.29,-464.28 366.5,-464.28 366.5,-464.28 360.5,-464.28 354.5,-458.28 354.5,-452.28 354.5,-452.28 354.5,-440.28 354.5,-440.28 354.5,-434.28 360.5,-428.28 366.5,-428.28 366.5,-428.28 780.29,-428.28 780.29,-428.28 786.29,-428.28 792.29,-434.28 792.29,-440.28 792.29,-440.28 792.29,-452.28 792.29,-452.28 792.29,-458.28 786.29,-464.28 780.29,-464.28"/>
-<text xml:space="preserve" text-anchor="start" x="366.02" y="-447.8" font-family="DejaVu Sans" font-weight="bold" font-size="10.50">2. Library files</text>
-<text xml:space="preserve" text-anchor="start" x="450.77" y="-447.8" font-family="DejaVu Sans" font-size="10.50"> of the app&#39;s ISA on the card (*&#45;arm.lib / *&#45;riscv.lib, at most 24),</text>
-<text xml:space="preserve" text-anchor="start" x="423.39" y="-437.3" font-family="DejaVu Sans" font-size="10.50">each from its flash copy (FK_LIBFILE), made the first time</text>
+<path fill="#f6dede" stroke="#a84a4a" d="M781.29,-464.28C781.29,-464.28 325.5,-464.28 325.5,-464.28 319.5,-464.28 313.5,-458.28 313.5,-452.28 313.5,-452.28 313.5,-440.28 313.5,-440.28 313.5,-434.28 319.5,-428.28 325.5,-428.28 325.5,-428.28 781.29,-428.28 781.29,-428.28 787.29,-428.28 793.29,-434.28 793.29,-440.28 793.29,-440.28 793.29,-452.28 793.29,-452.28 793.29,-458.28 787.29,-464.28 781.29,-464.28"/>
+<text xml:space="preserve" text-anchor="start" x="379.02" y="-447.8" font-family="DejaVu Sans" font-weight="bold" font-size="10.50">2. Library files</text>
+<text xml:space="preserve" text-anchor="start" x="463.77" y="-447.8" font-family="DejaVu Sans" font-size="10.50"> of the app&#39;s ISA on the card (*&#45;arm.lib / *&#45;riscv.lib,</text>
+<text xml:space="preserve" text-anchor="start" x="325.02" y="-437.3" font-family="DejaVu Sans" font-size="10.50">listed dynamically, no fixed 24 cap; closure ≤15), each from its flash copy (FK_LIBFILE)</text>
 </g>
 <!-- miss&#45;&gt;files -->
 <g id="edge4" class="edge">
 <title>miss&#45;&gt;files</title>
-<path fill="none" stroke="#666666" d="M578.78,-482.93C578.43,-480.61 578.06,-478.2 577.69,-475.76"/>
-<polygon fill="#666666" stroke="#666666" points="581.17,-475.35 576.22,-465.99 574.25,-476.4 581.17,-475.35"/>
+<path fill="none" stroke="#666666" d="M568.19,-482.93C567.12,-480.34 565.99,-477.62 564.85,-474.88"/>
+<polygon fill="#666666" stroke="#666666" points="568.19,-473.78 561.12,-465.89 561.72,-476.47 568.19,-473.78"/>
 </g>
 <!-- clos -->
 <g id="node5" class="node">
 <title>clos</title>
-<path fill="#dbe9f6" stroke="#4a78a8" d="M724.41,-409.28C724.41,-409.28 386.38,-409.28 386.38,-409.28 380.38,-409.28 374.38,-403.28 374.38,-397.28 374.38,-397.28 374.38,-385.28 374.38,-385.28 374.38,-379.28 380.38,-373.28 386.38,-373.28 386.38,-373.28 724.41,-373.28 724.41,-373.28 730.41,-373.28 736.41,-379.28 736.41,-385.28 736.41,-385.28 736.41,-397.28 736.41,-397.28 736.41,-403.28 730.41,-409.28 724.41,-409.28"/>
-<text xml:space="preserve" text-anchor="start" x="385.89" y="-392.8" font-family="DejaVu Sans" font-weight="bold" font-size="10.50">3. Closure</text>
-<text xml:space="preserve" text-anchor="start" x="445.14" y="-392.8" font-family="DejaVu Sans" font-size="10.50">: each missing name from the first file that defines it,</text>
-<text xml:space="preserve" text-anchor="start" x="387.02" y="-382.3" font-family="DejaVu Sans" font-size="10.50">then that file&#39;s own imports, the same way (at most 15 libraries)</text>
+<path fill="#dbe9f6" stroke="#4a78a8" d="M711.41,-409.28C711.41,-409.28 373.38,-409.28 373.38,-409.28 367.38,-409.28 361.38,-403.28 361.38,-397.28 361.38,-397.28 361.38,-385.28 361.38,-385.28 361.38,-379.28 367.38,-373.28 373.38,-373.28 373.38,-373.28 711.41,-373.28 711.41,-373.28 717.41,-373.28 723.41,-379.28 723.41,-385.28 723.41,-385.28 723.41,-397.28 723.41,-397.28 723.41,-403.28 717.41,-409.28 711.41,-409.28"/>
+<text xml:space="preserve" text-anchor="start" x="372.89" y="-392.8" font-family="DejaVu Sans" font-weight="bold" font-size="10.50">3. Closure</text>
+<text xml:space="preserve" text-anchor="start" x="432.14" y="-392.8" font-family="DejaVu Sans" font-size="10.50">: each missing name from the first file that defines it,</text>
+<text xml:space="preserve" text-anchor="start" x="374.02" y="-382.3" font-family="DejaVu Sans" font-size="10.50">then that file&#39;s own imports, the same way (at most 15 libraries)</text>
 </g>
 <!-- files&#45;&gt;clos -->
 <g id="edge5" class="edge">
 <title>files&#45;&gt;clos</title>
-<path fill="none" stroke="#666666" d="M567.5,-427.93C566.65,-425.43 565.76,-422.81 564.87,-420.17"/>
-<polygon fill="#666666" stroke="#666666" points="568.26,-419.27 561.73,-410.93 561.63,-421.52 568.26,-419.27"/>
+<path fill="none" stroke="#666666" d="M549.79,-427.93C549.31,-425.61 548.81,-423.2 548.31,-420.76"/>
+<polygon fill="#666666" stroke="#666666" points="551.73,-420.05 546.27,-410.97 544.88,-421.48 551.73,-420.05"/>
 </g>
 <!-- cls -->
 <g id="node6" class="node">
@@ -107,8 +107,8 @@
 <!-- clos&#45;&gt;cls -->
 <g id="edge6" class="edge">
 <title>clos&#45;&gt;cls</title>
-<path fill="none" stroke="#666666" d="M546.22,-372.86C544.84,-370.23 543.38,-367.46 541.9,-364.66"/>
-<polygon fill="#666666" stroke="#666666" points="545.08,-363.18 537.32,-355.96 538.89,-366.44 545.08,-363.18"/>
+<path fill="none" stroke="#666666" d="M537.33,-372.86C536.65,-370.5 535.93,-368.03 535.2,-365.53"/>
+<polygon fill="#666666" stroke="#666666" points="538.61,-364.71 532.46,-356.08 531.89,-366.66 538.61,-364.71"/>
 </g>
 <!-- units -->
 <g id="node7" class="node">

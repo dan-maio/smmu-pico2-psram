@@ -428,9 +428,9 @@ It selects only files whose names end with the suffix of the app's ISA:
 - `-arm.lib` for an ARM app;
 - `-riscv.lib` for a RISC-V app,
 
-case-insensitively. Directories are skipped. At most **24 library files**
-are taken (`kMaxLibFiles = 24`); if there are more, `exec` prints
-`more than 24 library files: N not looked at`.
+case-insensitively. Directories are skipped. The root library files are
+counted and listed into the workspace dynamically (no fixed 24-file cap);
+the selected closure is still capped at 15 libraries (`kMaxLibs` 16).
 
 Each candidate must be a real library of the app's ISA:
 
@@ -1767,8 +1767,8 @@ strip with `--localize-symbols=loc-riscv.txt --localize-symbol=__dso_handle`.
     256 KB PSRAM code part (only the fallback uses that part);
   - library file size built into image (`--app`/`--all`) up to **1 MB**
     (linked from Flash copy); `--push` limited to **216 KB** (221,184 B);
-  - at most 24 library files of one ISA looked at per exec, at most 15
-    libraries per app; `libc-arm.lib` is 215,408 B (~210 KB) file / 122 KB
+  - root library files of one ISA are listed dynamically (no fixed
+    24-file cap); at most 15 libraries per app (`kMaxLibs` 16); `libc-arm.lib` is 215,408 B (~210 KB) file / 122 KB
     linked code; `libc-riscv.lib` is 560,692 B (~548 KB) file.
 - **Constructors/destructors:** `.init_array`/`.fini_array` allowed;
   libraries' constructors run before app's in dependency order, and
@@ -1923,8 +1923,10 @@ constructor calls `__register_frame_info`, crtend places the zero terminator.
   libunix/libgcc symbols so only the library's own globals are exports.
   Output `name-arm.lib` / `name-riscv.lib` has no `app_entry`/`main`.
 - **App + libraries at `exec`**: the `.lib` files are not linked at build
-  time. At `exec` the loader links them **together** using SCL's
-  `reloc::load_split_set_no_init` (or `app_link`):
+  time. At `exec` the loader links them **together** using SCL's streamed
+  `measure_split_set_no_init` / `load_split_set_stream_no_init` on the
+  cache path, or `load_split_set_no_init` for fallback RAM loads (or
+  `app_link`):
   - per-app libraries first, **app last** in one module set;
   - each module is placed into the same two arenas:
     - **code arena**: `.text` + `.rodata` (+ ARM unwind or RV `.eh_frame`)

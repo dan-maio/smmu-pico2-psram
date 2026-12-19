@@ -664,7 +664,7 @@ kept for it. `flash` lists the cached apps; `flash rm NAME` drops one.
   with, and the OS (the build id) are unchanged; otherwise the next `exec`
   caches it again, and the new copy replaces the old one.
 - One instance runs from flash at a time; a second `exec` of the same app,
-  meanwhile, loads it into the PSRAM app area as above.
+  meanwhile, uses the PSRAM fallback loader as above.
 - Writing flash freezes the board for a moment (Core 1 waits in SRAM);
   when that is not possible (a guest busy in a long call), the app is just
   loaded the usual way.

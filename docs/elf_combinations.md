@@ -219,9 +219,10 @@ is slower. `sys_vread` / `sys_vwrite` (one call per block) help most there.
     `crtend-rv.o`) and keeps `.eh_frame` (`apps/app_elf_eh.ld`).
     crtbegin's constructor registers the module's tables, its destructor
     drops them.
-  - The OS keeps the list of each process's tables (up to 18) and drops
-    what is left when the process ends (killed, a fault, an uncaught
-    exception), before its memory is reused.
+  - The OS keeps the list of each process's tables in the process's heap
+    (no fixed 18 cap; was up to 18) and drops what is left when the process
+    ends (killed, a fault, an uncaught exception), before its memory is
+    reused.
   - The kernel registers its own tables at boot; the two cores' lookups
     are serialised (`_Unwind_Find_FDE`, wrapped at link time).
   - An uncaught exception ends the app, not the OS.
@@ -454,13 +455,14 @@ the cost.
 
 - **What:** at most 6 apps at a time by default (`max_procs` and
   `guest_max_tasks` in `os_config.json`: `kMaxProcs`, `RV_MAX_TASKS`).
-- **Why:** each process has a fixed table entry (about 3 KB of SRAM:
-  its thread objects, TLB space, input ring), and the mailbox holds at
-  most 11 guest tasks. Its memory comes from the shared SRAM pool.
+- **Why:** each process has a fixed table entry (900 B on ARM, 852 B on
+  RISC-V: its thread objects, TLB space, input ring; the VRAM tables are
+  in PSRAM), and the mailbox holds at most 11 guest tasks. Its memory comes
+  from the shared SRAM pool.
 - **How to relax:** raise `max_procs` and `guest_max_tasks` together (up
   to 11). **ARM root:** 8 is built and tested on the board: 8 `case` apps
   take 164,352 B of the pool with PSRAM. **RISC-V root:** with 8, the two
-  extra process entries took about 8 KB from its µOS++ heap before their VRAM tables moved to PSRAM (§5.5 of `dynamic_design.md`; now about 2 KB) (56,992 B
+  extra process entries took about 8 KB from its µOS++ heap before their VRAM tables moved to PSRAM (§5.5 of `dynamic_design.md`; now about 1.7 KB) (50,992 B
   now, peak use 41,600 B), so it is left with about 49 KB: above the
   link's 46 KB floor, not tested on the board; 7 `case`
   apps fit at once (the self-test
@@ -483,15 +485,15 @@ area, and globals, heap and stack use the pool.
   - `exec` reads the file into the pool's largest free block, then places
     it from the block's start: the placed part must stay below the file.
   - No other buffer is used, so loading costs no extra SRAM.
-- **How to relax:**
+- **How to relax (implemented on the cache path):**
   - `sram_pool_kb_arm` / `sram_pool_kb_riscv` in `os_config.json`: the ARM
-    root has 1.5 KB of SRAM left (the rest went to the pool); on the
+    root has 2,160 B of SRAM spare (the rest went to the arena); on the
     RISC-V root every KB comes off its µOS++ heap.
-  - Reading the file in pieces from the SD card and streaming relocation
-    (SCL `byte_source` + `measure_split_set_no_init` /
-    `load_split_set_stream_no_init`) lifts the file and code limits on the
-    flash cache path; the fallback loader still needs the whole file in
-    RAM.
+  - Reading the file in pieces from the FAT `byte_source` and streaming
+    relocation (`measure_split_set_no_init` /
+    `load_split_set_stream_no_init`, SCL patch 0007) lifts the file and code
+    limits on the flash cache path; the fallback loader still needs the
+    whole file in RAM.
   - Placing code in PSRAM lifts the SRAM limit for the fallback; cached
     code instead streams into flash XIP (virtual memory cannot hold code).
 
@@ -655,8 +657,9 @@ area, and globals, heap and stack use the pool.
   marked/OS libraries becomes one global `FK_LIBSHARE` entry per ISA:
   one flash code copy and data template, with writable data mapped
   privately at a fixed VRAM VA in `0x6F000000`–`0x6FEFFFFF` (see
-  `docs/libraries.md` and `PIC.md` §8.8). At most 24 library files per ISA
-  on the card and 15 libraries per app.
+  `docs/libraries.md` and `PIC.md` §8.8). Library files are listed
+  dynamically per ISA (no fixed 24-file cap); at most 15 libraries are
+  linked per app.
 - **Why:** a per-slot library's globals sit at a fixed address in its
   slot's PSRAM window, and its code is linked to those addresses: two slots
   can't share one copy of the code without a register base for the globals
@@ -722,14 +725,18 @@ area, and globals, heap and stack use the pool.
 ### 9.18 A bounded number of unwind tables
 
 - **What:** ARM: SCL's registry holds at most `DL_EXIDX_MAX` loaded
-  images' unwind tables: `2 × max_procs`, at least 16 (the build sets
-  it). RISC-V: each process registers at most 18 modules' frame tables
-  (`LIB_HDR_MAX` + 2), natively and in `rv_sup`; one more is not
-  registered, with a message.
-- **Why:** a fixed array in `unwind-find-exidx.c`; a full registry drops a
-  table without an error.
-- **How to relax:** it already follows `max_procs` (an app's code block
-  and its libraries' block each register one). Each entry costs 20 bytes.
+  images' unwind tables: `4 × max_procs`, at least 16 (the build sets it;
+  24 today: an app's code block, its libraries' block and each shared
+  library unit). RISC-V: each process's frame-table list is allocated from
+  its heap, with no fixed cap (it was 18, `LIB_HDR_MAX` + 2), natively and
+  in `rv_sup`; a failed allocation leaves the table unregistered, with a
+  message.
+- **Why:** ARM's SCL registry is a fixed array in `unwind-find-exidx.c`; a
+  full registry drops a table without an error. RISC-V's list used to be a
+  fixed 18-entry array per process.
+- **How to relax:** ARM's `DL_EXIDX_MAX` already follows `max_procs`
+  (`4 × max_procs`, at least 16); each entry costs 20 bytes. RISC-V's list
+  grows from the process's heap as modules register.
 
 ### 9.19 SD card names, and serial speed
 

@@ -102,9 +102,9 @@ editing the JSON triggers reconfigure. Missing/non-numeric values fail.
   - RISC-V `unix_rv.ld`: `__flash_image_end ≤ __os_app_store_base`;
     `_Heap_Begin + 46K ≤ _Heap_Limit` (µOS++ heap must keep ≥46 KB).
 - Current `--all` memory/image baseline (verified from maps/build):
-  - ARM root: RAM ends `0x2007C000`; `.bss` ends `0x20071810`; µOS++
-    heap `.heap` `0x20071810` +`0x8000` (32 KB), boot stack `0x20079810`
-    +`0x2000` to `0x2007B810` (2,032 B spare to `0x2007C000`); `rv_sup`
+  - ARM root: RAM ends `0x2007C000`; `.bss` ends `0x20071790`; µOS++
+    heap `.heap` `0x20071790` +`0x8000` (32 KB), boot stack `0x20079790`
+    +`0x2000` to `0x2007B790` (2,160 B spare to `0x2007C000`); `rv_sup`
     8 KB at `0x2007C000`; mailbox `0x2007F000`; stack top `0x20080000`;
     `__flash_image_end = 0x1021d448`; `.rv_sup_xip` at `0x103F0000`
     size `0x8448` (33,864 B), `rv_sup.bin` 5,688 B,
@@ -223,9 +223,9 @@ ELF/toolchain flags:
 | `build/host/{bin,lib,obj,run}` | host Makefile | Linux host gate binaries/libs/run scratch |
 | `build/.flashed` | `shell.sh` | `<root> <sha256>` of last flashed image |
 
-`seed-apps.py` limits: app file max `CFG_SRAM_POOL_KB*1024 - 1` (current
-`260*1024-1` ARM / `216*1024-1` RISC-V; checked at build; runtime PSRAM app
-area gap/pool may impose tighter), `.lib` max 1 MB; FAT name
+`seed-apps.py` limits: app file max `CFG_APP_STORE_MB*1024*1024` (current
+12 MB; checked at build; runtime fallback PSRAM app-area gap/pool may impose
+tighter), `.lib` max 1 MB; FAT name
 `[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)?`, ≤63 chars, no duplicate/`README.TXT`.
 `xfer.py` push limit reads `os_config.json` min pool (`216 KB` currently)
 but the board's actual `rx` buffer is largest free SRAM block and can be

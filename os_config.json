@@ -19,7 +19,7 @@
     },
     "max_procs": {
       "value": 6,
-      "doc": "processes at once: each has a table entry (about 3 KB of SRAM) and takes what it needs from the SRAM pool"
+      "doc": "processes at once: each has a table entry (900 B on ARM, 852 B on RISC-V) and takes what it needs from the SRAM pool"
     },
     "default_stack_kb": {
       "value": 16,
@@ -43,7 +43,7 @@
     },
     "sram_pool_kb_riscv": {
       "value": 216,
-      "doc": "RISC-V root: the same pool, smaller so that its \u00b5OS++ heap (the rest of RAM) stays about 57 KB"
+      "doc": "RISC-V root: the same pool, smaller so that its \u00b5OS++ heap (the rest of RAM) stays about 50 KB"
     }
   },
   "guest": {
@@ -55,7 +55,7 @@
   "psram": {
     "app_area_base": {
       "value": "0x11080000",
-      "doc": "PSRAM app area (cached alias): app code; inside the free gap 0x11080000-0x110FFFFF"
+      "doc": "PSRAM app area (cached alias): cached-app globals (Cache Data) + fallback RAM code/temp stream workspace; inside the free gap 0x11080000-0x110FFFFF"
     },
     "app_area_kb": {
       "value": 512,
@@ -67,7 +67,7 @@
     },
     "app_area_blocks": {
       "value": 96,
-      "doc": "app-area blocks in use at once (one per running app, the file while it loads, sdbench)"
+      "doc": "app-area blocks in use at once (one per running app, the fallback file while it loads, stream workspace, sdbench)"
     },
     "lib_window_base": {
       "value": "0x11100000",

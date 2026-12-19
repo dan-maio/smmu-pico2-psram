@@ -139,7 +139,8 @@ as a file, about 122 KB of code and about 5 KB of globals.)
 | `max_procs` | 6 | Up to six simultaneous process slots |
 | `lib_window_kb` | 64 KB per slot | Per-slot GOT and data must fit after the 528-byte header |
 | `lib_area_kb` | 512 KB | `6 × 64 KB`, cannot grow beyond the PSRAM map without moving the swap tier |
-| `kMaxLibFiles` | 24 per ISA | Upper bound on globally shared library code entries |
+| library files looked at | dynamic per ISA | Root `*-arm.lib`/`*-riscv.lib` files are listed into the workspace; no fixed 24-file cap |
+| libraries merged per app | 15 (`kMaxLibs` 16 incl. app) | One `scl::reloc` module set |
 | `kMaxLibs` / `MAX_SET` | 16 | A single app links at most this many library modules |
 | `MAX_SECTIONS` in `scl::reloc` | 64 | C++ sections are merged by `app_elf.ld`; new GOT-related sections must respect this |
 | `DL_EXIDX_MAX` | `4 × max_procs`, at least 16 | Registered ARM unwind tables; shared code changes the ownership/refcount model |

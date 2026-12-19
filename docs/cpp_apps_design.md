@@ -302,7 +302,7 @@ libsupc++ and libgcc's DWARF unwinder (`unwind-dw2.o`, `unwind-dw2-fde.o`).
 | heap lock, guards | µOS++ mutexes | none: cooperative |
 | exception state | per app thread | per task |
 | exception object header | 96 B (`__cxa_refcounted_exception` on RISC-V) | 96 B |
-| unwind tables | DWARF `.eh_frame`: each module registers its own (crtbegin's constructor calls `__register_frame_info`); the OS keeps each process's list (18 at most) and drops what is left at its end; the kernel's own registered at boot (`__eh_frame_start`, `unix_rv.ld`); lookups serialised across the two cores (`--wrap=_Unwind_Find_FDE`) | the same, per task (`--wrap=__register_frame_info`); `rv_sup`'s own tables registered at its start; libgcc's sort `malloc` fails (`rt_fde_malloc`), so lookups are linear |
+| unwind tables | DWARF `.eh_frame`: each module registers its own (crtbegin's constructor calls `__register_frame_info`); the OS keeps each process's list in its heap (no fixed cap; was 18) and drops what is left at its end; the kernel's own registered at boot (`__eh_frame_start`, `unix_rv.ld`); lookups serialised across the two cores (`--wrap=_Unwind_Find_FDE`) | the same, per task (`--wrap=__register_frame_info`); `rv_sup`'s own tables registered at its start; libgcc's sort `malloc` fails (`rt_fde_malloc`), so lookups are linear |
 | uncaught exception, `abort` | `fatal: ...`, the thread ends | `[RISC-V guest] fatal: ...`, the task ends |
 
 A RISC-V module built with exceptions links the toolchain's `crtbegin.o`
@@ -399,8 +399,9 @@ unwinder (`libraries.md`, "RISC-V C++ and exceptions").
   threads (or its guest task) ended; the unwind registration is removed
   then.
 - **The unwinder's table list** (SCL's registry: `DL_EXIDX_MAX` entries,
-  `2 × max_procs` and at least 16, one for an app's code and one for its
-  libraries) is shared by both cores and changed under the loader lock.
+  `4 × max_procs` and at least 16, 24 today: an app's code block, its
+  libraries' block and each shared library unit) is shared by both cores
+  and changed under the loader lock.
 - **No lazy binding:** everything is bound at load.
 
 # 12. Memory (measured)
@@ -410,7 +411,7 @@ unwinder (`libraries.md`, "RISC-V C++ and exceptions").
 | RAM in the linker script | 496 KB (top 16 KB: `rv_sup` 8 KB, mailbox, its stack) | 488 KB (top 24 KB: `arm_sup` 20 KB, mailbox, its stack) |
 | guest supervisor | `rv_sup.bin`, 5,688 B in SRAM (the supervisor and the C core of RISC-V guests: heap, exit, errno, atexit), and `rv_sup_xip.bin`, 33,864 B, in flash at `0x103F0000` (libsupc++, libgcc's DWARF unwinder, their frame tables) | `arm_sup.bin`, 19,008 B: the supervisor and the C++ runtime of ARM guests (libsupc++, the unwinder; built with `-ffunction-sections -Wl,--gc-sections`) |
 | C++ runtime in the kernel | the full libsupc++ and the ARM EHABI unwinder, about 10 KB of flash | the full libsupc++ and libgcc's DWARF unwinder, about 32 KB of flash, with the kernel's frame tables (registered at boot) |
-| what is left | 2,032 B free above the stack (the µOS++ heap is a fixed 32 KB, peak use 27,120 B) | the µOS++ heap: 50,992 B (peak use 41,600 B) |
+| what is left | 2,160 B free above the stack (the µOS++ heap is a fixed 32 KB, peak use 27,120 B) | the µOS++ heap: 50,992 B (peak use 41,600 B) |
 
 The RISC-V root's µOS++ heap is what is left between its stacks and
 `arm_sup`: 50,992 B (from `0x2006D8D0` to `0x2007A000`). µOS++ allocates thread stacks from it (2 KB at least
@@ -419,7 +420,8 @@ each on RISC-V). Its peak use over the whole `--all` self-test is 41,600 B
 the boot stops with `bad_alloc`, and `unix_rv.ld` refuses less than 46 KB.
 The PSRAM test at boot borrows 8 KB that are still unused then (the ARM
 root's heap area, the RISC-V root's SRAM arena, before the TLB starts) instead of keeping its own
-buffers: that gave this heap 8 KB, and the ARM pool its 212 KB. So a
+buffers: that gave this heap 8 KB, and the ARM pool its 260 KB (in the
+shared SRAM arena). So a
 new static SRAM buffer on that root must be weighed against this heap; the
 shell's `rx` / `tx` have no buffer of their own for that reason, they
 borrow the SRAM pool's largest free block.
