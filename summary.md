@@ -191,6 +191,86 @@ Test fixtures in the tree:
 - `sb`: uses per-slot `shp` + fixed-VA `shc`; `cb`: uses per-app `cbk` +
   fixed-VA `shc`; `sa`: uses per-slot `shp`/`shq`.
 
+### One copy of the library, many app users
+
+“One copy of a library, many app users” means **one copy of the library's
+code, but one private copy of its writable variables per process**. This
+applies to a marked `.unix_share` library (`FK_LIBSHARE`), for example
+`shc-arm.lib`:
+
+```text
+FLASH — one FK_LIBSHARE entry per ISA
+  code + read-only data:  shc_sum, shc_bump, shc_addr   (XIP, fixed address)
+  sorted unwind table
+  export table:           names -> fixed code/data addresses
+  data template:          s_base = 7, ...               (page-aligned, read-only source)
+  share_va = 0x6F001000
+  share_bytes = 4096
+```
+
+There is one entry for ARM (`shc-arm.lib`) and one for RISC-V
+(`shc-riscv.lib`); it is not tied to a slot. Its code, export table and
+initial data template are stored once. `share_va` is allocated once
+(`0x6F001000`, then `0x6F002000`, ...).
+
+Each app has its own process address space (`tlb_space_t`) with its own
+ASID and page tables. At launch, `share_map_process()` maps the same fixed
+virtual address in each process:
+
+```text
+Process A (ASID 7)                     Process B (ASID 8)
+
+0x6F000000 -> A's __unix_sys page       0x6F000000 -> B's __unix_sys page
+0x6F001000 -> A's private SRAM frame    0x6F001000 -> B's private SRAM frame
+              (copy of template)                    (copy of template)
+```
+
+When `shc_bump()` reads or writes `s_base`:
+
+1. The access to `0x6F001000` traps in the SMMU because it is in VRAM.
+2. The trap handler knows the current process/ASID.
+3. It walks that process's page tables and finds **that process's** page
+   frame.
+
+So A and B both see virtual address `0x6F001000` and run the same `shc`
+code from flash, but each starts `s_base = 7` in a private page. A's
+`shc_bump()` changes only A's page to 8; B still has 7. The first write
+creates a private copy-on-write page from the shared flash template. The
+`0x6F000000` page is also private per process: Core 0 writes the native OS
+API pointer there, or the guest supervisor pointer for a guest app.
+
+Many apps can use the same entry. In the self-test, `sb-arm.elf` uses
+per-slot `shp` + global fixed-VA `shc`, `cb-arm.elf` uses per-app `cbk` +
+global fixed-VA `shc`, and `shx-arm.elf` uses global fixed-VA `shc`. All
+three app cache entries point at the same `FK_LIBSHARE` entry for
+`shc-arm.lib`. If they run concurrently, all three execute `shc` code from
+the same flash extent, but each process gets its own `0x6F001000` data page
+in its own address space and fresh `s_base = 7`.
+
+The `FK_APP` cache entry for an app whose shared units are all
+`FK_LIBSHARE` is global (`slot = 0`) because the library entry is not tied
+to a slot; the app's own globals still live in the app's `Cache Data`
+block. As before, only one instance of the same cached app runs from its
+flash entry at a time; a second concurrent instance falls back to the
+normal PSRAM loader. The shared library entry itself remains common. The
+`FK_LIBSHARE` entry stays pinned while any live process references it, so
+`lib rm` or eviction does not remove the code/template while an app still
+maps it.
+
+| Thing | Copies |
+|---|---|
+| Raw `.lib` file | one `FK_LIBFILE` per file/ISA |
+| Marked library code, export table, unwind table | **one** `FK_LIBSHARE` per ISA, shared by all apps/slots |
+| Initial library data template | **one** in that flash extent |
+| Fixed virtual address `share_va` | same numeric VA in every process |
+| `__unix_sys` page at `0x6F000000` | one private page per process |
+| Writable library globals (`.data`/`.bss`) | **one private CoW page set per process** |
+| App's own code/cache entry | `FK_APP`; slot-bound for `FK_LIBUNIT`, global slot 0 for fixed-VA-only apps |
+| App's own globals | private app `Cache Data` block per cached app |
+
+**Key sentence:** the code and initial template are shared; the virtual
+address is fixed; the writable state is private per process.
+
 ## Flash app store and cache behavior
 
 The 12 MB store at `0x10400000` uses two 16 KB directory copies (256 × 64 B
