@@ -22,7 +22,7 @@ memory it costs. How to write and build an app step by step is in
 | RISC-V C apps | guests on Core 1 (`rv_sup`) | native |
 | ARM C++ apps (globals, `new`, exceptions, RTTI) | native, runtime in the OS | guests, runtime in `arm_sup` |
 | RISC-V C++ apps (globals, `new`, exceptions, RTTI) | guests, runtime in `rv_sup` (Section 7.3) | native, runtime in the OS (Section 7.3) |
-| Board | `--all`: boot self-test 303 pass / 0 fail (1 skipped on the first boot of an image) | `--all`: boot self-test 296 pass / 0 fail / 4 skipped |
+| Board | `--all`: boot self-test 305 pass / 0 fail (1 skipped on the first boot of an image) | `--all`: boot self-test 298 pass / 0 fail / 4 skipped |
 
 Numbers marked *measured* come from the code or from builds with the
 project's compilers (`xpacks/.bin`).

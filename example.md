@@ -493,7 +493,7 @@ uncached alias, avoiding cache-coherence maintenance on code/data.
 
 | Flash range | Use |
 |---|---|
-| `0x10000000`–`~0x10203xxx` | Kernel image (XIP): OS code/rodata, generated µOS++ export table, seed arrays of built-in apps/libraries. Current `--all` images end at `0x101FA3C0` (ARM, ~1.98 MB) and `0x1020C3B0` (RISC-V, ~2.05 MB). Link asserts the image stays below `0x10400000`. |
+| `0x10000000`–`~0x1021C000` | Kernel image (XIP): OS code/rodata, generated µOS++ export table, seed arrays of built-in apps/libraries. Current `--all` images end at `0x1020A100` (ARM, ~2.04 MB) and `0x1021B970` (RISC-V, ~2.07 MB). Link asserts the image stays below `0x10400000`. |
 | `0x103F0000`–`0x10400000` | `rv_sup_xip` 64 KB slot (ARM root): RISC-V guest C++ runtime (libsupc++/DWARF unwinder), 33,864 B used; runs XIP on Core 1, never in the supervisor park loop. |
 | `0x10400000`–`0x10404000` | App-store directory copy 0 (16 KB = superblock + 256 entries × 64 B). |
 | `0x10404000`–`0x10408000` | App-store directory copy 1 (alternate copy; newer valid generation wins). |
@@ -871,7 +871,7 @@ Shell commands include `exec`, `spawn` (up to `max_procs` names), `wait`,
 `kill`, `ps`, `free`, `shm`, `vtest`, `sdbench`, `rx`/`tx`, `ls`/`cat`/
 `write`/`rm`, `flash [ls|put|rm|clear|test|check|...]`, `lib [ls|rm]`,
 `bench APP [runs]`, `uname` (includes flash JEDEC id), `arch`, `mux`,
-`help`, `exit`. `free` now reports: TLB Frames, Proc Pool, VRAM Win, Flash
+`help` (one command per line), `exit`. `free` now reports: TLB Frames, Proc Pool, VRAM Win, Flash
 (kernel image + free to app store), App Store, PSRAM Heap (ARM), App Area,
 Cache Data, Tiered Swap (PSRAM rd/wr + SD rd/wr/errors), Soft-TLB stats.
 

@@ -3,14 +3,26 @@
 # graphviz, pandoc >= 3.1 and typst).
 set -e
 cd "$(dirname "$0")" || exit 1
+ROOT=$(cd .. && pwd)
 # The figures (docs/figures/*.svg): drawn by make-figures.py, flow charts by Graphviz (dot).
 python3 figures/make-figures.py
-for doc in ABSTRACT ABSTRACT_explained TLB-SMMU-MIXT new_app cpp_apps_design elf_combinations psram_flash_apps_design libraries dynamic_design; do
-  pandoc "$doc.md" -o "$doc.pdf" --pdf-engine=typst --toc \
+
+pandoc_doc ()
+{
+  pandoc "$1" -o "$2" --pdf-engine=typst --toc \
     -V papersize=a4 -V margin.x=2cm -V margin.y=2cm -V fontsize=10pt \
-    -V mainfont="DejaVu Sans" -V codefont="DejaVu Sans Mono" -H pdf-style.typ
+    -V mainfont="DejaVu Sans" -V codefont="DejaVu Sans Mono" -H "$3"
+}
+
+for doc in ABSTRACT ABSTRACT_explained TLB-SMMU-MIXT new_app cpp_apps_design \
+           elf_combinations psram_flash_apps_design libraries dynamic_design; do
+  pandoc_doc "$doc.md" "$doc.pdf" pdf-style.typ
 done
-# The project README, next to it.
-pandoc ../README.md -o ../README.pdf --pdf-engine=typst --toc \
-  -V papersize=a4 -V margin.x=2cm -V margin.y=2cm -V fontsize=10pt \
-  -V mainfont="DejaVu Sans" -V codefont="DejaVu Sans Mono" -H pdf-style.typ
+# The project README and the other root-level documents.
+pandoc_doc "$ROOT/README.md" "$ROOT/README.pdf" pdf-style.typ
+(
+  cd "$ROOT" || exit 1
+  for doc in example execution_steps; do
+    pandoc_doc "$doc.md" "$doc.pdf" docs/pdf-style.typ
+  done
+)

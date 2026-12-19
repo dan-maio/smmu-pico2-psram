@@ -510,7 +510,7 @@ Prompt `rp2350-arm:/# ` (ARM root) or `rp2350-riscv:/# ` (RISC-V root), full lin
 
 | Command | What it does |
 |---|---|
-| `help` | list the commands |
+| `help` | list the commands, one command per line |
 | `uname` | OS name, root ISA, clock, and active SD driver mode/clock |
 | `arch` | live `ARCHSEL_STATUS`, which ISA each core runs, switch count, CPUs online |
 | `ls`, `cat <f>`, `write <f> <text>`, `rm <f> [...]` | FAT32 files on partition 1; `rm` takes several names and the wildcards `*` / `?` (`rm *.LOG`) |

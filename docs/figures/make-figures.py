@@ -175,8 +175,8 @@ def mem_flash():
     s = Svg(820, 560)
     s.text(410, 24, "Flash (16 MB at 0x10000000, executed in place through the 16 KB XIP cache)", 14, weight="bold")
     flash = [
-        ("0x10000000", 60, "os", ["kernel image (OpenOCD)", "820 KB ARM / 775 KB RISC-V (--all)"]),
-        ("", 90, "free", ["free: room for the", "kernel to grow (~3.2 MB)"]),
+        ("0x10000000", 60, "os", ["kernel image (OpenOCD)", "~2.04 MB ARM / ~2.07 MB RISC-V (--all)"]),
+        ("", 90, "free", ["free: room for the", "kernel to grow (~1.9 MB)"]),
         ("0x10400000", 290, "store", ["app store 12 MB", "(steps 3-5: code cache, data files)"]),
     ]
     column(s, 120, 70, 250, "flash", flash, "0x11000000")
