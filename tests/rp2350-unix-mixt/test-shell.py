@@ -83,6 +83,31 @@ def send_cmd(fd: int, cmd: str, timeout: float = 8.0, ctrl_c_after: float = 0.0)
     return read_until(fd, PROMPT, timeout=timeout, end_only=True)
 
 
+def send_cmd_until(fd: int, cmd: str, marker: str, timeout: float = 8.0) -> str:
+    """Send a shell command and return as soon as MARKER appears.
+    Unlike send_cmd(), do not wait for the prompt at the end: a continuously
+    printing app can interleave its UART output after the shell prompt."""
+    for ch in cmd:
+        os.write(fd, ch.encode("ascii"))
+        time.sleep(0.002)
+    os.write(fd, b"\r")
+    buf = []
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        rem = max(0.05, deadline - time.monotonic())
+        r, _, _ = select.select([fd], [], [], min(0.2, rem))
+        if r:
+            try:
+                chunk = os.read(fd, 4096)
+            except BlockingIOError:
+                continue
+            if chunk:
+                buf.append(chunk.decode("utf-8", errors="replace").replace("\r", ""))
+                if marker in "".join(buf):
+                    return "".join(buf)
+    return "".join(buf)
+
+
 def main() -> int:
     dev = sys.argv[1] if len(sys.argv) > 1 else "/dev/ttyACM0"
     print(f"=== RP2350-UnixLite Live UART0 Shell Test ({dev} @ 115200 8N1) ===")
@@ -142,17 +167,37 @@ def main() -> int:
             ("notacmd", "unknown command", "unknown command handled cleanly"),
         ]
 
+        # Commands that leave printing apps running can interleave their
+        # output before/after the shell prompt, so wait for a unique shell
+        # response marker instead of requiring the prompt at the chunk end.
+        until_marker = {
+            f"exec {smp}": "started [",
+            "spawn prod-arm.elf cons-arm.elf": "spawned 2 app(s)",
+            "shm": "IPC SHM Region:",
+            f"spawn hello-arm.elf vmem-arm.elf {smp}": "spawned 3 app(s)",
+        }
         passed = 0
         failed = 0
         for cmd, expect, desc in tests:
             if cmd.startswith("kill") or cmd == "shm":
                 time.sleep(0.35)
-            out = send_cmd(fd, cmd)
-            # Strip trailing prompt for clean display
-            body = out[: out.rfind("\n") + 1] if out.endswith(PROMPT) else out
-            # "re:..." is a regular expression; else a substring.
-            found = (re.search(expect[3:], out) is not None) if expect.startswith("re:") else (expect in out)
-            ok = (PROMPT in out) and found
+            if cmd in until_marker:
+                out = send_cmd_until(fd, cmd, until_marker[cmd])
+                body = out
+                found = (re.search(expect[3:], out) is not None) if expect.startswith("re:") else (expect in out)
+                ok = found
+            elif cmd == f"kill {smp}":
+                out = send_cmd(fd, cmd, timeout=15.0)
+                body = out[: out.rfind("\n") + 1] if out.endswith(PROMPT) else out
+                found = (re.search(expect[3:], out) is not None) if expect.startswith("re:") else (expect in out)
+                ok = (PROMPT in out) and found
+            else:
+                out = send_cmd(fd, cmd)
+                # Strip trailing prompt for clean display
+                body = out[: out.rfind("\n") + 1] if out.endswith(PROMPT) else out
+                # "re:..." is a regular expression; else a substring.
+                found = (re.search(expect[3:], out) is not None) if expect.startswith("re:") else (expect in out)
+                ok = (PROMPT in out) and found
             tag = "PASS" if ok else "FAIL"
             if ok:
                 passed += 1
