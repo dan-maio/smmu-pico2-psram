@@ -354,6 +354,76 @@ sector is scratch). Entry kinds: `FK_APP`, `FK_DATA`, `FK_LIBFILE`,
   unknown are dropped in one power-cut-safe directory commit before cached
   apps are counted. A clean store gets no boot-time flash write.
 
+## Current limits of streamed loading
+
+**SCL patch 0007 (`scl::reloc`):**
+
+- **Fixed table sizes:** the loader is freestanding with no heap;
+  `MAX_SECTIONS = 64` per module and `MAX_SET = 16` modules in one set
+  (app + at most 15 libraries; `LIB_HDR_MAX = 16`). More is refused.
+- **One contiguous code range:** the sink receives relocated code
+  strictly at ascending, contiguous run addresses starting at `code_run`.
+  It cannot scatter code across extents, back-patch bytes already emitted,
+  or write in arbitrary order. The sorted `.ARM.exidx` table is appended
+  after the code in that same range.
+- **Caller-provided RAM workspace:** `stream_options.scratch` must be at
+  least 32 B (larger means fewer sink calls), `exidx` scratch must hold
+  8 B per unwind entry and be 4-byte aligned, and a RAM data area is still
+  needed for writable sections (`.data`/`.bss`). `.ARM.exidx` is sorted in
+  RAM, so its scratch grows linearly with the entry count.
+- **Caller responsibilities:** no unwind registration, constructor run,
+  transaction commit/rollback or store metadata is done by the loader.
+  The OS registers/unregisters tables, runs constructors
+  (`section_ranges`), writes store entries and rolls back on sink errors.
+  A `module` keeps a `loader::byte_source*`; the source must stay valid
+  while symbol or section queries are made afterwards.
+- **Random-access sources only:** inputs implement `byte_source::read_at`
+  and return `SHORT_READ` on gaps. SCL has no I/O cache; the OS supplies a
+  FAT `byte_source` (cluster map, one sector cache, `s_fs_mtx`) or a
+  flash-XIP `memory_byte_source`. Loads are serialized by the loader and
+  filesystem locks.
+- **Existing loader rules still apply:** non-PIC `ET_REL`, supported ARM
+  or RISC-V relocation types only, no GOT/TLS; `app_elf.ld` must keep the
+  section count within 64.
+- **RAM fallback unchanged:** `load_split_set_no_init()` /
+  `load_no_init()` still read the whole file into RAM when the cache is
+  off/fails (PSRAM app-area gap, or the SRAM pool without PSRAM).
+- **Performance:** streaming removes the whole-code RAM staging, but ELF
+  metadata/sections still pass through the source (measure + load) and
+  are relocated chunk by chunk; large FAT reads pay SD/FAT-sector costs.
+  No dedicated board timing benchmark for streamed loads is recorded yet.
+
+**OS integration and storage:**
+
+- **Flash app store:** 12 MB total (`0x10400000`–`0x10FFFFFF`) shared by
+  cached app/library code, data files and the scratch sector; two 16 KB
+  directory copies of 256 × 64 B entries; 4 KB extents. Eviction drops
+  oldest unused entries (apps, library-file copies, units).
+- **Cache capacity:** at most 48 cached app entries in PSRAM
+  (`kMaxCachedApps`); `Cache Data` is a fixed 256 KB for cached-app
+  globals. One instance runs from flash at a time; a second instance of
+  the same app uses the PSRAM fallback loader.
+- **Streaming only removes code staging:** globals, heap, main/second
+  stacks, FAT cache, SCL sink/scratch and exidx workspace still need
+  SRAM/PSRAM. Current defaults: SRAM arena 388/344 KB, pool max 324/280 KB
+  with a 64 KB TLB floor, 64 KB library window per slot, and the first
+  256 KB of the PSRAM app area shared between fallback code and temporary
+  stream workspace.
+- **Current caps:** `max_procs = 6`, guest tasks 6 (mailbox max 11),
+  8 app terminals, closure at most 15 libraries, seeded `.lib` at most
+  1 MB (`LIB_MAX`), seeded app at most the 12 MB app store (the kernel
+  image must stay below the store), and `xfer.py --push` at most 216 KB
+  (221,184 B; the board's free pool block may be smaller). Fixed-VA
+  shared-library data remains limited to its 15 MB window and every
+  writable data access still traps (~2.1 µs native hit).
+- **Flash writes:** a cache miss erases/programs flash, parks Core 1 per
+  XIP-off sector (up to ~81 ms sector erase measured) and can lose typed
+  UART input. Cached code executes XIP from flash (slower on an XIP-cache
+  miss than SRAM) and cannot execute from VRAM.
+- **Validation gap:** the reduced `huge` fixtures passed the host stream
+  test and the ARM board (`--app`), but the RISC-V board rerun after the
+  final streaming fix remains pending.
+
 # 4. How it works: one app from SD card to exit
 
 ![Load, link and run workflow](docs/figures/app-load-link-run-workflow.svg){width=100%}

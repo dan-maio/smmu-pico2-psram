@@ -192,6 +192,18 @@ From `docs/dynamic_design.md` and code annotations:
   to a run-address sink (flash extent) without a full code buffer; sorted
   ARM `.ARM.exidx` table appended to code; RISC-V `.eh_frame` registered
   per module crtbegin constructor; `module_set` max 16, `MAX_SECTIONS` 64.
+- **Streamed SCL loader limits (patch 0007):** freestanding/no heap,
+  `MAX_SECTIONS = 64`, `MAX_SET = 16`; one contiguous ascending
+  run-address sink (no scatter/back-patch; `.ARM.exidx` appended); caller
+  `scratch` ≥32 B, `exidx` scratch 8 B/entry, RAM data area; caller keeps
+  source alive for later queries, registers unwind tables, runs
+  constructors, commits/rolls back flash transaction; random-access
+  `byte_source` only; non-PIC `ET_REL`/supported relocations; fallback
+  still reads whole file into RAM. OS limits: 12 MB store shared by code/
+  data/scratch (256 dir entries, 48 cached apps, 256 KB `Cache Data`),
+  seeded `.lib` ≤1 MB, pushed files ≤216 KB, closure ≤15 libs. Loader is
+  serialized; cache misses write flash and park Core 1 (~81 ms/sector).
+  RISC-V board rerun after final streaming fix is pending.
 - Library lookup order: `__unix_sys` -> OS/supervisor -> shared units
   (exports in flash) -> group modules -> app last. Root library files are
   listed dynamically (no fixed 24-file cap), closure ≤15 libs; cycles one unit; unit is

@@ -590,6 +590,17 @@ longer stages all code or whole files in the PSRAM app area.
 
 ### Limits
 
+- **Streamed loader (patch 0007):** same SCL limits as every app group:
+  `MAX_SECTIONS = 64`, `MAX_SET = 16` modules, one contiguous ascending
+  run-address sink (no scatter/back-patch; `.ARM.exidx` appended at the
+  end), caller `scratch` ≥32 B and `exidx` scratch 8 B per entry, writable
+  data in RAM; caller registers unwind tables, runs constructors and
+  commits/rolls back the flash transaction; random-access `byte_source`
+  only; non-PIC `ET_REL` with supported relocations. Sources must stay
+  valid while symbol/section queries use them. A seeded `.lib` is at most
+  1 MB, raw files are cached as `FK_LIBFILE`, and cache misses write/erase
+  flash sectors (Core 1 parked, up to ~81 ms erase). RISC-V board validation
+  after the final streaming fix is still pending.
 - Per-slot units: a legacy library used in 6 slots has up to 6 copies in
   flash, one per slot, each with its own window range.
 - Global fixed-VA libraries: one flash code copy and template for every

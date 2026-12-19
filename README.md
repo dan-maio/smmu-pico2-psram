@@ -900,6 +900,44 @@ build the apps into the image, and `main.cpp` writes them at every boot:
   cache. When you call `cmake --preset` yourself, the CMake default is
   `APPS=all`, and the cached value stays until you give a new one.
 
+## 7.8 Limits of streamed loading
+
+Streaming removes the 256 KB code-staging limit for cached apps, but not
+every limit:
+
+- **SCL patch 0007 limits:** `MAX_SECTIONS = 64`, `MAX_SET = 16` (app + at
+  most 15 libraries); code must stream into one contiguous final range in
+  ascending run-address order (the sorted `.ARM.exidx` is appended at its
+  end; no scatter/back-patch); the caller supplies relocation `scratch`
+  (≥32 B), `exidx` scratch (8 B per entry, 4-byte aligned) and RAM for
+  writable data. The loader is freestanding (no heap), applies only
+  supported non-PIC ARM/RISC-V relocations (no GOT/TLS), and does not
+  register unwind tables, run constructors or commit/roll back store
+  metadata. Sources are random-access `byte_source`s (FAT with one sector
+  cache, or a flash-XIP memory view) and must stay valid for later
+  symbol/section queries. Loads are serialized.
+- **Fallback still needs RAM:** cache-off/failed loads (and no-PSRAM
+  builds) still read the whole file into the PSRAM app-area gap or the
+  SRAM pool's largest free block.
+- **RAM still needed:** globals, heap, stacks, FAT cache, SCL sink/scratch
+  and exidx workspace still consume SRAM/PSRAM. Defaults: SRAM arena
+  388/344 KB, pool max 324/280 KB (64 KB TLB floor), first 256 KB of the
+  app area shared by fallback code/temp workspace, fixed 256 KB `Cache
+  Data`, 64 KB library window per slot, `max_procs = 6` (guest mailbox max
+  11, 8 app terminals).
+- **Store and seeding limits:** 12 MB app store shared by code, data files
+  and scratch; 256 directory entries (two 16 KB copies), 4 KB extents; at
+  most 48 cached app entries in PSRAM; one flash instance of an app at a
+  time; seeded `.lib` ≤ 1 MB; seeded app ≤ 12 MB (kernel must fit below
+  the store); `xfer.py --push` ≤ 216 KB (221,184 B), and a free pool block
+  may be smaller.
+- **Flash/code costs:** cache misses erase/program flash and park Core 1
+  per XIP-off sector (up to ~81 ms erase; typed UART can be lost); cached
+  code runs XIP from flash (slower on XIP-cache miss than SRAM) and cannot
+  run from VRAM.
+- **Validation:** reduced `huge` fixtures passed host and ARM board tests;
+  the full RISC-V board rerun after the final streaming fix is pending.
+
 # 8. Folder layout
 
 ```

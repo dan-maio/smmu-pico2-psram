@@ -104,6 +104,31 @@ project's compilers):
 SCL loads libraries, not programs: the program part (`main`, `argc` /
 `argv`, the C library) is on the app side, in libunix.
 
+### 4.1 The streamed split-set API and its limits
+
+Patch 0007 adds `measure_split_set_no_init()` and
+`load_split_set_stream_no_init()`. Sources are `loader::byte_source`s;
+`measure` computes exact code/data/exidx bytes without copying;
+`load` fills/relocates one scratch-sized chunk at a time and hands code to
+`stream_sink` in strictly ascending, contiguous run addresses, appending
+the sorted `.ARM.exidx` at the end. `module::source` preserves access to
+ELF symbols/sections without keeping the whole image in RAM.
+
+Limits: SCL remains freestanding (no heap), `MAX_SECTIONS = 64`,
+`MAX_SET = 16` modules (app + at most 15 libraries). The sink cannot
+scatter, reorder or overwrite emitted code. `stream_options.scratch` must
+be ≥32 B, `exidx` scratch ≥8 B per entry (4-byte aligned), and writable
+sections still need a RAM `area`. Sorting exidx is in RAM. The caller must
+keep sources alive for later symbol/section queries, register/unregister
+unwind tables, run constructors (`section_ranges`), and commit or roll
+back the flash transaction; the loader also does not write store metadata.
+Inputs must implement random-access `read_at`; SCL has no I/O cache (the OS
+supplies the FAT sector-cached source or flash memory source). Existing
+non-PIC `ET_REL` and relocation restrictions remain; `load_split_set_no_init`
+and `load_no_init` are unchanged for fallback RAM loads. Streaming removes
+whole-code RAM staging, not globals/heap/stacks/workspace, and no dedicated
+board timing benchmark for streamed loads is recorded yet.
+
 # 5. The app file
 
 An app is a relocatable ELF object, made by the normal compiler with `-r`

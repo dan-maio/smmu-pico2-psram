@@ -626,6 +626,17 @@ The project patched `scl::reloc` with patches 0001–0007:
 - freestanding, no heap in the loader itself, fixed `MAX_SECTIONS = 64` and
   `MAX_SET = 16`.
 
+**Limits of the streamed loader (patch 0007):** freestanding/no heap;
+`MAX_SECTIONS = 64`, `MAX_SET = 16`; coding streams into one contiguous
+ascending run-address range (no scatter/back-patch; `.ARM.exidx` appended),
+with caller `scratch` ≥32 B, `exidx` scratch 8 B per entry and RAM for
+writable data; caller registers unwinds, runs constructors and commits/rolls
+back the flash transaction; random-access `byte_source` inputs must stay
+valid for later symbol/section queries; non-PIC `ET_REL` and supported
+relocations only. Streaming removes whole-code RAM staging only; fallback
+still needs the whole file in RAM. See `docs/cpp_apps_design.md` §4.1,
+`docs/elf_combinations.md` §9.20 and `summary.md` for the full limits list.
+
 It is the natural place for an ARM PIC experiment because:
 
 - it already places code and data in separate areas with different run

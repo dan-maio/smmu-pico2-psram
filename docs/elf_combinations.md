@@ -753,6 +753,37 @@ area, and globals, heap and stack use the pool.
     baud rate helps if the probe allows it.
   - A card reader is the fast path today.
 
+### 9.20 Streamed SCL relocation and app-store limits
+
+- **What:** SCL patch 0007 streams code from a random-access
+  `loader::byte_source` into one contiguous final run-address range, in
+  ascending chunk order, with the sorted `.ARM.exidx` appended at the end.
+  Fixed caps remain: `MAX_SECTIONS = 64` per module, `MAX_SET = 16` modules
+  (app + at most 15 libraries), freestanding/no heap in SCL. The caller
+  provides `scratch` (≥32 B), `exidx` scratch (8 B per entry, 4-byte
+  aligned), and the RAM area for writable sections. The loader does not
+  register unwind tables, run constructors, or commit/roll back flash store
+  metadata; the source must remain valid for later symbol/section queries.
+  Non-PIC `ET_REL` and supported ARM/RISC-V relocations only (no GOT/TLS).
+  The OS keeps 12 MB total app store (256 directory entries, 4 KB extents,
+  two 16 KB dir copies), max 48 PSRAM cached-app entries, fixed 256 KB
+  `Cache Data`, 64 KB per-slot library windows; seeded `.lib` ≤1 MB, seeded
+  app ≤12 MB, pushed file ≤216 KB; fallback still needs the whole file in
+  RAM (PSRAM app-area gap or SRAM pool).
+- **Why:** SCL is freestanding and uses fixed arrays for sections/modules;
+  a single ascending sink maps directly to the 4 KB flash sector writer
+  without rewriting flash; sorting exidx in RAM needs caller scratch;
+  scratch/data/FAT cache and globals/heap/stacks remain separate memory
+  users; the store/directory/cache caps are fixed code/board limits.
+- **How to relax:** increasing `MAX_SECTIONS`/`MAX_SET` needs SCL table
+  and ABI changes; scattering code or back-patching needs a random-write
+  store/loader design; exidx could use a smaller/streamed format; store
+  capacity needs a bigger store/directory layout; cache entries/Cache Data
+  need a dynamic manager; push size is bounded by the SRAM `rx` block;
+  fallback needs RAM staging or a streaming fallback. The reduced `huge`
+  fixture passed host and ARM board tests; the full RISC-V board rerun
+  after the final streaming fix is still pending.
+
 ## 10. Open questions
 
 1. **Global destructors in native RISC-V C++ apps (answered).** The

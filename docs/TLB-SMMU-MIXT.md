@@ -1079,6 +1079,22 @@ from `exec NAME args`).
   part, is the limit. Globals + heap and the main stack still take blocks of
   the SRAM pool. Fallback without cache/PSRAM reads the file into the
   PSRAM app-area gap or the pool's largest free block (`new_app.md` §7).
+- **Streamed-loader limits:** SCL patch 0007 is freestanding and
+  fixed-table (`MAX_SECTIONS = 64`, `MAX_SET = 16`: app + at most 15
+  libraries), writes one contiguous code range in ascending run-address
+  order (`.ARM.exidx` appended at the end; no scatter/back-patch), and
+  needs caller scratch (`scratch` ≥32 B, `exidx` 8 B per entry, writable
+  data area). The caller keeps the `byte_source` alive for later queries,
+  registers unwind tables, runs constructors, and commits/rolls back the
+  flash transaction. Sources are random-access (FAT with one sector cache
+  or flash XIP view), non-PIC `ET_REL` with supported relocations only.
+  Streaming only removes code RAM staging: fallback still needs the whole
+  file in RAM, globals/heap/stacks/workspace still use SRAM/PSRAM, the
+  store is 12 MB / 256 directory entries with max 48 cached apps and fixed
+  256 KB `Cache Data`, pushed files are ≤216 KB, seeded `.lib` ≤1 MB, and
+  closure is ≤15 libraries. Loads are serialized; cache misses write flash
+  (Core 1 parked, up to ~81 ms/sector, typed UART can drop). RISC-V board
+  validation after the final streaming fix remains pending.
 - **Stack:** 16 KB for the app's main thread (on a guest too), 4 KB for the
   second thread of a native app, unless it declares other sizes
   (`UNIX_APP_NEEDS`, `new_app.md` §13). Bigger data goes to VRAM, not the stack.
