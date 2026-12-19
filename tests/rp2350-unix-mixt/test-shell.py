@@ -240,6 +240,60 @@ def main() -> int:
             for ln in body.strip().splitlines()[1:]:
                 print(f"       {ln}")
 
+        # Portable C++ shared-memory example: ARM producer, RISC-V consumer.
+        out_start = send_cmd_until(
+            fd,
+            "spawn shm_cpp_prod-arm.elf shm_cpp_cons-riscv.elf",
+            "spawned 2 app(s)",
+            timeout=8.0,
+        )
+        time.sleep(0.3)
+        out_wait = send_cmd(fd, "wait", timeout=15.0)
+        out = out_start + out_wait
+        ok = (
+            "[SHM-CPP PROD] reply kind=1: 'ok, received'" in out
+            and "[SHM-CPP CONS] sent reply 'ok, received'" in out
+            and "[FAIL]" not in out
+        )
+        if ok:
+            passed += 1
+        else:
+            failed += 1
+        print(
+            "[{}] spawn shm_cpp_prod-arm.elf + shm_cpp_cons-riscv.elf -> "
+            "C++ SHM ARM->RISC-V reply 'ok, received'".format(
+                "PASS" if ok else "FAIL"
+            )
+        )
+        if not ok:
+            for ln in out.replace("\r", "").strip().splitlines():
+                print(f"       {ln}")
+
+        # Consumer alone: its short timeout produces the negative reply.
+        out = run_finite_app(
+            fd,
+            "exec shm_cpp_cons-riscv.elf 150",
+            "sent reply '!ok, not received'",
+            timeout=10.0,
+        )
+        ok = (
+            "[SHM-CPP CONS] sent reply '!ok, not received'" in out
+            and "[FAIL]" not in out
+        )
+        if ok:
+            passed += 1
+        else:
+            failed += 1
+        print(
+            "[{}] exec shm_cpp_cons-riscv.elf 150 -> "
+            "short timeout reply '!ok, not received'".format(
+                "PASS" if ok else "FAIL"
+            )
+        )
+        if not ok:
+            for ln in out.replace("\r", "").strip().splitlines():
+                print(f"       {ln}")
+
         # Shared-library and multi-library test apps (tests/rp2350-unix-mixt/libs).
         # Each prints its check lines and ends with "<app>: 0 check(s) failed".
         app_tests = [

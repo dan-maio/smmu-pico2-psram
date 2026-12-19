@@ -35,7 +35,8 @@ APP_BINS := \
   $(addprefix $(BIN)/,$(BUILTIN_C) $(BUILTIN_RV_C)) \
   $(BIN)/big $(BIN)/calc $(BIN)/cppdemo $(BIN)/cppeh $(BIN)/fmap \
   $(BIN)/insram $(BIN)/oper $(BIN)/tpc $(BIN)/tsnd $(BIN)/trcv \
-  $(BIN)/mat_arm $(BIN)/mat_rv $(BIN)/smp_mat_cpp $(BIN)/uosapi
+  $(BIN)/mat_arm $(BIN)/mat_rv $(BIN)/smp_mat_cpp \
+  $(BIN)/shm_cpp_prod_arm $(BIN)/shm_cpp_cons_riscv $(BIN)/uosapi
 
 LIB_SOS := \
   $(LIB)/libfmiface.so $(LIB)/libmylib1.so $(LIB)/libmylib2.so \
@@ -108,6 +109,12 @@ $(BIN)/mat_rv: $(M)/solver/mat_rv.c $(M)/solver/mat_common.h $(M)/host/unix_host
 
 $(BIN)/smp_mat_cpp: $(M)/solver/smp_mat_cpp.cpp $(M)/solver/mat_common.h $(M)/host/unix_host.h | $(BIN)
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $(M)/solver/smp_mat_cpp.cpp $(LDLIBS) -o $@
+
+$(BIN)/shm_cpp_prod_arm: $(M)/shm_cpp/prod.cpp $(M)/shm_cpp/shm_cpp.h $(M)/host/unix_host.h | $(BIN)
+	$(CXX) $(CXXFLAGS) $(LDFLAGS) $(M)/shm_cpp/prod.cpp $(LDLIBS) -o $@
+
+$(BIN)/shm_cpp_cons_riscv: $(M)/shm_cpp/cons.cpp $(M)/shm_cpp/shm_cpp.h $(M)/host/unix_host.h | $(BIN)
+	$(CXX) $(CXXFLAGS) $(LDFLAGS) $(M)/shm_cpp/cons.cpp $(LDLIBS) -o $@
 
 $(BIN)/uosapi: $(M)/uosapi/uosapi.cpp $(M)/host/unix_host.h | $(BIN)
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $< $(LDLIBS) -o $@

@@ -60,12 +60,14 @@ tests/rp2350-unix-mixt/
   solver/      mat_arm.c, mat_rv.c, mat_common.h, smp_mat_cpp.cpp
                (mat-arm.elf, mat-riscv.elf, smp_mat_cpp_arm.elf, smp_mat_cpp_rv.elf:
                 built-in, by CMake; the C++ solver builds both ISAs from one source)
+  shm_cpp/     shm_cpp.h, prod.cpp, cons.cpp
+               (shm_cpp_prod-arm.elf, shm_cpp_cons-riscv.elf: C++ SHM producer/consumer)
 tests/rp2350-unix-lite/libunix/          the C library of the apps (Section 4)
 ```
 
-The 18 built-in apps (`tests/rp2350-unix-lite/apps/`, `apps_rv/` and
-`tests/rp2350-unix-mixt/solver/`, built by CMake) are `.ELF` apps the same
-way: every app is an `.ELF`.
+The 20 built-in apps (`tests/rp2350-unix-lite/apps/`, `apps_rv/`,
+`tests/rp2350-unix-mixt/solver/` and `shm_cpp/`, built by CMake) are `.ELF`
+apps the same way: every app is an `.ELF`.
 
 All commands below run from the project folder `micro-os-tlb-smmu-elf-opt/`,
 unless a step says otherwise.
@@ -148,7 +150,7 @@ compiled into the firmware by CMake:
 
 | Category | Source | Built by | Output location | When on the SD card |
 |---|---|---|---|---|
-| **Built-in apps** | `tests/rp2350-unix-lite/apps/`, `apps_rv/`, `solver/` | CMake `cmake/guest-apps.cmake` (`BUILTIN_APPS`) | `build/<root>/apps/<name>.ELF` (+ `.elf.full`) | With `APPS` / `--apps` / `--all`; embedded in firmware and seeded at every boot |
+| **Built-in apps** | `tests/rp2350-unix-lite/apps/`, `apps_rv/`, `solver/`, `shm_cpp/` | CMake `cmake/guest-apps.cmake` (`BUILTIN_APPS`) | `build/<root>/apps/<name>.ELF` (+ `.elf.full`) | With `APPS` / `--apps` / `--all`; embedded in firmware and seeded at every boot |
 | **Standalone examples** | `calc/`, `oper/`, `tpc/`, `tpc-split/`, `cppdemo/`, `cppeh/`, `uosapi/`, `fmap/`, `insram/`, `big/` | Each folder's `Makefile` | Inside the source folder (`*.elf`, `*.lib`) | Only via `--all` (`EXTRA_APPS`) or `--push` |
 | **Library fixtures/test apps** | `libs/` | `libs/Makefile` | Inside `libs/` (`*-arm.lib`, `*-riscv.lib`, `*.elf`) | Only via `--all` or `--push` |
 | **Host apps & libraries** | The same app/library sources + `host/` | `make -C tests/rp2350-unix-mixt/host` | `build/host/bin/`, `build/host/lib/` | Never; Linux-only portability gate |
@@ -162,6 +164,12 @@ threads, `mmap`/`malloc`, POSIX shared memory, flat files, signal-driven
 `sys_should_stop`, atomics, and the `sys_*` helpers; it is a portability gate,
 not an RP2350/MMU emulator. Target `.ELF` binaries cannot run directly on
 Linux — only the host binaries in `build/host/` do.
+
+The new portable C++ shared-memory example lives in `shm_cpp/`:
+`prod.cpp` (ARM producer) and `cons.cpp` (RISC-V consumer) share
+`shm_cpp.h`; the consumer replies `ok, received` or, after its short
+receive timeout, `!ok, not received`. Both are CMake built-ins
+(`shm_cpp_prod-arm.elf`, `shm_cpp_cons-riscv.elf`) and host-gate tests.
 
 # 3. First example: OPER, add() and prod() templates (C++)
 
@@ -511,17 +519,18 @@ is the swap area. Put the card back and power on.
 
 `shell.sh` passes the files to CMake (`EXTRA_APPS`). They go into the
 image, and `main.cpp` writes them to the SD card at every boot. Or use
-`--all`, which puts all apps there: the 18 built-in ones plus the standalone
+`--all`, which puts all apps there: the 20 built-in ones plus the standalone
 examples and library test apps of `tests/rp2350-unix-mixt/` (it runs their
 `make` itself):
 
 ```sh
-./shell.sh --root arm --all        # Installed apps (88: 54 .elf + 34 .lib)
+./shell.sh --root arm --all        # Installed apps (90: 56 .elf + 34 .lib)
 ```
 
 To make an app a built-in one compiled with the OS instead, add it to
-`BUILTIN_APPS` in `cmake/guest-apps.cmake` (as `mat-arm`, `mat-riscv`, and
-the C++ `smp_mat_cpp_arm`/`smp_mat_cpp_rv` built from one source).
+`BUILTIN_APPS` in `cmake/guest-apps.cmake` (as `mat-arm`, `mat-riscv`, the
+C++ `smp_mat_cpp_arm`/`smp_mat_cpp_rv` solver pair, and the C++ shared-memory
+`shm_cpp_prod-arm`/`shm_cpp_cons-riscv` pair).
 `main.cpp` needs no change.
 
 ## 6.3 Run it

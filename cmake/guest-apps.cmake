@@ -212,7 +212,9 @@ set (BUILTIN_APPS
   quiet-riscv:quiet_rv:RV:lite
   mat-arm:mat_arm:ARM:mat mat-riscv:mat_rv:RV:mat
   smp_mat_cpp_arm:smp_mat_cpp_arm:ARM:matcpp
-  smp_mat_cpp_rv:smp_mat_cpp_rv:RV:matcpp)
+  smp_mat_cpp_rv:smp_mat_cpp_rv:RV:matcpp
+  shm_cpp_prod-arm:shm_cpp_prod_arm:ARM:shmcpp
+  shm_cpp_cons-riscv:shm_cpp_cons_riscv:RV:shmcpp)
 
 # APPS: which of them go into the image and onto the SD card. "all" (the
 # default), "none", or names like "hello-arm mat-riscv.elf" (spaces or
@@ -299,6 +301,14 @@ foreach (_e ${BUILTIN_APPS})
   elseif (_kind STREQUAL "matcpp")
     set (_src "${MIXT}/solver/smp_mat_cpp.cpp")
     set (_dep "${MIXT}/solver/mat_common.h" "${LITE}/unix_abi.h")
+    set (_lang_arg LANG CXX)
+  elseif (_kind STREQUAL "shmcpp")
+    if (_isa STREQUAL "ARM")
+      set (_src "${MIXT}/shm_cpp/prod.cpp")
+    else ()
+      set (_src "${MIXT}/shm_cpp/cons.cpp")
+    endif ()
+    set (_dep "${MIXT}/shm_cpp/shm_cpp.h" "${LITE}/unix_abi.h")
     set (_lang_arg LANG CXX)
   elseif (_isa STREQUAL "ARM")
     set (_src "${LITE}/apps/${_n}.c")

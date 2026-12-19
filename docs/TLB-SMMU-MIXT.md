@@ -111,8 +111,8 @@ reset the probe's internal UART ring buffer automatically on open (Section 6.5.8
 | Banner line | `RP2350-UnixLite -- ARM ROOT (2x ARM Cortex-M33, 250 MHz)` | `RP2350-UnixLite -- RISC-V ROOT (2x Hazard3 RV32, 250 MHz)` |
 | CMake preset → build folder | `arm` → `build/arm/` | `riscv` → `build/riscv/` |
 | ELF | `rp2350-unix-lite.elf` | `rp2350-unix-mixt-rv.elf` |
-| Boot self-test with the 18 built-in apps (board, 250 MHz) | **73/73 PASS** before steps 3–5 (`0` SD err, `32/32` frames free); steps 3–5 add 3 checks that need no other app | **73/73 PASS** before steps 3–5 (`0` SD err, `32/32` frames free); the same 3 checks added |
-| Boot self-test with all 54 apps and 34 libraries, `--all` (board, 250 MHz) | **306 checks** (305 pass and 1 skipped on the first boot of an image: the SRAM pool placement, the SRAM arena shared with the TLB frames, the frame checks and the PSRAM fallback, uosapi-arm, the growing heap, the flash code cache and data files, the µOS++ API, the 18 library test apps, the RISC-V ones as guests with `rv_sup`'s C++ runtime, a C++ app's hard end) | **302 checks** (298 pass and 4 skipped (no PSRAM heap area; the first-boot cache hit): cppdemo-arm, cppeh-arm and the ARM library test apps as guests with `arm_sup`'s C++ runtime; the native RISC-V C++ apps with the kernel's; the flash code cache and data files) |
+| Boot self-test with the 20 built-in apps (board, 250 MHz) | **75/75 PASS** before steps 3–5 (`0` SD err, `32/32` frames free); steps 3–5 add 3 checks that need no other app | **75/75 PASS** before steps 3–5 (`0` SD err, `32/32` frames free); the same 3 checks added |
+| Boot self-test with all 56 apps and 34 libraries, `--all` (board, 250 MHz) | **308 checks** (307 pass and 1 skipped on the first boot of an image: the SRAM pool placement, the SRAM arena shared with the TLB frames, the frame checks and the PSRAM fallback, uosapi-arm, the growing heap, the flash code cache and data files, the µOS++ API, the 18 library test apps, the RISC-V ones as guests with `rv_sup`'s C++ runtime, a C++ app's hard end) | **304 checks** (300 pass and 4 skipped (no PSRAM heap area; the first-boot cache hit): cppdemo-arm, cppeh-arm and the ARM library test apps as guests with `arm_sup`'s C++ runtime; the native RISC-V C++ apps with the kernel's; the flash code cache and data files) |
 | `mux.py --test` / `test-shell.py` (board) | PASS / 26 of 26 | PASS / 26 of 26 |
 
 Both roots share the guest mailbox at `0x2007F000` (1 KB) and the guest
@@ -405,17 +405,17 @@ build the apps into the image, and `main.cpp` writes them at every boot:
 
 ```sh
 ./shell.sh --root arm                                   # no app
-./shell.sh --root arm --all                             # all files (88: 54 .elf + 34 .lib)
+./shell.sh --root arm --all                             # all files (90: 56 .elf + 34 .lib)
 ./shell.sh --root arm --apps "hello-arm mat-arm mat-riscv"     # only these 3 built-in apps
 ./shell.sh --root riscv --app ../myapp-arm.elf              # only your app
 ./shell.sh --root arm --apps "hello-arm hello-riscv" --app ~/x/a-arm.elf --app ~/x/b-arm.elf
 ```
 
-- **`--all`**: all apps. These are the 18 built-in apps, plus the
+- **`--all`**: all apps. These are the 20 built-in apps, plus the
   standalone examples CALC (`calc-arm.elf`), OPER (`oper-arm.elf`, `oper-riscv.elf`),
   TPC (`tpc-arm.elf`, `tpc-riscv.elf`) and TPC-SPLIT (`tsnd-arm.elf`, `trcv-arm.elf`,
   `tsnd-riscv.elf`, `trcv-riscv.elf`), and the C++ `.ELF` apps CPPDEMO and CPPEH
-  (`cppdemo-arm.elf`, `cppeh-arm.elf`: native on the ARM root, guests with `arm_sup`'s C++ runtime on the RISC-V root), `uosapi-arm.elf` (the µOS++ API, ARM root), FMAP (`fmap-arm.elf`, `fmap-riscv.elf`), INSRAM (`insram-arm.elf`, `insram-riscv.elf`: `UNIX_CODE_IN_SRAM`), and BIG (`big-arm.elf`, `big-riscv.elf`: a big app): 36 apps, plus the libraries of `libs/` and their test apps (34 `.lib` files and 18 `.elf` files, `docs/libraries.md`). `shell.sh`
+  (`cppdemo-arm.elf`, `cppeh-arm.elf`: native on the ARM root, guests with `arm_sup`'s C++ runtime on the RISC-V root), `uosapi-arm.elf` (the µOS++ API, ARM root), FMAP (`fmap-arm.elf`, `fmap-riscv.elf`), INSRAM (`insram-arm.elf`, `insram-riscv.elf`: `UNIX_CODE_IN_SRAM`), and BIG (`big-arm.elf`, `big-riscv.elf`: a big app): 38 apps, plus the libraries of `libs/` and their test apps (34 `.lib` files and 18 `.elf` files, `docs/libraries.md`). `shell.sh`
   runs `make` in `tests/rp2350-unix-mixt/calc/`, `oper/`, `tpc/`,
   `tpc-split/`, `cppdemo/`, `cppeh/`, `uosapi/`, `fmap/`, `insram/`, `big/` and `libs/` first, then adds their `.ELF` files as with `--app`. Combined with `--app`, a file of the
   same name is refused as given twice.
@@ -423,11 +423,12 @@ build the apps into the image, and `main.cpp` writes them at every boot:
   built-in apps. `--test` without `--root` builds nothing; it tests the
   running board as it is.
 - **`--apps "LIST"`** (CMake `APPS`): names of built-in apps, separated by
-  spaces or commas. Case and the `.elf` extension do not matter. `all` means all 18, and
+  spaces or commas. Case and the `.elf` extension do not matter. `all` means all 20, and
   `none` (the `shell.sh` default) means none. The names are
   `hello-arm vmem-arm smp-arm prod-arm cons-arm quiet-arm case-arm` (ARM),
   `hello-riscv prod-riscv cons-riscv case-riscv vmem-riscv smp-riscv quiet-riscv` (RISC-V) and
-  `mat-arm mat-riscv` and `smp_mat_cpp_arm smp_mat_cpp_rv` (the solvers). An unknown name stops the configure step,
+  `mat-arm mat-riscv`, `smp_mat_cpp_arm smp_mat_cpp_rv` (the solvers) and
+  `shm_cpp_prod-arm shm_cpp_cons-riscv` (the C++ shared-memory pair). An unknown name stops the configure step,
   which then lists the known names.
 - **`--app FILE`** (CMake `EXTRA_APPS`, a `;` list of absolute paths; can be
   repeated): a prebuilt app or library, written to the card under its file
@@ -462,7 +463,7 @@ build the apps into the image, and `main.cpp` writes them at every boot:
 
 ```sh
 cmake --preset arm -DINTERACTIVE_SHELL=OFF -DAPPS=all -DEXTRA_APPS= \
-  && cmake --build --preset arm                       # self-test build, 18 built-in apps
+  && cmake --build --preset arm                       # self-test build, 20 built-in apps
 UOS_TESTS=$PWD/build/xpacks/@micro-os-plus/micro-os-plus-iii/tests \
 OPENOCD=$PWD/xpacks/.bin/openocd \
   ../tlb_smmu/tests/rp2350-unix-lite/run.sh $PWD/build/arm/rp2350-unix-lite.elf
@@ -479,7 +480,7 @@ folder. Set its two variables for your machine:
 
 `-DAPPS=all -DEXTRA_APPS=` matter: the build folder keeps the values of
 the last `shell.sh` run (no apps, by default), and the built-in apps'
-checks need the 18 built-in apps.
+checks need the 20 built-in apps.
 
 The self-test build uses the same `build/arm` folder as the interactive one.
 To go back, configure with `-DINTERACTIVE_SHELL=ON` again, or run
@@ -530,7 +531,7 @@ Prompt `rp2350-arm:/# ` (ARM root) or `rp2350-riscv:/# ` (RISC-V root), full lin
 | `mux on`, `mux off` | framed multi-terminal mode (used by `mux.py`) |
 | `exit` | leave the shell (the board keeps running; `--attach` again later) |
 
-The 18 built-in apps (both roots), on the SD card when built in with `--all`
+The 20 built-in apps (both roots), on the SD card when built in with `--all`
 or `--apps` (Section 6.2.1):
 
 | Arm (`.ELF`) | RISC-V (`.ELF`) | What it shows |
@@ -544,6 +545,7 @@ or `--apps` (Section 6.2.1):
 | `vmem-arm.elf` | `vmem-riscv.elf` | 16 MB VRAM loop that forces SD swap traffic |
 | `mat-arm.elf` | `mat-riscv.elf` | 1000x1000 float linear solvers: block LU on the Arm FPU / SOR in software float (Section 8.9) |
 | `smp_mat_cpp_arm.elf` | `smp_mat_cpp_rv.elf` | portable C++ two-thread block solver (same N=1000, B=40 system), both ISAs built from `solver/smp_mat_cpp.cpp`; host Linux build/run covered by the host gate |
+| `shm_cpp_prod-arm.elf` | `shm_cpp_cons-riscv.elf` | portable C++ shared-memory example: ARM single producer, RISC-V consumer replies `ok, received` or `!ok, not received` after its short timeout |
 
 Example session on either root (shown with the ARM root's prompt):
 
@@ -1006,7 +1008,7 @@ arm-none-eabi-nm build/arm/rp2350-unix-lite.elf | grep -E "s_pass|s_fail|g_guest
 #   2003e4d0 b _ZL6s_fail      2003e4d4 b _ZL6s_pass   (addresses change per build)
 $OCD $COMMON -c "set USE_CORE { cm0 }" -c "set USE_SMP 0" -f target/rp2350.cfg \
   -c "init" -c "mdw 0x2003e4d0 2" -c "shutdown"
-#   0x2003e4d0: 00000000 00000047      -> 0 fail, 73 pass (18 built-in apps, before steps 3-5)
+#   0x2003e4d0: 00000000 00000047      -> 0 fail, 75 pass (20 built-in apps, before steps 3-5)
 ```
 
 Other useful reads:
@@ -1276,6 +1278,15 @@ barriers, and `[SMP-MAT]` progress lines. On host Linux it builds standalone
 with `g++ -O2 -std=gnu++20 -pthread solver/smp_mat_cpp.cpp` and is part of
 the host gate (`make -C tests/rp2350-unix-mixt/host test`).
 
+**C++ shared-memory producer/consumer (`shm_cpp`).** `tests/rp2350-unix-mixt/shm_cpp/`
+has `prod.cpp` (ARM single producer), `cons.cpp` (RISC-V consumer) and the
+shared portable header `shm_cpp.h`. The producer publishes one request in
+the `shmcpp` segment; the consumer waits up to a short timeout (default
+1000 ms, overridable as argv[1]) and replies `"ok, received"` if it arrived,
+otherwise `"!ok, not received"`. Both build as CMake built-ins
+(`shm_cpp_prod-arm.elf`, `shm_cpp_cons-riscv.elf`), compile on host Linux via
+`unix_host.h`, and are covered by the host gate and `test-shell.py`.
+
 **Where they are built, and how they get onto the SD card.**
 
 1. The sources are in `tests/rp2350-unix-mixt/solver/`
@@ -1337,6 +1348,7 @@ prebuilt with `--app FILE.ELF`, or simply copied to a running board with
 | `tests/rp2350-unix-lite/unix_abi.h` | the app ABI |
 | `tests/rp2350-unix-lite/apps/`, `apps_rv/` | Arm and RISC-V apps + linker scripts |
 | `tests/rp2350-unix-mixt/solver/` | the two 1000x1000 float solver apps (`mat-arm.elf`, `mat-riscv.elf`) and the portable C++ block solver shared source `smp_mat_cpp.cpp` (`smp_mat_cpp_arm.elf`, `smp_mat_cpp_rv.elf`) |
+| `tests/rp2350-unix-mixt/shm_cpp/` | portable C++ shared-memory ARM producer/RISC-V consumer example (`prod.cpp`, `cons.cpp`, `shm_cpp.h`, `shm_cpp_prod-arm.elf`, `shm_cpp_cons-riscv.elf`) |
 | `tests/rp2350-unix-lite/rv_sup/` | RISC-V guest supervisor (`rv_bridge.h` = mailbox) |
 | `tests/rp2350-unix-mixt/arm_sup/` | Arm guest supervisor |
 | `tests/rp2350-unix-mixt/shared/guest_bridge.h` | mailbox layout used by `arm_sup` |

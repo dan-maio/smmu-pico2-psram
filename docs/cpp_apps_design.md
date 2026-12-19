@@ -22,7 +22,7 @@ memory it costs. How to write and build an app step by step is in
 | RISC-V C apps | guests on Core 1 (`rv_sup`) | native |
 | ARM C++ apps (globals, `new`, exceptions, RTTI) | native, runtime in the OS | guests, runtime in `arm_sup` |
 | RISC-V C++ apps (globals, `new`, exceptions, RTTI) | guests, runtime in `rv_sup` (Section 7.3) | native, runtime in the OS (Section 7.3) |
-| Board | `--all`: boot self-test 305 pass / 0 fail (1 skipped on the first boot of an image) | `--all`: boot self-test 298 pass / 0 fail / 4 skipped |
+| Board | `--all`: boot self-test 307 pass / 0 fail (1 skipped on the first boot of an image) | `--all`: boot self-test 300 pass / 0 fail / 4 skipped |
 
 Numbers marked *measured* come from the code or from builds with the
 project's compilers (`xpacks/.bin`).
@@ -444,8 +444,8 @@ The self-test's C++ group (2 checks per app): `exec cppdemo-arm.elf` /
 `cppeh-arm.elf`, then `wait`; the app returns the number of its failed checks,
 so exit 0 is a pass.
 
-**Board, 18 December 2026** (`--all`, 54 apps and 34 libraries): ARM root
-305 pass / 0 fail / 1 skipped; RISC-V root 298 pass / 0 fail / 4 skipped. Both include
+**Board, 18 December 2026** (`--all`, 56 apps and 34 libraries): ARM root
+307 pass / 0 fail / 1 skipped; RISC-V root 300 pass / 0 fail / 4 skipped. Both include
 a C++ app that ends the hard way (an uncaught exception; out of memory in `new`, after `new (std::nothrow)` returned null), for each ISA: then another app in its slot and the app normally again (6 checks per ISA, plus 1 for the guest: its heap grew from Core 0 and all came back; plus 1 on the RISC-V root: no ended process keeps unwind tables). The RISC-V C++ library apps (`cyc-fmif-c1-c2-cpp3`,
 `eh-cppeh-ehx`: a throw in `cppeh` caught in `ehx`, `sh-cppsh`, `sa`, `sb`,
 `nl`) pass natively on the RISC-V root and as guests with `rv_sup` on the
