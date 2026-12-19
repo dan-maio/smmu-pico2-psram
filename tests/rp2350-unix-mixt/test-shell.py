@@ -108,6 +108,25 @@ def send_cmd_until(fd: int, cmd: str, marker: str, timeout: float = 8.0) -> str:
     return "".join(buf)
 
 
+def read_until_marker(fd: int, marker: str, timeout: float = 8.0) -> str:
+    """Read app output until MARKER appears (no command sent)."""
+    buf = []
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        rem = max(0.05, deadline - time.monotonic())
+        r, _, _ = select.select([fd], [], [], min(0.2, rem))
+        if r:
+            try:
+                chunk = os.read(fd, 4096)
+            except BlockingIOError:
+                continue
+            if chunk:
+                buf.append(chunk.decode("utf-8", errors="replace").replace("\r", ""))
+                if marker in "".join(buf):
+                    return "".join(buf)
+    return "".join(buf)
+
+
 def run_finite_app(fd: int, cmd: str, expect: str, timeout: float = 12.0) -> str:
     """Run an app, wait for its expected output (it may print after the
     prompt), let the UART settle, then resynchronise on the prompt."""
@@ -240,16 +259,24 @@ def main() -> int:
             for ln in body.strip().splitlines()[1:]:
                 print(f"       {ln}")
 
-        # Portable C++ shared-memory example: ARM producer, RISC-V consumer.
-        out_start = send_cmd_until(
+        # Portable C++ shared-memory example: ARM producer, RISC-V consumer
+        # loop until 'x' (or kill).  Plain-mode board test checks the loop
+        # exchange and then kills the pair.
+        out = send_cmd_until(
             fd,
             "spawn shm_cpp_prod-arm.elf shm_cpp_cons-riscv.elf",
             "spawned 2 app(s)",
             timeout=8.0,
         )
-        time.sleep(0.3)
-        out_wait = send_cmd(fd, "wait", timeout=15.0)
-        out = out_start + out_wait
+        if "[SHM-CPP PROD] reply kind=1: 'ok, received'" not in out:
+            out += read_until_marker(
+                fd, "[SHM-CPP PROD] reply kind=1: 'ok, received'", timeout=8.0
+            )
+        out += send_cmd(
+            fd,
+            "kill shm_cpp_prod-arm.elf shm_cpp_cons-riscv.elf",
+            timeout=10.0,
+        )
         ok = (
             "[SHM-CPP PROD] reply kind=1: 'ok, received'" in out
             and "[SHM-CPP CONS] sent reply 'ok, received'" in out
@@ -261,7 +288,7 @@ def main() -> int:
             failed += 1
         print(
             "[{}] spawn shm_cpp_prod-arm.elf + shm_cpp_cons-riscv.elf -> "
-            "C++ SHM ARM->RISC-V reply 'ok, received'".format(
+            "C++ SHM ARM->RISC-V loop reply 'ok, received'".format(
                 "PASS" if ok else "FAIL"
             )
         )
@@ -269,13 +296,17 @@ def main() -> int:
             for ln in out.replace("\r", "").strip().splitlines():
                 print(f"       {ln}")
 
-        # Consumer alone: its short timeout produces the negative reply.
-        out = run_finite_app(
+        # Consumer alone: its short timeout produces the negative reply in
+        # its loop; kill it after the reply marker.
+        out = send_cmd_until(
             fd,
             "exec shm_cpp_cons-riscv.elf 150",
-            "sent reply '!ok, not received'",
-            timeout=10.0,
+            "started [",
+            timeout=8.0,
         )
+        if "sent reply '!ok, not received'" not in out:
+            out += read_until_marker(fd, "sent reply '!ok, not received'", timeout=5.0)
+        out += send_cmd(fd, "kill shm_cpp_cons-riscv.elf", timeout=8.0)
         ok = (
             "[SHM-CPP CONS] sent reply '!ok, not received'" in out
             and "[FAIL]" not in out
@@ -286,7 +317,7 @@ def main() -> int:
             failed += 1
         print(
             "[{}] exec shm_cpp_cons-riscv.elf 150 -> "
-            "short timeout reply '!ok, not received'".format(
+            "short timeout reply '!ok, not received' in loop".format(
                 "PASS" if ok else "FAIL"
             )
         )

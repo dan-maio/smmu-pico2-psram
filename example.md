@@ -493,7 +493,7 @@ uncached alias, avoiding cache-coherence maintenance on code/data.
 
 | Flash range | Use |
 |---|---|
-| `0x10000000`–`~0x10224000` | Kernel image (XIP): OS code/rodata, generated µOS++ export table, seed arrays of built-in apps/libraries. Current `--all` images end at `0x10211B54` (ARM, ~2.07 MB) and `0x102233B0` (RISC-V, ~2.14 MB). Link asserts the image stays below `0x10400000`. |
+| `0x10000000`–`~0x10224000` | Kernel image (XIP): OS code/rodata, generated µOS++ export table, seed arrays of built-in apps/libraries. Current `--all` images end at `0x102118BC` (ARM, ~2.07 MB) and `0x10223120` (RISC-V, ~2.14 MB). Link asserts the image stays below `0x10400000`. |
 | `0x103F0000`–`0x10400000` | `rv_sup_xip` 64 KB slot (ARM root): RISC-V guest C++ runtime (libsupc++/DWARF unwinder), 33,864 B used; runs XIP on Core 1, never in the supervisor park loop. |
 | `0x10400000`–`0x10404000` | App-store directory copy 0 (16 KB = superblock + 256 entries × 64 B). |
 | `0x10404000`–`0x10408000` | App-store directory copy 1 (alternate copy; newer valid generation wins). |

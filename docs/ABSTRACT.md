@@ -572,7 +572,7 @@ onto FAT32 Partition 1:
   verifier; two threads when native), `prod-arm`+`cons-arm` / `prod-riscv`+`cons-riscv`
   (cross-ISA lock-free POSIX SHM ring on `ipc0`), `vmem-arm`/`vmem-riscv` (16 MB
   swap stress), `mat-arm` (6.4 MB tiled Block LU on the Cortex-M33 FPU,
-  **23.6 s**) + `mat-riscv` (4.0 MB SOR on Hazard3 soft float, **13.4 s**), plus the portable C++ two-thread solvers `smp_mat_cpp_arm`/`smp_mat_cpp_rv` (same N=1000, B=40 system; one source, both ISAs) and the portable C++ shared-memory producer/consumer pair `shm_cpp_prod-arm`/`shm_cpp_cons-riscv`;
+  **23.6 s**) + `mat-riscv` (4.0 MB SOR on Hazard3 soft float, **13.4 s**), plus the portable C++ two-thread solvers `smp_mat_cpp_arm`/`smp_mat_cpp_rv` (same N=1000, B=40 system; one source, both ISAs) and the portable C++ shared-memory producer/consumer loop pair `shm_cpp_prod-arm`/`shm_cpp_cons-riscv` (exits on `'x'` sent or received);
 - 11 from `rp2350-unix-mixt`: `oper-arm`/`oper-riscv` (C++ templates),
   `tpc-arm`/`tpc-riscv` (two threads), `tsnd-arm`+`trcv-arm` / `tsnd-riscv`+`trcv-riscv` (two
   processes over shared memory), `calc-arm` (FPU sum over 8 MB of virtual

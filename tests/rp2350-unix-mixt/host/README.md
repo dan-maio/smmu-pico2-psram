@@ -23,8 +23,8 @@ make -C tests/rp2350-unix-mixt/host test     # build + run everything on Linux
 
 Outputs go to `build/host/{bin,lib,obj,run}`. `run_host_tests.py` runs all
 finite apps plus signal-terminated long-running apps, two-process SHM tests
-(including the portable C++ ARM-producer / RISC-V-consumer `shm_cpp` example
-and its short-timeout reply), the 1000x1000 C/C++ solvers (including the
+(including the portable C++ ARM-producer / RISC-V-consumer `shm_cpp` loop
+example, its short-timeout reply, and exit on `'x'` sent or received), the 1000x1000 C/C++ solvers (including the
 portable C++ two-thread block solver built for ARM and RISC-V from the same
 source), all library fixtures and every library test app.
 

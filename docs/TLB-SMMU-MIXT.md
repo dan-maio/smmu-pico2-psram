@@ -545,7 +545,7 @@ or `--apps` (Section 6.2.1):
 | `vmem-arm.elf` | `vmem-riscv.elf` | 16 MB VRAM loop that forces SD swap traffic |
 | `mat-arm.elf` | `mat-riscv.elf` | 1000x1000 float linear solvers: block LU on the Arm FPU / SOR in software float (Section 8.9) |
 | `smp_mat_cpp_arm.elf` | `smp_mat_cpp_rv.elf` | portable C++ two-thread block solver (same N=1000, B=40 system), both ISAs built from `solver/smp_mat_cpp.cpp`; host Linux build/run covered by the host gate |
-| `shm_cpp_prod-arm.elf` | `shm_cpp_cons-riscv.elf` | portable C++ shared-memory example: ARM single producer, RISC-V consumer replies `ok, received` or `!ok, not received` after its short timeout |
+| `shm_cpp_prod-arm.elf` | `shm_cpp_cons-riscv.elf` | portable C++ shared-memory loop: ARM single producer, RISC-V consumer replies `ok, received` or `!ok, not received` after its short timeout; exits when `'x'` is sent or received |
 
 Example session on either root (shown with the ARM root's prompt):
 
@@ -1280,10 +1280,12 @@ the host gate (`make -C tests/rp2350-unix-mixt/host test`).
 
 **C++ shared-memory producer/consumer (`shm_cpp`).** `tests/rp2350-unix-mixt/shm_cpp/`
 has `prod.cpp` (ARM single producer), `cons.cpp` (RISC-V consumer) and the
-shared portable header `shm_cpp.h`. The producer publishes one request in
-the `shmcpp` segment; the consumer waits up to a short timeout (default
-1000 ms, overridable as argv[1]) and replies `"ok, received"` if it arrived,
-otherwise `"!ok, not received"`. Both build as CMake built-ins
+shared portable header `shm_cpp.h`. The producer loops publishing numbered
+requests in the `shmcpp` segment; for each one the consumer waits up to a
+short timeout (default 1000 ms, overridable as argv[1]) and replies
+`"ok, received"` if it arrived, otherwise `"!ok, not received"`. The loop
+exits when `'x'` is sent or received on either side (type `x` in either app's
+mux window, or kill it). Both build as CMake built-ins
 (`shm_cpp_prod-arm.elf`, `shm_cpp_cons-riscv.elf`), compile on host Linux via
 `unix_host.h`, and are covered by the host gate and `test-shell.py`.
 

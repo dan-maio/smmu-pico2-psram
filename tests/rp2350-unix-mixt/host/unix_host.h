@@ -32,6 +32,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/select.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <time.h>
@@ -206,6 +207,26 @@ sys_thread_join (int tid)
   (void)pthread_join (g_host_threads[i].thread, NULL);
   g_host_threads[i].started = 0;
   return g_host_threads[i].rc;
+}
+
+/* Non-blocking keyboard input for the host apps (stdin). */
+static inline int
+sys_getc_nonblock (void)
+{
+  fd_set rfds;
+  FD_ZERO (&rfds);
+  FD_SET (STDIN_FILENO, &rfds);
+  struct timeval tv;
+  tv.tv_sec  = 0;
+  tv.tv_usec = 0;
+  if (select (STDIN_FILENO + 1, &rfds, NULL, NULL, &tv) > 0
+      && FD_ISSET (STDIN_FILENO, &rfds))
+    {
+      unsigned char c;
+      if (read (STDIN_FILENO, &c, 1u) == 1)
+        return (int)c;
+    }
+  return EOF;
 }
 
 /* ---- named shared memory ---------------------------------------------- */

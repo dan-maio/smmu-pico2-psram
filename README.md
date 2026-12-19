@@ -54,8 +54,9 @@ also carry apps, which it writes to the SD card at every boot. By default
   `mat-riscv.elf`, the portable C++ two-thread solvers
   `smp_mat_cpp_arm.elf` / `smp_mat_cpp_rv.elf` (both built from the same
   `tests/rp2350-unix-mixt/solver/smp_mat_cpp.cpp`), and the portable C++
-  shared-memory example `shm_cpp_prod-arm.elf` (ARM producer) /
-  `shm_cpp_cons-riscv.elf` (RISC-V consumer);
+  shared-memory loop example `shm_cpp_prod-arm.elf` (ARM producer) /
+  `shm_cpp_cons-riscv.elf` (RISC-V consumer), which runs until `'x'` is sent
+  or received on either side;
 - the standalone examples CALC, OPER, TPC and TPC-SPLIT, the C++ apps
   CPPDEMO and CPPEH, UOSAPI, an app that uses the µOS++ API, FMAP,
   which reads a data file of the flash app store, INSRAM, which asks
@@ -379,7 +380,7 @@ left (not an app, not a file on the card):
 | 7 Arm apps + `mat_arm` | `tests/rp2350-unix-lite/apps/*.c`, `tests/rp2350-unix-mixt/solver/mat_arm.c` | Cortex-M33, hard float, `-Os -fno-pic -mlong-calls`, `-r`, `apps/app_elf.ld` |
 | 7 RISC-V apps + `mat_rv` | `tests/rp2350-unix-lite/apps_rv/*.c`, `solver/mat_rv.c` (+ `-lgcc`, soft float) | `rv32imac_zba_zbb_zbs`, `-Os -mcmodel=medany -mno-relax`, `-r`, `apps/app_elf.ld` |
 | `smp_mat_cpp_arm` / `smp_mat_cpp_rv` (C++) | one source, `tests/rp2350-unix-mixt/solver/smp_mat_cpp.cpp` | same CPU/ELF flags plus `-std=gnu++20 -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit`; RISC-V links `libgcc-app-rv.a` (without its DWARF unwinder) |
-| `shm_cpp_prod-arm` / `shm_cpp_cons-riscv` (C++) | `tests/rp2350-unix-mixt/shm_cpp/shm_cpp.h` + `prod.cpp` (ARM) / `cons.cpp` (RISC-V) | same C++ flags; portable C++ shared-memory producer/consumer example with a short consumer timeout |
+| `shm_cpp_prod-arm` / `shm_cpp_cons-riscv` (C++) | `tests/rp2350-unix-mixt/shm_cpp/shm_cpp.h` + `prod.cpp` (ARM) / `cons.cpp` (RISC-V) | same C++ flags; portable C++ shared-memory producer/consumer loop with short consumer timeout, exit on `'x'` sent or received |
 | `rv_sup` (ARM root only; with the C/C++ runtime of RISC-V guests) | `tests/rp2350-unix-lite/rv_sup/` | `rv_sup.ld`: 8 KB at `0x2007C000` (SRAM), its C++ runtime (libsupc++, the DWARF unwinder) at `0x103F0000` (flash, in the ARM root's image) |
 | `arm_sup` (RISC-V root only; with the C++ runtime of ARM guests) | `tests/rp2350-unix-mixt/arm_sup/` | `arm_sup.ld`, at `0x2007A000` (20 KB) |
 
@@ -550,7 +551,7 @@ is tested with about 45 KB. Spend that margin with care.
 | `lib_area_kb` | yes, at most 4096 | must hold `max_procs × lib_window_kb`. Every KB comes off the PSRAM swap tier (8 MB − 1 MB − `lib_area_kb`). `main.cpp` names the swap size for 512 only (`PSRAM_SWAP_MB_STR`): another value stops the build there, add its text |
 | `flash_base` | **no** | the hardware's XIP address |
 | `flash_mb` | only to match the chip | 16 MB on this board. `free` and the flash writer (steps 3–5) use it; a value bigger than the chip would write past it. The build does not know the chip |
-| `app_store_base`, `app_store_mb` | with care | must stay above the kernel image (the link checks it): the image ends at 2,119 KB (ARM, with the µOS++ export table) and 2,189 KB (RISC-V) with `--all` (56 apps and 34 libraries; `libc-riscv.lib` alone is 548 KB), and on the ARM root `rv_sup`'s flash part takes the 64 KB at `0x103F0000`, so the 4 MB base leaves room. Moving or shrinking it loses what is stored there: cached code is rebuilt at the next `exec`, data files are gone |
+| `app_store_base`, `app_store_mb` | with care | must stay above the kernel image (the link checks it): the image ends at 2,118 KB (ARM, with the µOS++ export table) and 2,188 KB (RISC-V) with `--all` (56 apps and 34 libraries; `libc-riscv.lib` alone is 548 KB), and on the ARM root `rv_sup`'s flash part takes the 64 KB at `0x103F0000`, so the 4 MB base leaves room. Moving or shrinking it loses what is stored there: cached code is rebuilt at the next `exec`, data files are gone |
 
 **What the file does not set.** These are fixed in the code and the
 linker scripts, not in `os_config.json`: the PSRAM map (L2 tables
@@ -745,7 +746,7 @@ The result is printed as `[PASS]` / `[FAIL]` lines per check, then a summary.
 | Order | Test | What it checks |
 |---|---|---|
 | 1 | `mux.py --test` | It waits for the idle prompt (after a flash or a reset, the boot self-test runs first), then switches to framed mode (`mux on`). It checks that `exec` of the two-thread app returns at once, that `ps` and `kill` work (`cpus=0+1`), and that three apps at once (`spawn hello-arm.elf vmem-arm.elf <smp>`) each open and close a window. It also checks the cross-ISA shared-memory ring of `prod-arm.elf` / `cons-arm.elf` on `ipc0`, and `shm rm`. It checks that the headless `quiet-arm.elf` opens no window and writes `/XXX.TXT`, then the keyboard input of a window (`case-arm.elf`), and that `free` shows all frames free (`N/N`: 97/97 on ARM, 86/86 on RISC-V) and 0 SD errors. At the end it switches back with `mux off`. |
-| 2 | `test-shell.py` | Plain mode. It checks the shell commands: `help`, `uname`, `echo`, `ls`, then `write` / `cat` / `rm` on FAT32. Then the apps: `exec hello-arm.elf` and `wait` (exit `0x100` + ASID, `/HELLO.LOG`), `kill <smp>` (both cores), `spawn prod-arm.elf cons-arm.elf` with `shm` and `kill`, three apps with `kill all`. It also runs the portable C++ ARM-producer / RISC-V-consumer shared-memory example (`shm_cpp_prod-arm.elf` + `shm_cpp_cons-riscv.elf`) and its short-timeout reply, then `vtest` (16 MiB `new[]` / `delete[]` + 16 MiB `.vram_bss`), `ps`, `free`, an unknown command, and line editing (backspace, Left arrow, Up-arrow history). It also runs the 12 shared-library/multi-library test apps (`sa`, `sb`, `sh`, `cb`, `myl`, `pc` for both ISAs); `--mat` additionally runs `mat-arm.elf`, `mat-riscv.elf` and the native-root `smp_mat_cpp_*.elf` solver (slow). |
+| 2 | `test-shell.py` | Plain mode. It checks the shell commands: `help`, `uname`, `echo`, `ls`, then `write` / `cat` / `rm` on FAT32. Then the apps: `exec hello-arm.elf` and `wait` (exit `0x100` + ASID, `/HELLO.LOG`), `kill <smp>` (both cores), `spawn prod-arm.elf cons-arm.elf` with `shm` and `kill`, three apps with `kill all`. It also runs the portable C++ ARM-producer / RISC-V-consumer shared-memory loop example (`shm_cpp_prod-arm.elf` + `shm_cpp_cons-riscv.elf`, exits on `'x'` or `kill`) and its short-timeout reply, then `vtest` (16 MiB `new[]` / `delete[]` + 16 MiB `.vram_bss`), `ps`, `free`, an unknown command, and line editing (backspace, Left arrow, Up-arrow history). It also runs the 12 shared-library/multi-library test apps (`sa`, `sb`, `sh`, `cb`, `myl`, `pc` for both ISAs); `--mat` additionally runs `mat-arm.elf`, `mat-riscv.elf` and the native-root `smp_mat_cpp_*.elf` solver (slow). |
 
 Both tests use the ARM apps `hello-arm vmem-arm prod-arm cons-arm quiet-arm case-arm`, and the
 two-thread app `<smp>` native to the root: `smp-arm.elf` on the ARM root,

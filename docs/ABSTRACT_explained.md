@@ -1603,7 +1603,7 @@ cd ../../..                        # back to micro-os-tlb-smmu-elf-opt
 ## 6.5 Built-In Apps and Libraries (56 `.elf` and 34 `.lib` files)
 
 When built in (`shell.sh --all`, or `--apps`), every boot seeds these apps
-onto FAT32 Partition 1: the 20 built-in apps (7 ARM + 7 RISC-V from `rp2350-unix-lite`; `mat-arm`/`mat-riscv` and the portable C++ `smp_mat_cpp_arm`/`smp_mat_cpp_rv` from `rp2350-unix-mixt/solver`; the portable C++ SHM producer/consumer `shm_cpp_prod-arm`/`shm_cpp_cons-riscv` from `rp2350-unix-mixt/shm_cpp`), and 11
+onto FAT32 Partition 1: the 20 built-in apps (7 ARM + 7 RISC-V from `rp2350-unix-lite`; `mat-arm`/`mat-riscv` and the portable C++ `smp_mat_cpp_arm`/`smp_mat_cpp_rv` from `rp2350-unix-mixt/solver`; the portable C++ SHM producer/consumer loop `shm_cpp_prod-arm`/`shm_cpp_cons-riscv` from `rp2350-unix-mixt/shm_cpp`, which exits on `'x'` sent or received), and 11
 from `rp2350-unix-mixt` (`oper-arm`/`oper-riscv`, `tpc-arm`/`tpc-riscv`, `tsnd-arm`+`trcv-arm` /
 `tsnd-riscv`+`trcv-riscv`, `calc-arm`, `cppdemo-arm`, `cppeh-arm`; see `docs/TLB-SMMU-MIXT.md`
 §8.5), plus 7 more from `rp2350-unix-mixt` (`uosapi-arm`, the µOS++ API;

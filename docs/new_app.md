@@ -61,7 +61,8 @@ tests/rp2350-unix-mixt/
                (mat-arm.elf, mat-riscv.elf, smp_mat_cpp_arm.elf, smp_mat_cpp_rv.elf:
                 built-in, by CMake; the C++ solver builds both ISAs from one source)
   shm_cpp/     shm_cpp.h, prod.cpp, cons.cpp
-               (shm_cpp_prod-arm.elf, shm_cpp_cons-riscv.elf: C++ SHM producer/consumer)
+               (shm_cpp_prod-arm.elf, shm_cpp_cons-riscv.elf: C++ SHM producer/consumer
+                loop; exits on 'x' sent or received)
 tests/rp2350-unix-lite/libunix/          the C library of the apps (Section 4)
 ```
 
@@ -165,11 +166,13 @@ threads, `mmap`/`malloc`, POSIX shared memory, flat files, signal-driven
 not an RP2350/MMU emulator. Target `.ELF` binaries cannot run directly on
 Linux — only the host binaries in `build/host/` do.
 
-The new portable C++ shared-memory example lives in `shm_cpp/`:
+The portable C++ shared-memory example lives in `shm_cpp/`:
 `prod.cpp` (ARM producer) and `cons.cpp` (RISC-V consumer) share
-`shm_cpp.h`; the consumer replies `ok, received` or, after its short
-receive timeout, `!ok, not received`. Both are CMake built-ins
-(`shm_cpp_prod-arm.elf`, `shm_cpp_cons-riscv.elf`) and host-gate tests.
+`shm_cpp.h`; they exchange requests in a loop and the consumer replies
+`ok, received` or, after its short receive timeout, `!ok, not received`.
+The loop exits when `'x'` is sent or received on either side (or on
+`kill`). Both are CMake built-ins (`shm_cpp_prod-arm.elf`,
+`shm_cpp_cons-riscv.elf`) and host-gate tests.
 
 # 3. First example: OPER, add() and prod() templates (C++)
 

@@ -211,57 +211,116 @@ def main():
     record(ok)
     clean_shm()
 
-    # portable C++ SHM example: ARM producer -> RISC-V consumer reply
+    # portable C++ SHM example: ARM producer -> RISC-V consumer loop,
+    # exit when 'x' is sent or received in either direction.
+    def finish_pair(a, b):
+        try:
+            a.stdin.close()
+            b.stdin.close()
+        except OSError:
+            pass
+        oa, _ = a.communicate(timeout=10)
+        ob, _ = b.communicate(timeout=10)
+        return oa, ob
+
+    # 1) 'x' typed in the producer (send path)
     clean_shm()
-    pcons = subprocess.Popen([str(bin_dir / "shm_cpp_cons_riscv")], cwd=run_dir,
+    pcons = subprocess.Popen([str(bin_dir / "shm_cpp_cons_riscv")],
+                             cwd=run_dir, stdin=subprocess.PIPE,
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                              text=True)
-    pprod = subprocess.Popen([str(bin_dir / "shm_cpp_prod_arm")], cwd=run_dir,
+    pprod = subprocess.Popen([str(bin_dir / "shm_cpp_prod_arm")],
+                             cwd=run_dir, stdin=subprocess.PIPE,
                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                              text=True)
+    time.sleep(0.45)
+    pprod.stdin.write("x")
+    pprod.stdin.flush()
     try:
-        o_p, _ = pprod.communicate(timeout=10)
-        o_c, _ = pcons.communicate(timeout=10)
+        o_p, o_c = finish_pair(pprod, pcons)
         ok = (pprod.returncode == 0 and pcons.returncode == 0
               and "reply kind=1: 'ok, received'" in o_p
               and "sent reply 'ok, received'" in o_c
-              and "!ok" not in o_p and "!ok" not in o_c)
+              and "reply kind=3: 'x'" in o_p
+              and "sent reply 'x'" in o_c)
     except subprocess.TimeoutExpired:
         pprod.kill(); pcons.kill(); ok = False
     record(ok)
-    if ok:
-        print("[PASS] shm_cpp ARM producer + RISC-V consumer (ok, received)")
-    else:
-        print("[FAIL] shm_cpp ARM producer + RISC-V consumer (ok, received)")
+    print("[%s] shm_cpp loop + 'x' in producer (send path)"
+          % ("PASS" if ok else "FAIL"))
     clean_shm()
 
-    # consumer alone: short receive timeout -> "!ok, not received"
-    record(run(bin_dir, run_dir, "shm_cpp_cons_riscv", args=("150",),
-               expect_rc=0, markers=("sent reply '!ok, not received'",)))
-    clean_shm()
-
-    # delayed producer: consumer times out first, producer later reads the
-    # timeout reply back from the shared segment.
-    pcons = subprocess.Popen([str(bin_dir / "shm_cpp_cons_riscv"), "500"],
-                             cwd=run_dir, stdout=subprocess.PIPE,
-                             stderr=subprocess.STDOUT, text=True)
-    time.sleep(0.05)
-    pprod = subprocess.Popen([str(bin_dir / "shm_cpp_prod_arm"), "1000"],
-                             cwd=run_dir, stdout=subprocess.PIPE,
-                             stderr=subprocess.STDOUT, text=True)
+    # 2) 'x' typed in the consumer (receive path -> reply 'x' -> producer exits)
+    pcons = subprocess.Popen([str(bin_dir / "shm_cpp_cons_riscv")],
+                             cwd=run_dir, stdin=subprocess.PIPE,
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                             text=True)
+    pprod = subprocess.Popen([str(bin_dir / "shm_cpp_prod_arm")],
+                             cwd=run_dir, stdin=subprocess.PIPE,
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                             text=True)
+    time.sleep(0.45)
+    pcons.stdin.write("x")
+    pcons.stdin.flush()
     try:
-        o_p, _ = pprod.communicate(timeout=10)
+        o_p, o_c = finish_pair(pprod, pcons)
+        ok = (pprod.returncode == 0 and pcons.returncode == 0
+              and "sent reply 'x'" in o_c
+              and "reply kind=3: 'x'" in o_p)
+    except subprocess.TimeoutExpired:
+        pprod.kill(); pcons.kill(); ok = False
+    record(ok)
+    print("[%s] shm_cpp loop + 'x' in consumer (receive path)"
+          % ("PASS" if ok else "FAIL"))
+    clean_shm()
+
+    # 3) consumer alone: short receive timeout replies "!ok, not received"
+    #    repeatedly, then 'x' exits
+    pcons = subprocess.Popen([str(bin_dir / "shm_cpp_cons_riscv"), "150"],
+                             cwd=run_dir, stdin=subprocess.PIPE,
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                             text=True)
+    time.sleep(0.45)
+    pcons.stdin.write("x")
+    pcons.stdin.flush()
+    try:
+        pcons.stdin.close()
         o_c, _ = pcons.communicate(timeout=10)
+        ok = (pcons.returncode == 0
+              and "sent reply '!ok, not received'" in o_c
+              and "sent reply 'x'" in o_c)
+    except subprocess.TimeoutExpired:
+        pcons.kill(); ok = False
+    record(ok)
+    print("[%s] shm_cpp loop timeout reply + 'x' exit"
+          % ("PASS" if ok else "FAIL"))
+    clean_shm()
+
+    # 4) delayed producer: consumer times out first, producer reads the
+    #    timeout reply, then 'x' ends the loop
+    pcons = subprocess.Popen([str(bin_dir / "shm_cpp_cons_riscv"), "300"],
+                             cwd=run_dir, stdin=subprocess.PIPE,
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                             text=True)
+    time.sleep(0.05)
+    pprod = subprocess.Popen([str(bin_dir / "shm_cpp_prod_arm"), "800"],
+                             cwd=run_dir, stdin=subprocess.PIPE,
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                             text=True)
+    time.sleep(1.3)
+    pprod.stdin.write("x")
+    pprod.stdin.flush()
+    try:
+        o_p, o_c = finish_pair(pprod, pcons)
         ok = (pprod.returncode == 0 and pcons.returncode == 0
               and "reply kind=2: '!ok, not received'" in o_p
-              and "sent reply '!ok, not received'" in o_c)
+              and "sent reply '!ok, not received'" in o_c
+              and "reply kind=3: 'x'" in o_p)
     except subprocess.TimeoutExpired:
         pprod.kill(); pcons.kill(); ok = False
     record(ok)
-    if ok:
-        print("[PASS] shm_cpp timeout reply (producer delayed past consumer timeout)")
-    else:
-        print("[FAIL] shm_cpp timeout reply (producer delayed past consumer timeout)")
+    print("[%s] shm_cpp delayed producer timeout reply + 'x' loop exit"
+          % ("PASS" if ok else "FAIL"))
     clean_shm()
 
     # two-process tpc-split ping-pong
