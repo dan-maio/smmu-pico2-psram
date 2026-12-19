@@ -391,6 +391,49 @@ is placed at `0x103F0000` by `unix.ld`). `main.cpp` includes the header, so the 
 inside the firmware. At every boot, `main.cpp` writes every app in the table
 to the FAT32 partition of the SD card.
 
+### 6.4.1 Build categories and host apps
+
+The project builds three different kinds of binaries, plus two kinds of
+tests. They must not be confused: only the **built-in** apps are compiled by
+CMake into the firmware, while the **standalone** apps and libraries are built
+by their own Makefiles and are only added to the image/card by `shell.sh`
+options. The **host** build is a separate Linux portability test, not an
+RP2350 executable.
+
+| Category | Source | Built by | Output location | Use |
+|---|---|---|---|---|
+| **Built-in apps** | `tests/rp2350-unix-lite/apps/`, `apps_rv/`, `tests/rp2350-unix-mixt/solver/` | CMake `cmake/guest-apps.cmake` (`BUILTIN_APPS`) | `build/<root>/apps/<name>.ELF` (and `.elf.full` intermediate) | Embedded in the firmware image; selected by `APPS` / `--apps` / `--all` and seeded to FAT32 at every boot |
+| **Standalone examples** | `calc/`, `oper/`, `tpc/`, `tpc-split/`, `cppdemo/`, `cppeh/`, `uosapi/`, `fmap/`, `insram/`, `big/` | Their local `Makefile` | Inside each source folder (`*.elf`, `*.lib`) | Added with `shell.sh --all` (`EXTRA_APPS`) or copied once with `--push` |
+| **Library test fixtures/apps** | `tests/rp2350-unix-mixt/libs/` | `libs/Makefile` | Inside `libs/` (`*-arm.lib`, `*-riscv.lib`, `*.elf`) | Shared-library tests (`sa`, `sb`, `sh`, `cb`, `myl`, `pc`); added with `--all` or `--push` |
+| **Host apps & libraries** | Same C/C++ app/library sources, plus `tests/rp2350-unix-mixt/host/` | `make -C tests/rp2350-unix-mixt/host` (host `gcc`/`g++`) | `build/host/bin/`, `build/host/lib/` | Linux portability gate only; never embedded in the firmware or put on the SD card |
+| **Board tests** | `mux.py --test`, `test-shell.py` | Python scripts on the PC | Host side; talk to the board over UART0 | `shell.sh --root <root> --flash --test` |
+| **Host tests** | `tests/rp2350-unix-mixt/host/run_host_tests.py` + host shim `unix_host.h` | `make -C tests/rp2350-unix-mixt/host test` | `build/host/run/` | Run the app/library logic on Linux without a board |
+
+**Built-in apps** (`hello`, `vmem`, `smp`, `prod`, `cons`, `quiet`, `case`,
+`mat_arm`, `mat_rv`, `smp_mat_cpp_arm`, `smp_mat_cpp_rv`) are compiled by
+CMake into `build/<root>/apps/`, packed into `gen/seed_apps*.h`, and copied
+onto the SD card at boot only when selected. They are part of the firmware
+image.
+
+**Standalone apps** and **library fixtures** are normal Makefile programs:
+they keep their output in their source folders, and `shell.sh --all` builds
+them with `make` and passes them to CMake as `EXTRA_APPS`. They are not
+compiled by CMake's `BUILTIN_APPS` rules. `--push` copies a single file to
+the card without reflashing.
+
+**Host apps** are the same sources compiled as ordinary Linux executables
+and shared libraries with `tests/rp2350-unix-mixt/host/unix_host.h` under
+`#ifdef __linux__` instead of libunix. The shim maps the small libunix
+surface onto POSIX (pthreads, `mmap`/`malloc`, POSIX shared memory, flat
+files, `SIGINT`/`SIGTERM` stop requests, atomic adds) and `sys_getasid()`
+returns 1; host `mmap` treats `MAP_FIXED` as a hint. The host build is a
+**portability and logic gate**, not an RP2350 emulator: it does not emulate
+the MMU/SD swap, guest supervisors, hardware registers, or flash app store.
+Target `.ELF` files cannot be executed directly on Linux; the host gate
+rebuilds the sources with the host compilers and runs them under
+`build/host/bin/`. The target-only newlib shim (`libs/libc/sys.c`) is empty
+on Linux, and host builds use the system libc.
+
 ## 6.5 Options
 
 Give them with `-D` when configuring. `shell.sh` passes its own options this
@@ -698,7 +741,7 @@ The result is printed as `[PASS]` / `[FAIL]` lines per check, then a summary.
 | Order | Test | What it checks |
 |---|---|---|
 | 1 | `mux.py --test` | It waits for the idle prompt (after a flash or a reset, the boot self-test runs first), then switches to framed mode (`mux on`). It checks that `exec` of the two-thread app returns at once, that `ps` and `kill` work (`cpus=0+1`), and that three apps at once (`spawn hello-arm.elf vmem-arm.elf <smp>`) each open and close a window. It also checks the cross-ISA shared-memory ring of `prod-arm.elf` / `cons-arm.elf` on `ipc0`, and `shm rm`. It checks that the headless `quiet-arm.elf` opens no window and writes `/XXX.TXT`, then the keyboard input of a window (`case-arm.elf`), and that `free` shows all frames free (`N/N`: 97/97 on ARM, 86/86 on RISC-V) and 0 SD errors. At the end it switches back with `mux off`. |
-| 2 | `test-shell.py` | Plain mode. It checks the shell commands: `help`, `uname`, `echo`, `ls`, then `write` / `cat` / `rm` on FAT32. Then the apps: `exec hello-arm.elf` and `wait` (exit `0x100` + ASID, `/HELLO.LOG`), `kill <smp>` (both cores), `spawn prod-arm.elf cons-arm.elf` with `shm` and `kill`, three apps with `kill all`. Then `vtest` (16 MiB `new[]` / `delete[]` + 16 MiB `.vram_bss`), `ps`, `free`, an unknown command, and line editing (backspace, Left arrow, Up-arrow history). |
+| 2 | `test-shell.py` | Plain mode. It checks the shell commands: `help`, `uname`, `echo`, `ls`, then `write` / `cat` / `rm` on FAT32. Then the apps: `exec hello-arm.elf` and `wait` (exit `0x100` + ASID, `/HELLO.LOG`), `kill <smp>` (both cores), `spawn prod-arm.elf cons-arm.elf` with `shm` and `kill`, three apps with `kill all`. Then `vtest` (16 MiB `new[]` / `delete[]` + 16 MiB `.vram_bss`), `ps`, `free`, an unknown command, and line editing (backspace, Left arrow, Up-arrow history). It also runs the 12 shared-library/multi-library test apps (`sa`, `sb`, `sh`, `cb`, `myl`, `pc` for both ISAs); `--mat` additionally runs `mat-arm.elf`, `mat-riscv.elf` and the native-root `smp_mat_cpp_*.elf` solver (slow). |
 
 Both tests use the ARM apps `hello-arm vmem-arm prod-arm cons-arm quiet-arm case-arm`, and the
 two-thread app `<smp>` native to the root: `smp-arm.elf` on the ARM root,

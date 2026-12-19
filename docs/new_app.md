@@ -141,6 +141,28 @@ See `tests/rp2350-unix-mixt/host/README.md` for the shim details. Do not
 replace the board `make`/CMake builds: the host build is an additional
 portability gate.
 
+## 2.2 Build categories and host apps
+
+The project has several distinct build categories; only the first is
+compiled into the firmware by CMake:
+
+| Category | Source | Built by | Output location | When on the SD card |
+|---|---|---|---|---|
+| **Built-in apps** | `tests/rp2350-unix-lite/apps/`, `apps_rv/`, `solver/` | CMake `cmake/guest-apps.cmake` (`BUILTIN_APPS`) | `build/<root>/apps/<name>.ELF` (+ `.elf.full`) | With `APPS` / `--apps` / `--all`; embedded in firmware and seeded at every boot |
+| **Standalone examples** | `calc/`, `oper/`, `tpc/`, `tpc-split/`, `cppdemo/`, `cppeh/`, `uosapi/`, `fmap/`, `insram/`, `big/` | Each folder's `Makefile` | Inside the source folder (`*.elf`, `*.lib`) | Only via `--all` (`EXTRA_APPS`) or `--push` |
+| **Library fixtures/test apps** | `libs/` | `libs/Makefile` | Inside `libs/` (`*-arm.lib`, `*-riscv.lib`, `*.elf`) | Only via `--all` or `--push` |
+| **Host apps & libraries** | The same app/library sources + `host/` | `make -C tests/rp2350-unix-mixt/host` | `build/host/bin/`, `build/host/lib/` | Never; Linux-only portability gate |
+| **Board tests** | `mux.py --test`, `test-shell.py` | Python on the PC | Talk to the board over UART0 | N/A |
+| **Host tests** | `host/run_host_tests.py` + `host/unix_host.h` | `make -C tests/rp2350-unix-mixt/host test` | `build/host/run/` | N/A |
+
+**Host apps** are recompiled from the same C/C++ sources as ordinary Linux
+executables/shared libraries using the `host/unix_host.h` shim under
+`#ifdef __linux__`, not target `.ELF` files. The shim provides POSIX
+threads, `mmap`/`malloc`, POSIX shared memory, flat files, signal-driven
+`sys_should_stop`, atomics, and the `sys_*` helpers; it is a portability gate,
+not an RP2350/MMU emulator. Target `.ELF` binaries cannot run directly on
+Linux — only the host binaries in `build/host/` do.
+
 # 3. First example: OPER, add() and prod() templates (C++)
 
 OPER is the smallest app: two function templates, used for `int` and for
