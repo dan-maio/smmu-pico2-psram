@@ -105,18 +105,18 @@ editing the JSON triggers reconfigure. Missing/non-numeric values fail.
   - ARM root: RAM ends `0x2007C000`; µOS++ heap `.heap` at
     `0x20071118` +`0x8000` (32 KB), stack +`0x2000`; `rv_sup` 8 KB at
     `0x2007C000`; mailbox `0x2007F000`; stack top `0x20080000`;
-    `__flash_image_end = 0x10219164`; `.rv_sup_xip` at `0x103F0000`
+    `__flash_image_end = 0x102193AC`; `.rv_sup_xip` at `0x103F0000`
     size `0x8448` (33,864 B), `rv_sup.bin` 5,688 B,
     `rv_sup_xip.bin` 33,864 B.
   - RISC-V root: RAM ends `0x2007A000`; `arm_sup` 20 KB at
     `0x2007A000` (`arm_sup.bin` 19,008 B); µOS++ heap from
     `0x2006c8d0` to limit `0x2007a000` (~55 KB); `__flash_image_end =
-    0x1022A920`.
+    0x1022AE00`.
   - Seeded files `--all`: `SEED_NAPPS = 90` = 58 `.elf` (20 built-in +
     18 standalone examples + 20 library test apps) + 34 `.lib` (17 per
     ISA).
     The boot self-test count depends on selection: with `--all`, README
-    quotes ARM ~323 checks / RISC-V ~319 checks (counts marked
+    quotes ARM ~325 checks / RISC-V ~321 checks (counts marked
     first-boot skips vary); always record actual board output instead of
     guessing. `test-shell.py --test` default checks plus shared-library
     checks; `--mat` adds 3 long solvers (run manually for exact count if

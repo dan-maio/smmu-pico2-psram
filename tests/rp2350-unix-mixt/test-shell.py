@@ -165,15 +165,21 @@ def main() -> int:
 
     fd = open_serial(dev)
     try:
-        # Drain any in-flight boot text until UART is quiet for 0.3 s, then wake prompt
-        quiet_end = time.monotonic() + 4.0
-        while time.monotonic() < quiet_end:
-            r, _, _ = select.select([fd], [], [], 0.3)
-            if not r:
-                break
-            try:
-                os.read(fd, 4096)
-            except BlockingIOError:
+        # Wait until the boot self-test is really quiet (like mux.py's idle
+        # prompt wait): echoed "rp2350-arm:/# <cmd>" lines during the self-test
+        # are not the live prompt, and sending commands into a running test
+        # desynchronises the whole shell test.
+        last_rx = time.monotonic()
+        quiet_deadline = time.monotonic() + 300.0
+        while time.monotonic() < quiet_deadline:
+            r, _, _ = select.select([fd], [], [], 0.2)
+            if r:
+                try:
+                    if os.read(fd, 4096):
+                        last_rx = time.monotonic()
+                except BlockingIOError:
+                    pass
+            elif time.monotonic() - last_rx >= 2.0:
                 break
         os.write(fd, b"\r")
         boot = read_until(fd, PROMPT, timeout=4.0, end_only=True)

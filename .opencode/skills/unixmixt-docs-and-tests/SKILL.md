@@ -64,7 +64,7 @@ before copying numbers.
    - 20 built-in apps; 34 libraries (17 per ISA); 20 library test apps;
      `--all` seeds **58 `.elf` + 34 `.lib` = 92 files**
      (`SEED_NAPPS 90`).
-   - ARM image end `0x10219164`; RISC-V `0x1022A920`;
+   - ARM image end `0x102193AC`; RISC-V `0x1022AE00`;
      `rv_sup_xip` at `0x103F0000` size `0x8448` (33,864 B);
      `rv_sup.bin` 5,688 B; `arm_sup.bin` 19,008 B.
    - SRAM arena ARM 388 KB (97 frames) / RV 344 KB (86), floor 64 KB
@@ -72,7 +72,7 @@ before copying numbers.
      app area 512 KB; lib windows 512 KB (6×64 KB); PSRAM heap 1 MB ARM;
      swap 5.5/6.5 MB; app store 12 MB at `0x10400000`.
    - Boot self-test counts with `--all` are quoted in README/ABSTRACT
-     (~323 ARM / ~319 RISC-V, with first-boot skips varying); always
+     (~325 ARM / ~321 RISC-V, with first-boot skips varying); always
      record actual board output rather than assuming a hard count.
    - Host gate currently 41 checks (verified 41 passed / 0 failed); run
      and report actual summary line.

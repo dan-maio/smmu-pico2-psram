@@ -555,7 +555,7 @@ is tested with about 45 KB. Spend that margin with care.
 | `lib_area_kb` | yes, at most 4096 | must hold `max_procs × lib_window_kb`. Every KB comes off the PSRAM swap tier (8 MB − 1 MB − `lib_area_kb`). `main.cpp` names the swap size for 512 only (`PSRAM_SWAP_MB_STR`): another value stops the build there, add its text |
 | `flash_base` | **no** | the hardware's XIP address |
 | `flash_mb` | only to match the chip | 16 MB on this board. `free` and the flash writer (steps 3–5) use it; a value bigger than the chip would write past it. The build does not know the chip |
-| `app_store_base`, `app_store_mb` | with care | must stay above the kernel image (the link checks it): the image ends at 2,148 KB (ARM, with the µOS++ export table) and 2,217 KB (RISC-V) with `--all` (58 apps and 34 libraries; `libc-riscv.lib` alone is 548 KB), and on the ARM root `rv_sup`'s flash part takes the 64 KB at `0x103F0000`, so the 4 MB base leaves room. Moving or shrinking it loses what is stored there: cached code is rebuilt at the next `exec`, data files are gone |
+| `app_store_base`, `app_store_mb` | with care | must stay above the kernel image (the link checks it): the image ends at 2,149 KB (ARM, with the µOS++ export table) and 2,219 KB (RISC-V) with `--all` (58 apps and 34 libraries; `libc-riscv.lib` alone is 548 KB), and on the ARM root `rv_sup`'s flash part takes the 64 KB at `0x103F0000`, so the 4 MB base leaves room. Moving or shrinking it loses what is stored there: cached code is rebuilt at the next `exec`, data files are gone |
 
 **What the file does not set.** These are fixed in the code and the
 linker scripts, not in `os_config.json`: the PSRAM map (L2 tables
@@ -565,7 +565,7 @@ the mailbox (`0x2007A000` / `0x2007C000` up; `rv_sup`'s flash part at `0x103F000
 
 **After a change:** build both roots (`cmake --build --preset arm`,
 `--preset riscv`), which runs the three checks, then the boot self-test
-(`./shell.sh --root arm --all`: 319 checks, 0 fail; `--root riscv`: 315) and `--test` on the board.
+(`./shell.sh --root arm --all`: 324 pass, 0 fail, 1 skipped; `--root riscv`: 317 pass, 0 fail, 4 skipped) and `--test` on the board.
 
 ## 6.7 What a build leaves
 
@@ -650,7 +650,7 @@ image is byte-identical whatever folder the project is in.
 
   | Image | ARM root | RISC-V root |
   |---|---|---|
-  | `--all` (58 apps + 34 libraries; `--test` implies it) | 321 (320 and 1 skipped on the first boot of an image) | 317 (313 and 4 skipped: the PSRAM heap and the PSRAM fallback, which the RISC-V root doesn't have, and on the first boot the flash-cache hit) |
+  | `--all` (58 apps + 34 libraries; `--test` implies it) | 325 (324 and 1 skipped on the first boot of an image) | 321 (317 and 4 skipped: the PSRAM heap and the PSRAM fallback, which the RISC-V root doesn't have, and on the first boot the flash-cache hit) |
   | 20 built-in apps (`--apps all`) | 84, 31 skipped (expected) | 81, 27 skipped |
   | no apps (the default) | 20, 75 skipped | 17, 71 skipped |
 

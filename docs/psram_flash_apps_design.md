@@ -36,7 +36,7 @@ itself (no probe needed), and Section 12 the questions still open.
 | Fact | Where |
 |---|---|
 | Both roots run the kernel from flash (XIP): `main` and `proc_spawn` are at `0x1000xxxx`; only `libtlb_smmu` is copied to SRAM. (Some docs say the ARM root runs from SRAM: only true of the MMU code.) | `unix.ld`, `unix_rv.ld`; `nm` of both builds |
-| The kernel image takes about 2.10 MB of flash on the ARM root (`0x10000000`–`0x10219164`, `--all`: 58 apps and 34 libraries built in, with the µOS++ export table; 2.17 MB on the RISC-V root, ending at `0x1022A920`). OpenOCD's `program` erases only the sectors it writes, so flash above the image survives a reflash. | `objdump -h`; `shell.sh` (`program $ELF verify`) |
+| The kernel image takes about 2.10 MB of flash on the ARM root (`0x10000000`–`0x102193AC`, `--all`: 58 apps and 34 libraries built in, with the µOS++ export table; 2.17 MB on the RISC-V root, ending at `0x1022AE00`). OpenOCD's `program` erases only the sectors it writes, so flash above the image survives a reflash. | `objdump -h`; `shell.sh` (`program $ELF verify`) |
 | PSRAM (8 MB, QMI chip select 1) is mapped at `0x11000000` (cached) and `0x15000000` (uncached). Used today: 0–512 KB the L2 page tables (cached alias), 1–1.5 MB the library data windows (`docs/libraries.md`), on the ARM root 1.5–2.5 MB the apps' heap area, then the swap tier to 8 MB (5.5 MB on ARM, 6.5 MB on RISC-V) (uncached alias, DMA; it was 1–8 MB, 7 MB, before the libraries). 512 KB–1 MB is the app area, which `sdbench` borrows a 64 KB block of. | `tlb_smmu/src/ports/rp2350_uos_smp.cpp` |
 | Apps run privileged (ARM: MPU with `PRIVDEFENA`; RISC-V: M-mode, PMP entry 1 is RWX for all memory). Code may run from PSRAM or flash without protection changes. | `tlb_mpu.c`, `tlb_pmp_rv.c` |
 | VRAM (`0x60000000`) is emulated: every load / store traps (about 2 µs). It can hold data but never code. | `tlb_emulate.c`, `tlb_emulate_rv.c` |
@@ -331,6 +331,14 @@ stale or not, free space); `flash rm NAME`; `flash clear`.
   is per app.
 
   ![Flash: the kernel image and the app store](figures/mem-flash.svg){width=100%}
+- **Format bump/cleanup:** the OS build id includes a store object-header
+  format tag; at boot, directory entries whose object header cannot be read
+  with the current `flash_obj_hdr` layout (for example from an older OS
+  image after reflashing) are dropped in one power-cut-safe directory commit
+  before cached apps are reserved or counted. A clean store gets no
+  boot-time flash write. This prevents stale entries from breaking
+  `flash check`, filling the directory, or forcing library files/apps to be
+  recopied every boot after an OS update.
 - **Directory:** **256 entries** of 64 bytes, 16 KB (4 sectors), in two
   copies used alternately (32 KB): entries {magic, kind (code / data file), name, key (size, CRC32, ISA,
   build id), flash offset and size, initial-`.data` offset and size, `.bss`

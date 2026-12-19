@@ -4059,6 +4059,10 @@ build_id_compute (void)
       h = fnv1a (h, &g_uos_exports[i].addr, sizeof (g_uos_exports[i].addr));
     }
 #endif
+  /* Store object-header format version: a firmware whose flash_obj_hdr
+   * layout changes must not reuse older app/unit entries. */
+  static const char kStoreFmt[] = "dyn-share-objhdr-v2";
+  h = fnv1a (h, kStoreFmt, sizeof (kStoreFmt));
   h = fnv1a (h, GUEST_SUP_BIN, sizeof (GUEST_SUP_BIN));
 #if !ROOT_RV
   h = fnv1a (h, g_seed_rv_sup_xip_bin, sizeof (g_seed_rv_sup_xip_bin)); /* guests link to it */
@@ -4066,14 +4070,60 @@ build_id_compute (void)
   g_build_id = h;
 }
 
+/* Drop directory entries whose object header is unreadable with this
+ * firmware's flash_obj_hdr layout (for example entries left by an older
+ * build of the OS), or whose kind is unknown. Run once at boot before the
+ * cached apps are counted/reserved; a clean store does no flash write. */
+static void
+store_drop_stale (void)
+{
+  if (s_dir_copy < 0)
+    return;
+  struct idx_t
+  {
+    unsigned v[kFlashDirEntries];
+  };
+  pool_tmp<idx_t>          it;
+  pool_tmp<flash_obj_hdr>  ht;
+  if (it.p == nullptr || ht.p == nullptr)
+    return;
+  unsigned n = 0u;
+  for (unsigned i = 1u; i < kFlashDirEntries; ++i)
+    {
+      flash_dir_ent e;
+      std::memcpy (&e, dir_ent_at (s_dir_copy, i), sizeof (e));
+      if (!ent_valid (e))
+        continue;
+      const bool known = e.kind == FK_APP || e.kind == FK_DATA || e.kind == FK_LIBUNIT
+                         || e.kind == FK_LIBFILE || e.kind == FK_LIBSHARE;
+      if (!known || !obj_read (e, ht.p))
+        it.p->v[n++] = i;
+    }
+  if (n == 0u)
+    return;
+  if (!flash_txn_begin ())
+    return;
+  const int r = dir_commit (nullptr, 0u, it.p->v, n);
+  flash_txn_end ();
+  if (r == 0)
+    aprintf ("Flash: dropped %u stale app-store entr%s (older object header)\n", n,
+             n == 1u ? "y" : "ies");
+  else
+    aprintf ("Flash: could not drop %u stale app-store entries\n", n);
+}
+
 /* At boot: choose the directory copy and reserve the globals block of
  * every cached app, so the app area does not reuse it. */
 static void
-flash_store_init (void)
+flash_store_init (bool clean_stale = false)
 {
   build_id_compute ();
   dir_load ();
-  if (!app_area_ok () || s_dir_copy < 0)
+  if (s_dir_copy < 0)
+    return;
+  if (clean_stale)
+    store_drop_stale ();
+  if (!app_area_ok ())
     return;
   /* Reserve the globals blocks of the cached apps, but never more than the
    * app area can hold beside the running apps. Above kMaxCachedApps the
@@ -10900,7 +10950,7 @@ os_main (int argc, char* argv[])
         s_flash_ready = false;
       }
   }
-  flash_store_init ();
+  flash_store_init (true);
   if (tlb_uos_psram_ok ())
     {
       uint32_t phz = tlb_uos_psram_hz ();

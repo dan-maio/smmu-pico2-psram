@@ -143,7 +143,7 @@ docs (some say "not implemented yet" and keep later *implemented* notes).
 - **Seeded files/counts/addresses**: `--all` currently seeds 20 built-in
   apps plus 36 standalone/library-test apps and 34 libraries = 92 files
   (58 `.elf` + 34 `.lib`). The kernel image ends are link-time facts
-  (current `--all` baseline: ARM `0x10219164`, RISC-V `0x1022A920`, with
+  (current `--all` baseline: ARM `0x102193AC`, RISC-V `0x1022AE00`, with
   `rv_sup_xip` at `0x103F0000`). If app/library bytes change, rebuild both
   presets, read actual `__flash_image_end` from the maps, and update every
   affected doc/figure/seed count (let the docs skill guide the sweep).

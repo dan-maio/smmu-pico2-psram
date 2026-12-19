@@ -223,11 +223,11 @@ def read_mux_until(
     return ch_text, opened, closed
 
 
-def wait_for_idle_prompt(fd: int, parser: MuxParser, timeout: float = 120.0,
+def wait_for_idle_prompt(fd: int, parser: MuxParser, timeout: float = 300.0,
                          quiet_s: float = 2.0) -> bool:
     """Wait until the board sits at the shell prompt.
 
-    Right after a flash the kernel runs its boot self-test (~40 s), which
+    Right after a flash the kernel runs its boot self-test, which
     itself prints "rp2350-arm:/# <cmd>" lines; a USB packet can end right after
     the prompt, so a prompt at the end of a read is not enough. The real
     prompt is followed by silence (the shell waits for input): accept it only
