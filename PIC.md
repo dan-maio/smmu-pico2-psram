@@ -26,6 +26,7 @@ The answer has three parts.
 | **As a drop-in change using `scl::static`** | **No.** `scl::static` is a hosted, ARM-only, full-RAM loader for `-fPIC -shared` `ET_DYN` images. It copies the whole image into RAM, patches the copy's GOT and main's GOT, uses `std::vector`/`std::string`, and has no notion of a process slot or a per-slot PSRAM window. It cannot execute R-X from flash and cannot support RISC-V. |
 | **General stateful libraries, ARM root and ARM guests** | **Technically possible, but only as a deliberate ABI + loader + flash-store redesign.** It needs single-pic-base code (`-fPIC -msingle-pic-base -mpic-register=r10 -mno-pic-data-is-text-relative -mlong-calls`), a **slot-wide GOT base register** whose GOT offsets are fixed globally per library (or one monolithic global code bundle), a new global code cache entry, per-slot GOT/data relocation, and a reserved-register ABI across the OS, apps, supervisors, callbacks and C++ runtime. This is not a small extension of `scl::static`. Prebuilt newlib/libm/libgcc objects and C++ exception metadata are major practical obstacles. |
 | **General stateful libraries, RISC-V root and RISC-V guests** | **Not with the stock toolchain/standard PIC, but RISC-V can have its own PIC version.** The RISC-V linker here rejects `-shared` and `-pie`; GCC has no `-msingle-pic-base` equivalent; local/static data and string literals remain PC-relative even with `-fPIC`; `R_RISCV_GOT_HI20` is PC-relative to a GOT that would have to change per slot; and prebuilt libc/libm/libgcc objects are not PIC. Because the ARM and RISC-V libraries are separate builds already (`name-arm.lib`, `name-riscv.lib`), the RISC-V version does **not** have to copy ARM's GOT/PLT/r10 scheme: it can use a RISC-V-specific method (a custom base-register PIC ABI, a constrained `gp` small-data variant, explicit context-pointer code, or remain per-slot without code sharing). Each has a different cost; see Section 7. |
+| **Another route using the actual SMMU: fixed virtual data addresses per ASID** | **Yes, functionally — the only way to get "real" shared libraries from the existing SMMU without PIC/ABI changes**, at a severe performance cost. Link a library once with code at a fixed flash address and writable data at fixed *virtual* addresses in the VRAM window (`0x60000000`–`0x6FFFFFFF`). Every process's `tlb_space_t` maps those same VAs via `tlb_mmap_in`/`TLB_MAP_FIXED` to private CoW/demand-zero pages, so code addresses are identical in all slots, including non-PIC ARM/RISC-V and prebuilt libraries. But every library-data load/store traps (~2.1 µs native TLB hit, page-in/swap extra, guest RPC worse), and code cannot run from VRAM. See Section 8 for the detailed technique, costs and limits. |
 
 The recommendation is therefore:
 
@@ -46,7 +47,7 @@ The recommendation is therefore:
    Neither ISA has to use the other's relocation or register scheme.
 4. If a shared-code experiment is wanted, start with **small source-built
    ARM PIC libraries** (not newlib/libm and not C++ exception fixtures) and
-   a slot-wide `r10` GOT base, with the changes listed in Section 9. Keep
+   a slot-wide `r10` GOT base, with the changes listed in Section 10. Keep
    the current per-slot path as the fallback for non-PIC libraries and for
    RISC-V until a RISC-V PIC method is implemented and tested. Do not make
    one-copy sharing the default until the reserved register, callbacks,
@@ -56,6 +57,14 @@ The recommendation is therefore:
    through a pointer, its code can be shared even without a GOT on both
    ISAs. That is a source/API contract, not general support for existing
    `.lib` files; for RISC-V it is also the least invasive starting point.
+6. If binary/API compatibility and toolchain neutrality matter more than
+   speed, the **SMMU-aliased fixed-VA data technique** in Section 8 is
+   genuinely a "real" shared-library mechanism using the existing
+   `libtlb_smmu`: no PIC ABI/register change, both ISAs, non-PIC and
+   prebuilt code can be linked once. Its blocker is cost, not
+   impossibility: every writable-data access is a data trap, so use it
+   only for cold/state-light libraries or a compatibility experiment, not
+   for libc, `printf`, hot C++ or guests.
 
 The rest of this document gives the evidence and the design space.
 
@@ -146,16 +155,20 @@ emulation**:
   there. Flash and PSRAM code runs directly at physical addresses.
 
 Outside that window, addresses are physical. There is no per-process page
-table, ASID or TLB that could map the same flash code address differently
-for another process, and no way to remap a shared flash code page to six
-different GOT pages. MPU/PMP only provide permissions and the trap window.
+table, ASID or TLB for flash, SRAM or PSRAM: those direct addresses cannot
+be remapped per process, and a shared flash code page cannot be mapped to
+six different GOT pages. The MPU/PMP only provide permissions and the
+trap window.
 
-This rules out a superficially attractive "just map the GOT at the same
-virtual address in every process" answer: putting a library's GOT and
-globals in the emulated VRAM window would turn every global access into
-at least one trap (~2 µs), and a GOT load followed by a data load into two.
-That is not a usable general library mechanism. It is only plausible for
-large cold data already using `mmap`; not for GOT/data of compiled code.
+Inside the VRAM window there **is** a real per-process `tlb_space_t`,
+ASID and 2-level page table, and it *can* map the same virtual address to
+different physical pages per process. That enables a genuine same-virtual-
+address shared-library layout — see Section 8 — but every access to that
+window traps (~2.1 µs on a native TLB hit, page-in/swap extra, guest RPC
+extra). It is therefore unusable for hot general-purpose globals/GOT, and
+code still cannot execute there; it is useful for cold/state-light data or
+as a compatibility experiment, not as a fast replacement for direct PSRAM
+library windows or PIC.
 
 ## 3.2 Flash and PSRAM layout
 
@@ -844,11 +857,15 @@ function pointers and exception metadata; needs per-entry thunks. It is
 worse than the current per-slot model for general C++, even though it
 appears simpler for a single library.
 
-### Option 4: SMMU/VRAM same-virtual-address mapping — rejected
+### Option 4: SMMU/VRAM same-virtual-address mapping — see Section 8
 
-The SMMU could map a page at the same VRAM virtual address for each ASID,
-but every access traps (~2 µs), code cannot run there, and GOT loads are
-hot. Not viable for normal libraries.
+The SMMU can map the same VRAM virtual address to private per-ASID pages
+using the actual `tlb_mmap_in` + `TLB_MAP_FIXED|PRIVATE` CoW machinery.
+That is a real alternative technique (Section 8), not just a variant of
+the ARM PIC design: it fixes *virtual* data addresses instead of adding a
+base register. For the ARM PIC/GOT design here it remains rejected for
+hot data because every access traps and code cannot run there; Section 8
+explains when it is useful and why it is not a general-speed replacement.
 
 ## 6.4 Relocations and build flags
 
@@ -1324,7 +1341,340 @@ work: choose the ARM method and the RISC-V method independently, document
 which flavor each `.lib` uses, and do not force RISC-V to copy the ARM
 GOT/PLT implementation.
 
-# 8. What does *not* work well or remains unproven
+# 8. SMMU-aliased shared libraries: fixed virtual data addresses per ASID
+
+This chapter answers the question: **is there another technique, based on
+the actual `libtlb_smmu` implementation, to make genuinely shared
+libraries ("real" shared libraries: one code copy, per-process private
+data)?** The answer is **yes, functionally**, and unlike the PIC design it
+uses the existing SMMU rather than changing the instruction ABI. The
+obstacle is performance and integration work, not whether the hardware
+and SMMU can express it.
+
+The technique is: keep the library's **code** in one shared flash copy as
+before, but place its writable data/GOT at **fixed virtual addresses**
+inside the SMMU's trap window (`0x60000000`–`0x6FFFFFFF`). Every process
+has its own `tlb_space_t` (ASID) and maps those identical virtual
+addresses to its own private physical pages using the actual
+`tlb_mmap_in`/`TLB_MAP_FIXED`/CoW implementation. The code therefore sees
+the same data addresses in every process, so it can even be **non-PIC**
+and linked once; different physical frames per process are supplied by
+the SMMU page tables.
+
+## 8.1 What the actual `libtlb_smmu` provides for this
+
+Source facts (not a hypothetical MMU):
+
+- **Trap window and no execute:** `tlb_mpu.c` installs two ARMv8-M MPU
+  regions over `0x60000000`–`0x6FFFFFFF` with `XN=1, AP=00`; `tlb_pmp_rv.c`
+  installs locked no-access RISC-V PMP entries. `tlb_fault_dispatch`
+  (ARM) only accepts data-access faults (`MMARVALID|DACCVIOL`); RISC-V
+  `riscv_trap_exception_hook` only accepts load/store mcause 5/7.
+  **Instruction fetch from VRAM is not handled; code cannot run there.**
+  Code must remain in flash XIP (or direct SRAM/PSRAM), as today.
+- **Per-process address spaces:** each process owns a `tlb_space_t`
+  (`proc_slot_t::space`); `tlb_space_init` assigns a distinct 16-bit ASID
+  and `tlb_uos_bind_thread` / guest RPC bind threads/tasks to it.
+  `tlb_space_t` has on-demand L1 and VMA tables in PSRAM (not fixed SRAM
+  arrays); `tlb_space_destroy` unmaps its pages, frees SRAM frames and
+  swap slots, returns L1/L2/VMA tables and flushes its ASID.
+- **Explicit-space mapping:** `tlb_mmap_in (tlb_space_t* sp, void* addr,
+  size_t len, uint32_t prot, uint32_t flags, const void* be_or_ptr,
+  uint32_t offset)` (`tlb_smmu/include/tlb_smmu/posix.h`,
+  `tlb_vma.c`) creates a VMA in any process's space. `TLB_MAP_FIXED` maps
+  at the exact virtual address, `TLB_MAP_PRIVATE | TLB_MAP_DIRECT` maps a
+  read-only source pointer copy-on-write, `TLB_MAP_ANON | PRIVATE` gives
+  demand-zero private pages, and `TLB_MAP_GUARD` reserves a trailing guard
+  page. The mapping is **lazy**: `tlb_map_range_l` records only the VMA;
+  L2 tables and PTEs are allocated on first fault (Linux demand paging),
+  so an untouched library data range consumes no frames/L2 tables.
+- **CoW and zero-fill behavior** (`tlb_core.c:tlb_touch_l`): for a
+  `TLB_SRC_DIRECT` VMA with write protection, the PTE gets
+  `TLB_PTE_COW`. First access copies the 4 KB source page into a private
+  SRAM frame (`memcpy` from `vma->direct`); first write clears `COW` and
+  turns the page into `TLB_SRC_ANON`; dirty pages later go to the
+  PSRAM/SD swap tier on eviction. `TLB_SRC_ANON` pages are zero-filled on
+  first page-in. There is no physical sharing after a private write.
+- **Explicit-space kernel access:** `tlb_write (sp, va, src, len)` and
+  `tlb_read (sp, va, dst, len)` (`tlb_core.c`) walk the same fault path
+  with an explicit `tlb_space_t`; the loader can map and patch a
+  process's fixed-VA pages before the process starts (kernel context, with
+  the SMMU lock held internally). `tlb_protect_range` changes
+  protection; `tlb_munmap_in`/`tlb_space_destroy` release mappings.
+- **Software TLB, not hardware translation:** each core has 32
+  ASID-tagged entries (`tlb_sets=16`, 2-way). It saves the L1→L2 walk on
+  hits, but the CPU still takes an MPU/PMP fault on **every** load/store
+  to VRAM; `fast_tlb_l`/`fast_tlb_rv_l` decode and emulate the access in
+  software (`tlb_emulate.c`, `tlb_emulate_rv.c`). Measured native TLB hit
+  is about **2.12 µs** (`docs/ABSTRACT.md`); a TLB miss walks page tables
+  in PSRAM (~4 µs from the docs), and a resident page eviction/page-in can
+  copy 4 KB to/from PSRAM (measured ~71 µs write / ~89 µs read) or SD
+  (ms). `tlb_pin` only returns a physical pointer to the **kernel/DMA**;
+  it does not let the CPU use the virtual address without trapping.
+- **Guest path:** `arm_sup`/`rv_sup` trap guest VRAM accesses and RPC them
+  to Core 0 (`RV_RPC_VMEM_READ/WRITE/AMO/LR/SC`); the Core 0 proxy calls
+  `tlb_space_access(&p->space, ...)`. A guest library in the VRAM window
+  therefore works through the same page tables, but every global access
+  costs a guest trap plus a synchronous mailbox RPC plus Core 0's
+  emulation — much slower than native.
+
+## 8.2 How the layout works
+
+### One global link per library, with fixed virtual data addresses
+
+The key difference from Sections 4–7 is that the library's **data
+addresses are made identical in every process**, instead of using a GOT
+or a base register to indirect to per-slot addresses:
+
+1. Choose a fixed virtual range for library data inside the private VRAM
+   window, outside the top 1 MB global SHM region (`0x6FF00000`–
+   `0x6FFFFFFF` reserved for `tlb_shm`). For example a dedicated
+   `0x6F000000`–`0x6FEFFFFF` area (15 MB) or another reserved range below
+   `0x6FF00000`; it must be reserved from the app auto-`mmap` allocator
+   and checked against `MAP_FIXED`.
+2. Link the library **once** for:
+   - a single fixed flash code/rodata address (the extent where the global
+     code entry will be written), and
+   - fixed data addresses at the reserved VRAM range: `.data`,
+     `.data.rel.ro`, `.bss`, `.got` (if used), C++ vtables/typeinfo, etc.
+   `scl::reloc`'s existing two-area mechanism can be used with the data
+   area's **run address** set to the fixed VRAM address while its staging
+   buffer is in RAM/PSRAM; relocations are applied once with those fixed
+   run addresses, then the code is written to the global flash extent and
+   the relocated data image becomes a read-only **template** (one copy).
+3. Because code and data run addresses are fixed across all slots, all
+   code relocations are slot-independent:
+   - ARM `-fno-pic -mlong-calls` absolute/PC-relative references to data
+     resolve to the fixed VRAM VAs; `R_ARM_ABS32`/`TARGET1`/`REL32`/
+     `THM_CALL`/`PREL31`/`TARGET2` in code and `.ARM.exidx`/`.ARM.extab`
+     are fixed once;
+   - RISC-V `-fno-pic -mcmodel=medany -mno-relax -msmall-data-limit=0`
+     `auipc` pairs from flash (`0x10xxxxxx`) to VRAM (`0x60xxxxxx`) are
+     within ±2 GB, and resolve once; `CALL_PLT`/branch/PCREL relocations
+     target fixed flash code; no `GOT_HI20`/base register is required;
+   - **no `r10`/`gp` reservation, no PIC compiler flag, no ABI change**,
+     and prebuilt non-PIC objects (newlib/libm/libgcc) can in principle be
+     linked once if their relocation types are already supported and they
+     do not import app symbols.
+4. At `exec` for a process that uses the library:
+   - map the used library's fixed VAs in `p->space`:
+     - initialized/writable pages (`data`, `.data.rel.ro`, typeinfo,
+       vtables): `tlb_mmap_in (&p->space, fixed_va, len,
+       TLB_PROT_READ|WRITE, TLB_MAP_FIXED | TLB_MAP_PRIVATE |
+       TLB_MAP_DIRECT, template_ptr, offset)` — CoW from the shared
+       read-only template (which can live in the global flash entry, read
+       via XIP during page-in);
+     - zero pages (`.bss`, unused GOT/BSS): `TLB_MAP_ANON | TLB_MAP_PRIVATE
+       | TLB_MAP_FIXED` — demand-zero, no flash template needed;
+     - read-only pages whose accesses still use VRAM: `TLB_PROT_READ` with
+       `PRIVATE|DIRECT` (still page-in copies per process; no writable
+       sharing);
+   - patch per-process values with `tlb_write (&p->space, fixed_va, ...)`
+     (for example the library's `__unix_sys` pointer, per-process GOT
+     entries if a controlled import needs them, or any process-specific
+     word that is not fixed); those writes create the private frame/page
+     as needed;
+   - per-process VMA table and L2 tables are allocated lazily by the
+     SMMU; constructor/finalizer arrays and unwind ranges can remain in a
+     small per-process header (as today) while pointing at shared fixed
+     code addresses.
+5. On process end, `tlb_space_destroy (&p->space)` releases all the
+   library's private frames, swap slots, page tables and VMA table. The
+   shared flash code entry and data template are retained until no slot
+   uses them, like the global code cache entry of Section 6.
+
+### What the code looks like and what is fast
+
+- **Code fetch, branches, calls and `.rodata`** stay in direct flash XIP
+  (or direct SRAM/PSRAM): **no trap** and no extra overhead compared with
+  the current per-slot code. A library function with no global reads or
+  writes runs at normal speed.
+- **Writable globals, `.data.rel.ro`, typeinfo, vtables, GOT** live at
+  fixed VRAM VAs: the first access page-ins a private 4 KB frame from the
+  shared template (or demand-zero), and **every subsequent access still
+  traps** because there is no hardware address translation; the software
+  TLB only avoids the page-table walk, not the MPU/PMP fault and
+  instruction emulation.
+- **Stack/local variables** are in direct SRAM pool memory and fast; only
+  data that has a fixed address in the VRAM library range is trapped.
+- **No PIC indirection:** a non-PIC absolute reference to a global loads
+  its address from flash code (or uses the PC-relative RISC-V
+  `auipc` pair), then performs the actual load/store at the VRAM VA. That
+  is **one** trap per global access. A PIC GOT-based access would add at
+  least a GOT load trap (two traps per access), so if this technique is
+  used, non-PIC fixed-VA linking is the cheaper form.
+
+## 8.3 What is "real" shared libraries here — and what is not
+
+**Yes, in the functional/ELF sense:**
+
+- **One code copy** in flash serves all process slots and all apps of the
+  same ISA/root that use the library; no `FK_LIBUNIT` per slot, no per-slot
+  code relocation, no per-library code copies.
+- **Per-process private state** is preserved: each process has its own
+  VMA/PTE/frame for the fixed library data VAs, and CoW from the shared
+  template means writes never leak to the template or another process.
+- **Standard linking model:** code and data addresses are resolved once;
+  library exports have fixed code/data VAs valid in every process; apps
+  can link against them; function calls, callbacks passed as arguments,
+  vtables, `.init_array`/`.fini_array` and C++ exception tables can be
+  shared code; typeinfo/typeinfo pointers have the same virtual addresses
+  in all processes (which actually simplifies RTTI identity compared with
+  per-slot data copies).
+- **Both ISAs and guest supervisors:** ARM and RISC-V layouts use the same
+  SMMU APIs; native slots have native traps; guest tasks have the guest
+  trap+RPC path; `libtlb_smmu` already uses the process's `p->space` for
+  guest VMEM RPC.
+
+**What is not true / limits:**
+
+- **It is not fast for global-heavy libraries.** With ~2.1 µs native TLB
+  hit per trapped access, a function that touches 10 writable globals adds
+  ~20 µs; a library like libc/newlib (`printf`, `malloc`, stdio globals)
+  touches hundreds/thousands of globals per call, making it milliseconds
+  or worse; guests add a mailbox RPC per access. It is not a replacement
+  for direct PSRAM library windows or PIC for hot libraries.
+- **Code cannot execute from VRAM** (MPU `XN=1/AP=00`, PMP no permissions,
+  ARM fault dispatch accepts only data `DACCVIOL`, RISC-V only mcause
+  5/7). The SMMU does not turn VRAM into executable memory.
+- **It uses SRAM frames / swap for library data.** Every touched 4 KB
+  library data page in every process takes an SRAM frame (shared arena with
+  TLB and process pool); dirty pages are evicted to PSRAM/SD swap, and page
+  faults can evict other pages/frames. The shared initial template is one
+  read-only flash image, but each process's first read/write copies it into
+  its own frame (unless mapped global).
+- **The instruction emulator is a subset.** ARM Thumb-2/RISC-V load/store,
+  multiple, FPU and atomic forms are decoded by `tlb_emulate.c`/
+  `tlb_emulate_rv.c`; an access instruction outside the emulator stops the
+  app/system (`tlb_smmu: instruction not emulated`). Normal compiler
+  generated global accesses are expected to be covered, but real
+  library/C++ code must be tested on both ISAs; unaligned page-crossing
+  accesses are handled by the access helper, with extra work.
+- **App-importing libraries are still special.** A library that directly
+  imports symbols defined by the app cannot be linked once for all apps
+  unless those imports go through per-process memory/GOT entries or
+  callbacks passed at run time. The existing rule remains: keep a library
+  that imports app symbols per-app (or convert its imports to an explicit
+  GOT/callback mechanism). Self-contained libraries, OS/supervisor
+  imports, and shared-library-to-shared-library imports have fixed
+  addresses and can be global.
+- **No TLS:** `thread_local`/`__thread` still has no loader support; a
+  per-process fixed VRAM data page would not implement per-thread TLS.
+- **Per-process `__unix_sys` / guest API pointer:** `libunix` normally gets
+  `__unix_sys` through the slot's `lib_hdr_t::sys` word. With fixed code
+  and fixed data VAs, `__unix_sys` must be a fixed-VA word per process
+  (patched by the loader via `tlb_write`), and for a guest the supervisor's
+  API table pointer must be written there too (the current guest
+  `lib_hdr_t::sys` mechanism gives the supervisor a per-slot directory;
+  an SMMU variant needs a small bridge step to initialize that fixed
+  word). This is integrable but must be explicit.
+- **No hardware shared-data bypass / no pin shortcut:** `tlb_pin` gives a
+  physical pointer for kernel/DMA, not a fast CPU access path;
+  `sys_vread`/`sys_vwrite` only help apps that explicitly bulk-copy VRAM
+  into local buffers, which generic compiled library code does not do.
+- **Auto-VA allocator and fixed range:** `find_free_va_l` starts at
+  `window_base` and reserves only the top 1 MB SHM; a library fixed range
+  must be reserved/mapped before app `mmap`, and app `MAP_FIXED` could
+  alias it unless the kernel rejects fixed overlaps. Each process's VMA
+  table is limited (85 VMAs, in PSRAM), L2 tables 256 in PSRAM (one L2
+  table per 1 MB VA range per process); one library data range per 1 MB
+  chunk keeps this small.
+
+## 8.4 A `TLB_MAP_GLOBAL` variant for explicitly shared state
+
+For completeness, the SMMU can also map data in the **global ASID-0
+space** (`TLB_MAP_GLOBAL`, or the existing `tlb_shm_open` region
+`0x6FF00000`–`0x6FFFFFFF`, 1 MB, 16 segments). A VMA in `G.global` is
+visible at the same VA to all processes (private ASID page-table lookups
+fall back to global PTEs when no private VMA/PTE matches). That gives one
+physical data copy shared by all apps, which is *not* normal C/C++
+shared-library semantics (globals would be shared between apps and need
+locking/atomics) and is limited to the 1 MB SHM window / global mapping
+policy. It is useful only for intentionally process-shared state/caches,
+not for per-process globals; the per-ASID private CoW mapping of 8.2 is
+the correct shared-library equivalent.
+
+## 8.5 What it would take to implement
+
+The core SMMU needs no new page-table algorithm; the existing
+`tlb_mmap_in`/`tlb_write`/CoW/demand-zero/space-destroy APIs already
+provide the mechanism. The OS/loader changes are analogous to, but smaller
+in toolchain scope than, the PIC global-code design:
+
+| Area | Change |
+|---|---|
+| Linker/loader | Link a shared library once at fixed flash code address and fixed VRAM data run addresses (`scl::reloc` extension or a new loader path); store relocated code + data template + fixed layout metadata in the global flash store entry; leave app-importing libs on per-app/per-slot path |
+| Store/cache | Global library code kind keyed without slot (files/CRCs/deps/OS build/ISA); initial data template in flash; pin while any slot process uses it; eviction/`lib rm` drops bound apps; `lib ls` lists fixed VA/data size; legacy `FK_LIBUNIT` remains for fallback/app-importing libs |
+| Process setup | Create/allocate `p->space` before mapping libraries (`proc_launch` currently calls `tlb_space_init` after `elf_load` linking); map fixed VMAs with `tlb_mmap_in(&p->space, fixed_va, ..., TLB_MAP_FIXED|... )`; patch `__unix_sys`/GOT words via `tlb_write`; reserve fixed VA range and reject/collide-check `MAP_FIXED`; update guest bridge/API initialization |
+| App linking | Resolve global library exports to fixed code/data VAs (same values in every slot); app's own code/data remain per slot; per-app libraries/app-importing libraries remain as today; C++ metadata fixed and shared |
+| Cleanup/unwind | `tlb_space_destroy` frees private pages; shared ARM exidx table registration/refcount (or per-process registration) and RISC-V frame-table registration lifetime for shared code; `lib_hdr` constructor/unwind/API header updates |
+| Validation/tests | Verify all relocation types for real libc/C++ objects; verify Thumb/RV instr emulator coverage; measure trap cost/page-in/swap on native and guest; keep all existing `--all`, host gate, `mux.py`, `test-shell.py` behavior; check SMMU frame checks/poison stats |
+
+This is still a substantial OS/store/loader change, but **no ARM/RISC-V
+PIC compiler/ABI or runtime reserve-register work** is required, and the
+existing non-PIC library toolchain/libraries (including prebuilt newlib,
+libm, libgcc, subject to relocation coverage) could be reused functionally.
+
+## 8.6 Cost comparison
+
+| Property | SMMU-aliased fixed-VA data | ARM PIC/GOT + `r10` (Section 6) | Current per-slot `scl::reloc` |
+|---|---|---|---|
+| One flash code copy across slots | Yes | Yes (with redesign) | No (up to 6 units) |
+| Private per-process library data | Yes: per-ASID CoW/demand-zero pages at same VA | Yes: direct PSRAM window per slot, GOT indirection | Yes: direct PSRAM window per slot |
+| Compiler flags / ABI changes | **None** (normal `-fno-pic` flags; both ISAs) | `-fPIC` single-pic-base/r10, reserved-register ABI across OS/runtime/supervisor | None |
+| Prebuilt newlib/libm/libgcc | Usable unchanged if relocations supported (but slow) | Must rebuild PIC + reserved-register runtime (or wrap) | Current per-slot objects work |
+| App-importing libraries | Keep per-app or add per-process GOT/callbacks | GOT per slot handles imports | Linked with app |
+| C++ RTTI/typeinfo addresses | Fixed VAs, shared template; conceptually simpler | Needs canonical/global vs per-slot metadata handling | Per-slot linked works |
+| Native writable-global access | **~2.1 µs trap per access** (+ page-in/swap) | Extra GOT load + direct PSRAM data access (no trap) | Direct PSRAM/SRAM; fastest |
+| Guest writable-global access | Guest trap + mailbox RPC + Core0 emulation per access (very slow) | Guest ABI/runtime changes | Direct PSRAM/SRAM per guest task |
+| Memory per process | Frames for touched library pages; swap when dirty; PSRAM page tables; one shared flash template | 64 KB direct PSRAM window per slot + GOT/data | 64 KB direct PSRAM window per slot + data |
+| Code/constants/stack speed | Normal flash/direct speed (no traps) | Normal flash/direct speed | Normal flash/direct speed |
+| Implementation effort | Loader/store/space ordering + fixed-VA mapping; no toolchain rebuild | Loader GOT + ABI/runtime/supervisor/toolchain rebuild | Existing |
+
+## 8.7 Verdict and when to use it
+
+**Technically yes:** the actual `libtlb_smmu` implements per-space page
+tables, ASIDs, fixed-address `tlb_mmap_in`, lazy demand zeroing and
+copy-on-write from a direct template, plus explicit-space `tlb_write` and
+space teardown. That is enough to give a shared library one code copy with
+per-process private data at identical virtual addresses, using non-PIC
+code on both ARM and RISC-V and even prebuilt libraries. It is a genuine
+"real shared library" technique rather than a per-slot relink hack, and it
+does not need SCL `scl::static` or a PIC ABI.
+
+**But it is not a general replacement for direct memory/PIC:**
+
+- every access to a library's writable data/GOT traps in software
+  (~2.1 µs native best case; page faults/evictions/swap make it much
+  worse; guests add RPC), so hot stateful libraries and libc/printf/C++
+  exception-heavy paths are impractical;
+- code still cannot execute from VRAM;
+- it consumes SRAM frames/PSRAM swap and adds page-table/VMA bookkeeping;
+- app-importing libraries need per-app handling or a GOT layer.
+
+Where it makes sense to prototype or use:
+
+1. **Cold/state-light shared libraries** used by several slots/apps
+   (configuration, plugin logic, infrequent control paths) where one code
+   copy and simple linking matter more than per-access speed: functions
+   using only stack, constants and direct code/rodata run at normal speed;
+   only their few static data accesses pay the trap.
+2. **A compatibility/reference implementation** to prove "real shared
+   libraries" on both ISAs without changing compiler ABI, perhaps with a
+   tiny library and two slots on the board, measuring actual trap cost.
+3. **Mixed workloads:** keep hot/stateful libraries on the current
+   per-slot path or PIC, and build selected cold libraries in the fixed-VA
+   SMMU flavor (with a flavor marker in the store/dispatch, like Section
+   7.7).
+
+Do **not** use it for `libc-*.lib`, `m-*.lib`, `printf`, `new`/`delete` or
+C++ exception-heavy libraries as a performance solution, and do not
+replace the current default until measurements/prototypes show a real
+benefit. It is the only SMMU-based route that yields actual same-VA
+private shared-library semantics; its cost is the software-emulated trap
+on every writable-data access, not a lack of page-table functionality.
+
+# 9. What does *not* work well or remains unproven
 
 - **`scl::static` as-is**: wrong memory model, hosted containers,
   ARM/ET_DYN only, patches main's GOT/`_reloc`, no slots or guests.
@@ -1337,8 +1687,10 @@ GOT/PLT implementation.
   GP-small-data/context-style rewrite, Section 7) is required; not a
   simple SCL loader task. The RISC-V library version can still be built
   per-slot or as context-pointer code without changing the ARM version.
-- **SMMU/VRAM same-VA data**: trap cost makes it unusable for GOT/globals;
-  code cannot execute from VRAM.
+- **SMMU/VRAM same-VA data**: functionally real shared libraries are
+  possible with the actual SMMU (Section 8), but trap cost makes them
+  unusable for hot/GOT/day-to-day globals; code cannot execute from VRAM.
+  Use only for cold/state-light libraries or compatibility experiments.
 - **Prebuilt newlib/libm/libgcc**: cannot be made PIC/reserved-register
   by changing only the library source Makefile; rebuilding toolchain
   libraries (or keeping those libraries per-slot) is mandatory.
@@ -1359,7 +1711,7 @@ GOT/PLT implementation.
   non-PIC path); do not assume all `.lib` files can automatically switch
   to the shared flavor.
 
-# 9. Suggested work if the experiment is pursued
+# 10. Suggested work if the experiment is pursued
 
 A staged plan minimises risk and produces useful go/no-go evidence:
 
@@ -1412,6 +1764,16 @@ A staged plan minimises risk and produces useful go/no-go evidence:
    version and a RISC-V per-slot (or context-pointer) version in the same
    OS build, then both shared versions if the RISC-V ABI is implemented;
    check `lib ls`, `lib rm`, flash-store keys and guest paths.
+10. **Optional SMMU-aliased fixed-VA prototype (Section 8).** Before any
+    large change, try a tiny self-contained non-PIC library with one or
+    two writable globals and no app imports: link it once with code at a
+    fixed flash extent and data at fixed VRAM VAs; in `proc_launch`, after
+    `tlb_space_init`, map `.data` via `tlb_mmap_in(... TLB_MAP_FIXED |
+    TLB_MAP_PRIVATE | TLB_MAP_DIRECT, template)` and `.bss` via
+    `TLB_MAP_ANON|PRIVATE|FIXED`; patch `__unix_sys` with `tlb_write`;
+    run two slots on both roots and measure accesses/guest cost. Use this
+    only to validate cold/state-light viability; do not move libc/hot
+    libraries onto this path without measurements.
 
 Acceptance tests for any future implementation should include: two slots
 running the same library concurrently with different globals; a library
@@ -1420,11 +1782,13 @@ OS/runtime into a library; constructors/destructors order; C++ vtables,
 RTTI and exceptions; hard-float calls (ARM); ARM guest on the RISC-V root
 and RISC-V guest on the ARM root; cache hit/miss/eviction/`lib rm`; flash
 write only at code provisioning; and a size/performance comparison against
-the current per-slot units. Test the ARM and RISC-V versions for their own
-chosen PIC/legacy flavors. All board runs remain the user's test step; this
-analysis made no runtime changes and ran only host toolchain checks.
+the current per-slot units. For the SMMU-aliased variant also measure
+native trap cost, guest RPC cost, page-in/swap and SRAM-frame pressure.
+Test the ARM and RISC-V versions for their own chosen PIC/legacy flavors.
+All board runs remain the user's test step; this analysis made no runtime
+changes and ran only host toolchain checks.
 
-# 10. Decision summary
+# 11. Decision summary
 
 | Question | Decision / recommendation |
 |---|---|
@@ -1433,7 +1797,8 @@ analysis made no runtime changes and ran only host toolchain checks.
 | Can ARM do it later? | **Yes, with a designed ABI and loader/store change**: single-pic-base `r10` (or `r9`), slot-wide GOT base with fixed offsets/monolithic bundle, extended `scl::reloc`/new loader, fixed-register invariant across OS/runtime/supervisor, per-slot GOT/data relocation, careful C++ metadata |
 | Can RISC-V do it now? | **Not with the stock toolchain/standard PIC.** A separate RISC-V version can use: (A) a custom base-register GOT ABI (compiler/rewriter + rebuilt runtime; matches ARM capability), (B) limited `gp` small-data (±2 KB; not libc/general), (C) explicit context-pointer/stateless code (works today; source contract), or (D) stay per-slot (current model) |
 | Two versions with different PIC methods? | **Yes.** `name-arm.lib` and `name-riscv.lib` are already independent builds; each ISA can have its own flags/loader/flash entry/register convention. Mark the flavor in each library (e.g. ELF note + store key) if PIC and legacy per-slot flavors coexist, and dispatch by `e_machine` + flavor. Code is still shared only within the same ISA/version/root build, never across ARM and RISC-V |
-| Does the SMMU help? | **No** for code/GOT; VRAM is software-emulated for data only and every access traps (~2 µs) |
+| Does the SMMU help? | **Yes, functionally, via a separate technique; no for speed.** VRAM is software-emulated for data only and code cannot run there. But the real per-ASID `tlb_space_t`/`tlb_mmap_in` CoW implementation can map fixed library data VAs to private frames in every slot (Section 8), allowing non-PIC code to be linked once on both ISAs. Every writable-data access traps (~2.1 µs native TLB hit; guest RPC/more), so it is only for cold/state-light libraries or compatibility experiments, not libc/hot libraries |
 | Narrow alternative? | **Stateless/context-pointer libraries** (no writable globals, state passed by pointer) can share code on both ISAs after source/API changes, but that is not the general `.lib` model; on RISC-V it is the least invasive sharing option |
 | What must change if ARM pilot succeeds? | Build flags, loader relocation/GOT support, new global code store entry/key/pinning, export metadata, `lib_hdr_t`/guest mailbox, window/GOT budget, fixed-register runtime/supervisor rebuild, C++ exception/typeinfo policy, tests/benchmarks |
 | What must change for a RISC-V shared version? | For general libraries: custom base-register PIC ABI/codegen + relocation/loader plugin + rebuilt newlib/libm/libgcc + runtime/supervisor register preservation; for small/stateless libraries: context-pointer or GP-small-data contract and build/loader flavor marker |
+| What would the SMMU-aliased technique change? | Linker/store: one global link per library at fixed flash code + fixed VRAM data VAs and a shared read-only data template; loader: create/map fixed VMAs in `p->space` with `tlb_mmap_in(TLB_MAP_FIXED|PRIVATE|DIRECT/ANON)` and `tlb_write` patches after `tlb_space_init`; reserve fixed VA range; guest fixed `__unix_sys`/API pointer bridge; keep app-importing libs per-app; no PIC compiler/ABI change; performance measured before use |
