@@ -687,6 +687,7 @@ boot self-test runs first, up to 120 s), sends `mux on`, and draws:
 |---|---|
 | typing | goes to the **focused** window (highlighted border): to the shell, or to that app's `getc` |
 | `Ctrl-W` or `F2`, or a mouse click on a window | move the focus to the next / clicked window |
+| `PgUp` / `PgDn`, or the mouse wheel over a window | scroll that window's own scrollback (up to 500 lines; the title shows `[SCROLL n/max]`; new output stays anchored while scrolled up) |
 | `Ctrl-K` | remove the windows of apps that have ended |
 | left drag in a window | select text (reverse video); on release it is copied to the clipboard |
 | middle or right click on a window | paste the last text copied into that window |

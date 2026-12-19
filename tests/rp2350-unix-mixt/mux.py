@@ -20,7 +20,7 @@ Wire framing (ASCII-safe, atomic per uart::write() under RP2350 SIO spinlock):
     \\x1eI<ch><bytes>\\x1f         -> Keyboard input for App PTY <ch> (1..8)
 
 Modes:
-  ./mux.py [/dev/ttyACM0]                  # Dynamic split-screen TUI (Ctrl-W/F2/click focuses any window!)
+  ./mux.py [/dev/ttyACM0]                  # Dynamic split-screen TUI (Ctrl-W/F2/click focus; PgUp/PgDn/wheel scroll each pane!)
   ./mux.py --pty [--slots N] [/dev/ttyACM0]# Bidirectional Linux PTYs (/tmp/rp2350-root + tty1..N)
   ./mux.py --test [/dev/ttyACM0]           # Automated PTY + SHM + keyboard + kill hardware test
 """
@@ -651,10 +651,16 @@ class PaneBuf:
         self.lines: list[str] = [""]
         self.cur_col = 0
         self.max_lines = max_lines
+        # Per-pane scrollback: visual rows scrolled up from the live tail
+        # (0 = follow new output; >0 = viewing history, output stays anchored).
+        self.scroll = 0
+        self.max_scroll = 0
 
     def clear(self) -> None:
         self.lines = [""]
         self.cur_col = 0
+        self.scroll = 0
+        self.max_scroll = 0
 
     def feed(self, text: str) -> None:
         i = 0
@@ -687,6 +693,10 @@ class PaneBuf:
                 self.cur_col = 0
                 if len(self.lines) > self.max_lines:
                     self.lines = self.lines[-self.max_lines :]
+                if self.scroll:
+                    self.scroll += 1
+                    if self.scroll > self.max_lines:
+                        self.scroll = self.max_lines
             elif c == "\x08":
                 self.cur_col = max(0, self.cur_col - 1)
             elif c >= " " or c == "\t":
@@ -742,15 +752,6 @@ def draw_pane(
         return []
     border_attr = color_attr | (curses.A_BOLD if focused else 0)
     draw_box(win, border_attr)
-    win.attron(border_attr)
-    tag = (" [FOCUS]" if focused else "") + tag_extra
-    hdr = f" {buf.title}{tag} "
-    if len(hdr) > w - 4:
-        hdr = hdr[: w - 5] + " "
-    if len(hdr) < w - 2:
-        hdr_attr = (border_attr | curses.A_REVERSE) if focused else (color_attr | curses.A_BOLD)
-        win.addstr(0, 2, hdr, hdr_attr)
-    win.attroff(border_attr)
 
     inner_h = h - 2
     inner_w = w - 2
@@ -762,7 +763,25 @@ def draw_pane(
         else:
             for k in range(0, len(clean), inner_w):
                 vis.append((clean[k : k + inner_w], k > 0))
-    tail = vis[-inner_h:]
+    buf.max_scroll = max(0, len(vis) - inner_h)
+    if buf.scroll > buf.max_scroll:
+        buf.scroll = buf.max_scroll
+    if buf.scroll > 0:
+        end = max(inner_h, len(vis) - buf.scroll)
+        tail = vis[max(0, end - inner_h) : end]
+    else:
+        tail = vis[-inner_h:]
+
+    win.attron(border_attr)
+    scroll_tag = f" [SCROLL {buf.scroll}/{buf.max_scroll}]" if buf.scroll > 0 else ""
+    tag = (" [FOCUS]" if focused else "") + scroll_tag + tag_extra
+    hdr = f" {buf.title}{tag} "
+    if len(hdr) > w - 4:
+        hdr = hdr[: w - 5] + " "
+    if len(hdr) < w - 2:
+        hdr_attr = (border_attr | curses.A_REVERSE) if focused else (color_attr | curses.A_BOLD)
+        win.addstr(0, 2, hdr, hdr_attr)
+    win.attroff(border_attr)
     for row, (ln, _) in enumerate(tail):
         try:
             win.addnstr(1 + row, 1, ln, inner_w)
@@ -780,7 +799,7 @@ def draw_pane(
                 pass
     if focused and tail and sel is None:
         cy = 1 + len(tail) - 1
-        cx = 1 + min(buf.cur_col, inner_w - 1)
+        cx = 1 + (min(buf.cur_col, inner_w - 1) if buf.scroll == 0 else 0)
         try:
             win.move(cy, cx)
         except curses.error:
@@ -839,6 +858,7 @@ def paste_bytes(text: str) -> bytes:
 
 
 MOUSE_SGR_RE = re.compile(rb"\x1b\[<(\d+);(\d+);(\d+)([Mm])")
+PAGE_KEY_RE = re.compile(rb"\x1b\[([56])(?:;\d+)?~")
 # The terminal modes the TUI uses: mouse clicks (1000) and drags (1002),
 # SGR coordinates (1006), bracketed paste (2004).
 # First, a clean charset: G0 and G1 ASCII, G0 in use (SI), whatever raw
@@ -862,7 +882,7 @@ def run_tui(dev: str) -> int:
         sys.stderr.write("ERROR: board did not respond with its shell prompt / mux: ON\n")
         return 1
 
-    root_pane = PaneBuf("Root Shell (tty0) | Ctrl-W/click focus | drag: copy | mid/right-click: paste | Ctrl-K clear | Ctrl-] quit")
+    root_pane = PaneBuf("Root Shell (tty0) | Ctrl-W/click focus | PgUp/PgDn/wheel scroll | drag: copy | paste | Ctrl-K clear | Ctrl-] quit")
     root_pane.feed("RP2350-UnixLite Interactive Multi-Window Shell + Dynamic App PTYs\n")
     root_pane.feed("Try: exec case-arm.elf  (then Ctrl-W or click its window & type!)\n")
     root_pane.feed("     spawn prod-arm.elf cons-arm.elf  |  exec quiet-arm.elf  |  kill all\n")
@@ -942,6 +962,16 @@ def run_tui(dev: str) -> int:
                 focused_ch = 0
             else:
                 focused_ch = order[(order.index(focused_ch) + 1) % len(order)]
+
+        def scroll_pane(ch: int, delta: int) -> None:
+            nonlocal dirty
+            pb = root_pane if ch == 0 else app_panes.get(ch)
+            if pb is None:
+                return
+            new_scroll = max(0, min(pb.max_scroll, pb.scroll + delta))
+            if new_scroll != pb.scroll:
+                pb.scroll = new_scroll
+                dirty = True
 
         def render_all() -> None:
             nonlocal focused_ch
@@ -1128,6 +1158,10 @@ def run_tui(dev: str) -> int:
                         my = int(m.group(3)) - 1
                         press = m.group(4) == b"M"
                         pch = pane_at(mx, my)
+                        if (btn & 64) and press:  # wheel up/down over a pane
+                            target = pch if pch is not None else focused_ch
+                            scroll_pane(target, 3 if (btn & 3) == 0 else -3)
+                            return b""
                         if btn == 0 and press:  # left press
                             if pch is not None:
                                 if focused_ch != pch:
@@ -1163,6 +1197,15 @@ def run_tui(dev: str) -> int:
                         return b""
 
                     chb = MOUSE_SGR_RE.sub(_on_mouse, chb)
+
+                    def _on_page(m: re.Match) -> bytes:
+                        up = m.group(1) == b"5"
+                        pv = pane_view.get(focused_ch)
+                        page = max(1, (pv[2] - 1) if pv else 10)
+                        scroll_pane(focused_ch, page if up else -page)
+                        return b""
+
+                    chb = PAGE_KEY_RE.sub(_on_page, chb)
                     if chb and sel is not None:  # typing clears the selection
                         sel = None
                         dirty = True

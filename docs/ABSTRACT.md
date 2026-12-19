@@ -258,7 +258,8 @@ channels are completely decoupled from CPU count:
 
 - **Split-screen TUI (`./shell.sh --root arm --mux`):** left pane = shell,
   right stack = live app windows; switch keyboard focus with `Ctrl-W`, `F2`, or
-  mouse click; `Ctrl-K` clears exited panes; a mouse drag copies text
+  mouse click; `PgUp`/`PgDn` or the mouse wheel scrolls each pane's own
+  scrollback; `Ctrl-K` clears exited panes; a mouse drag copies text
   (OSC 52 / `wl-copy` / `xclip`), a middle or right click or the terminal's
   paste types it into a window, paced; `Ctrl-]` quits cleanly (sends
   `mux off`).
