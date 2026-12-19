@@ -4,10 +4,13 @@ A library is code that several apps share without each one linking it in.
 It is a file on the SD card, `name-arm.lib` or `name-riscv.lib`, next to
 the apps. An app uses a library by calling its functions or using its
 data: nothing else is declared. `exec` finds the libraries from the
-symbols, links them, and keeps them in the flash app store: one copy of
-a shared library per process slot, used by every app of the slot, and a
-library that calls back into the app linked with that app ("Shared
-libraries" below).
+symbols, links them, and keeps them in the flash app store. A shared
+library is either the classic per-slot unit (one copy per process slot) or,
+if it carries the `.unix_share` marker and only imports OS/supervisor and
+other marked libraries, a **globally shared SMMU-aliased fixed-VA
+library**: one code copy for every slot, its writable data at fixed
+virtual addresses mapped privately per process. A library that calls back
+into the app is linked with that app ("Shared libraries" below).
 
 ## What a library is
 
@@ -190,6 +193,53 @@ xpacks/.bin/riscv-none-elf-nm x-riscv.lib
   another library of the same ISA on the card; else `exec` names it
   (`unresolved import: ...`).
 
+**Globally shared fixed-VA flavor (`.unix_share`).** Add one marker to a
+self-contained library (one that imports no app symbols):
+
+```c
+__attribute__ ((section (".unix_share"), used))
+static const char marker[] = "unix-smmu-share-1";
+```
+
+`exec` detects the non-empty `.unix_share` ELF section (the linker scripts
+keep it) and links such a unit once as `FK_LIBSHARE`, not per slot:
+
+- its **code and read-only sections** are one copy in a flash extent, at a
+  fixed flash address, executed in place (never from VRAM);
+- its writable sections (`.data`, `.bss`, `.init_array`/`.fini_array`,
+  C++ metadata, a library `__unix_sys` word) are relocated at link time to
+  a fixed virtual address in the **SMMU fixed-library data window**
+  `0x6F000000`–`0x6FEFFFFF` (the 15 MB below the top 1 MB named SHM). The
+  initial data image is stored page-aligned and zero-padded in the extent;
+- each process that uses it maps that same fixed VA range in its own
+  `tlb_space_t` with `tlb_mmap_in(TLB_MAP_FIXED | TLB_MAP_PRIVATE |
+  TLB_MAP_DIRECT | TLB_MAP_LIB)` from the shared flash template, plus the
+  fixed `__unix_sys` page (0x6F000000) with `TLB_MAP_ANON`, and patches
+  that word with `tlb_write` (the OS table for a native app, the guest
+  supervisor's table for a guest);
+- writes are private copy-on-write pages; evictions swap dirty pages like
+  any VRAM page, and `tlb_space_destroy` frees them at exit;
+- `tlb_mmap_in` reserves the fixed window from the automatic VA allocator
+  and refuses fixed mappings in it unless the kernel's `TLB_MAP_LIB` flag
+  is set. Auto `mmap` still gets 240 MB of the 256 MB window; the fixed
+  15 MB is part of the same private per-process window when a share
+  library is used.
+
+Only units whose members are all shared and marked, and which import only
+from other such units, take this path. A library that imports from the app
+(and what depends on it), an unmarked library, or a marked library that
+imports a per-slot unit stays on the per-slot path. Without the flash app
+store (or when a step of the cache build fails) the marker is ignored and
+the library is linked per slot as before.
+
+`shc` in `libs/shared/shc.c` is the test library: a global `s_base = 7`
+and the functions `shc_sum`, `shc_bump`, `shc_addr`; `shx.c` checks its
+fixed data address and fresh per-process state. The cost is the SMMU trap
+for every writable-data access: code, branches and constants run at normal
+flash speed, but a function touching a global pays ~2.1 µs per access on
+the native core (worse for page faults/swap and guest RPCs). Use this
+flavor for cold/state-light libraries, not for libc or hot state.
+
 **Rules:**
 - No `main`, no crt0.
 - No thread-locals (`thread_local`, `__thread`): the loader has no TLS.
@@ -299,8 +349,12 @@ The closure is a graph: library A → B when A imports a name B defines.
   the app does) can't be shared: its code needs that app's addresses. It
   is linked **with the app**. So is every library that reaches one of
   those through the graph.
-- Every other library is **shared**: one copy per slot, used by every app
-  that runs in the slot.
+- Every other library is **shared**. An unmarked one (or one whose unit
+  imports a per-slot unit) gets one copy per slot, used by every app that
+  runs in the slot. A marked one (all members carry `.unix_share` and all
+  imported units are marked too) becomes one global `FK_LIBSHARE` entry:
+  one flash code copy and template for every slot, mapped at a fixed VRAM
+  data VA per process.
 - A **cycle** (c1 → c2 → cpp3 → c2) is one **unit**: its libraries are
   linked together and stored together. A library alone is a unit of one.
   Units are linked in dependency order: a unit after those it imports
@@ -315,15 +369,16 @@ copy per slot; `shq` imports from `shp`; `cbk` imports `app_cb` and
 
 ### The store
 
-With the flash app store (`new_app.md` §7.1), three kinds of entries take
+With the flash app store (`new_app.md` §7.1), four kinds of entries take
 part. Each is an extent with a header (`flash_obj_hdr`) and a directory
 entry (`flash_dir_ent`).
 
 | Kind | What | Key | Bound to |
 |---|---|---|---|
 | `FK_LIBFILE` (4) | a library file of the card, as it is | name, size, CRC32 | nothing (any OS build) |
-| `FK_LIBUNIT` (3) | a unit linked for one slot: code, sorted unwind table, export table, initial globals | CRC of its files (name, size, CRC), of the units it imports from (extent, generation), of the slot; the OS build | the slot (`reserved[0]` = slot + 1) |
-| `FK_APP` (1) | an app linked with its per-app libraries, against the slot's units | file, OS build | the slot if it uses units (`reserved[0]` = slot + 1); else any slot (0) |
+| `FK_LIBUNIT` (3) | a per-slot unit: code, sorted unwind table, export table, initial globals | CRC of its files (name, size, CRC), of the units it imports from (extent, generation), of the slot; the OS build | the slot (`reserved[0]` = slot + 1) |
+| `FK_LIBSHARE` (5) | a globally shared fixed-VA unit: one flash code copy, sorted unwind table, export table, page-aligned initial data template, fixed `share_va` | CRC of its files, of the units it imports from, build/ISA/`.unix_share` flavor; no slot | nothing (`reserved[0]` = 0); pinned while any process maps it |
+| `FK_APP` (1) | an app linked with its per-app libraries, against the slot's units and/or global fixed-VA units | file, OS build | the slot if it uses per-slot units (`reserved[0]` = slot + 1); else any slot (0) |
 
 **Library files.** The first `exec` that looks at a library file copies it
 from the card into the store, in 512-byte reads; it prints `copying X to
@@ -346,26 +401,41 @@ prints `linking X for slot N in flash (...)`.
   file, a relinked dependency) drops the older copies, with what was
   linked against them.
 
+**Global fixed-VA units.** A marked unit is linked once without a slot
+(`FK_LIBSHARE`). Its extent holds code, export table and a page-aligned
+zero-padded data template. `share_va` is allocated page-aligned from
+`0x6F001000` upward inside the fixed window (0x6F000000 is the fixed
+`__unix_sys` word page), avoiding every live `FK_LIBSHARE` entry. The
+unit is in use while any active process has a reference to it; `lib rm`,
+eviction and cascade drops refuse to remove it then. Its key includes its
+dependencies' extents/generations, so changing a dependency relinks it.
+
 ![A slot's window and the store entries behind it](figures/shlib-layout.svg)
 
 **The app.** The app and its per-app libraries are linked as one group
-(SCL `load_split_set_no_init`, the app last), against the slot's units.
-Their code goes to the app's extent, their globals to the app's block of
-the PSRAM `Cache Data` area. The header records the units (extent,
-generation), each library file (name, size, CRC) and the constructor
-arrays in order.
+(SCL `load_split_set_no_init`, the app last), against the slot's units and
+global fixed-VA units. Their code goes to the app's extent, their globals
+to the app's block of the PSRAM `Cache Data` area (which also holds
+`lib_hdr_t` if the app has no per-slot unit). The header records the units
+(extent, generation), each library file (name, size, CRC), the constructor
+arrays in order and `has_lib_hdr`. An app whose units are all global
+fixed-VA units has a global cache entry (slot 0).
 
 **A hit** (`cache_lookup`, for this slot): same file and OS build, every
 unit still in the store, every library file unchanged. `exec` then:
 
-1. copies each unit's initial globals into its range of the window, and
-   zeroes the rest of the range;
+1. copies each per-slot unit's initial globals into its range of the
+   slot's window, and zeroes the rest; global fixed-VA units copy nothing
+   (their template stays in flash and is mapped copy-on-write at launch);
 2. copies the app's initial globals into its block;
-3. fills the window header (`lib_hdr_t`): `__unix_sys`, every library's
+3. fills the header (`lib_hdr_t`): `__unix_sys`, every library's
    constructor and destructor arrays (units first, dependencies first,
    then the per-app libraries), and each unit's unwind range;
-4. registers the units' unwind tables (native ARM; a guest's supervisor
-   reads them from the header).
+4. registers the units' unwind tables once per shared code base (native
+   ARM refcounts them; a guest's supervisor reads them from the header);
+5. at launch, after `tlb_space_init`, maps each global fixed-VA unit's
+   data range at its `share_va` from the flash template (private CoW) and
+   the `__unix_sys` page, writing the API table pointer with `tlb_write`.
 
 Each process starts with fresh globals in every library: the code is
 shared, the state is not.
@@ -399,7 +469,12 @@ The libraries' constructors run before the app's, a library after those
 it imports from (in a cycle, in the order found). At exit the app's
 destructors run, then the libraries' in reverse. A native app's are run
 by its thread; a guest's by its supervisor on Core 1 (`rv_sup`,
-`arm_sup`), which first writes its own API table into `__unix_sys`.
+`arm_sup`), which first writes its own API table into `__unix_sys`. For
+global fixed-VA libraries, `__unix_sys` is the fixed word at 0x6F000000
+in every process's space; Core 0 patches it at launch (the guest
+supervisor's table pointer is read from its image, as for an app). The
+constructor arrays of a fixed-VA library live at its fixed VA, so reading
+them is a VRAM access (trapped/emulated; guest supervisors forward it).
 `exit()` of `libc-arm.lib` / `libc-riscv.lib` (`__unix_exit`) ends the
 process the same way.
 
@@ -418,14 +493,14 @@ C++ exceptions cross libraries on both ISAs:
 ### lib ls, lib rm
 
 - **`lib ls`** lists the card's library files (with the number of store
-  entries made from each), the shared units per slot (code size, window
-  range, number of exports, files, `imports from other shared
-  libraries`), and the cached apps that use libraries (slot, number of
-  units, per-app libraries).
-- **`lib rm NAME`** drops every unit made from `NAME` and everything
-  linked against them (units and apps, in one directory write), and the
-  file's copy. It refuses if one of them is in use. The file stays on the
-  card (`rm` deletes it); the next `exec` copies and links it again.
+  entries made from each), the shared units per slot and the global
+  fixed-VA units (with fixed data VA and size), and the cached apps that
+  use libraries (slot, number of units, per-app libraries).
+- **`lib rm NAME`** drops every unit made from `NAME` (per-slot or global
+  fixed-VA) and everything linked against them (units and apps, in one
+  directory write), and the file's copy. It refuses if one of them is in
+  use. The file stays on the card (`rm` deletes it); the next `exec`
+  copies and links it again.
 
 ### Configuration
 
@@ -440,6 +515,7 @@ C++ exceptions cross libraries on both ISAs:
 | `kMaxLibFiles` | `main.cpp` | 24 | library files of one ISA looked at |
 | `LIB_HDR_MAX` | `guest_bridge.h` | 16 | constructor entries and unwind ranges in the header |
 | `LIB_MAX` | `cmake/seed-apps.py` | 1 MB | the largest `.lib` built into the image (`--all`, `--app`) |
+| `TLB_LIB_FIXED_BASE/SIZE` | `tlb_smmu/include/tlb_smmu/posix.h` | `0x6F000000`, 15 MB | fixed VA data window for global fixed-VA libraries; page 0 is the shared `__unix_sys` word; auto `mmap` skips it and only `TLB_MAP_LIB` may map in it |
 
 **SCL patch 0006** (`patches/SCL-shared-new/`) adds `ext_first` to
 `reloc::load_split_set_no_init()`: the caller's resolver (OS, units) is
@@ -449,10 +525,19 @@ nothing else defines.
 
 ### Limits
 
-- Units are per slot: a library used in 6 slots has up to 6 copies in
+- Per-slot units: a legacy library used in 6 slots has up to 6 copies in
   flash, one per slot, each with its own window range.
-- A library that imports from the app is linked again with each app that
-  uses it (it is in the app's extent).
+- Global fixed-VA libraries: one flash code copy and template for every
+  slot; per process data pages live in VRAM (fixed VA), so every writable
+  access traps (~2.1 µs native hit; guest trap + mailbox RPC) and touched
+  pages use SMMU frames/swap. Their initial data image must fit the 64 KB
+  slot window minus the 528-byte header (staging bound). Code still runs
+  from flash XIP; VRAM is data only.
+- The fixed VA window reduces the automatic `mmap` span by 15 MB (240 MB
+  auto + 15 MB fixed library data + 1 MB global SHM in the 256 MB window).
+- A library that imports from the app, or imports a per-slot unit, is
+  linked again per slot/app (it is in the app's extent or a per-slot
+  unit); the `.unix_share` marker is ignored for it.
 - The first `exec` after a library changed links its units again, and the
   apps that use them.
 - The same name in two library files: the first found is used. Keep
@@ -548,7 +633,7 @@ The shared-library tests (`libs/shared`, `libs/cbk`, this project's):
 |---|---|---|
 | `shp` | both | C++, a global object (constructor counts per process), virtual classes, `new`/`delete`: shared by `sa` and `sb` |
 | `shq` | both | C++, imports from `shp` (shared → shared) |
-| `shc` | both | C, a global initialised to 7 (fresh in each process) |
+| `shc` | both | C, a global initialised to 7 (fresh in each process); carries `.unix_share`, so one global fixed-VA entry per ISA |
 | `cbk` | both | imports `app_cb`, `app_tag` from the app and `shc_sum` from `shc`: linked with its app |
 | `libc-arm.lib`, `libc-riscv.lib` | both | newlib-nano ("newlib: libc-arm.lib, libc-riscv.lib") |
 
@@ -564,6 +649,7 @@ The test apps (`check.h`: each returns its number of failed checks):
 | `sa-arm.elf`, `-riscv.elf` | `sa.cpp` (shp, shq) | 6 |
 | `sb-arm.elf`, `-riscv.elf` | `sb.cpp` (shp, shc) | 5 |
 | `cb-arm.elf`, `-riscv.elf` | `cb.c` (cbk, shc) | 4 |
+| `shx-arm.elf`, `-riscv.elf` | `shx.c` (fixed-VA shc address, per-process state) | 4 |
 | `nl-arm.elf`, `-riscv.elf` | `nl.c` (libc-ISA.lib) | 8 |
 
 The expected values come from the sources, in each app's call order: they
@@ -571,7 +657,11 @@ were checked by building the same sources for the PC and running them. The
 boot self-test runs every test app on both roots, the root's natively and
 the other's as guests (3 checks each: exec, its checks pass, the app area
 is as before). The shared-library apps run twice each (linked, then a
-hit), and a check counts `shp`'s copies: at most one per slot.
+hit); checks count `shp`'s per-slot copies (at most one per slot) and
+`shc`'s global fixed-VA entries (one per ISA, fixed VA in the window, and
+a two-address-space test proving private pages and an unchanged flash
+template). The library test apps are 20 (`shx` added for the fixed-VA
+flavor), so `--all` seeds 92 files (58 `.elf` + 34 `.lib`).
 
 The C++ app's hard end (6 checks per ISA): `eh-cppeh-ehx-ISA.elf uncaught`
 throws from `cppeh` with no handler, `eh-cppeh-ehx-ISA.elf oom` takes

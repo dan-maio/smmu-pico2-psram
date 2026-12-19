@@ -2,7 +2,7 @@
 
 ## Current build categories
 
-This tree (`micro-os-tlb-smmu-elf-opt-dyn`) does **not** have the old
+This tree (`micro-os-tlb-smmu-elf-opt-dyn-share`) does **not** have the old
 `app_lib`/`lib_*_fixtures`/`math_lib` CMake rules. Current split:
 
 | Category | Built by | Output / use |
@@ -105,7 +105,7 @@ This tree (`micro-os-tlb-smmu-elf-opt-dyn`) does **not** have the old
   clean `/dev/shm/unixmixt_*` for SHM tests.
 - Current gate covers built-in apps, standalone apps, library fixtures
   and library test apps, solvers, and `shm_cpp` variants; expected
-  summary is all pass (verified 40 passed / 0 failed; read actual output).
+  summary is all pass (verified 41 passed / 0 failed; read actual output).
 
 ## 5. Verification snippets
 
@@ -142,8 +142,8 @@ grep -n 'SEED_NAPPS' build/arm/gen/seed_apps.h build/riscv/gen/seed_apps_rv.h
   plain shell input goes to root shell; timeout test
   `exec shm_cpp_cons-riscv.elf 150` then `kill`.
 - `--all` current baseline: 20 built-in apps + standalone/library files
-  = 56 `.elf` + 34 `.lib` = 90 seeded (`SEED_NAPPS 90`); image ends
-  currently ARM `0x102118BC`, RISC-V `0x10223120`; always update from
+  = 58 `.elf` + 34 `.lib` = 90 seeded (`SEED_NAPPS 90`); image ends
+  currently ARM `0x10219164`, RISC-V `0x1022A920`; always update from
   actual builds after changes and sweep docs/figures/PDFs.
 - Python syntax: `python3 -m py_compile <edited.py>`.
 - Diff check text files only:

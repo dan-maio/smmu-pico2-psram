@@ -146,6 +146,12 @@ find_free_va_l (tlb_space_t* sp, uint32_t need_len)
 
       while (cand + need_len >= cand && cand + need_len <= limit)
         {
+          /* Never auto-place in the fixed shared-library data window. */
+          if (cand < TLB_LIB_FIXED_END && cand + need_len > TLB_LIB_FIXED_BASE)
+            {
+              cand = TLB_LIB_FIXED_END;
+              continue;
+            }
           /* Find highest overlapping VMA end to skip past it in O(VMAS). */
           uint32_t next_jump = 0u;
           for (uint32_t i = 0u; i < sp->vma_hw; ++i)
@@ -236,6 +242,24 @@ tlb_mmap_in (tlb_space_t* sp_explicit, void* addr, size_t len, uint32_t prot,
     }
 
   if (va == 0u)
+    {
+      tlb_port_unlock (s);
+      return TLB_MAP_FAILED;
+    }
+
+  /* The fixed shared-library data window is reserved for TLB_MAP_LIB
+   * mappings only (TLB_MAP_FIXED by an app cannot alias it). */
+  const bool in_lib_win = va < TLB_LIB_FIXED_END && va + alen > TLB_LIB_FIXED_BASE;
+  if ((flags & TLB_MAP_LIB) != 0u)
+    {
+      if (va < TLB_LIB_FIXED_BASE || va + alen > TLB_LIB_FIXED_END
+          || va + alen < va)
+        {
+          tlb_port_unlock (s);
+          return TLB_MAP_FAILED;
+        }
+    }
+  else if (in_lib_win)
     {
       tlb_port_unlock (s);
       return TLB_MAP_FAILED;

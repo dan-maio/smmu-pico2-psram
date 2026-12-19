@@ -527,7 +527,7 @@ examples and library test apps of `tests/rp2350-unix-mixt/` (it runs their
 `make` itself):
 
 ```sh
-./shell.sh --root arm --all        # Installed apps (90: 56 .elf + 34 .lib)
+./shell.sh --root arm --all        # Installed apps (92: 58 .elf + 34 .lib)
 ```
 
 To make an app a built-in one compiled with the OS instead, add it to

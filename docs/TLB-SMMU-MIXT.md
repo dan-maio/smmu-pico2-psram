@@ -112,7 +112,7 @@ reset the probe's internal UART ring buffer automatically on open (Section 6.5.8
 | CMake preset → build folder | `arm` → `build/arm/` | `riscv` → `build/riscv/` |
 | ELF | `rp2350-unix-lite.elf` | `rp2350-unix-mixt-rv.elf` |
 | Boot self-test with the 20 built-in apps (board, 250 MHz) | **75/75 PASS** before steps 3–5 (`0` SD err, `32/32` frames free); steps 3–5 add 3 checks that need no other app | **75/75 PASS** before steps 3–5 (`0` SD err, `32/32` frames free); the same 3 checks added |
-| Boot self-test with all 56 apps and 34 libraries, `--all` (board, 250 MHz) | **308 checks** (307 pass and 1 skipped on the first boot of an image: the SRAM pool placement, the SRAM arena shared with the TLB frames, the frame checks and the PSRAM fallback, uosapi-arm, the growing heap, the flash code cache and data files, the µOS++ API, the 18 library test apps, the RISC-V ones as guests with `rv_sup`'s C++ runtime, a C++ app's hard end) | **304 checks** (300 pass and 4 skipped (no PSRAM heap area; the first-boot cache hit): cppdemo-arm, cppeh-arm and the ARM library test apps as guests with `arm_sup`'s C++ runtime; the native RISC-V C++ apps with the kernel's; the flash code cache and data files) |
+| Boot self-test with all 58 apps and 34 libraries, `--all` (board, 250 MHz) | **323 checks** (322 pass and 1 skipped on the first boot of an image: the SRAM pool placement, the SRAM arena shared with the TLB frames, the frame checks and the PSRAM fallback, uosapi-arm, the growing heap, the flash code cache and data files, the µOS++ API, the 20 library test apps, the RISC-V ones as guests with `rv_sup`'s C++ runtime, a C++ app's hard end) | **319 checks** (315 pass and 4 skipped (no PSRAM heap area; the first-boot cache hit): cppdemo-arm, cppeh-arm and the ARM library test apps as guests with `arm_sup`'s C++ runtime; the native RISC-V C++ apps with the kernel's; the flash code cache and data files) |
 | `mux.py --test` / `test-shell.py` (board) | PASS / 26 of 26 | PASS / 26 of 26 |
 
 Both roots share the guest mailbox at `0x2007F000` (1 KB) and the guest
@@ -405,7 +405,7 @@ build the apps into the image, and `main.cpp` writes them at every boot:
 
 ```sh
 ./shell.sh --root arm                                   # no app
-./shell.sh --root arm --all                             # all files (90: 56 .elf + 34 .lib)
+./shell.sh --root arm --all                             # all files (92: 58 .elf + 34 .lib)
 ./shell.sh --root arm --apps "hello-arm mat-arm mat-riscv"     # only these 3 built-in apps
 ./shell.sh --root riscv --app ../myapp-arm.elf              # only your app
 ./shell.sh --root arm --apps "hello-arm hello-riscv" --app ~/x/a-arm.elf --app ~/x/b-arm.elf

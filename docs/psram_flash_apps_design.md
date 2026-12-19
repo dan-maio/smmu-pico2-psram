@@ -36,7 +36,7 @@ itself (no probe needed), and Section 12 the questions still open.
 | Fact | Where |
 |---|---|
 | Both roots run the kernel from flash (XIP): `main` and `proc_spawn` are at `0x1000xxxx`; only `libtlb_smmu` is copied to SRAM. (Some docs say the ARM root runs from SRAM: only true of the MMU code.) | `unix.ld`, `unix_rv.ld`; `nm` of both builds |
-| The kernel image takes about 2.07 MB of flash on the ARM root (`0x10000000`–`0x102118BC`, `--all`: 56 apps and 34 libraries built in, with the µOS++ export table; 2.14 MB on the RISC-V root, ending at `0x10223120`). OpenOCD's `program` erases only the sectors it writes, so flash above the image survives a reflash. | `objdump -h`; `shell.sh` (`program $ELF verify`) |
+| The kernel image takes about 2.10 MB of flash on the ARM root (`0x10000000`–`0x10219164`, `--all`: 58 apps and 34 libraries built in, with the µOS++ export table; 2.17 MB on the RISC-V root, ending at `0x1022A920`). OpenOCD's `program` erases only the sectors it writes, so flash above the image survives a reflash. | `objdump -h`; `shell.sh` (`program $ELF verify`) |
 | PSRAM (8 MB, QMI chip select 1) is mapped at `0x11000000` (cached) and `0x15000000` (uncached). Used today: 0–512 KB the L2 page tables (cached alias), 1–1.5 MB the library data windows (`docs/libraries.md`), on the ARM root 1.5–2.5 MB the apps' heap area, then the swap tier to 8 MB (5.5 MB on ARM, 6.5 MB on RISC-V) (uncached alias, DMA; it was 1–8 MB, 7 MB, before the libraries). 512 KB–1 MB is the app area, which `sdbench` borrows a 64 KB block of. | `tlb_smmu/src/ports/rp2350_uos_smp.cpp` |
 | Apps run privileged (ARM: MPU with `PRIVDEFENA`; RISC-V: M-mode, PMP entry 1 is RWX for all memory). Code may run from PSRAM or flash without protection changes. | `tlb_mpu.c`, `tlb_pmp_rv.c` |
 | VRAM (`0x60000000`) is emulated: every load / store traps (about 2 µs). It can hold data but never code. | `tlb_emulate.c`, `tlb_emulate_rv.c` |
@@ -515,7 +515,10 @@ RISC-V 150 pass / 0 fail):
     write is not done and the app loads the usual way.
   The swap needs no extra lock: a page-in or page-out, its DMA included,
   runs under `tlb_port_lock` with interrupts masked.
-- **The app store** (12 MB at `0x10400000`): two directory copies of 16 KB
+- **The app store** (12 MB at `0x10400000`): besides `FK_APP`,
+  `FK_DATA`, `FK_LIBFILE` and per-slot `FK_LIBUNIT`, a marked
+  `.unix_share` library is one global `FK_LIBSHARE` entry (code + data
+  template + fixed VRAM data VA, `docs/libraries.md`): two directory copies of 16 KB
   (256 entries of 64 B; entry 0 is a superblock with a generation number).
   **Differs from Section 6.4:** every change (an entry added or dropped)
   writes the whole other copy, its superblock last, and the newer valid

@@ -117,7 +117,7 @@ Consequently:
 The raw `.lib` file is already one flash copy; what is duplicated is the
 **linked unit**. For a library used in all six slots there can be six
 units, each with its own code and its own export table. In the built-in
-test set (`--all`: 56 apps, 34 libraries) this is still well inside the
+test set (`--all`: 58 apps, 34 libraries) this is still well inside the
 12 MB app store, but the duplication is real and grows with the number of
 slots and large libraries. (`libc-arm.lib` alone is 215 KB as a file,
 about 122 KB of code and about 5 KB of globals.)
@@ -1431,7 +1431,9 @@ or a base register to indirect to per-slot addresses:
    `0x6FFFFFFF` reserved for `tlb_shm`). For example a dedicated
    `0x6F000000`–`0x6FEFFFFF` area (15 MB) or another reserved range below
    `0x6FF00000`; it must be reserved from the app auto-`mmap` allocator
-   and checked against `MAP_FIXED`.
+   and checked against `MAP_FIXED`. **Implemented as this default range
+   (`TLB_LIB_FIXED_BASE`/`SIZE`, `TLB_MAP_LIB`) in the sibling `-share`
+   copy; see 8.8.**
 2. Link the library **once** for:
    - a single fixed flash code/rodata address (the extent where the global
      code entry will be written), and
@@ -1674,6 +1676,71 @@ benefit. It is the only SMMU-based route that yields actual same-VA
 private shared-library semantics; its cost is the software-emulated trap
 on every writable-data access, not a lack of page-table functionality.
 
+## 8.8 Implemented in this tree
+
+The technique above is implemented in the sibling copy
+`micro-os-tlb-smmu-elf-opt-dyn-share/` (branch
+`micro-os-tlb-smmu-elf-opt-dyn-share`) on top of the dyn branch:
+
+- **SMMU fixed-VA window:** `tlb_smmu/include/tlb_smmu/posix.h` defines
+  `TLB_LIB_FIXED_BASE = 0x6F000000`, `TLB_LIB_FIXED_SIZE = 15 MB`,
+  `TLB_LIB_FIXED_END = 0x6FF00000` (below the 1 MB named SHM) and
+  `TLB_MAP_LIB` (bit 7). `tlb_vma.c` skips the range in the automatic
+  VA allocator (`find_free_va_l`) and `tlb_mmap_in` rejects mappings
+  overlapping it unless `TLB_MAP_LIB` is set (and then requires the range
+  to be inside the window). Page `0x6F000000` is the per-process
+  `__unix_sys` word; unit data starts at `0x6F001000`.
+- **Flavor marker:** `tests/rp2350-unix-lite/apps/app_elf.ld` and
+  `app_elf_eh.ld` keep a non-empty `.unix_share` section. The loader
+  (`elf_has_section`, `lib_scan`'s `share[]`/`unit_share[]`) marks a unit
+  for the fixed-VA path only when all its members are shared, marked,
+  and every unit it imports from is marked too; app-importing or mixed
+  units stay on the per-slot path, and the marker is ignored without the
+  flash app store.
+- **Global store entry:** `flash_kind_t::FK_LIBSHARE` (5), `reserved[0] =
+  0`; `flash_obj_hdr` adds `share_va`, `share_bytes` and `has_lib_hdr`.
+  `unit_get` links a marked unit once with its code at a fixed flash
+  extent address and its data at `share_va` (allocated page-aligned by
+  `share_va_alloc`, avoiding live entries), stores the page-aligned
+  zero-padded initial data template in the extent and the export table
+  with fixed addresses. Constructor/finalizer arrays in the header are
+  absolute fixed VAs. The key includes member CRCs, dependency
+  extents/generations, ISA, build id and the share flavor (no slot).
+- **Process mapping:** `cache_setup` records the unit refs and adds the
+  constructors/unwind ranges to `lib_hdr_t`; a cache entry whose only
+  shared units are `FK_LIBSHARE` is global (`slot = 0`), with its header
+  in the app's globals block when it has no per-slot unit. After
+  `tlb_space_init`, `share_map_process` maps each unit's fixed data range
+  with `tlb_mmap_in(&p->space, share_va, share_bytes, TLB_PROT_RW,
+  TLB_MAP_FIXED | TLB_MAP_PRIVATE | TLB_MAP_DIRECT | TLB_MAP_LIB,
+  template)`, maps the `__unix_sys` page with `TLB_MAP_ANON`, and writes
+  the API table pointer with `tlb_write` (the OS table for a native app;
+  `guest_sup_word(GUEST_SUP_API_PTR)` for a guest). `share_busy` keeps a
+  unit while any process refs it; `tlb_space_destroy` releases its
+  frames/swap/VMAs; `share_unref_all` releases refcounted ARM exidx
+  registrations; `lib ls`, `lib rm`, eviction and drop cascades include
+  the new kind.
+- **Fixtures and tests:** `tests/rp2350-unix-mixt/libs/shared/shc.c`
+  carries the marker and exports `shc_sum`, `shc_bump`, `shc_addr`;
+  `libs/shx.c` checks the fixed address and fresh state. The boot
+  self-test runs `shx-arm.elf`/`shx-riscv.elf` and `sb`/`cb` (mixed
+  legacy + fixed-VA and per-app + fixed-VA), checks that `shc` has one
+  global entry per ISA with a valid fixed VA and that apps using only
+  fixed-VA units cache globally, and maps one shared unit in two fresh
+  `tlb_space_t`s to prove private writes and an unchanged flash template.
+  The host portability gate (`make -C tests/rp2350-unix-mixt/host test`)
+  passes 41/41; both `arm` and `riscv` CMake presets build. No board
+  timing run was made in this copy.
+
+**Remaining limits in this implementation:** the initial data image of
+a marked unit must fit the 64 KB slot window minus the 528-byte header
+(staging buffer); `.init_array`/`.fini_array` live at fixed VRAM VAs (so
+supervisors read them through trapped accesses); a marked library that
+imports from a legacy per-slot unit is downgraded to per-slot as a unit;
+and no hot/big library (`libc`, libm, C++ exception-heavy code) has been
+converted or benchmarked on the board yet. The performance limits of
+8.3 and 8.6 still apply unchanged.
+
 # 9. What does *not* work well or remains unproven
 
 - **`scl::static` as-is**: wrong memory model, hosted containers,
@@ -1773,7 +1840,10 @@ A staged plan minimises risk and produces useful go/no-go evidence:
     `TLB_MAP_ANON|PRIVATE|FIXED`; patch `__unix_sys` with `tlb_write`;
     run two slots on both roots and measure accesses/guest cost. Use this
     only to validate cold/state-light viability; do not move libc/hot
-    libraries onto this path without measurements.
+    libraries onto this path without measurements. **Implemented in the
+    sibling `-share` copy with the `.unix_share` marker, `FK_LIBSHARE`
+    global store entry, fixed-VA mapping and tests; see 8.8 (host/build
+    verified, board timing still to be measured).**
 
 Acceptance tests for any future implementation should include: two slots
 running the same library concurrently with different globals; a library
@@ -1801,4 +1871,4 @@ changes and ran only host toolchain checks.
 | Narrow alternative? | **Stateless/context-pointer libraries** (no writable globals, state passed by pointer) can share code on both ISAs after source/API changes, but that is not the general `.lib` model; on RISC-V it is the least invasive sharing option |
 | What must change if ARM pilot succeeds? | Build flags, loader relocation/GOT support, new global code store entry/key/pinning, export metadata, `lib_hdr_t`/guest mailbox, window/GOT budget, fixed-register runtime/supervisor rebuild, C++ exception/typeinfo policy, tests/benchmarks |
 | What must change for a RISC-V shared version? | For general libraries: custom base-register PIC ABI/codegen + relocation/loader plugin + rebuilt newlib/libm/libgcc + runtime/supervisor register preservation; for small/stateless libraries: context-pointer or GP-small-data contract and build/loader flavor marker |
-| What would the SMMU-aliased technique change? | Linker/store: one global link per library at fixed flash code + fixed VRAM data VAs and a shared read-only data template; loader: create/map fixed VMAs in `p->space` with `tlb_mmap_in(TLB_MAP_FIXED|PRIVATE|DIRECT/ANON)` and `tlb_write` patches after `tlb_space_init`; reserve fixed VA range; guest fixed `__unix_sys`/API pointer bridge; keep app-importing libs per-app; no PIC compiler/ABI change; performance measured before use |
+| What would the SMMU-aliased technique change? | Linker/store: one global link per library at fixed flash code + fixed VRAM data VAs and a shared read-only data template; loader: create/map fixed VMAs in `p->space` with `tlb_mmap_in(TLB_MAP_FIXED|PRIVATE|DIRECT/ANON)` and `tlb_write` patches after `tlb_space_init`; reserve fixed VA range; guest fixed `__unix_sys`/API pointer bridge; keep app-importing libs per-app; no PIC compiler/ABI change; performance measured before use. **Status in the sibling `-share` copy: implemented for marked cold/state-light libraries (`FK_LIBSHARE`, `TLB_MAP_LIB`, `.unix_share`, tests); see 8.8** |

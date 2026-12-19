@@ -353,7 +353,7 @@ def main():
                             markers=("16MB OK",), expect_rc=0xD01 & 0xFF))
 
     # library test apps
-    for name in ("myl", "pc", "cyc", "eh", "sh", "sa", "sb", "cb", "nl"):
+    for name in ("myl", "pc", "cyc", "eh", "sh", "sa", "sb", "cb", "shx", "nl"):
         record(run(bin_dir, run_dir, name, expect_rc=0,
                    markers=("0 check(s) failed",)))
 

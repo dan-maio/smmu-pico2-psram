@@ -29,6 +29,9 @@ SECTIONS {
     .ARM.exidx : {
         *(.ARM.exidx .ARM.exidx.*)
     }
+    .unix_share : {
+        KEEP(*(.unix_share))
+    }
     .init_array : {
         KEEP(*(SORT(.init_array.*)))
         KEEP(*(.init_array))

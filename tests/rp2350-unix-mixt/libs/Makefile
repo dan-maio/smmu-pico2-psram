@@ -41,6 +41,7 @@
 #   sa-{arm,riscv}.elf           sa.cpp  (C++ app, two C++ libraries)
 #   sb-{arm,riscv}.elf           sb.cpp  (C++ app, shp and a C library)
 #   cb-{arm,riscv}.elf           cb.c    (a library importing from the app)
+#   shx-{arm,riscv}.elf          shx.c   (SMMU fixed-VA shared shc, per-process state)
 #   nl-{arm,riscv}.elf           nl.c    (newlib, without libunix)
 #
 # Every library and test app is built for both ISAs. The C++ runtime is the
@@ -89,7 +90,7 @@ ARM_CXX_LIBS = $(addsuffix -arm.lib,$(CXX_LIBS) $(EH_LIBS))
 RV_C_LIBS    = $(addsuffix -riscv.lib,$(C_LIBS))
 RV_CXX_LIBS_ = $(addsuffix -riscv.lib,$(CXX_LIBS))
 RV_EH_LIBS   = $(addsuffix -riscv.lib,$(EH_LIBS))
-C_TESTS      = myl-fmif-myl1-myl2 pc-prov-cons cyc-fmif-c1-c2-cpp3 eh-cppeh-ehx sh-cppsh cb
+C_TESTS      = myl-fmif-myl1-myl2 pc-prov-cons cyc-fmif-c1-c2-cpp3 eh-cppeh-ehx sh-cppsh cb shx
 CXX_TESTS    = sa sb
 ARM_TESTS    = $(addsuffix -arm.elf,$(C_TESTS))
 ARM_CXX_TESTS = $(addsuffix -arm.elf,$(CXX_TESTS))

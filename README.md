@@ -34,8 +34,12 @@ Core 1. C++ apps of both ISAs (globals, `new`/`delete`, exceptions, RTTI)
 run on both roots: the C++ runtime is in each root's kernel for native
 apps, in `arm_sup` for ARM guests and in `rv_sup` for RISC-V guests
 (`docs/cpp_apps_design.md`, `docs/elf_combinations.md`). Libraries are
-shared per process slot from flash, and all of newlib is one library per
-ISA (`libc-arm.lib`, `libc-riscv.lib`; `docs/libraries.md`).
+shared per process slot from flash, and a self-contained library carrying
+the `.unix_share` marker is a **globally shared SMMU-aliased fixed-VA
+library**: one flash code copy for every slot, writable data at fixed VRAM
+virtual addresses mapped copy-on-write per process (`shc`, `shx` in
+`libs/`; `docs/libraries.md`, `PIC.md` section 8.8). All of newlib is one
+library per ISA (`libc-arm.lib`, `libc-riscv.lib`; `docs/libraries.md`).
 It is a self-contained, portable copy of **RP2350-UnixMixt**, the OS of
 `mmu/tlb_smmu/tests/rp2350-unix-mixt` in the original tree. It runs on µOS++ IIIe SMP with
 the software MMU library `libtlb_smmu`, and is built with CMake. One set of
@@ -551,7 +555,7 @@ is tested with about 45 KB. Spend that margin with care.
 | `lib_area_kb` | yes, at most 4096 | must hold `max_procs × lib_window_kb`. Every KB comes off the PSRAM swap tier (8 MB − 1 MB − `lib_area_kb`). `main.cpp` names the swap size for 512 only (`PSRAM_SWAP_MB_STR`): another value stops the build there, add its text |
 | `flash_base` | **no** | the hardware's XIP address |
 | `flash_mb` | only to match the chip | 16 MB on this board. `free` and the flash writer (steps 3–5) use it; a value bigger than the chip would write past it. The build does not know the chip |
-| `app_store_base`, `app_store_mb` | with care | must stay above the kernel image (the link checks it): the image ends at 2,118 KB (ARM, with the µOS++ export table) and 2,188 KB (RISC-V) with `--all` (56 apps and 34 libraries; `libc-riscv.lib` alone is 548 KB), and on the ARM root `rv_sup`'s flash part takes the 64 KB at `0x103F0000`, so the 4 MB base leaves room. Moving or shrinking it loses what is stored there: cached code is rebuilt at the next `exec`, data files are gone |
+| `app_store_base`, `app_store_mb` | with care | must stay above the kernel image (the link checks it): the image ends at 2,148 KB (ARM, with the µOS++ export table) and 2,217 KB (RISC-V) with `--all` (58 apps and 34 libraries; `libc-riscv.lib` alone is 548 KB), and on the ARM root `rv_sup`'s flash part takes the 64 KB at `0x103F0000`, so the 4 MB base leaves room. Moving or shrinking it loses what is stored there: cached code is rebuilt at the next `exec`, data files are gone |
 
 **What the file does not set.** These are fixed in the code and the
 linker scripts, not in `os_config.json`: the PSRAM map (L2 tables
@@ -561,7 +565,7 @@ the mailbox (`0x2007A000` / `0x2007C000` up; `rv_sup`'s flash part at `0x103F000
 
 **After a change:** build both roots (`cmake --build --preset arm`,
 `--preset riscv`), which runs the three checks, then the boot self-test
-(`./shell.sh --root arm --all`: 304 checks, 0 fail; `--root riscv`: 300) and `--test` on the board.
+(`./shell.sh --root arm --all`: 319 checks, 0 fail; `--root riscv`: 315) and `--test` on the board.
 
 ## 6.7 What a build leaves
 
@@ -646,7 +650,7 @@ image is byte-identical whatever folder the project is in.
 
   | Image | ARM root | RISC-V root |
   |---|---|---|
-  | `--all` (56 apps + 34 libraries; `--test` implies it) | 306 (305 and 1 skipped on the first boot of an image) | 302 (298 and 4 skipped: the PSRAM heap and the PSRAM fallback, which the RISC-V root doesn't have, and on the first boot the flash-cache hit) |
+  | `--all` (58 apps + 34 libraries; `--test` implies it) | 321 (320 and 1 skipped on the first boot of an image) | 317 (313 and 4 skipped: the PSRAM heap and the PSRAM fallback, which the RISC-V root doesn't have, and on the first boot the flash-cache hit) |
   | 20 built-in apps (`--apps all`) | 84, 31 skipped (expected) | 81, 27 skipped |
   | no apps (the default) | 20, 75 skipped | 17, 71 skipped |
 
@@ -656,8 +660,8 @@ image is byte-identical whatever folder the project is in.
   `--all` (`calc-arm.elf`, the `pc-prov-cons` libraries, `fmap-ISA.elf`,
   `insram-ISA.elf`, `big-ISA.elf`).
 
-  Each app or library file adds one install check. Each of the 18 library
-  test apps (9 per ISA, `docs/libraries.md`; on both roots, the other
+  Each app or library file adds one install check. Each of the 20 library
+  test apps (10 per ISA, `docs/libraries.md`; on both roots, the other
   ISA's as guests) has 3 checks per run; `sa`, `sb`, `cb` and `nl` run
   twice (the second time from what the first linked into flash), skipped when the app or one of its `.lib` files
   (a guest's math: `m-ISA.lib`) is not in the image. The 2 CPPDEMO checks and the 2 CPPEH
@@ -746,7 +750,7 @@ The result is printed as `[PASS]` / `[FAIL]` lines per check, then a summary.
 | Order | Test | What it checks |
 |---|---|---|
 | 1 | `mux.py --test` | It waits for the idle prompt (after a flash or a reset, the boot self-test runs first), then switches to framed mode (`mux on`). It checks that `exec` of the two-thread app returns at once, that `ps` and `kill` work (`cpus=0+1`), and that three apps at once (`spawn hello-arm.elf vmem-arm.elf <smp>`) each open and close a window. It also checks the cross-ISA shared-memory ring of `prod-arm.elf` / `cons-arm.elf` on `ipc0`, and `shm rm`. It checks that the headless `quiet-arm.elf` opens no window and writes `/XXX.TXT`, then the keyboard input of a window (`case-arm.elf`), and that `free` shows all frames free (`N/N`: 97/97 on ARM, 86/86 on RISC-V) and 0 SD errors. At the end it switches back with `mux off`. |
-| 2 | `test-shell.py` | Plain mode. It checks the shell commands: `help`, `uname`, `echo`, `ls`, then `write` / `cat` / `rm` on FAT32. Then the apps: `exec hello-arm.elf` and `wait` (exit `0x100` + ASID, `/HELLO.LOG`), `kill <smp>` (both cores), `spawn prod-arm.elf cons-arm.elf` with `shm` and `kill`, three apps with `kill all`. It also runs the portable C++ ARM-producer / RISC-V-consumer shared-memory loop example (`shm_cpp_prod-arm.elf` + `shm_cpp_cons-riscv.elf`, exits on `'x'` or `kill`) and its short-timeout reply, then `vtest` (16 MiB `new[]` / `delete[]` + 16 MiB `.vram_bss`), `ps`, `free`, an unknown command, and line editing (backspace, Left arrow, Up-arrow history). It also runs the 12 shared-library/multi-library test apps (`sa`, `sb`, `sh`, `cb`, `myl`, `pc` for both ISAs); `--mat` additionally runs `mat-arm.elf`, `mat-riscv.elf` and the native-root `smp_mat_cpp_*.elf` solver (slow). |
+| 2 | `test-shell.py` | Plain mode. It checks the shell commands: `help`, `uname`, `echo`, `ls`, then `write` / `cat` / `rm` on FAT32. Then the apps: `exec hello-arm.elf` and `wait` (exit `0x100` + ASID, `/HELLO.LOG`), `kill <smp>` (both cores), `spawn prod-arm.elf cons-arm.elf` with `shm` and `kill`, three apps with `kill all`. It also runs the portable C++ ARM-producer / RISC-V-consumer shared-memory loop example (`shm_cpp_prod-arm.elf` + `shm_cpp_cons-riscv.elf`, exits on `'x'` or `kill`) and its short-timeout reply, then `vtest` (16 MiB `new[]` / `delete[]` + 16 MiB `.vram_bss`), `ps`, `free`, an unknown command, and line editing (backspace, Left arrow, Up-arrow history). It also runs the 14 shared-library/multi-library test apps (`sa`, `sb`, `sh`, `cb`, `myl`, `pc` for both ISAs); `--mat` additionally runs `mat-arm.elf`, `mat-riscv.elf` and the native-root `smp_mat_cpp_*.elf` solver (slow). |
 
 Both tests use the ARM apps `hello-arm vmem-arm prod-arm cons-arm quiet-arm case-arm`, and the
 two-thread app `<smp>` native to the root: `smp-arm.elf` on the ARM root,
@@ -818,7 +822,7 @@ build the apps into the image, and `main.cpp` writes them at every boot:
 
 ```sh
 ./shell.sh --root arm                                   # no app
-./shell.sh --root arm --all                             # all files (90: 56 .elf + 34 .lib)
+./shell.sh --root arm --all                             # all files (92: 58 .elf + 34 .lib)
 ./shell.sh --root arm --apps "hello-arm mat-arm mat-riscv"     # only these 3 built-in apps
 ./shell.sh --root riscv --app ../myapp-arm.elf              # only your app
 ./shell.sh --root arm --apps "hello-arm hello-riscv" --app ~/x/a-arm.elf --app ~/x/b-arm.elf
@@ -828,7 +832,7 @@ build the apps into the image, and `main.cpp` writes them at every boot:
   standalone examples CALC (`calc-arm.elf`), OPER (`oper-arm.elf`, `oper-riscv.elf`),
   TPC (`tpc-arm.elf`, `tpc-riscv.elf`) and TPC-SPLIT (`tsnd-arm.elf`, `trcv-arm.elf`,
   `tsnd-riscv.elf`, `trcv-riscv.elf`), and the C++ apps CPPDEMO and CPPEH
-  (`cppdemo-arm.elf`, `cppeh-arm.elf`: native on the ARM root, guests with `arm_sup`'s C++ runtime on the RISC-V root), `uosapi-arm.elf` (the µOS++ API: ARM root only; on the RISC-V root it is installed but refused at `exec`), FMAP (`fmap-arm.elf`, `fmap-riscv.elf`: the flash data file calls), INSRAM (`insram-arm.elf`, `insram-riscv.elf`: `UNIX_CODE_IN_SRAM`), and BIG (`big-arm.elf`, `big-riscv.elf`: a big app): 38 apps in all, plus the 18 library test apps and 34 `.lib` fixtures. `shell.sh`
+  (`cppdemo-arm.elf`, `cppeh-arm.elf`: native on the ARM root, guests with `arm_sup`'s C++ runtime on the RISC-V root), `uosapi-arm.elf` (the µOS++ API: ARM root only; on the RISC-V root it is installed but refused at `exec`), FMAP (`fmap-arm.elf`, `fmap-riscv.elf`: the flash data file calls), INSRAM (`insram-arm.elf`, `insram-riscv.elf`: `UNIX_CODE_IN_SRAM`), and BIG (`big-arm.elf`, `big-riscv.elf`: a big app): 38 apps in all, plus the 20 library test apps and 34 `.lib` fixtures. `shell.sh`
   runs `make` in `tests/rp2350-unix-mixt/calc/`, `oper/`, `tpc/`,
   `tpc-split/`, `cppdemo/`, `cppeh/`, `uosapi/`, `fmap/`, `insram/` and `big/` first, then adds their `.ELF` files as with `--app`. Combined with `--app`, a file of the
   same name is refused as given twice.

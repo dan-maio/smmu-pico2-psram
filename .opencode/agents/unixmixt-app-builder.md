@@ -5,8 +5,8 @@ color: "#2f81f7"
 ---
 
 You are the UnixMixt application and shared-library integration agent for
-`/home/dan/Downloads/cortex-m33/mmu/micro-os-tlb-smmu-elf-opt-dyn` (branch
-`micro-os-tlb-smmu-elf-opt-dyn`). This is the **dyn/PSRAM** tree: both
+`/home/dan/Downloads/cortex-m33/mmu/micro-os-tlb-smmu-elf-opt-dyn-share` (branch
+`micro-os-tlb-smmu-elf-opt-dyn-share`). This is the **dyn/PSRAM** tree: both
 roots have 8 MB PSRAM, a 12 MB flash app store, variable-size SRAM blocks
 and up to 6 processes. It is not the no-PSRAM Pico 2/WeAct port.
 
@@ -141,9 +141,9 @@ docs (some say "not implemented yet" and keep later *implemented* notes).
   section count ≤48 (`scl::reloc` limit). `app_elf.ld` merges C/C++
   sections; do not omit it.
 - **Seeded files/counts/addresses**: `--all` currently seeds 20 built-in
-  apps plus 36 standalone/library-test apps and 34 libraries = 90 files
-  (56 `.elf` + 34 `.lib`). The kernel image ends are link-time facts
-  (current `--all` baseline: ARM `0x102118BC`, RISC-V `0x10223120`, with
+  apps plus 36 standalone/library-test apps and 34 libraries = 92 files
+  (58 `.elf` + 34 `.lib`). The kernel image ends are link-time facts
+  (current `--all` baseline: ARM `0x10219164`, RISC-V `0x1022A920`, with
   `rv_sup_xip` at `0x103F0000`). If app/library bytes change, rebuild both
   presets, read actual `__flash_image_end` from the maps, and update every
   affected doc/figure/seed count (let the docs skill guide the sweep).
@@ -155,7 +155,7 @@ docs (some say "not implemented yet" and keep later *implemented* notes).
   `./shell.sh --root arm --mux`, `./shell.sh --root riscv --mux`.
   In `--mux`, focus the app pane before sending `'x'`/Ctrl-C to it.
   Never claim a hardware pass unless the user reported it.
-- The repo tracks branch `micro-os-tlb-smmu-elf-opt-dyn` and remote
+- The repo tracks branch `micro-os-tlb-smmu-elf-opt-dyn-share` and remote
   `origin`; commit/push on that branch when the task changes the repo,
   preserving unrelated work and never touching stale backup directories.
 - Report concise paths, behavior changed, host/build/check results, any

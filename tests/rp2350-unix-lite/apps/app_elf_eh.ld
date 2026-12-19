@@ -22,6 +22,9 @@ SECTIONS {
     .eh_frame : {
         KEEP(*(.eh_frame))
     }
+    .unix_share : {
+        KEEP(*(.unix_share))
+    }
     .init_array : {
         KEEP(*(SORT(.init_array.*)))
         KEEP(*(.init_array))

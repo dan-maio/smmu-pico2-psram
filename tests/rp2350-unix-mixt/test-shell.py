@@ -336,6 +336,8 @@ def main() -> int:
             ("sh-cppsh-riscv.elf", "C++ library cppsh, new/delete/vtable (RISC-V)"),
             ("cb-arm.elf", "library cbk imports app + shared shc (ARM)"),
             ("cb-riscv.elf", "library cbk imports app + shared shc (RISC-V)"),
+            ("shx-arm.elf", "SMMU fixed-VA shared shc, per-process state (ARM)"),
+            ("shx-riscv.elf", "SMMU fixed-VA shared shc, per-process state (RISC-V)"),
             ("myl-fmif-myl1-myl2-arm.elf", "fmif + myl1 + myl2 constructors (ARM)"),
             ("myl-fmif-myl1-myl2-riscv.elf", "fmif + myl1 + myl2 constructors (RISC-V)"),
             ("pc-prov-cons-arm.elf", "cons -> prov library chain (ARM)"),

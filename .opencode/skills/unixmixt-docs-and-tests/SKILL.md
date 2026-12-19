@@ -6,8 +6,8 @@ description: "Keep RP2350-UnixMixt dyn documentation, figures, PDFs, seed/app/li
 # UnixMixt Documentation and Test Maintenance
 
 Repository:
-`/home/dan/Downloads/cortex-m33/mmu/micro-os-tlb-smmu-elf-opt-dyn`
-(branch `micro-os-tlb-smmu-elf-opt-dyn`). For OS/app changes also load
+`/home/dan/Downloads/cortex-m33/mmu/micro-os-tlb-smmu-elf-opt-dyn-share`
+(branch `micro-os-tlb-smmu-elf-opt-dyn-share`). For OS/app changes also load
 `unixmixt-dyn-dev` (and `unixmixt-portable-app` for apps/libraries).
 
 ## 1. Documentation map
@@ -61,10 +61,10 @@ before copying numbers.
    - app/library lists from `tests/rp2350-unix-mixt/libs/Makefile`,
      `cmake/guest-apps.cmake`, `shell.sh --all` list and README §7.7.
 3. Current baseline (verified 19 Dec 2026):
-   - 20 built-in apps; 34 libraries (17 per ISA); 18 library test apps;
-     `--all` seeds **56 `.elf` + 34 `.lib` = 90 files**
+   - 20 built-in apps; 34 libraries (17 per ISA); 20 library test apps;
+     `--all` seeds **58 `.elf` + 34 `.lib` = 92 files**
      (`SEED_NAPPS 90`).
-   - ARM image end `0x102118BC`; RISC-V `0x10223120`;
+   - ARM image end `0x10219164`; RISC-V `0x1022A920`;
      `rv_sup_xip` at `0x103F0000` size `0x8448` (33,864 B);
      `rv_sup.bin` 5,688 B; `arm_sup.bin` 19,008 B.
    - SRAM arena ARM 388 KB (97 frames) / RV 344 KB (86), floor 64 KB
@@ -72,12 +72,12 @@ before copying numbers.
      app area 512 KB; lib windows 512 KB (6×64 KB); PSRAM heap 1 MB ARM;
      swap 5.5/6.5 MB; app store 12 MB at `0x10400000`.
    - Boot self-test counts with `--all` are quoted in README/ABSTRACT
-     (~308 ARM / ~304 RISC-V, with first-boot skips varying); always
+     (~323 ARM / ~319 RISC-V, with first-boot skips varying); always
      record actual board output rather than assuming a hard count.
-   - Host gate currently 40 checks (verified 40 passed / 0 failed); run
+   - Host gate currently 41 checks (verified 41 passed / 0 failed); run
      and report actual summary line.
    - `test-shell.py` default covers shell/FAT32, apps, `shm_cpp` pair,
-     12 shared-library apps, line editing; `--mat` adds `mat-arm`,
+     14 shared-library apps, line editing; `--mat` adds `mat-arm`,
      `mat-riscv`, native `smp_mat_cpp`; exact count printed in summary.
 4. Do not silently change counts/paths in only one file: grep old values
    and update all affected docs, figure script, generated figures/PDFs.
@@ -168,7 +168,7 @@ cmake --preset riscv && cmake --build --preset riscv -j4
   `ipc0` at `0x6ff00000`, headless `/XXX.TXT`, keyboard `case`, free
   `N/N` 97/97 ARM or 86/86 RISC-V, SD errors 0) then `test-shell.py`
   (shell/FAT32, hello/wait, smp kill, prod+cons, `shm_cpp` pair/timeout,
-  vtest, ps/free, line editing, 12 shared-library apps; `--mat` adds 3
+  vtest, ps/free, line editing, 14 shared-library apps; `--mat` adds 3
   long solvers).
 - `shell.sh --test` automation can lose typed input during flash erase;
   do not type during cache fill/park (up to ~81 ms sector erase measured).
@@ -180,7 +180,7 @@ cmake --preset riscv && cmake --build --preset riscv -j4
 
 ## 5. Commit / release checks
 
-- Branch `micro-os-tlb-smmu-elf-opt-dyn`, remote `origin`; commit/push
+- Branch `micro-os-tlb-smmu-elf-opt-dyn-share`, remote `origin`; commit/push
   when task changes repo (follow user scope; do not push unrelated work).
 - Preserve unrelated modified files; never delete stale backup dirs like
   `tests/.../solver (copy 1)`.

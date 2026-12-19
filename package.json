@@ -1,5 +1,5 @@
 {
-  "name": "micro-os-tlb-smmu-elf-opt-dyn",
+  "name": "micro-os-tlb-smmu-elf-opt-dyn-share",
   "version": "0.0.0",
   "description": "RP2350-UnixMixt on µOS++ IIIe SMP and libtlb_smmu, built with CMake",
   "private": true,

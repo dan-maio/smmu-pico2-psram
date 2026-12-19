@@ -1,13 +1,13 @@
 ---
 name: "UnixMixt Dyn Development (PSRAM, Flash Store, Dynamic Memory)"
-description: "Work safely in RP2350-UnixMixt dyn (micro-os-tlb-smmu-elf-opt-dyn): two ARM/RISC-V roots, PSRAM app area/library windows/heap/swap, 16 MB flash and 12 MB app store/code cache/data files, dynamic SRAM arena and process memory learning, SCL reloc loader, guest supervisors, os_config.json, CMake presets, host portability gate, docs/figures/address bookkeeping and board tests. Use for any OS/kernel/loader/memory/flash/PSRAM/supervisor/build/script/doc change in this repository."
+description: "Work safely in RP2350-UnixMixt dyn (micro-os-tlb-smmu-elf-opt-dyn-share): two ARM/RISC-V roots, PSRAM app area/library windows/heap/swap, 16 MB flash and 12 MB app store/code cache/data files, dynamic SRAM arena and process memory learning, SCL reloc loader, guest supervisors, os_config.json, CMake presets, host portability gate, docs/figures/address bookkeeping and board tests. Use for any OS/kernel/loader/memory/flash/PSRAM/supervisor/build/script/doc change in this repository."
 ---
 
 # UnixMixt Dyn Development
 
 Use this skill for every change in
-`/home/dan/Downloads/cortex-m33/mmu/micro-os-tlb-smmu-elf-opt-dyn`
-(branch `micro-os-tlb-smmu-elf-opt-dyn`). For new apps/libraries also load
+`/home/dan/Downloads/cortex-m33/mmu/micro-os-tlb-smmu-elf-opt-dyn-share`
+(branch `micro-os-tlb-smmu-elf-opt-dyn-share`). For new apps/libraries also load
 `unixmixt-portable-app`; for docs/counts/PDFs/tests load
 `unixmixt-docs-and-tests`.
 
@@ -126,8 +126,15 @@ show older pool-derived numbers. Verify current values with `os_config.json`,
   initial globals image in extent), per-app libraries linked with app,
   cycles one unit, constructors/finalizers ordered, `lib ls`/`lib rm`.
   Newlib is `libc-arm.lib` / `libc-riscv.lib`; guest math `m-isa.lib`.
-  Current loader is non-PIC `scl::reloc`; see `docs/PIC.md` for PIC
-  possibilities and ARM/RISC-V two-version strategy.
+  A self-contained library marked with a `.unix_share` ELF section is a
+  global `FK_LIBSHARE` entry: one flash code copy and data template, fixed
+  data VA in `0x6F000000`–`0x6FEFFFFF` (`TLB_LIB_FIXED_BASE/SIZE`,
+  `TLB_MAP_LIB`), mapped copy-on-write per process after
+  `tlb_space_init`; `shc` is the test library, `shx` its test app; code
+  never runs from VRAM and every writable-data access traps. Current
+  loader is non-PIC `scl::reloc`; see `docs/PIC.md` (section 8.8 for the
+  implemented SMMU-aliased technique) for PIC possibilities and ARM/RISC-V
+  two-version strategy.
 - **Dynamic features implemented so far** (check annotations in
   `docs/dynamic_design.md` §10.5 and `main.cpp`):
   - `atexit` list on process heap, RISC-V unwind-table list on heap,
@@ -194,8 +201,8 @@ show older pool-derived numbers. Verify current values with `os_config.json`,
 - Source changes alter embedded seed arrays and can move image ends.
   Rebuild both presets; update every current address/count doc figure
   (see `unixmixt-docs-and-tests`).
-- Current `--all` baseline: 20 built-in apps, 56 `.elf` + 34 `.lib` = 90
-  seeded files, 18 library test apps, 34 libraries. Built-in list comes
+- Current `--all` baseline: 20 built-in apps, 58 `.elf` + 34 `.lib` = 90
+  seeded files, 20 library test apps, 34 libraries. Built-in list comes
   from `BUILTIN_APPS` in `cmake/guest-apps.cmake`; `--all` also builds
   standalone examples and `libs/`. Verify counts if adding/removing any.
 - `EXTRA_APPS`/seeded file max from `seed-apps.py --max` is current
@@ -223,7 +230,7 @@ show older pool-derived numbers. Verify current values with `os_config.json`,
   counts from `gen/seed_apps*.h`/README, `rv_sup_xip` size/address, then
   update all affected docs/figures/PDFs and grep old values.
 - Do not run `git diff --check` across binary PDFs; restrict to text.
-- Commit and push on branch `micro-os-tlb-smmu-elf-opt-dyn` (remote
+- Commit and push on branch `micro-os-tlb-smmu-elf-opt-dyn-share` (remote
   `origin`) when the task changes repo; preserve unrelated work and never
   delete stale backup dirs (e.g. `(copy 1)`).
 

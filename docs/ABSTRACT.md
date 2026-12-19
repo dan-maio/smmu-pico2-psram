@@ -35,7 +35,7 @@ flash, among them all of newlib (`libc-arm.lib`, `libc-riscv.lib`)
 | Virtual address window | 256 MB (`0x60000000`–`0x6FFFFFFF`), 4 KB pages | 255 MB private / ASID + 1 MB global SHM |
 | Page tables & Soft-TLB | 2-level demand `L1 → L2` (PSRAM) + per-core 32-entry 2-way ASID TLB | `~2.12 µs` TLB hit (`2.13×` vs 1-entry cache), `0 B` SRAM for L2 |
 | 3-tier memory backing | 64–388 KB SRAM cache (ARM; 64–344 KB RISC-V: the frames the process pool leaves) + **5.5 MB (ARM) / 6.5 MB (RISC-V) PSRAM DMA (125 MHz)** + **1 GB microSD** | PSRAM **56.3 / 44.9 MB/s** (ARM), **54.1 / 43.5 MB/s** (RV32); SD **3.44 MB/s** SPI1 (default) / **4.93 MB/s** opt-in PIO 4-bit SDIO |
-| Dual-root SMP + cross-ISA | Unpinned µOS++ IIIe SMP; live `ARCHSEL` Core 1 switch | boot self-test with all 56 apps and 34 libraries: **308 checks** (`--all`, ARM root; 304 on the RISC-V root); `mux.py` and `test-shell.py` pass on both roots |
+| Dual-root SMP + cross-ISA | Unpinned µOS++ IIIe SMP; live `ARCHSEL` Core 1 switch | boot self-test with all 58 apps and 34 libraries: **323 checks** (`--all`, ARM root; 319 on the RISC-V root); `mux.py` and `test-shell.py` pass on both roots |
 | Real 1000×1000 float solvers | `mat-arm.elf` (6.4 MB, hw FPU) & `mat-riscv.elf` (4.0 MB, soft-float) | **23.6 s** (`mat-arm`) & **13.4 s** (`mat-riscv`), `max\|x-x_true\| < 5e-6 PASS`, `0` SD wear |
 
 # 2. Virtual Memory: Software MMU (`libtlb_smmu`) & Soft-TLB Techniques
@@ -371,7 +371,7 @@ folder, and CMake recompiles only what the change affects:
 | `SYS_KHZ` | `250000` | RP2350 system clock (`250 MHz`); PSRAM QMI auto-tunes to `125 MHz` |
 | `SD_PIO_SDIO` | `OFF` (`--spi`) | `OFF` = hardware `SPI1` (default, zero power-cycle quirks); `ON` = opt-in `PIO0` 4-bit SDIO (`--sdio`) |
 | `SD_SPI_MHZ` | `42` (`41.66 MHz`) | microSD bus clock (`25`, `32`, or `42` MHz) |
-| `INTERACTIVE_SHELL` | `ON` (presets, `shell.sh`) | `ON` = run the boot self-test (308 checks on the ARM root, 304 on the RISC-V root, with all 56 apps and 34 libraries, `--all`) then open interactive board shell; `OFF` = automated exit via `run.sh` |
+| `INTERACTIVE_SHELL` | `ON` (presets, `shell.sh`) | `ON` = run the boot self-test (323 checks on the ARM root, 319 on the RISC-V root, with all 58 apps and 34 libraries, `--all`) then open interactive board shell; `OFF` = automated exit via `run.sh` |
 | `frames_kb` (`os_config.json`, not `-D`) | `128` | TLB frames; with the pool, one SRAM arena the TLB uses except what the pool holds (`frames_min_kb`, 64: the TLB's floor) |
 | `UNIX_SWAP_KIND` | `TLB_SWAP_TIERED` | PSRAM fast swap (5.5 MB ARM, 6.5 MB RISC-V) + 1 GB microSD cold spill (override with `-DEXTRA_DEFS=UNIX_SWAP_KIND=TLB_SWAP_SDCARD` or `TLB_SWAP_PSRAM`) |
 
@@ -401,7 +401,7 @@ folder, and CMake recompiles only what the change affects:
    Then `cmake/seed-apps.py` packs them into `build/<root>/gen/seed_apps.h`
    (`seed_apps_rv.h` for the RISC-V root), so the board seeds FAT32
    Partition 1 at boot. Only the apps chosen with `APPS` / `EXTRA_APPS` are
-   built in (`shell.sh`: none by default; `--all`: all 56 apps and 34 libraries).
+   built in (`shell.sh`: none by default; `--all`: all 58 apps and 34 libraries).
 
 5. **Board OS & shell ELF:** compiles `main.cpp` and `fat32.cpp` together
    with the libraries above. The result is `build/arm/rp2350-unix-lite.elf`
@@ -561,7 +561,7 @@ cd ../../..                        # back to micro-os-tlb-smmu-elf-opt
 A new app: copy the folder, rename, and change the source and the Makefile's
 names; step by step in `docs/new_app.md`.
 
-## 6.5 Built-In Apps and Libraries (56 `.elf` and 34 `.lib` files)
+## 6.5 Built-In Apps and Libraries (58 `.elf` and 34 `.lib` files)
 
 When built in (`shell.sh --all`, or `--apps`), every boot seeds these apps
 onto FAT32 Partition 1:
@@ -581,7 +581,7 @@ onto FAT32 Partition 1:
   `fmap-arm`/`fmap-riscv` (data files of the flash app store),
   `insram-arm`/`insram-riscv` (code in SRAM, `UNIX_CODE_IN_SRAM`),
   `big-arm`/`big-riscv` (1,000 functions, over 40 KB);
-- the 18 library test apps and the 34 libraries of `libs/` (9 apps and 17
+- the 20 library test apps and the 34 libraries of `libs/` (10 apps and 17
   libraries per ISA, Section 6.6).
 
 ## 6.6 Shared Libraries (`.lib` files)
@@ -599,8 +599,12 @@ imports. Nothing is declared ahead of time:
 - **Sharing:** a library that imports nothing from the app is **shared**:
   linked once per process slot into the flash app store, its code run from
   flash, its globals in the slot's PSRAM window (64 KB), fresh for each
-  process. One that imports from the app (a callback) is linked with that
-  app. A cycle of libraries is linked as one unit.
+  process. A self-contained library marked with `.unix_share` is a global
+  fixed-VA SMMU-aliased library: one flash code copy for every slot, its
+  writable data at a fixed VRAM VA (`0x6F000000`–`0x6FEFFFFF`) mapped
+  privately per process (`docs/libraries.md`, `PIC.md` section 8.8). One
+  that imports from the app (a callback) is linked with that app. A cycle
+  of libraries is linked as one unit.
 - **Running:** the libraries' constructors run before the app's, a library
   after those it imports from; destructors in reverse at exit. C++
   exceptions cross libraries on both ISAs.

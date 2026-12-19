@@ -1,7 +1,7 @@
 # Configuration and build reference — dyn/PSRAM tree
 
-Verified against `micro-os-tlb-smmu-elf-opt-dyn` (branch
-`micro-os-tlb-smmu-elf-opt-dyn`) on 19 December 2026. Re-check with the
+Verified against `micro-os-tlb-smmu-elf-opt-dyn-share` (branch
+`micro-os-tlb-smmu-elf-opt-dyn-share`) on 19 December 2026. Re-check with the
 current tree before editing; update this file when build/config changes.
 
 ## 1. Tools, clones and patches
@@ -105,18 +105,18 @@ editing the JSON triggers reconfigure. Missing/non-numeric values fail.
   - ARM root: RAM ends `0x2007C000`; µOS++ heap `.heap` at
     `0x20071118` +`0x8000` (32 KB), stack +`0x2000`; `rv_sup` 8 KB at
     `0x2007C000`; mailbox `0x2007F000`; stack top `0x20080000`;
-    `__flash_image_end = 0x102118BC`; `.rv_sup_xip` at `0x103F0000`
+    `__flash_image_end = 0x10219164`; `.rv_sup_xip` at `0x103F0000`
     size `0x8448` (33,864 B), `rv_sup.bin` 5,688 B,
     `rv_sup_xip.bin` 33,864 B.
   - RISC-V root: RAM ends `0x2007A000`; `arm_sup` 20 KB at
     `0x2007A000` (`arm_sup.bin` 19,008 B); µOS++ heap from
     `0x2006c8d0` to limit `0x2007a000` (~55 KB); `__flash_image_end =
-    0x10223120`.
-  - Seeded files `--all`: `SEED_NAPPS = 90` = 56 `.elf` (20 built-in +
-    18 standalone examples + 18 library test apps) + 34 `.lib` (17 per
+    0x1022A920`.
+  - Seeded files `--all`: `SEED_NAPPS = 90` = 58 `.elf` (20 built-in +
+    18 standalone examples + 20 library test apps) + 34 `.lib` (17 per
     ISA).
     The boot self-test count depends on selection: with `--all`, README
-    quotes ARM ~308 checks / RISC-V ~304 checks (counts marked
+    quotes ARM ~323 checks / RISC-V ~319 checks (counts marked
     first-boot skips vary); always record actual board output instead of
     guessing. `test-shell.py --test` default checks plus shared-library
     checks; `--mat` adds 3 long solvers (run manually for exact count if
@@ -280,7 +280,7 @@ less.
   - Test apps: 9 per ISA (18 total): `myl-fmif-myl1-myl2`, `pc-prov-cons`,
     `cyc-fmif-c1-c2-cpp3`, `eh-cppeh-ehx`, `sh-cppsh`, `sa`, `sb`, `cb`,
     `nl`.
-- Total `--all`: **56 `.elf` + 34 `.lib` = 90 seeded files**
+- Total `--all`: **58 `.elf` + 34 `.lib` = 90 seeded files**
   (`SEED_NAPPS 90`), matching README.
 - `--all` standalone/library files are built by Makefiles only; CMake
   embeds them via `EXTRA_APPS` as data arrays, not CMake source targets.

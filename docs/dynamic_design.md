@@ -199,6 +199,9 @@ the link.
   run last registered first (`app_atexit_push`, `elf_run_fini`). Self-test
   (2 checks): 40 handlers on a free slot with a 4 KB heap, all registered
   and run in reverse order, the list empty after.*
+- *`memstat` app table (was a fixed 72 entries on the OS heap): now grows
+  on demand from the OS heap (`memstat_ensure_l`), with no fixed app cap;
+  this is in the sibling `-share` copy.*
 - *RISC-V unwind tables (18): a list from the process's heap; a module
   deregistering its table frees its node; the rest go at the process's end
   (the existing check: no ended process keeps one).*
@@ -443,7 +446,8 @@ PSRAM together have no room.
 ## 10.5 Order for this goal
 
 1. Measure (stack high-water mark, heap peak per app). *Implemented
-   (branch `micro-os-tlb-smmu-elf-opt-dyn`): `memstat`, also printed at the
+   (branch `micro-os-tlb-smmu-elf-opt-dyn`, and the sibling `-share` copy
+   with dynamic table growth): `memstat`, also printed at the
    end of the self-test. Each run is measured when it is reaped and kept
    per app as the most over its runs: the main stack and the second
    thread's (the µOS++ magic words left untouched), the native heap

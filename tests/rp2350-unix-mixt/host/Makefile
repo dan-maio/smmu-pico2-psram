@@ -47,7 +47,7 @@ LIB_SOS := \
 
 LIB_TEST_APPS := \
   $(BIN)/myl $(BIN)/pc $(BIN)/cyc $(BIN)/eh $(BIN)/sh \
-  $(BIN)/sa $(BIN)/sb $(BIN)/cb $(BIN)/nl
+  $(BIN)/sa $(BIN)/sb $(BIN)/cb $(BIN)/shx $(BIN)/nl
 
 .PHONY: all test clean
 all: $(APP_BINS) $(LIB_SOS) $(LIB_TEST_APPS)
@@ -213,6 +213,11 @@ $(BIN)/cb: $(LIBS)/cb.c $(LIBS)/check.h $(M)/host/unix_host.h \
   $(LIB)/libcbk.so $(LIB)/libshc.so | $(BIN)
 	$(CC) $(CFLAGS) -I$(LIBS) -rdynamic $(LDFLAGS) $< -L$(LIB) $(HOST_RPATH) \
 	  -lcbk -lshc $(LDLIBS) -o $@
+
+$(BIN)/shx: $(LIBS)/shx.c $(LIBS)/check.h $(M)/host/unix_host.h \
+  $(LIB)/libshc.so | $(BIN)
+	$(CC) $(CFLAGS) -I$(LIBS) $(LDFLAGS) $< -L$(LIB) $(HOST_RPATH) \
+	  -lshc $(LDLIBS) -o $@
 
 $(BIN)/nl: $(LIBS)/nl.c | $(BIN)
 	$(CC) $(CFLAGS) -D_GNU_SOURCE $(LDFLAGS) $< $(LDLIBS) -o $@

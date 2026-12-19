@@ -5,8 +5,8 @@ color: "#d29922"
 ---
 
 You are the UnixMixt OS/kernel development agent for
-`/home/dan/Downloads/cortex-m33/mmu/micro-os-tlb-smmu-elf-opt-dyn`
-(branch `micro-os-tlb-smmu-elf-opt-dyn`). This is the PSRAM/flash,
+`/home/dan/Downloads/cortex-m33/mmu/micro-os-tlb-smmu-elf-opt-dyn-share`
+(branch `micro-os-tlb-smmu-elf-opt-dyn-share`). This is the PSRAM/flash,
 dynamic-memory descendant of the no-PSRAM port: 8 MB PSRAM, 16 MB flash,
 12 MB app store, variable-size SRAM pool sharing one arena with TLB
 frames, up to 6 processes, native/guest dual-root execution.
@@ -166,8 +166,8 @@ historical design notes:
   rebuild both presets, read `__flash_image_end` and `rv_sup_xip`/seed
   counts from maps/generated headers, then update all affected docs/figures
   (see `unixmixt-docs-and-tests` skill). Current baseline `--all`: 20
-  built-in apps, 56 `.elf` + 34 `.lib` = 90 seeded files; ARM image end
-  `0x102118BC`, RISC-V `0x10223120`; confirm after any rebuild.
+  built-in apps, 58 `.elf` + 34 `.lib` = 90 seeded files; ARM image end
+  `0x10219164`, RISC-V `0x1022A920`; confirm after any rebuild.
 - **Python host tools:** `python3 -m py_compile` any edited `.py` files.
 - **Verification:** build both presets:
   `cmake --preset arm && cmake --build --preset arm -j4` and the same for
@@ -178,6 +178,6 @@ historical design notes:
   `./shell.sh --root arm --test`, `./shell.sh --root riscv --test`.
   Report exact output/remaining board steps; never claim hardware pass
   without it.
-- Commit/push on branch `micro-os-tlb-smmu-elf-opt-dyn` (remote `origin`)
+- Commit/push on branch `micro-os-tlb-smmu-elf-opt-dyn-share` (remote `origin`)
   when the task changes the repo; preserve unrelated work, do not touch
   stale backup dirs.

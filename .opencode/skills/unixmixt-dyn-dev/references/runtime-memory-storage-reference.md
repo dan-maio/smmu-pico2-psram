@@ -102,9 +102,9 @@ Verified against current `tests/rp2350-unix-lite/main.cpp`, `os_config.json`,
 
 - Kernel image XIP from `0x10000000`; ARM root also embeds `.rv_sup_xip`
   at `0x103F0000` (64 KB slot, currently 0x8448 B).
-- Current `--all` kernel ends: ARM `__flash_image_end = 0x102118BC`
+- Current `--all` kernel ends: ARM `__flash_image_end = 0x10219164`
   (`.text`+rodata etc; `.data` load addr follows; `.flash_end` at
-  `0x102118a8`..`0x102118bc`); RISC-V `0x10223120` (includes `.eh_frame`
+  `0x10219150`..`0x10219164`); RISC-V `0x1022A920` (includes `.eh_frame`
   + `.psram_ram`/data load). Re-read from maps after any build.
 - App store 12 MB at `0x10400000`–`0x10FFFFFF`:
   - directory: two 16 KB copies (256 entries × 64 B + superblock) with
@@ -238,19 +238,19 @@ From `help` in `main.cpp`:
   apps/fixtures/test apps as Linux binaries/shared objects with
   `host/unix_host.h`; runs finite apps, signals, SHM pairs, `shm_cpp`
   loop/timeout/'x' exit, solvers (incl. 1000x1000), library tests. Current
-  gate has 40 checks (verified 40 passed / 0 failed); run it after every
+  gate has 41 checks (verified 41 passed / 0 failed); run it after every
   app/library/host-shim change.
 - **Boot self-test:** runs at boot unless `INTERACTIVE_SHELL=OFF` semantics
   (presets ON runs self-test then shell); prints `[PASS]`/`[SKIP]`/summary
   `checks P pass / F fail / S skipped` + `RESULT: PASS`; groups skip if
-  required apps not in image; `--all` includes everything (ARM ~308 checks / RISC-V
-  ~304, with first-boot skipped checks; actual counts depend on build).
+  required apps not in image; `--all` includes everything (ARM ~323 checks / RISC-V
+  ~319, with first-boot skipped checks; actual counts depend on build).
 - **Board tests (user-run unless authorized):**
   - `mux.py --test DEV`: windows per app, dynamic exec/kill, SHM/ipc0 at
     `0x6ff00000`, headless quiet app writes `XXX.TXT`, keyboard case app,
     free frames `N/N` (97/97 ARM, 86/86 RISC-V), SD errors 0.
   - `test-shell.py DEV`: shell/FAT32, hello/wait, smp kill, prod+cons
-    SHM, shm_cpp pair, vtest, ps/free, line editing, 12 shared-library
+    SHM, shm_cpp pair, vtest, ps/free, line editing, 14 shared-library
     apps; `--mat` adds `mat-arm`, `mat-riscv`, native `smp_mat_cpp` solver.
   - `shell.sh --root arm|riscv --test` runs both after build/flash or
     reset; `--test` without root attaches to running board (apps must
@@ -275,4 +275,25 @@ From `help` in `main.cpp`:
 | PSRAM swap tier | 5.5 MB ARM / 6.5 MB RISC-V (uncached aliases above) |
 | Flash app store | 12 MB (`0x10400000`): 2×16 KB dirs + extents + scratch |
 | Seed limits | app ≤ root pool−1 B at build (`seed-apps.py`); `.lib` ≤1 MB; runtime free gap/block may be less |
-| Current `--all` | 20 built-in apps; 56 `.elf` + 34 `.lib` = 90 files; ARM end `0x102118BC`, RV `0x10223120`; `rv_sup_xip` `0x103F0000` (0x8448 B) |
+| Current `--all` | 20 built-in apps; 58 `.elf` + 34 `.lib` = 92 files; ARM end `0x10219164`, RV `0x1022A920`; `rv_sup_xip` `0x103F0000` (0x8448 B) |
+
+
+## Shared fixed-VA libraries (this `-share` copy)
+
+- Marker: non-empty `.unix_share` ELF section in a self-contained `.lib`.
+- Store kind `FK_LIBSHARE` (5), `reserved[0] = 0`; header fields `share_va`,
+  `share_bytes`, `has_lib_hdr`; one global entry per ISA/root build, code
+  in flash XIP + page-aligned zero-padded data template at `data_off`.
+- Fixed VA window: `TLB_LIB_FIXED_BASE = 0x6F000000`,
+  `TLB_LIB_FIXED_SIZE = 15 MB` (below 1 MB SHM); page 0 is the per-process
+  `__unix_sys` word, data allocations start `0x6F001000`. Auto `mmap`
+  skips the window; only `TLB_MAP_LIB` mappings may map in it.
+- Process launch maps each unit's data range with
+  `TLB_MAP_FIXED|PRIVATE|DIRECT|LIB` from the flash template, maps the
+  sys page `ANON`, and `tlb_write`s the native/guest API table pointer.
+  Private CoW pages/swap; `tlb_space_destroy` frees them; ARM exidx
+  registration is refcounted across native processes.
+- Tests: `shc` (+`shc_addr`) marked; `shx-arm/riscv.elf`; `sb`/`cb` use
+  mixed legacy + share; self-test checks one global entry per ISA, valid
+  fixed VA, global app cache entry, private pages in two address spaces;
+  host gate 41/41.
