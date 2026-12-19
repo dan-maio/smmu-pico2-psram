@@ -1,0 +1,405 @@
+---
+title: "RP2350-UnixMixt dyn-share: TLB, SMMU, shared apps, build and run"
+subtitle: "Summary of the shared fixed-VA library tree (micro-os-tlb-smmu-elf-opt-dyn-share)"
+date: "19 December 2026"
+---
+
+# 1. What this tree is
+
+`micro-os-tlb-smmu-elf-opt-dyn-share` (branch `micro-os-tlb-smmu-elf-opt-dyn-share`)
+is the sibling copy of the RP2350-UnixMixt dyn tree with **SMMU-aliased,
+fixed-virtual-address shared libraries** added on top of the existing
+PSRAM/flash/dynamic-memory OS.
+
+The same C++ OS source (`tests/rp2350-unix-lite/main.cpp`) boots on the
+Waveshare RP2350-PiZero as either:
+
+- **ARM root:** 2 × Arm Cortex-M33 SMP, with Core 1 switching to Hazard3
+  RISC-V to run RISC-V guest apps (`rv_sup`); or
+- **RISC-V root:** 2 × Hazard3 RV32 SMP, with Core 1 switching to Cortex-M33
+  to run ARM guest apps (`arm_sup`).
+
+Apps and libraries are **ELF relocatable objects (`ET_REL`)**. The OS places,
+links and relocates them at `exec` time with the patched SCL `scl::reloc`
+loader. Apps are `.elf` files; libraries are `.lib` files discovered by
+undefined symbols.
+
+## Current build facts
+
+| Item | Current value |
+|---|---|
+| Board / clocks | Waveshare RP2350-PiZero, 250 MHz, 16 MB flash, 8 MB PSRAM, 1 GB SD swap |
+| Parallel processes | `max_procs = 6`, `guest_max_tasks = 6` |
+| VRAM window | 256 MB at `0x60000000`–`0x6FFFFFFF` |
+| Named global SHM | 1 MB at `0x6FF00000`–`0x6FFFFFFF`, ASID 0 |
+| Fixed shared-library VA window | 15 MB at `0x6F000000`–`0x6FEFFFFF` |
+| SRAM arena | ARM 388 KB (97 × 4 KB), RISC-V 344 KB (86 × 4 KB); shared by TLB frames and process pool |
+| PSRAM layout | L2 tables 512 KB; app area 512 KB; library windows 512 KB; ARM heap area 1 MB; swap 5.5 / 6.5 MB |
+| Flash app store | 12 MB at `0x10400000`–`0x10FFFFFF` |
+| Seeded files (`--all`) | 92 files: 58 `.elf` + 34 `.lib` (20 built-in apps, 18 standalone examples, 20 library test apps; 17 libraries per ISA) |
+| ARM kernel image end | `0x102193AC` (~2.10 MB; 2,149 KB) |
+| RISC-V kernel image end | `0x1022AE00` (~2.17 MB; 2,220 KB) |
+| `rv_sup` | 5,688 B SRAM at `0x2007C000`; 33,864 B `rv_sup_xip` at `0x103F0000` |
+| `arm_sup` | 19,008 B SRAM at `0x2007A000` (20 KB slot) |
+| Host portability gate | 41 passed, 0 failed |
+
+# 2. TLB and SMMU: the software MMU
+
+The RP2350 has **no hardware MMU** and no hardware SMMU. `libtlb_smmu`
+creates a software MMU by turning the entire 256 MB VRAM window
+`0x60000000`–`0x6FFFFFFF` into a protection trap window:
+
+- **ARM root:** ARMv8-M MPU regions mark the window no-access; any load,
+  store, FPU access or exclusive access raises `MemManage`.
+- **RISC-V root:** locked M-mode NAPOT PMP entries mark the window no-access;
+  accesses raise load/store access faults (`mcause = 5` / `7`).
+- **Guests:** Core 1 runs the guest ISA under a small supervisor
+  (`rv_sup` on the ARM root, `arm_sup` on the RISC-V root). The supervisor
+  catches the guest trap, decodes/emulates or forwards the access through
+  the 1 KB mailbox at `0x2007F000` to the `guest-proxy` thread on Core 0.
+
+## Fault handling and address translation
+
+1. The fault handler decodes the faulting instruction (load/store, width,
+   virtual address, PC).
+2. It takes RP2350 SIO spinlock 31 and looks up `(ASID, VPN)` in the
+   per-core **32-entry, 2-way set-associative Soft-TLB** in SRAM.
+3. On a Soft-TLB miss it walks the process's **2-level page tables**:
+   - L1 directory and VMA table are taken on demand from the PSRAM table
+     pool; a space has up to 85 VMAs;
+   - L2 page tables are 2 KB each (256 × 8 B PTEs) from a shared 512 KB
+     PSRAM pool; they are allocated lazily on first touch.
+4. On a non-resident page it takes a 4 KB SRAM frame and fills it:
+   - `ANON`: zeros on first touch;
+   - swap: reads back from PSRAM swap or SD cold swap;
+   - `DIRECT`/`COW`: copies from flash files or library templates;
+   - a write to a private read-only/direct page creates a private copy.
+5. It inserts the mapping in the Soft-TLB, emulates the original memory
+   access in the SRAM frame, advances PC, and returns.
+
+The Soft-TLB is tagged with a 16-bit ASID, so context switches do not flush
+it. All page-table mutations run under SIO spinlock 31 and clear stale
+entries directly in **both cores'** SRAM Soft-TLBs (**zero-IPI shootdown**).
+A Soft-TLB hit costs about **2.1 µs**; a full PSRAM page walk costs about
+4 µs.
+
+## Memory backing tiers and SRAM arena
+
+| Tier | Backing | Current size/role |
+|---|---|---|
+| 1 | SRAM frames | Share the SRAM arena with the process pool; TLB keeps at least 64 KB (16 frames), up to 388 KB ARM / 344 KB RISC-V when the pool is empty |
+| 2 | PSRAM fast swap | 5.5 MB ARM at uncached `0x15280000`; 6.5 MB RISC-V at `0x15180000`; 32-bit DMA ~71–89 µs per page |
+| 3 | microSD raw swap | Partition 2, 1 GB (~1.16 ms read / ~2 ms write per 4 KB page) |
+
+Clock-LRU eviction picks victims; dirty pages go to PSRAM swap, then SD.
+The process pool can borrow SRAM from the TLB frames down to the 64 KB
+floor, and returned pool blocks give frames back. `free` reports frames,
+pool, `Frame chk` consistency and swap counters.
+
+Apps use VRAM explicitly with `mmap`, `sys_vmalloc`, `sys_vread` /
+`sys_vwrite` and `.vram_bss`; large C++ allocations (`new[] >= 8 KB`) also
+go through `tlb_vmalloc_global()` with guard pages. **Code never runs from
+VRAM** — only data/emulated accesses use it.
+
+## Fixed-VA shared-library window
+
+The top 1 MB of VRAM is the existing global POSIX SHM region
+(`0x6FF00000`–`0x6FFFFFFF`, ASID 0). The 15 MB immediately below it is
+reserved for globally shared libraries:
+
+- `TLB_LIB_FIXED_BASE = 0x6F000000`;
+- `TLB_LIB_FIXED_SIZE = 15 MB`;
+- `TLB_LIB_FIXED_END = 0x6FF00000`;
+- `TLB_MAP_LIB` is bit 7 of the mapping flags (`tlb_smmu/include/tlb_smmu/posix.h`).
+
+`tlb_vma.c` skips this range in the automatic VA allocator (auto `mmap`
+gets 240 MB + 15 MB fixed + 1 MB SHM = 256 MB) and rejects mappings that
+overlap the window unless `TLB_MAP_LIB` is set. Page `0x6F000000` holds the
+per-process `__unix_sys` API pointer word; library data allocations begin
+at `0x6F001000` and move upward, page-aligned.
+
+# 3. Shared apps and shared libraries
+
+An app is an `.ELF` relocatable file with `main(argc, argv)` via libunix
+`crt0`; a library is an `.lib` relocatable file with no crt0/main. Exports
+are a library's own defined globals; imports are its undefined symbols.
+`exec` discovers libraries from the app's missing imports and builds the
+dependency closure (at most 24 `.lib` files of the ISA scanned, at most
+15 libraries used; cycles are grouped into one unit).
+
+## Per-app, per-slot, and global fixed-VA libraries
+
+| Library kind | Where linked | Code | Writable globals | Store entry |
+|---|---|---|---|---|
+| Per-app (imports the app or depends on one) | With the app in one `FK_APP` group | Flash XIP with the app | App `Cache Data` PSRAM block | `FK_APP` |
+| Ordinary shared self-contained library | Once per process slot (`FK_LIBUNIT`) | Flash XIP extent | Slot's 64 KB PSRAM library window (fresh copy each exec) | `FK_LIBUNIT` |
+| `.unix_share` self-contained shared library | Once globally per ISA (`FK_LIBSHARE`) | Flash XIP extent | Private CoW VRAM pages at fixed `share_va` in `0x6F001000+` | `FK_LIBSHARE` |
+
+The `.unix_share` marker is a non-empty ELF section emitted in a source
+library:
+
+```c
+__attribute__ ((section (".unix_share"), used))
+static const char marker[] = "unix-smmu-share-1";
+```
+
+The loader marks a unit for the fixed-VA path only when all its members
+are shared, marked, and every imported unit is also fixed-VA. An
+app-importing or mixed unit stays on the per-app/per-slot path. Without
+the flash app store, the marker is ignored and libraries link per slot
+in the PSRAM app area.
+
+### How a fixed-VA shared library runs
+
+1. **Link once globally:** `unit_get()` allocates `share_va` page-aligned
+   from `0x6F001000`, avoiding live `FK_LIBSHARE` entries, and links the
+   unit with SCL `load_split_set_no_init`:
+   - code/runs at its new flash extent address (XIP);
+   - data runs at fixed `share_va`;
+   - `__unix_sys` resolves to the fixed `0x6F000000` word.
+   The extent stores the object header, code + sorted unwind + export table
+   with fixed addresses, and a **page-aligned zero-padded initial data
+   template**. The initial data staging bound is the 64 KB slot window minus
+   the 528-byte `lib_hdr_t` header.
+
+2. **Cache entry:** an app receives a global cache entry (`slot = 0`) only
+   when all its shared units are `FK_LIBSHARE`; otherwise its `FK_APP`
+   entry is bound to the slot using per-slot units. `has_lib_hdr` records
+   whether the app's `lib_hdr_t` is in the PSRAM window or in its global
+   `Cache Data` block.
+
+3. **Launch:** after `tlb_space_init`, `share_map_process()` maps each
+   unit's `share_va` range with
+   `TLB_MAP_FIXED | PRIVATE | DIRECT | LIB` from the flash template, maps
+   the `0x6F000000` page `ANON`, and patches `__unix_sys` with `tlb_write`
+   (OS table for native, guest supervisor table for a guest). ARM exidx
+   registration is refcounted across processes; `tlb_space_destroy`
+   releases fixed-VA pages, swap and VMAs at process exit.
+
+4. **Runtime cost:** code and branches run at flash XIP speed, but every
+   read/write of a library global traps in the SMMU (~2.1 µs on a native
+   Soft-TLB hit; guest accesses add a mailbox RPC; page-in/swap adds
+   more). Writes are private CoW pages; evictions swap like other VRAM
+   pages. Use this flavor for cold or state-light libraries, not libc or
+   hot state.
+
+Test fixtures in the tree:
+
+- `shc` (`libs/shared/shc.c`): C library with a global initialised to 7
+  and `shc_sum`, `shc_bump`, `shc_addr`; carries `.unix_share`.
+- `shx` (`libs/shx.c`): checks the fixed address and per-process state.
+- `sb`: uses per-slot `shp` + fixed-VA `shc`; `cb`: uses per-app `cbk` +
+  fixed-VA `shc`; `sa`: uses per-slot `shp`/`shq`.
+
+## Flash app store and cache behavior
+
+The 12 MB store at `0x10400000` uses two 16 KB directory copies (256 × 64 B
+entries + superblock with per-sector CRC32; 4 KB aligned extents; last
+sector is scratch). Entry kinds: `FK_APP`, `FK_DATA`, `FK_LIBFILE`,
+`FK_LIBUNIT` (per slot), `FK_LIBSHARE` (global fixed-VA).
+
+- Cache hit: checks app identity, OS build id, library file CRCs and unit
+  generations; copies per-slot unit globals to the PSRAM window (or copies
+  nothing for fixed-VA units, which map from the flash template at launch).
+- Cache miss: links the app group and missing units in PSRAM staging,
+  writes the extent and directory entry through the SRAM flash writer
+  (Core 1 parked per XIP-off sector).
+- Eviction when full drops oldest unused entries: cached apps, library file
+  copies, units (a dropped unit also drops bound apps).
+- **Stale-entry cleanup:** `g_build_id` includes the store object-header
+  format tag (`dyn-share-objhdr-v2`). At boot, entries whose object header
+  cannot be read with the current `flash_obj_hdr` layout or whose kind is
+  unknown are dropped in one power-cut-safe directory commit before cached
+  apps are counted. A clean store gets no boot-time flash write.
+
+# 4. How it works: one app from SD card to exit
+
+![Load, link and run workflow](docs/figures/app-load-link-run-workflow.svg){width=100%}
+
+![exec and shared-library flow](docs/figures/shlib-flow.svg){width=100%}
+
+1. **`exec APP.ELF [args]`** (shell command or `spawn`): choose a free
+   process slot (`max_procs = 6`); read the `.elf` from FAT32 root into
+   the largest free gap of the PSRAM app area (`0x11080000`, 512 KB); read
+   `.unix_needs` (`UNIX_APP_NEEDS`) for stack/heap/thread-stack/flags.
+2. **Validate and classify:** ELF magic/`e_machine` (ARM 40 or RISC-V
+   243) decides native vs guest; unsupported files are refused. Code may
+   also use `UNIX_CODE_IN_SRAM` to run wholly from an SRAM pool block.
+3. **Library discovery (`lib_scan`):** scan `.lib` files of the app's ISA
+   on FAT32, follow undefined symbols to build the closure, classify each
+   library as per-app vs shared and (for shared) per-slot vs fixed-VA
+   using the `.unix_share` section and dependency graph; group cycles into
+   units.
+4. **Cache lookup / build:**
+   - lookup an `FK_APP` entry for the slot (or global slot 0 when all
+     shared units are `FK_LIBSHARE`) by file size/CRC/ISA/build id and
+     library/unit keys;
+   - hit: set up runtime pointers/header, copy per-slot globals;
+   - miss: link units and app + per-app libraries with SCL `scl::reloc`;
+     write code/templates/extents through the flash transaction; commit
+     the directory copy last.
+5. **Launch (`proc_launch`):** create `tlb_space_t` (ASID, L1/VMA tables
+   on demand in PSRAM), allocate process SRAM blocks for globals+heap and
+   main stack from the shared arena; for fixed-VA units call
+   `share_map_process()` after `tlb_space_init`; set up `lib_hdr_t`
+   (`__unix_sys`, constructors/destructors, ARM exidx ranges), patch the
+   native or guest API table, and start:
+   - native app: µOS++ thread (unpinned, runs on either core);
+   - guest app: Core 0 fills a mailbox task slot, Core 1 runs the guest
+     supervisor and app.
+6. **Run:** libraries' constructors run in dependency order before the
+   app's `main`; destructors run in reverse at exit. Guest syscalls and
+   VRAM traps go through the mailbox to `guest-proxy` on Core 0.
+7. **Exit / kill:** destructors, unwind-table release (ARM exidx refcounts
+   and RISC-V frame lists), `tlb_space_destroy` frees VRAM pages/swap/VMAs,
+   pool blocks return to the arena, library window/cache state is cleared;
+   flash entries and the app's Cache Data block remain for reuse.
+
+# 5. How to build now
+
+Prerequisites (once):
+
+```sh
+cd /home/dan/Downloads/cortex-m33/mmu/micro-os-tlb-smmu-elf-opt-dyn-share
+xpm install                # pinned ARM GCC, RISC-V GCC, OpenOCD in xpacks/.bin
+scripts/clone-deps.sh      # fetch µOS++ IIIe SMP and SCL clones into build/xpacks
+```
+
+Build both root images:
+
+```sh
+cmake --preset arm
+cmake --build --preset arm -j4
+cmake --preset riscv
+cmake --build --preset riscv -j4
+```
+
+Build outputs:
+
+- ARM root: `build/arm/rp2350-unix-lite.elf` (map:
+  `build/arm/rp2350-unix-lite.map`);
+- RISC-V root: `build/riscv/rp2350-unix-mixt-rv.elf` (map:
+  `build/riscv/rp2350-unix-mixt-rv.map`).
+
+Run the host-Linux portability/logic gate (apps, libraries, shims):
+
+```sh
+make -C tests/rp2350-unix-mixt/host test
+# expected: Host tests: 41 passed, 0 failed
+```
+
+Regenerate docs figures/PDFs if docs change:
+
+```sh
+sh docs/build-pdf.sh
+```
+
+Configuration lives in `os_config.json` (read by `cmake/os-config.cmake`,
+which validates values and writes `build/<root>/gen/os_config.h`). Key
+values: `frames_kb = 128`, `frames_min_kb = 64`, `max_procs = 6`,
+`guest_max_tasks = 6`, `sram_pool_kb_arm = 260`, `sram_pool_kb_riscv = 216`,
+app area 512 KB at `0x11080000`, library windows 512 KB at `0x11100000`
+(6 × 64 KB), ARM PSRAM heap 1 MB at `0x11180000`, app store 12 MB at
+`0x10400000`.
+
+# 6. How to run and test
+
+`shell.sh` builds/flashes/talks to the board (serial port auto-detected via
+`/dev/serial/by-id/*XV-Link*`; default `/dev/ttyACM0`).
+
+```sh
+# Flash and open the interactive serial shell (root: arm or riscv)
+./shell.sh --root arm
+./shell.sh --root riscv
+
+# Build, flash, and run the two automated board test suites
+./shell.sh --root arm --test
+./shell.sh --root riscv --test
+
+# Attach tests to an already-running board without reflashing
+./shell.sh --test
+
+# Flash/run with all apps, standalone examples and libs seeded (92 files)
+./shell.sh --root arm --all
+./shell.sh --root riscv --all
+
+# Split-screen multiplexed terminal
+./shell.sh --root arm --mux
+./shell.sh --root riscv --mux
+
+# One command on the running board
+./shell.sh --cmd "free"
+./shell.sh --cmd "lib ls"
+
+# Push a single file over the serial line (no reflash; limit 216 KB =
+# 221,184 B, the smaller root's configured pool)
+./shell.sh --push tests/rp2350-unix-mixt/libs/shx-arm.elf
+```
+
+The board tests are:
+
+1. `mux.py --test` — dynamic windows, SMP exec/kill, SHM ring, headless
+   quiet app, keyboard input for a window, all frames free, 0 SD errors;
+2. `test-shell.py` — shell/FAT32 commands, apps, `vtest`, `ps`, `free`,
+   line editing, `shm_cpp` pair, and the 14 shared-library/multi-library
+   app runs including `sa`, `sb`, `sh`, `cb`, `shx`, `myl`, `pc` for both
+   ISAs.
+
+## Shared-library demonstration on the board
+
+After booting with `--all` (or `--test`):
+
+```text
+rp2350-arm:/# lib ls
+rp2350-arm:/# exec shx-arm.elf
+rp2350-arm:/# wait
+rp2350-arm:/# exec shx-riscv.elf          # RISC-V guest via Core 1 on ARM root
+rp2350-arm:/# wait
+rp2350-arm:/# exec sb-arm.elf             # per-slot shp + fixed-VA shc
+rp2350-arm:/# wait
+rp2350-arm:/# exec cb-arm.elf             # per-app cbk + fixed-VA shc
+rp2350-arm:/# wait
+```
+
+On the RISC-V root use `shx-riscv.elf`/`sb-riscv.elf`/`cb-riscv.elf`
+natively and `shx-arm.elf`/etc. as ARM guests. `exec shx-arm.elf` prints
+checks for the fixed VA in `0x6F000000`–`0x6FEFFFFF`, fresh per-process
+state and `0 check(s) failed`; `lib ls` lists global fixed-VA entries such
+as `shc-arm.lib` (`0x6f001000`, 4096 B) and `shc-riscv.lib` (`0x6f002000`,
+4096 B), plus per-slot units such as `shp`. To force a relink:
+
+```text
+rp2350-arm:/# lib rm shc-arm.lib
+rp2350-arm:/# exec shx-arm.elf
+rp2350-arm:/# wait
+```
+
+The next `exec` prints the fixed-VA link line and creates a new global
+`FK_LIBSHARE` entry.
+
+## Current verification status (19 December 2026)
+
+- Local builds: ARM and RISC-V presets pass; host gate `41 passed / 0 failed`.
+- ARM root: `./shell.sh --root arm --flash --test` passed both suites
+  (`=== Shell Test Summary: 42 pass / 0 fail ===`; `--test: both tests PASS`);
+  log: `/tmp/arm-test4.log`.
+- RISC-V root: `./shell.sh --root riscv --test` passed both suites
+  (`=== Shell Test Summary: 42 pass / 0 fail ===`; `--test: both tests PASS`);
+  log: `/tmp/riscv-test2.log`. A fresh `--flash --test` run on the same
+  image hit an intermittent `Core 1 did not leave the scheduler` timeout on
+  five ARM-guest library apps; the immediate rerun passed 42/42 (log of
+  the failed fresh run: `/tmp/riscv-test.log`).
+
+# 7. Where to look in the tree
+
+| Path | Contents |
+|---|---|
+| `tests/rp2350-unix-lite/main.cpp` | OS kernel, shell, loader, flash store, guest switch, shared fixed-VA mapping, self-test |
+| `tlb_smmu/include/tlb_smmu/posix.h`, `src/tlb_vma.c` | fixed-VA constants, `TLB_MAP_LIB`, auto-VA reservation/overlap checks |
+| `tests/rp2350-unix-mixt/libs/shared/shc.c`, `libs/shx.c` | `.unix_share` test library and fixed-VA test app |
+| `docs/libraries.md` | shared-library build rules, fixed-VA flavor, store/cache behavior, fixtures |
+| `PIC.md` | PIC/GOT/SCL analysis and §8.8 implementation notes for fixed-VA shared libraries |
+| `docs/figures/app-load-link-run-workflow.svg` | one-exec load/link/run workflow diagram |
+| `docs/figures/shlib-flow.svg`, `shlib-layout.svg`, `shlib-graph.svg` | shared-library flow, layout and test dependency graph |
+| `README.md`, `docs/ABSTRACT.md`, `docs/TLB-SMMU-MIXT.md` | full OS/docs reference and configuration tables |
+| `diagrams/`, `docs/figures/`, `docs/build-pdf.sh` | memory maps, diagrams and PDF build pipeline |
