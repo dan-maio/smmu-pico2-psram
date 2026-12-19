@@ -1,0 +1,1141 @@
+---
+title: "Globally shared library code: PIC, GOT/PLT and SCL on RP2350-UnixMixt"
+subtitle: "Can one flash copy of a shared library serve every process slot?"
+date: "19 December 2026"
+---
+
+# 1. Question and short answer
+
+Today a library file is copied to flash once (`FK_LIBFILE`), but its
+**linked code is still linked once per process slot** (`FK_LIBUNIT`: up to
+`max_procs` = 6 copies). Two apps in the same slot share a unit; apps in
+different slots do not. The globals of a unit live in that slot's 64 KB
+PSRAM library window, and the unit's code is linked specifically for those
+addresses.
+
+The question analysed here is whether the RP2350 UnixMixt OS, its SMMU
+architecture (`libtlb_smmu`) and its SCL loader can instead keep **one
+flash copy of a library's code for all process slots**, with per-slot data
+windows, by building the library as PIC (GOT/PLT, `-fPIC`, a data-base
+register), ideally with `scl::static`.
+
+The answer has three parts.
+
+| Case | Verdict |
+|---|---|
+| **As a drop-in change using `scl::static`** | **No.** `scl::static` is a hosted, ARM-only, full-RAM loader for `-fPIC -shared` `ET_DYN` images. It copies the whole image into RAM, patches the copy's GOT and main's GOT, uses `std::vector`/`std::string`, and has no notion of a process slot or a per-slot PSRAM window. It cannot execute R-X from flash and cannot support RISC-V. |
+| **General stateful libraries, ARM root and ARM guests** | **Technically possible, but only as a deliberate ABI + loader + flash-store redesign.** It needs single-pic-base code (`-fPIC -msingle-pic-base -mpic-register=r10 -mno-pic-data-is-text-relative -mlong-calls`), a **slot-wide GOT base register** whose GOT offsets are fixed globally per library (or one monolithic global code bundle), a new global code cache entry, per-slot GOT/data relocation, and a reserved-register ABI across the OS, apps, supervisors, callbacks and C++ runtime. This is not a small extension of `scl::static`. Prebuilt newlib/libm/libgcc objects and C++ exception metadata are major practical obstacles. |
+| **General stateful libraries, RISC-V root and RISC-V guests** | **Not feasible with the current toolchain and standard ABI.** The RISC-V linker here rejects `-shared` and `-pie`; GCC has no `-msingle-pic-base` equivalent; local/static data and string literals remain PC-relative even with `-fPIC`; external-data `R_RISCV_GOT_HI20` is PC-relative to a GOT that would have to change per slot; and prebuilt libc/libm/libgcc objects are not PIC. A new compiler/ABI feature or hand-written base-register code would be required. |
+
+The recommendation is therefore:
+
+1. **Keep the present per-slot linked units as the normal model** for both
+   ISAs. It is simple, already supports C/C++ exceptions, cycles, callbacks,
+   guest supervisors and all existing libraries.
+2. Do **not** replace the loader with `scl::static`. The closest SCL model
+   is `scl::xip-static` (split R-X/RW, `r10` GOT base), but it is still a
+   single-module, single-instance ARM design with per-module `r10` and a
+   cross-call trampoline, not a multi-slot shared-code loader.
+3. If a shared-code experiment is wanted, do it **for ARM only first**, with
+   a slot-wide `r10` GOT base, small source-built libraries (not newlib/libm
+   and not C++ exception fixtures), and the changes listed in Section 8.
+   Keep the current per-slot path as the fallback for non-PIC libraries and
+   for RISC-V. Do not make one-copy sharing the default until the reserved
+   register, callbacks, unwinder, guest supervisor and flash-store cases
+   are tested.
+4. A narrow workaround exists for **stateless or context-pointer libraries**:
+   if a library has no writable globals and receives all per-process state
+   through a pointer, its code can be shared even without a GOT on both
+   ISAs. That is a source/API contract, not general support for existing
+   `.lib` files.
+
+The rest of this document gives the evidence and the design space.
+
+# 2. What is shared today
+
+This is the baseline against which the PIC design must be compared.
+
+## 2.1 The three flash-store objects
+
+From `docs/libraries.md` and `tests/rp2350-unix-lite/main.cpp`:
+
+| Store kind | Key | Contents | Shared between slots? |
+|---|---|---|---|
+| `FK_LIBFILE` | file name, size, CRC | The `.lib` file exactly as on the card | Yes: one copy per library file and ISA |
+| `FK_LIBUNIT` | library file CRCs, imported unit extents/generations, **slot**, minus in-use pinning | Code, sorted `.ARM.exidx`, export table, initial globals image; linked for one slot's run addresses | **No**: one unit per slot; `reserved[0] = slot + 1` |
+| `FK_APP` | app file, library CRCs, unit refs, OS build; slot if it uses units | The app and its per-app libraries, linked together | Per app; bound to a slot when it uses units |
+
+A slot's library window is:
+
+```
+LIB_WINDOW_BASE + slot * LIB_WINDOW_KB
+= 0x11100000 + slot * 64 KB        (max_procs = 6, lib_area_kb = 512)
+```
+
+The first `kLibHdrBytes` (528 B, `sizeof(lib_hdr_t)` rounded to 8) hold
+`lib_hdr_t`: `__unix_sys`, constructor/destructor arrays, and unwind table
+ranges. The rest is allocated first-fit to the globals of the units used
+by apps of that slot. At a cache hit, each unit's initial globals are
+copied into its range and `.bss` is zeroed; the code itself is already in
+flash at the unit's run address.
+
+## 2.2 Why the code copy is per slot
+
+Libraries are currently built as `ET_REL` with `-fno-pic` (`ELF_COMMON` in
+`tests/rp2350-unix-mixt/elf-app.mk`), partially linked with `-r`, and
+loaded by `scl::reloc`'s `load_split_set_no_init()`. The split loader puts
+non-writable sections (code, constants, unwind tables) in the code area and
+writable sections (`.data`, `.bss`, `.init_array`, `.fini_array`) in the data
+area. It applies **absolute and PC-relative relocations** to both.
+
+Consequently:
+
+- the address of every library global is baked into the code (or into a
+  PC-relative literal in the code);
+- two slots have different window addresses, so they cannot share code
+  linked for different data addresses;
+- a library that imports from its app is linked again with that app,
+  because the app's addresses are also baked in.
+
+The raw `.lib` file is already one flash copy; what is duplicated is the
+**linked unit**. For a library used in all six slots there can be six
+units, each with its own code and its own export table. In the built-in
+test set (`--all`: 56 apps, 34 libraries) this is still well inside the
+12 MB app store, but the duplication is real and grows with the number of
+slots and large libraries. (`libc-arm.lib` alone is 215 KB as a file,
+about 122 KB of code and about 5 KB of globals.)
+
+## 2.3 Limits that shape any replacement
+
+| Constant | Value | Consequence for shared code |
+|---|---:|---|
+| `max_procs` | 6 | Up to six simultaneous process slots |
+| `lib_window_kb` | 64 KB per slot | Per-slot GOT and data must fit after the 528-byte header |
+| `lib_area_kb` | 512 KB | `6 × 64 KB`, cannot grow beyond the PSRAM map without moving the swap tier |
+| `kMaxLibFiles` | 24 per ISA | Upper bound on globally shared library code entries |
+| `kMaxLibs` / `MAX_SET` | 16 | A single app links at most this many library modules |
+| `MAX_SECTIONS` in `scl::reloc` | 48 | C++ sections are merged by `app_elf.ld`; new GOT-related sections must respect this |
+| `DL_EXIDX_MAX` | `4 × max_procs`, at least 16 | Registered ARM unwind tables; shared code changes the ownership/refcount model |
+| `LIB_HDR_MAX` / `guest_bridge.h` | 16; task slot 80 B | Guest mailbox and header changes must keep both roots' layouts identical |
+
+# 3. Platform constraints: no hardware remapping
+
+It is worth separating what the SMMU can do from what a conventional
+hosted OS dynamic linker relies on.
+
+## 3.1 RP2350 has no MMU
+
+UnixMixt runs on RP2350 with `libtlb_smmu`. The SMMU is **software
+emulation**:
+
+- the ARM MPU or RISC-V PMP closes only the 256 MB virtual-memory window
+  `0x60000000`–`0x6FFFFFFF`;
+- every load, store or atomic in that window traps; the handler decodes the
+  instruction, walks a two-level page table and emulates the access;
+- a TLB hit costs about 2.1 µs (documented in `docs/ABSTRACT.md` and the
+  SMMU docs);
+- **code cannot execute from the virtual window**: only data can live
+  there. Flash and PSRAM code runs directly at physical addresses.
+
+Outside that window, addresses are physical. There is no per-process page
+table, ASID or TLB that could map the same flash code address differently
+for another process, and no way to remap a shared flash code page to six
+different GOT pages. MPU/PMP only provide permissions and the trap window.
+
+This rules out a superficially attractive "just map the GOT at the same
+virtual address in every process" answer: putting a library's GOT and
+globals in the emulated VRAM window would turn every global access into
+at least one trap (~2 µs), and a GOT load followed by a data load into two.
+That is not a usable general library mechanism. It is only plausible for
+large cold data already using `mmap`; not for GOT/data of compiled code.
+
+## 3.2 Flash and PSRAM layout
+
+- Library code, if global, is read-only XIP in the flash app store
+  (`0x10400000` and above); the 16 KB XIP cache is shared by both cores
+  and by flash/PSRAM reads.
+- Per-slot data windows are direct cached PSRAM at
+  `0x11100000 + slot × 64 KB`. PSRAM has a cached alias (`0x11000000`
+  region) and an uncached DMA alias; UnixMixt code uses the cached alias.
+- Flash writes already have a strict protocol (`flash_txn_begin/end`,
+  Core 1 parked, XIP off, cache clean/invalidate). A global code entry would
+  be written once when first provisioned, exactly like a current unit's
+  code, and then never modified per slot. That part fits the existing
+  machinery; the problem is the addressing model, not flash coherency.
+- The code in flash is immutable while it runs. It cannot contain
+  per-slot addresses, and NOR flash cannot be rewritten word-by-word during
+  `exec`.
+
+## 3.3 Dual roots and guests
+
+A library ISA determines where it runs:
+
+- an ARM library runs natively on the ARM root, and as a guest on the
+  RISC-V root under `arm_sup` (Core 1);
+- a RISC-V library runs natively on the RISC-V root, and as a guest on the
+  ARM root under `rv_sup` (Core 1).
+
+The two roots are separate firmware images, built with separate
+`build_id`s and separate flash stores (a rebuild/root change invalidates
+cached entries). Any shared-code flash entry must be keyed by the OS
+build and ISA, and the loader on Core 0 performs relocation for both native
+and guest apps (relocation is data work).
+
+If ARM libraries become globally shared, the ARM guest supervisor
+`arm_sup` (in `tests/rp2350-unix-mixt/arm_sup/`) and its task context
+switch must participate in the register ABI. `arm_ctx_switch` already
+saves/restores `r4–r11`; the task's initial `r10` and a per-task GOT base
+must be added to the mailbox/task setup. The shared mailbox layout is
+checked by `static_assert(sizeof(rv_task_slot_t) == 80)` in both
+`rv_bridge.h` and `guest_bridge.h`; extending it requires updating both
+files and all producers/consumers.
+
+# 4. PIC and GOT/PLT on the project's compilers
+
+All compiler checks below were made locally with the pinned xPack
+compilers:
+
+- `arm-none-eabi-gcc` / `g++` 15.2.1-1.1.1;
+- `riscv-none-elf-gcc` / `g++` 15.2.0-1.1.
+
+They are compile/toolchain checks, not board tests. The host has both
+compilers in `xpacks/.bin`.
+
+## 4.1 ARM: three different `-fPIC` shapes
+
+### A. Plain `-fPIC -shared` (default ARM PIC)
+
+A test shared object built with:
+
+```
+arm-none-eabi-gcc -mcpu=cortex-m33 -mthumb -mfloat-abi=hard \
+  -mfpu=fpv5-sp-d16 -mlong-calls -Os -ffreestanding -nostdlib \
+  -fPIC -shared -Wl,--hash-style=sysv lib.c -o lib.so
+```
+
+is an `ET_DYN` with two `PT_LOAD` segments (R-X and RW) and `.rel.dyn`
+containing `R_ARM_GLOB_DAT` and `R_ARM_RELATIVE`. It is a normal hosted
+shared object, but its code computes the GOT base from the program counter:
+
+```asm
+@ bump(), default -fPIC
+ldr  r3, [pc, #24]     @ literal = 0x1104 (GOT - PC-related offset)
+add  r3, pc            @ r3 = this code's .got base
+ldr  r2, [r3, #20]
+```
+
+Local static data and string literals are reached by **PC-relative**
+`R_ARM_REL32` addresses (`add rX, pc`), not through the GOT. Both facts are
+fatal to one flash copy with per-slot data:
+
+- the GOT base is tied to the code's PC; moving the RW image to a per-slot
+  PSRAM address breaks the `add r3, pc` computation;
+- local `.data`/`.bss` and `.rodata` string addresses are tied to the
+  linked image.
+
+It is fine for `scl::static`'s model (copy the whole image into one RAM
+buffer), but not for shared XIP code with per-slot data.
+
+### B. `-msingle-pic-base` with `r10`/`r9`
+
+With:
+
+```
+-fPIC -msingle-pic-base -mpic-register=r10 \
+-mno-pic-data-is-text-relative -mlong-calls
+```
+
+the compiler reserves `r10` as the GOT base (the default PIC register
+without `-mpic-register` is `r9`). The same `bump()` becomes:
+
+```asm
+@ bump(), -msingle-pic-base -mpic-register=r10
+ldr  r3, [pc, #24]      @ literal = 0x14 (offset inside .got)
+ldr.w r3, [r10, r3]     @ r3 = GOT[r10 + 0x14]
+ldr  r2, [r3, #0]       @ g_data
+```
+
+More importantly, in an `ET_REL` object made with `-r` the relocations for
+**all** data references are `R_ARM_GOT_BREL` (printed as `R_ARM_GOT32` by
+some binutils):
+
+- global/imported data: `R_ARM_GOT_BREL` to the symbol;
+- static/local data (`.LANCHOR0`, `.LANCHOR1`): `R_ARM_GOT_BREL` to the
+  local symbol;
+- string literals (`.LC0` in `.rodata`): `R_ARM_GOT_BREL` to the local
+  literal symbol;
+- external and self-defined function calls with `-mlong-calls`: loaded
+  through the GOT and called indirectly with `blx r3`; there is **no
+  `.plt`**.
+
+That is the key difference from default ARM PIC: no data access is
+PC-relative to the library's own image, so the code can stay at one fixed
+flash address while every GOT entry and every writable data object is
+resolved to a different slot's base.
+
+The flags are also visible in the linked `ET_DYN` form: if one builds a
+`.so` with `-msingle-pic-base -mpic-register=r10`, the output has
+`R_ARM_GLOB_DAT` entries in `.rel.dyn` for data/function symbols (and no
+`.plt` when `-mlong-calls` is present; see 4.1 C). The linked `.so` still
+puts its `.got` in the RW segment; it is the base register, not the
+default PC-relative formula, that makes a per-slot GOT possible.
+
+**Caveat: the linker's GOT offsets are relative to the start of `.got`.**
+Trying `-Wl,--section-start=.got=0x4000`, or moving `.got` with a custom
+linker script, did **not** make the generated literals include `0x4000`:
+the literals stayed `0x14`, `0x10`, etc. The linker treats each module's
+own `.got` start as offset zero. Therefore, if several shared libraries
+must use one common slot-wide `r10`, their GOT blocks cannot simply be
+placed at arbitrary per-slot addresses without either:
+
+1. assigning each library a global offset in the slot GOT and resolving
+   its `R_ARM_GOT_BREL` relocations with that offset at revision time (for
+   example from an `ET_REL` object through an extended `scl::reloc`); or
+2. linking the libraries that share code into one monolithic bundle with
+   one `.got` and one layout.
+
+This is one of the main design consequences explored in Section 6.
+
+### C. `-mlong-calls` and why `.plt` is a trap for per-slot GOTs
+
+The project's ARM flags already include `-mlong-calls`. Its effect on PIC
+code is important:
+
+| ARM link | External call lowering | `.plt` |
+|---|---|---|
+| `-fPIC -shared` (no `-mlong-calls`) | `bl ext@plt`; PLT stub loads the GOT slot | Yes: `.plt` and `.rel.plt` (`R_ARM_JUMP_SLOT`) |
+| `-fPIC -shared -mlong-calls` | load GOT slot with `[r10, offset]`, then `blx r3` | No `.plt`, only `R_ARM_GLOB_DAT`/`R_ARM_JMP_SLOT` as appropriate |
+
+A generated PLT stub without `-mlong-calls` looked like this:
+
+```asm
+ext@plt:
+    movw ip, #0x1118
+    movt ip, #0
+    add  ip, pc             @ address of a GOT slot, fixed by PC
+    ldr.w pc, [ip]
+```
+
+The slot address is a fixed function of the text PC. If the RW segment
+(including `.got`) is copied to a different per-slot PSRAM address, that
+stub still reads the flash image's old GOT address, not the slot copy.
+This is exactly the reason SCL's `xip-static` needs `bind_host_imports()`
+to pre-bind PLT slots into the flash image before programming (and why its
+cross-library imports need a trampoline). For globally shared code with a
+per-slot writable GOT, keep **`-mlong-calls`** (or otherwise guarantee no
+PLT), so calls use the `r10` GOT directly. The linker's PLT stubs are not
+something the loader can relocate per slot because the stub is in shared,
+immutable flash.
+
+### D. ARM C++ objects under single-pic-base
+
+A non-optimised C++ test with virtual functions and RTTI, compiled with
+single-pic-base and `-r -T app_elf.ld --force-group-allocation`, produced:
+
+```text
+.rel.text:
+  R_ARM_GOT_BREL   _Znwj                  (operator new, external)
+  R_ARM_GOT_BREL   _ZTV1D / _ZTV1B        (vtables)
+  R_ARM_GOT_BREL   .LANCHOR0              (static int)
+  R_ARM_GOT_BREL   _ZdlPvj                (operator delete)
+.rel.data:
+  R_ARM_ABS32      _ZN1BD1Ev, _ZNK1B1fEv, ...
+```
+
+With exceptions and RTTI, additional metadata appears:
+
+- `.ARM.exidx` and `.ARM.extab` contain `R_ARM_PREL31` entries and a
+  `R_ARM_TARGET2` reference to a typeinfo object;
+- `.data.rel.ro.*` sections (vtables and typeinfo) have `R_ARM_ABS32`
+  entries to typeinfo, runtime typeinfo vtables, name strings and member
+  functions. With the project's `app_elf.ld` these were merged into
+  `.data` by orphan placement (or can be named explicitly in a revised
+  script).
+
+The `R_ARM_GOT_BREL` references in `.text` are slot-independent if the
+module GOT layout is fixed; the GOT *contents* are per-slot if they point
+at writable data. The `R_ARM_ABS32` entries in `.data`/vtable/typeinfo
+objects must be applied to the per-slot copy of that data. And the
+`.ARM.extab` `R_ARM_TARGET2` target is a subtle C++ issue: if it points at
+typeinfo that lives in a per-slot data copy, its value differs between
+slots while `.ARM.extab` is in shared flash. Section 6.5 returns to this.
+
+In a minimal `-fPIC -shared` C++ check (throw an `int` and derive a class
+with a virtual destructor), GCC 15.2.1 linked successfully and emitted
+only `R_ARM_GLOB_DAT` entries for `__cxa_throw`, `_ZTIi` and
+`__cxa_allocate_exception`. That is a narrower result than the earlier
+note in `docs/cpp_apps_design.md` ("`R_ARM_REL32 against _ZTIi` cannot be
+used when making a shared object"), which is not reproduced by this
+minimal case. Toolchain acceptance is not the same as correctness for
+per-slot data: the vtable/typeinfo/exception-table relocations and the
+runtime callback model still have to be handled. Real project C++ fixtures
+must be used as the acceptance test, not this tiny example.
+
+## 4.2 RISC-V: no standard single-pic-base and no shared/pie linker
+
+Checks with `riscv-none-elf-gcc` 15.2.0:
+
+### Compiling `-fPIC`
+
+`-fPIC -c` is accepted. For a test file with an external global
+`g_ext_data`, local static data, a string literal and a call:
+
+```text
+.rela.text:
+  R_RISCV_GOT_HI20       g_ext_data
+  R_RISCV_PCREL_LO12_I   .L0
+  R_RISCV_PCREL_HI20     .LANCHOR0      (static int -> .data/.bss)
+  R_RISCV_PCREL_HI20     .LC0           (string literal)
+  R_RISCV_CALL_PLT       ext
+```
+
+GCC uses a PC-relative GOT lookup (`auipc` to a GOT entry) for a default
+visibility external symbol, but uses **direct PC-relative `auipc`**
+(`R_RISCV_PCREL_HI20`) for local/static data and even string literals. With
+a shared flash code copy, direct PC-relative local data is linked to the
+one address in the original link; copying `.data`/`.bss` to another slot's
+window breaks every such access. Unlike ARM, there is no
+`-mno-pic-data-is-text-relative` option that forces local symbols through
+the GOT.
+
+### Linking `-shared` / `-pie`
+
+Both the GCC driver and the binutils linker reject them:
+
+```text
+riscv-none-elf-ld: -shared not supported
+riscv-none-elf-ld: -pie not supported
+```
+
+`-fPIC -r` works and keeps `R_RISCV_GOT_HI20` / `R_RISCV_CALL_PLT` /
+`R_RISCV_PCREL_*` as relocations in an `ET_REL` object. Thus an
+`ET_REL`-based loader could in principle see the relocations, but `scl::reloc`'s
+RISC-V applier (`include/reloc/riscv-reloc.hpp`) currently handles neither
+`R_RISCV_GOT_HI20` nor the full GOT/small-data model. Adding a
+`GOT_HI20` resolver does **not** by itself solve the multi-slot problem:
+its value is the address of a GOT entry minus the PC of the instruction in
+shared flash. A GOT in one slot's PSRAM window is at a different distance
+from the same flash instruction in every slot, so the PC-relative
+`auipc` immediate cannot be shared. It would need a GOT base register or
+a per-slot copy of the code.
+
+### No `-msingle-pic-base`; `gp` is not a substitute
+
+`riscv-none-elf-gcc --help=target` has no PIC-register / single-pic-base
+option. `-msmall-data-limit=N` did not generate `%gp_rel` in the checked
+`-mno-relax` objects; small-data `.sdata` objects still got normal
+`R_RISCV_PCREL_*` relocations. Even if the linker relaxation path were
+used, `gp` is an ABI small-data pointer with a signed 12-bit (±2 KB)
+offset, rather than a general GOT base for a 64 KB window, and the
+project explicitly sets `-msmall-data-limit=0` because apps do not own
+`gp`. `-ffixed-x3` is accepted by GCC but does not change the addressing
+model.
+
+### Prebuilt RISC-V libraries
+
+The same newlib/libm/libgcc constraint applies, and the RISC-V libraries
+are even larger (`libc-riscv.lib` is 560,692 bytes as a file). There is no
+standard RISC-V `.so`/PIE path in this toolchain to use as a starting
+point.
+
+## 4.3 Prebuilt toolchain libraries are not PIC
+
+This applies to both ISAs and is a practical blocker even on ARM.
+
+`tests/rp2350-unix-mixt/libs/Makefile` builds libraries by linking the
+library sources with:
+
+- `libunix-<isa>.a` and `libgcc-app-<isa>.a` for ARM;
+- `libunix-<isa>.a` and `libgcc-app-<isa>.a` for RISC-V;
+- for `libc-arm.lib` / `libc-riscv.lib`, it extracts objects from the
+  toolchain's prebuilt `libc_nano.a` (newlib-nano) and renames a few
+  allocator/system-call symbols;
+- `m-arm.lib` / `m-riscv.lib` links functions pulled from the toolchain's
+  prebuilt `libm`.
+
+Those newlib, libm and libgcc objects were compiled without
+`-msingle-pic-base -mno-pic-data-is-text-relative` and without a reserved
+`r10`. Rebuilding only the small `sys.c` glue as PIC does not make the
+prebuilt objects PIC:
+
+- non-PIC objects contain absolute/PC-relative references to their own
+  data and cannot have their data moved to a per-slot window;
+- even a stateless prebuilt helper can clobber `r10` as an ordinary
+  callee-saved register unless it is rebuilt with `-ffixed-r10` or
+  wrapped;
+- rebuilding newlib/libm/libgcc for the PIC ABI would require their
+  sources and a substantial toolchain rebuild, outside the project's
+  current build scripts.
+
+A scale check: the existing `libc-arm.lib` has 1,483 `R_ARM_ABS32`
+relocations in its source-linked `ET_REL` form. A PIC build would turn
+many of those into GOT entries; even before de-duplicating symbols this
+suggests GOT storage in the order of several kilobytes per slot for libc
+alone (4 bytes per entry; 1,483 entries would be about 6 KB). That is
+material in a 64 KB slot window that also has to hold globals. The custom
+test libraries are much smaller and are the realistic pilot targets until
+newlib/libm are rebuilt.
+
+# 5. Evaluating SCL's loaders
+
+SCL (`build/xpacks/@dan-maio/SCL-shared-new`, patches under
+`patches/SCL-shared-new/`) offers several models. They differ in exactly
+the dimensions this problem needs: RAM vs XIP, base register, call style,
+hosted containers.
+
+## 5.1 `scl::static`: the full-RAM shared-object loader
+
+What it does (from `include/static/shlib-loader.h`,
+`src/static/shlib-loader.cpp`, `include/static/module.h`,
+`src/static/module.cpp`):
+
+1. `elf_reader` validates an ARM little-endian **`ET_DYN`** ELF; the
+   lower layer is `loader::elf_image::parse`, which rejects non-ARM and
+   non-shared files.
+2. `shlib_loader::load_bin()` copies every `PT_LOAD` segment into a
+   caller-supplied RAM buffer sized to the image (`get_binary_size()`).
+3. `populate_helper_sections()` locates `.rel.dyn`, `.rel.plt`,
+   `.dynsym`, `.dynstr`, `.hash`, `.init_array`/`.inits` for the library;
+   main's dynamic tables come from a linker-generated `_reloc` block and
+   `_DYNAMIC`/custom sections.
+4. `patch_shlib()` writes the library's GOT entries inside the RAM copy:
+   `R_ARM_RELATIVE`, `R_ARM_ABS32`, `R_ARM_REL32`, `R_ARM_GLOB_DAT`,
+   `R_ARM_JUMP_SLOT` (`R_ARM_COPY` is special), plus TLS offsets
+   (`TPOFF32`, `DTPOFF32`, `DTPMOD32`).
+5. `patch_main()` writes resolved library addresses into **main's own
+   GOT** (journaling words so `unload()` can restore them byte-for-byte).
+6. `Module` runs constructors, supports `sym()` lookup and reference
+   counting, and on unload runs destructors, restores main's journal,
+   unpublishes exports and releases the buffer.
+
+Why it is not a solution here:
+
+| `scl::static` assumption | UnixMixt requirement it conflicts with |
+|---|---|
+| Copies the **whole** library (code + data + GOT) into a RAM buffer | Library code must stay as one read-only flash copy across slots; copying into RAM gives one RAM copy per process slot, not shared flash code |
+| Relocates code and GOT together at one buffer base; default `-fPIC` uses PC-relative GOT | A per-slot GOT in PSRAM is not at the linked PC-relative offset from flash code; `scl::static` has no `r10`/single-pic-base split |
+| Arms only: `ET_DYN`, ARM relocation vocabulary, `.hash` | Must support both ISAs, especially RISC-V, where `ld` does not even support `-shared`/`-pie` |
+| Main is a single linked firmware with `_reloc`/GOT patchable by `patch_main()` | UnixMixt is an OS whose apps are `ET_REL` processes; the OS kernel is not a `-pie` main with a dynamic GOT, and apps are linked per process/slot |
+| Uses hosted C++ (`std::vector`, `std::string`, `std::unique_ptr`, `std::optional`, new/delete, TLS handling) | Kernel/guest code is freestanding with a small C++ runtime; current apps deliberately avoid libstdc++ containers. Pulling the hosted containers into every root/supervisor is a new runtime dependency and flash/RAM cost |
+| One `Module` per loaded object in a single global symbol table; `unload()` restores main | Needs per-slot symbol tables, six simultaneous slots, guest tasks on Core 1, flash-store pinning/eviction and shared code lifetime; no single main GOT exists |
+
+Could `scl::static` be modified? Yes, but at that point its distinguishing
+pieces (whole-image RAM copy and main GOT patching) are exactly the parts
+being replaced. The XIP adapter is a better starting point.
+
+## 5.2 `scl::xip-static`: closer, but still module-oriented
+
+`include/xip/static/adapter.hpp` and `src/xip/static/adapter.cpp` are the
+closest existing SCL design:
+
+- build the module as a **split** `-fPIC` `.so` with
+  `-msingle-pic-base -mpic-register=r10 -mno-pic-data-is-text-relative`,
+  R-X code+rodata in flash, RW in RAM, `VA == file offset` for the text;
+- keep code in place (XIP), copy only the RW segment to RAM;
+- set `r10 = got_base` when entering the module;
+- `bind_host_imports()` must run on a writable copy **before the blob is
+  programmed to flash**. It resolves external `R_ARM_JUMP_SLOT` entries
+  against main's `.dynsym` (or `set_symtab()`) and writes them into the
+  flash GOT because the PLT stub reaches its GOT slot PC-relatively and
+  the flash image can only clear bits afterwards;
+- cross-library function imports go through `xip_cross_call`: the PLT
+  GOT slot points at the trampoline, which looks up the target among
+  loaded `SModule`s, swaps `r10` to the callee's `got_base`, calls the
+  target, restores the caller's `r10`, and returns. Its assembly has
+  EHABI unwind directives and preserves FP argument registers so
+  exceptions/hard-float can pass through;
+- the module registry is a fixed array of 8 `SModule*`; there is one
+  `SModule` per module (`text_base`, `data_base`, `got_base`,
+  `flash_data_base`, resolver/relocation spans, RAM pointer). Unload frees
+  the RAM segment and unregisters its exidx.
+- `fw::link_context::from_self()` requires a `-pie -Wl,-E` firmware with
+  `_DYNAMIC`; otherwise a symbol table must be supplied with
+  `set_symtab()`. `patch_main()` walks main's GOT/PLT slots to support
+  direct calls from main.
+
+What is usable as a reference:
+
+- the split R-X/RW image shape and `VA == file_offset` requirement;
+- the `r10` GOT-base concept and the discovery that PLT stubs cannot reach
+  a GOT at a different address without pre-binding;
+- the `bind_host_imports()` idea of resolving fixed-target imports when
+  provisioning flash;
+- EHABI `.save` directives around register-swapping trampolines.
+
+Why it is not enough:
+
+| `xip-static` | Requirement |
+|---|---|
+| One module = one `SModule`, one `got_base`; no per-process slot state | Multiple slots/apps each need their own GOT/data window for the same shared code |
+| `r10` is per **module**; calls between modules must swap `r10` | General callbacks, virtual calls, function pointers passed to OS/runtime and C++ exceptions can enter module code without going through a known cross-call PLT; per-module `r10` needs thunks around every such entry. The existing `docs/psram_flash_apps_design.md` already rejected per-module `r9`/`r10` for this reason |
+| PLT slots live in the flash image and must be pre-bound before programming | Per-slot function/data addresses vary per process; with `-mlong-calls` ARM can avoid PLT and use `r10`-relative GOT, but that is a different loader rule |
+| ARM only; `xip/relocate.cpp` and the adapter use ARM relocations, `R_ARM_JUMP_SLOT`, ARM exidx; no RISC-V `-shared`/`-pie` | Both ISAs required; RISC-V needs a different answer |
+| Main is `-pie`/`_DYNAMIC` or a supplied symtab; patches main's GOT | UnixMixt's kernel is a fixed image, apps are `ET_REL`; need the OS/supervisor/unit export-table resolver and per-process tables |
+| `SModule` linked into one router; global image arena; no store key/slot eviction | Need flash-store keys, global code lifetime/refcounts across slots, cache hit/miss, `lib rm`, guest mailbox |
+
+Thus `xip-static` proves parts of the mechanism on ARM, but a globally
+shared multi-slot loader would be a **new loader model**, not a
+configuration switch.
+
+## 5.3 `scl::reloc`: the loader already in the OS
+
+The project patched `scl::reloc` with patches 0001–0006:
+
+- `load_no_init()` / `load_split_no_init()` / `load_split_set_no_init()`;
+- code/data split with separate buffers and run addresses (`area{buf, run}`);
+- module groups with cyclic imports and `ext_first` resolution order;
+- ARM and RISC-V (`ET_REL`, SHT_REL/SHT_RELA) support;
+- `module::used`, `data_used`, `exidx_base/count`, `machine`;
+- sorted `.ARM.exidx` table at the end of code and `dl_exidx_register()`;
+- freestanding, no heap in the loader itself, fixed `MAX_SECTIONS = 48` and
+  `MAX_SET = 16`.
+
+It is the natural place for an ARM PIC experiment because:
+
+- it already places code and data in separate areas with different run
+  addresses;
+- it already resolves local/global/UND symbols with correct Thumb bits;
+- it already handles strong/weak export rules, groups and constructors;
+- it has no `std::vector`/`std::string` in the loading path.
+
+What it lacks for PIC:
+
+1. ARM `R_ARM_GOT_BREL` (and any `R_ARM_GOT_PREL`/`GOTOFF32`/`BASE_PREL`
+   forms emitted by other flags) in `common-elf-reader`'s
+   `loader/arm-reloc.hpp`. Currently only `ABS32`, `TARGET1`, `TARGET2`,
+   `REL32`, `PREL31`, Thumb calls/jumps and MOVW/MOVT are applied; the
+   GOT relocation types are defined in `elf-types.hpp` but not implemented
+   in the applier.
+2. Synthetic GOT creation: an `ET_REL` object compiled with single-pic-base
+   has **no `.got` section**; it only carries `R_ARM_GOT_BREL` references.
+   The loader must allocate a GOT block and assign each referenced symbol
+   a slot offset, then write `GOT* + addend` into the code literal.
+3. Separate **global code relocation** from **per-slot data/GOT
+   relocation**. The current loader resolves a module once at its final
+   run addresses (`code_run`, `data_run`) and writes both areas. Shared
+   code must be relocated once at its one flash address (all code
+   relocations must be slot-independent), while data and GOT contents are
+   rebuilt per slot.
+4. A GOT base convention (one slot-wide `r10` with fixed per-library
+   offsets, or monolithic bundle) and a loader/API to pass that base and
+   the slot window; `module::data_run` alone is not enough.
+5. Export metadata that distinguishes fixed code symbols from per-slot
+   data symbols. Today a `FK_LIBUNIT` export table stores absolute
+   `{hash, address, name}`; with shared code the exported function address
+   is global, while an exported object's address depends on the slot's
+   data allocation (or must be at a fixed offset from slot base).
+6. New flash-store entry kinds/keys, pinning across slots and eviction
+   rules, as described in Section 6.6.
+
+RISC-V support in `scl::reloc` cannot be extended to general shared code
+without solving the PC-relative local-data and GOT_HI20 issues in Section
+4.2; that is a compiler/ABI problem, not just a missing relocation case.
+
+# 6. What an ARM globally shared design would look like
+
+This section describes the smallest coherent ARM design, assuming the
+decision is made to pursue the experiment. It is deliberately concrete so
+the cost and failure points are visible. It is **not** implemented by this
+analysis and is not a proposed immediate change to the default model.
+
+## 6.1 One slot-wide register base, not one base per library
+
+The central choice is between:
+
+- **per-library GOT base** (each library has its own `r10` value, as in
+  `xip-static`): requires switching `r10` on every cross-library call,
+  function pointer, virtual call, callback from OS/runtime and C++
+  personality/handler path. SCL's cross-call trampoline handles explicit
+  PLT calls but not arbitrary callbacks or baked vtable entries; the
+  current project design note already rejected this as fragile. It also
+  requires trampoline/EH metadata and adds call overhead.
+- **slot-wide GOT base** (all shared PIC libraries of a process use the
+  same `r10` value; each library's GOT block is at a fixed offset in that
+  slot's GOT area): no switch on calls, returns, virtual dispatch,
+  callbacks or OS→library calls. Cross-module calls only need a GOT slot
+  to contain the callee's fixed code address (or another library's
+  per-slot data address); the CPU register stays the same for the whole
+  process. This is the only design that cleanly supports general C/C++
+  libraries, callbacks and app imports.
+
+With a slot-wide base the address of a library's GOT slot is:
+
+```
+r10 (per thread/process) + O_library (fixed globally) + local_got_offset
+```
+
+`O_library` must be the same in every slot because it is baked into the
+shared flash code. The slot's GOT area must therefore reserve fixed
+offsets; or all globally shared libraries can be linked into one bundle
+with `O_bundle = 0`. The latter is simpler for the loader (one `.got`,
+one `r10`) but makes the flash-store entry coarse: changing one library
+invalidates/relinks the whole bundle and `lib rm NAME` drops all of it.
+Per-library fixed offsets preserve per-library cache entries and invalidation
+but need a global GOT offset allocator/manifest and enough space in each
+slot window for the offset range used by that slot.
+
+### Register / ABI contract
+
+Choose **`r10`** (the SCL xip-static convention) or **`r9`** (ARM's
+platform register; `-msingle-pic-base` defaults to it). Do not mix them.
+The following contract was verified to compile on GCC 15.2.1:
+
+| Code | Flags | Result |
+|---|---|---|
+| Shared PIC library | `-fPIC -msingle-pic-base -mpic-register=r10 -mno-pic-data-is-text-relative -mlong-calls` (no `-ffixed-r10`) | Compiles; compiler treats `r10` as fixed PIC base, never allocates it as scratch |
+| Non-PIC OS, app, guest supervisor, runtime helpers | `-fno-pic -ffixed-r10` (or `-ffixed-r9`) | Compiles; `r10` (or `r9`) is never allocated as a general register |
+| Both together | `-msingle-pic-base -mpic-register=r10 -ffixed-r10` | **Error:** `unable to use 'r10' for PIC register` |
+
+Thus non-PIC code must be rebuilt with `-ffixed-r10`, while PIC libraries
+must use `-mpic-register=r10` *without* `-ffixed-r10`. The invariant is
+that while a thread/task runs an app, `r10` always equals that process's
+slot GOT base.
+
+Consequences:
+
+- **OS kernel and `arm_sup`/`rv_sup`**: all C/C++ code that can run in a
+  process thread and invoke callbacks must preserve `r10`. The µOS++
+  Cortex-M context switch already saves/restores `r4–r11`, and `arm_sup`'s
+  `arm_ctx_switch` saves `r4–r11`; so a thread/task switch preserves
+  `r10` once the thread/task has a value. The initial process entry
+  (`proc_trampoline`) and guest task entry (`arm_task_run`/task frame)
+  must load `r10` with the slot's GOT base before running constructors or
+  `app_entry`. Interrupt handlers and fault handlers in assembly must save
+  or not use `r10`; C handlers compiled with `-ffixed-r10` do not allocate
+  it.
+- **Callbacks are the hard test.** The OS runs constructors/destructors
+  and `atexit` handlers directly (`proc_trampoline`, `elf_run_fini`,
+  `run_array`, `arm_rt.c`), and the prebuilt C++ runtime (`libsupc++`,
+  libgcc unwinder) can call user handlers (terminate, atexit, personality,
+  allocator callbacks in some library code). If a non-PIC runtime function
+  clobbers `r10` and then calls a PIC library callback, the callback
+  reads the wrong GOT. Rebuilding all such runtime code with
+  `-ffixed-r10` (where possible) or wrapping every callback boundary to
+  save/set/restore `r10` is required. The prebuilt newlib/libm/libgcc
+  objects described in 4.3 do not obey this today.
+- **Exceptions**: an exception unwinding from a PIC library to an app or
+  another library must restore the process's `r10` before entering
+  landing pads. SCL's existing `xip_cross_call` assembly uses
+  `.fnstart/.save` EHABI directives to make the unwinder restore `r10`
+  and FPU state; a slot-wide base avoids per-call swaps, but the unwinder
+  and `__gxx_personality_v0` still need to preserve the invariant while
+  they run runtime code and callbacks.
+- **Threads**: all threads of one process share the slot GOT base, so a
+  library sees the same per-process data (as today). Concurrent processes
+  in different slots run the same flash code with different `r10` values;
+  the hardware context switch saves each thread's register, so no global
+  state in the library code changes.
+
+## 6.2 Code, data, GOT and relocation split
+
+Today one `FK_LIBUNIT` contains code + initial globals + export table. A
+shared-code design splits that into:
+
+### A global code object (hypothetical `FK_LIBCODE`)
+
+One per library, cycle bundle, or monolithic bundle, keyed **without the
+slot**:
+
+- key: library file names/sizes/CRCs, imported shared-code entries
+  (extent/generation), OS build ID, ISA; no `slot` field;
+- contents: XIP code + constants + shared code-side metadata (sorted
+  `.ARM.exidx`, constructor/fini arrays if their entries are fixed code
+  addresses), the export table (`name hash`, kind function/object, code
+  address or data-block offset), the code-side relocation metadata needed
+  at provisioning, and the **initial data image** (`.data` bytes, `.bss`
+  size) for per-slot initialisation;
+- code relocation happens once when the global entry is written to flash:
+  the code is placed at its final flash extent address and all
+  slot-independent code relocations (`R_ARM_THM_CALL` within code,
+  `R_ARM_GOT_BREL` resolved to `O_lib + got_slot_offset`, `R_ARM_PREL31`
+  to fixed code/extab if possible) are applied before programming;
+- no per-slot code patch is ever done. If a code relocation would depend
+  on a per-slot address, the build must fail at provisioning/validation
+  instead of silently baking one slot's address into shared flash.
+
+### Per-slot state (in the slot window)
+
+For each process using the shared code:
+
+- **GOT block(s)** at the globally fixed offset(s) `O_i` within the
+  process's GOT area; every GOT slot is filled for this slot:
+  - function imports -> fixed shared code addresses (with Thumb bit) or
+    OS/app runtime addresses;
+  - data imports/definitions -> per-slot data window addresses;
+  - local static/string `.rodata` entries -> shared flash rodata address
+    or per-slot data address as appropriate;
+  - `__unix_sys` -> address of this slot's `lib_hdr_t::sys` word;
+  - vtable/typeinfo pointers -> canonical per-process data/flash addresses;
+- **data blocks**: `.data`/`.bss` of each library (and `.data.rel.ro` if
+  kept writable per slot) allocated per process in the slot window; copy
+  the initial data image, zero `.bss`, then apply all data relocations
+  (`R_ARM_ABS32`, `TARGET1`, `TARGET2`, `REL32`, etc.) using the
+  per-process symbol map;
+- **process header** `lib_hdr_t` extended with constructor/fini arrays in
+  dependency order, unwind ranges, and GOT/data pointers or an index to
+  the shared code entry.
+
+At a cache hit (`exec`), the loader no longer links code: it copies the
+initial data images into the slot window, relocates them and fills GOTs.
+At a miss it creates/links the global code entry once, writes it to flash
+using the existing `flash_txn`/park/cache-invalidate path, then prepares
+the slot's data/GOT as at a hit.
+
+Libraries that import symbols from their app become shareable in this
+model because their import references go through per-slot GOT entries
+resolved against the current app's symbols. That removes the current
+classification that forces app-importing libraries to be linked into the
+app's per-app extent. It also means the app's symbols' addresses (and data
+in the app's block) are filled into the shared library's per-slot GOT.
+
+## 6.3 GOT-offset layout options
+
+### Option 1: fixed global offset per library (per-library code entries)
+
+- Each library code entry gets a `got_offset` and `got_size` when created
+  and stored in the flash directory/object header.
+- Every slot window reserves a GOT region (say after the header) with the
+  same global offset map; only libraries used in that slot need their
+  blocks, but gaps at other libraries' offsets remain reserved. The loader
+  checks that used blocks fit before using the window.
+- The code's `R_ARM_GOT_BREL` relocation values include `got_offset`; they
+  are resolved once at provisioning of the global code entry.
+- Window cost: 4 bytes per distinct GOT entry × global offsets. For a
+  conservative 24-library ISA limit the GOT region may need 8–32 KB or
+  more depending on library mix; this reduces the current 64 KB data
+  budget and may require raising `lib_window_kb` (and `lib_area_kb` or the
+  PSRAM map). The offset allocator and `lib_window_kb` check must be
+  designed together.
+- Eviction: a global code entry cannot be dropped while any live app
+  slot/app references it; dropping it drops all slot-bound apps linked
+  against it, matching current unit dependency cleanup. Reusing its GOT
+  offset only after all references are gone.
+
+### Option 2: monolithic global PIC code bundle
+
+- Link all shared libraries of an ISA (or a configured set) into one
+  global code entry with one `.got`; `O = 0`. Every slot has one GOT block
+  at the same offset.
+- Pros: no per-library offset manifest/allocator; one `r10` base; a single
+  code relocation; straightforward loader.
+- Cons: a change to one library or dependency relinks/invalidates the
+  bundle and all apps bound to it; all included libraries' code and GOT
+  slots occupy flash/per-slot GOT even for apps that use only one; symbol
+  collisions/ordering between library files must be resolved once
+  globally; `lib rm NAME` becomes bundle granularity. Library code is still
+  one flash copy across slots, so it is a valid fallback if per-library
+  offsets prove too complex.
+
+### Option 3: per-library GOT + `r10` switching (`xip-static` style) — rejected
+
+Already explained in 6.1: safe for explicit cross-library calls through a
+trampoline, unsafe or very costly for arbitrary callbacks, vtables,
+function pointers and exception metadata; needs per-entry thunks. It is
+worse than the current per-slot model for general C++, even though it
+appears simpler for a single library.
+
+### Option 4: SMMU/VRAM same-virtual-address mapping — rejected
+
+The SMMU could map a page at the same VRAM virtual address for each ASID,
+but every access traps (~2 µs), code cannot run there, and GOT loads are
+hot. Not viable for normal libraries.
+
+## 6.4 Relocations and build flags
+
+For ARM PIC libraries that are expected to be globally shared:
+
+```
+-fPIC
+-msingle-pic-base
+-mpic-register=r10
+-mno-pic-data-is-text-relative
+-mlong-calls
+```
+
+plus the existing freestanding/language flags and a linker script that
+keeps/merges C++ sections correctly. Important validation rules:
+
+- **No text relocation may target a per-slot address.** Inspect the
+  relocatable input and the provisioned code image. The only relocation
+  allowed in code for a per-slot dependency is a GOT-slot offset
+  (`R_ARM_GOT_BREL`), which is globally fixed; all actual addresses go into
+  per-slot GOT entries.
+- **No `.plt`** (or any PC-relative GOT-thunk code) in shared code; keep
+  `-mlong-calls` (or verify linker flags produce no PLT). If a future
+  toolchain emits PLT anyway, fail provisioning rather than accept a
+  flash GOT that cannot be per-slot.
+- `R_ARM_GOT_BREL` support must include **local** symbols (`.LANCHOR*`,
+  `.LC*` string literals) as well as global/UND symbols; the current
+  `sym_env` can resolve local symbols but `loader::arm` has no GOT
+  relocation implementation yet. Preserve the Thumb bit for function
+  values stored in GOT slots and the addend rules of the ABI.
+- `R_ARM_ABS32`, `TARGET1`, `TARGET2`, `REL32`, `PREL31` in data and
+  exception tables must be understood in the per-slot data relocation
+  pass. C++ `app_elf.ld` currently relies on orphan placement for
+  `.data.rel.ro.*`; make the layout explicit (writable data per slot) and
+  re-check the 48-section cap and `--force-group-allocation`.
+- TLS (`thread_local`) remains unsupported; the existing project avoids
+  it. If added, TLS offsets/models (`TPOFF32`, `DTPOFF32`, `DTPMOD32`)
+  would need per-thread, per-process handling and would not be solved by a
+  GOT base alone.
+- Libraries built with `-fno-exceptions`/`-fno-rtti` are the easiest PIC
+  target; exception/RTTI libraries need the metadata work in 6.5.
+
+## 6.5 C++ exceptions, RTTI and output tables
+
+C++ is where a "one code copy" design needs extra care beyond ordinary
+data.
+
+1. **Vtables and typeinfo** normally live in `.data.rel.ro.*` and contain
+   absolute pointers to functions, typeinfo objects, name strings and
+   runtime typeinfo vtables. With per-slot data they can live in the
+   slot's data window and be relocated per slot, as long as all references
+   between modules resolve to the canonical per-process copy. Function
+   pointers in vtables point to fixed shared code; a `virtual` call then
+   works with no register switch because `r10` is slot-wide.
+2. **Typeinfo identity** matters for `dynamic_cast`, `catch` and
+   `typeid`. If a type is defined in one library and referenced by
+   another/app, the per-process symbol map must pick one canonical
+   definition and fill all GOT/data pointers to it. If the same typeinfo
+   ends up in two per-slot copies, pointer comparison/name matching rules
+   differ from the current linked-group behavior; the project already
+   relies on GNU's name-based matching in some cross-library cases, but
+   this must be tested rather than assumed.
+3. **`.ARM.extab` catch tables** reference typeinfo via `R_ARM_TARGET2`.
+   `.ARM.extab` is in the shared read-only code region. If typeinfo is in
+   a per-slot data copy, the table's absolute/relative target differs per
+   slot and cannot live immutable in flash. Options:
+   - place canonical typeinfo and its dependencies in a **global**
+     read-only region once (if no per-slot addresses leak in), so the
+     extab target is fixed; or
+   - build per-slot exception metadata (exidx/extab or a per-slot table
+     with pointers to per-slot typeinfo) in the slot window and register
+     that table with the unwinder, keeping only code shared.
+   Either choice is loader/store work and must be reflected in the export
+   metadata.
+4. **`.ARM.exidx`** entries point to code and extab by PREL31; code
+   addresses are fixed in shared flash, so a shared exidx table can be
+   registered once globally for the shared code range (with lifetime
+   tied to the global code entry) rather than once per slot. Current
+   `DL_EXIDX_MAX = 4 × max_procs` and `dl_exidx_register/unregister` are
+   per-unit/per-slot; shared code needs shared registration or
+   refcounted registration, and `lib_hdr_t` guest ranges must identify
+   the shared code range. If per-slot extab is chosen, each slot needs its
+   own exidx/extab registration.
+5. **Constructors/destructors and `atexit`**: `.init_array`/`.fini_array`
+   entries are function addresses. If code addresses are fixed, the
+   arrays can be shared read-only data, but each process must still run
+   them with its own data/GOT. Destructors registered by constructors go
+   into the per-slot `atexit` list; the callback invocation must preserve
+   the slot-wide `r10` contract.
+6. **RISC-V exception data** (`.eh_frame`, `.gcc_except_table`,
+   `crtbegin`/`crtend` frame registration) is not part of the ARM-only
+   pilot, but the same canonical-typeinfo/per-slot-metadata questions
+   would arise if RISC-V ever got a base-register PIC ABI.
+
+A practical pilot should first share C/C++ libraries with **no
+exceptions/RTTI** (e.g. `shc`, `shp` with `-fno-exceptions -fno-rtti`) and
+only then test `cppeh`/`ehx`, after deciding whether typeinfo/extab is
+global or per slot.
+
+## 6.6 Flash app store and OS changes
+
+The existing app store is closely tied to per-slot units:
+
+- `flash_obj_hdr`/`flash_dir_ent` (`FK_LIBUNIT`) store `reserved[0] = slot
+  + 1`, `win_off`, `win_bytes`, `libs[]`, `libfiles[]`, `units[]`;
+- the key includes the slot so a unit cannot be found in another slot;
+- the unit's export table stores absolute `{hash, address, name offset}`
+  for each export;
+- `unit_get()` links a unit for a slot when missing and allocates a window
+  range; `win_alloc()`/`win_free` manage ranges; `unit_evict_one()` drops
+  slots' oldest unused units;
+- `exec` pins units and files while running; an app/unit mismatch causes
+  the app to be relinked;
+- a guest `rv_task_slot_t` identifies the slot's `lib_hdr`, library code
+  start and ARM exidx range.
+
+A shared-code version needs at least:
+
+| Area | Change |
+|---|---|
+| Store kinds | Add a global code kind (e.g. `FK_LIBCODE`, hypothetical) or split `FK_LIBUNIT` into a global code part and a slot-local state part; keep `FK_LIBFILE` for raw card files |
+| Keys | Global code key = member files + imported global code entries + OS build + ISA; remove slot from code key. Slot-local state is not a flash object unless initial data is stored in the code entry |
+| Export table | Symbol entries must distinguish functions (fixed global code address) from data (per-slot block-relative address or per-slot export table), and include dependency/version info |
+| Pinning/eviction | A global code entry is pinned by any live unit/app in any slot; dropping it invalidates/drops all bound apps/units across slots; a slot window range is freed when its process ends |
+| Window allocation | Reserve globally fixed GOT offsets or one bundle GOT; allocate data blocks per process dynamically (code uses GOT so data layout can vary per slot), initialize/relocate them on each start |
+| Cache hit | Copy data images to window, zero `.bss`, relocate data, fill GOTs, fill `lib_hdr_t` constructors/unwind info; no code linking; document/print cache status |
+| Cache miss | Link/relocate global code once for flash, write via existing `flash_txn`/park path; then prepare the slot's state; fallback without store can stay current per-slot (code in PSRAM) or global only if one run's code remains in PSRAM |
+| `lib ls` / `lib rm` | List global shared code and per-slot window users; `lib rm NAME` drops global code and bound units/apps, refuses if any slot is running it |
+| Guest bridge | Add GOT base / shared code description if needed; update both `rv_bridge.h` and `guest_bridge.h` together and keep `sizeof(rv_task_slot_t) == 80` (or bump deliberately with both sides) |
+| Build ID/root | Global code entries are keyed by build ID; a root switch/reflash rebuilds them. The cache must never mix an ARM native build with a guest-supervisor build of another OS |
+
+The app's own code remains a per-slot `FK_APP` unless apps are also rebuilt
+PIC. That is sufficient for the stated goal (library code one global copy):
+the app links at `exec` against the global library functions and the
+current slot's library data addresses; its non-PIC code contains those
+slot-specific addresses as today.
+
+## 6.7 Guest ARM on the RISC-V root
+
+On the RISC-V root an ARM `.lib` is executed by ARM guest tasks on Core 1
+under `arm_sup`. A globally shared ARM library can be shared across ARM
+guest slots only if:
+
+- Core 0's loader creates the global ARM code entry in that root's flash
+  store and fills each guest's slot window GOT/data;
+- the task slot (or `lib_hdr_t`) conveys the slot GOT base (and shared
+  unwind table info) to `arm_sup`;
+- `arm_sup` and its linked C++ runtime are rebuilt to preserve the chosen
+  base register (`-ffixed-r10` for non-PIC `arm_sup` code, PIC library code
+  using `-msingle-pic-base`); its startup/task entry loads the task's
+  `r10` and its context switch already saves/restores `r4–r11`;
+- the guest's exports/imports resolve via the same per-slot GOT path,
+  including `arm_sup`'s fixed export table (`arm_sup_exports.h`) and any
+  C++ runtime/unwinder callbacks.
+
+The RISC-V guest path (`rv_sup` on the ARM root) would remain per-slot
+until RISC-V has a PIC ABI; its library code cannot share with native
+RISC-V on the other root because they are different OS builds.
+
+## 6.8 Cost and performance notes
+
+No board or runtime implementation exists yet, so the following are
+engineering estimates/considerations, not measured UnixMixt results.
+
+**Benefits**
+
+- One flash code copy per library (or bundle) across all slots instead of
+  up to `max_procs` = 6 linked units; raw `.lib` file duplication already
+  avoided by `FK_LIBFILE`. For large libraries used in many slots this is
+  the main flash-space and flash-write saving.
+- One link/relocation of the code at global first use; later slots only
+  relocate their data/GOT, not relink code.
+- Shared code pages are naturally hot in the 16 KB XIP cache when several
+  slots run the same library.
+
+**Costs**
+
+- Every data/string literal access in PIC libraries goes through
+  `r10 + offset` (one extra load per access on ARM), and every external
+  function call is GOT-indirect (`blx r3`), unless internal/local calls are
+  optimized. This is slower and larger than current `-fno-pic` code
+  (which uses absolute literals with `-mlong-calls` for calls too, so call
+  cost is already indirect; data accesses become an extra indirection).
+- Per-slot GOT space: 4 bytes per GOT slot. The current `libc-arm.lib`
+  has 1,483 absolute relocations as a scale pointer; a PIC rebuild could
+  require thousands of GOT slots, i.e. multiple kilobytes per slot for
+  libc alone, in addition to its ~5 KB of globals and the 528-byte header.
+  The 64 KB slot window may need to grow or the GOT layout must be tightly
+  budgeted.
+- Per-exec work: data copy + zero + relocation + GOT fill each start;
+  currently a hit only copies pre-relocated data. Small compared with code
+  linking, but more than today.
+- ABI restrictions (`-ffixed-r10`, no register as scratch in all non-PIC
+  code and runtime), rebuilding toolchain runtime objects, strict no-text-reloc
+  validation, and C++ metadata complexity.
+- Coarse cache invalidation for a library change (all apps/slots bound to
+  its global code); with a monolithic bundle it is coarser still.
+- Store/pinning complexity across slots and guests; failure modes if a
+  global code entry is evicted while another slot is running (must be
+  prevented exactly like current active-unit checks).
+
+# 7. What does *not* work well or remains unproven
+
+- **`scl::static` as-is**: wrong memory model, hosted containers,
+  ARM/ET_DYN only, patches main's GOT/`_reloc`, no slots or guests.
+- **`xip-static` as-is**: per-module `r10` + call trampolines fragile for
+  callbacks/vtables; flashes PLT slots needing prebind; ARM only; main
+  PIE/symtab; fixed module registry/image arena; no multi-slot sharing.
+- **RISC-V general PIC**: no `-shared`/`-pie`, no single-pic-base, local
+  data PC-relative, GOT_HI20 PC-relative, prebuilt non-PIC libs. A
+  compiler/ABI change (or assembly/context-style library rewrite) is
+  required; not an SCL loader task.
+- **SMMU/VRAM same-VA data**: trap cost makes it unusable for GOT/globals;
+  code cannot execute from VRAM.
+- **Prebuilt newlib/libm/libgcc**: cannot be made PIC/reserved-register
+  by changing only the library source Makefile; rebuilding toolchain
+  libraries (or keeping those libraries per-slot) is mandatory.
+- **C++ exceptions/RTTI**: even if the code compiles PIC, `.ARM.extab`
+  typeinfo references, `.ARM.exidx` registration lifetime, virtual/typeinfo
+  tables and runtime callback register preservation need a concrete
+  scheme and tests. Our simple `-fPIC -shared` C++ check linking is not
+  proof that the project's exception fixtures work with slot-shared code.
+- **TLS and threads**: `thread_local` remains unsupported; per-thread
+  `r10` must hold the same slot base for all threads of a process, which
+  the OS can enforce, but any library relying on thread-local state still
+  has no mechanism.
+- **Static/stateful fallback**: libraries that cannot be rebuilt PIC (or
+  third-party prebuilt objects) must stay on the current per-slot path,
+  requiring either a mixed loader model (PIC global code + non-PIC per-slot
+  units) or a rebuild of those libraries. A mixed model adds symbol
+  kind/flavor rules (which library can be shared, which calls need a
+  non-PIC path); do not assume all `.lib` files can automatically switch
+  to the shared flavor.
+
+# 8. Suggested work if the experiment is pursued
+
+A staged plan minimises risk and produces useful go/no-go evidence:
+
+1. **Baseline and guard (no behavior change).** Keep the current per-slot
+   model and all existing tests passing. Add an analysis/README note and a
+   compiler check in the build or test flow if desired. Do not modify
+   `scl::reloc` semantics for existing non-PIC objects.
+2. **Toolchain spike (ARM only, source-built small libraries).**
+   Build a tiny pair of libraries (no globals, then one global, then
+   cross-library call, then callback) with:
+   `-fPIC -msingle-pic-base -mpic-register=r10 -mno-pic-data-is-text-relative
+   -mlong-calls`; keep the app non-PIC with `-ffixed-r10`; verify generated
+   code has only `R_ARM_GOT_BREL` code refs and no `.plt`; manually
+   construct a per-slot GOT and data copy and run on QEMU/board. Check
+   data, cross-calls, callbacks, hard-float arguments and a basic
+   exception-free C++ vtable.
+3. **Loader extension (freestanding, ARM).** Add `R_ARM_GOT_BREL`
+   resolution and synthetic GOT allocation to a new path in
+   `scl::reloc` (or a new SCL target), with separate global-code placement
+   and per-slot data/GOT relocation. Start with source-built libraries
+   only; keep the existing `load_split_set_no_init()` path unchanged for
+   non-PIC.
+4. **Global-code/flash-store prototype.** Add a global code cache entry keyed
+   without slot, pinned across slots, with per-slot window state and a
+   fixed GOT layout (start with a monolithic single-library or bundle
+   test to avoid a global offset manifest). Verify cache hit/miss,
+   eviction refusal while running, `lib rm`, and guest task on the arm_sup
+   side.
+5. **OS/ABI pass.** Rebuild kernel/apps/supervisors with the chosen fixed
+   register, verify callback paths (`run_array`, `atexit`, C++ unwinder,
+   `arm_sup`), context switches, interrupts and guest mailbox; add static
+   checks/no-text-reloc validation.
+6. **C++/RTTI decision.** Choose global canonical typeinfo+extab or per-slot
+   exception metadata; test `cppeh`/`ehx` across libraries, throws/catches
+   across shared code, `dynamic_cast` and destructors.
+7. **Toolchain libraries.** Decide whether to rebuild newlib-nano/libm
+   (and libgcc helpers as needed) with PIC + reserved-register flags, or
+   leave `libc-*.lib`/`m-*.lib` on the per-slot path. Do not claim global
+   sharing for `libc` until that is done and measured.
+8. **RISC-V.** Keep per-slot units; revisit only if a compiler/ABI provides
+   a base-register PIC model (or a project-specific assembler/ABI wrapper
+   is written). A cross-ISA promise of single-copy code is not achievable
+   with today's RISC-V toolchain.
+
+Acceptance tests for any future implementation should include: two slots
+running the same library concurrently with different globals; a library
+importing app functions/data; cross-library calls/cycles; callbacks from
+OS/runtime into a library; constructors/destructors order; C++ vtables,
+RTTI and exceptions; hard-float calls (ARM); ARM guest on the RISC-V root;
+cache hit/miss/eviction/`lib rm`; flash write only at code provisioning;
+and a size/performance comparison against the current per-slot units.
+All board runs remain the user's test step; this analysis made no runtime
+changes and ran only host toolchain compile/readelf checks.
+
+# 9. Decision summary
+
+| Question | Decision / recommendation |
+|---|---|
+| Keep one code copy per slot for now? | **Yes** for both ISAs; current `scl::reloc` per-slot units are the supported model |
+| Use `scl::static` for global sharing? | **No**; wrong model (full RAM copy, main GOT patching, hosted containers, ARM/ET_DYN only) |
+| Can ARM do it later? | **Yes, with a designed ABI and loader/store change**: single-pic-base `r10` (or `r9`), slot-wide GOT base with fixed offsets/monolithic bundle, extended `scl::reloc`/new loader, fixed-register invariant across OS/runtime/supervisor, per-slot GOT/data relocation, careful C++ metadata |
+| Can RISC-V do it now? | **No** with current GCC/binutils/ABI/prebuilt libraries; needs compiler/base-register PIC work and PIC runtime rebuild |
+| Does the SMMU help? | **No** for code/GOT; VRAM is software-emulated for data only and every access traps (~2 µs) |
+| Narrow alternative? | **Stateless/context-pointer libraries** (no writable globals, state passed by pointer) can share code on both ISAs after source/API changes, but that is not the general `.lib` model |
+| What must change if ARM pilot succeeds? | Build flags, loader relocation/GOT support, new global code store entry/key/pinning, export metadata, `lib_hdr_t`/guest mailbox, window/GOT budget, fixed-register runtime/supervisor rebuild, C++ exception/typeinfo policy, tests/benchmarks |

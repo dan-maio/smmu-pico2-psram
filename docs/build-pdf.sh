@@ -22,7 +22,7 @@ done
 pandoc_doc "$ROOT/README.md" "$ROOT/README.pdf" pdf-style.typ
 (
   cd "$ROOT" || exit 1
-  for doc in example execution_steps; do
+  for doc in example execution_steps PIC; do
     pandoc_doc "$doc.md" "$doc.pdf" docs/pdf-style.typ
   done
 )
