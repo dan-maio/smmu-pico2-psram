@@ -42,8 +42,8 @@ undefined symbols.
 | PSRAM layout | L2 tables 512 KB; app area 512 KB; library windows 512 KB; ARM heap area 1 MB; swap 5.5 / 6.5 MB |
 | Flash app store | 12 MB at `0x10400000`–`0x10FFFFFF` |
 | Seeded files (`--all`) | 92 files: 58 `.elf` + 34 `.lib` (20 built-in apps, 18 standalone examples, 20 library test apps; 17 libraries per ISA) |
-| ARM kernel image end | `0x1021d448` (~2.11 MB; 2,165 KB) |
-| RISC-V kernel image end | `0x1022f770` (~2.18 MB; 2,237 KB) |
+| ARM kernel image end | `0x1021d488` (~2.11 MB; 2,165 KB) |
+| RISC-V kernel image end | `0x1022f7c0` (~2.18 MB; 2,237 KB) |
 | `rv_sup` | 5,688 B SRAM at `0x2007C000`; 33,864 B `rv_sup_xip` at `0x103F0000` |
 | `arm_sup` | 19,008 B SRAM at `0x2007A000` (20 KB slot) |
 | Host portability gate | 42 passed, 0 failed (includes the `huge` fixture) |

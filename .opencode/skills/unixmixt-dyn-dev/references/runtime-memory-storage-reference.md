@@ -103,9 +103,9 @@ Verified against current `tests/rp2350-unix-lite/main.cpp`, `os_config.json`,
 
 - Kernel image XIP from `0x10000000`; ARM root also embeds `.rv_sup_xip`
   at `0x103F0000` (64 KB slot, currently 0x8448 B).
-- Current `--all` kernel ends: ARM `__flash_image_end = 0x1021d448`
+- Current `--all` kernel ends: ARM `__flash_image_end = 0x1021d488`
   (`.text`+rodata etc; `.data` load addr follows; `.flash_end` at
-  `0x10219644`..`0x1021d448`); RISC-V `0x1022f770` (includes `.eh_frame`
+  `0x10219644`..`0x1021d488`); RISC-V `0x1022f7c0` (includes `.eh_frame`
   + `.psram_ram`/data load). Re-read from maps after any build.
 - App store 12 MB at `0x10400000`–`0x10FFFFFF`:
   - directory: two 16 KB copies (256 entries × 64 B + superblock) with
@@ -297,7 +297,7 @@ From `help` in `main.cpp`:
 | PSRAM swap tier | 5.5 MB ARM / 6.5 MB RISC-V (uncached aliases above) |
 | Flash app store | 12 MB (`0x10400000`): 2×16 KB dirs + extents + scratch |
 | Seed limits | app ≤ app store size (`seed-apps.py --max`; kernel image must fit); `.lib` ≤1 MB; fallback RAM load still bounded by free gap/pool; push ≤216 KB |
-| Current `--all` | 20 built-in apps; 58 `.elf` + 34 `.lib` = 92 files; ARM end `0x1021d448`, RV `0x1022f770`; `rv_sup_xip` `0x103F0000` (0x8448 B) |
+| Current `--all` | 20 built-in apps; 58 `.elf` + 34 `.lib` = 92 files; ARM end `0x1021d488`, RV `0x1022f7c0`; `rv_sup_xip` `0x103F0000` (0x8448 B) |
 
 
 ## Shared fixed-VA libraries (this `-share` copy)

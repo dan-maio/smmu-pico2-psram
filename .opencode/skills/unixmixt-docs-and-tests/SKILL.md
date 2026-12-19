@@ -63,7 +63,7 @@ headers, `main.cpp`) before copying them.
    - 20 built-in apps; 18 standalone examples; 20 library test apps;
      34 libraries (17 per ISA); `--all` seeds **58 `.elf` + 34 `.lib` =
      92 files** (`SEED_NAPPS 92u`).
-   - ARM image end `0x1021d448`; RISC-V `0x1022f770`;
+   - ARM image end `0x1021d488`; RISC-V `0x1022f7c0`;
      `rv_sup_xip` at `0x103F0000` size `0x8448` (33,864 B);
      `rv_sup.bin` 5,688 B; `arm_sup.bin` 19,008 B.
    - SRAM arena ARM 388 KB (97 frames) / RV 344 KB (86), floor 64 KB

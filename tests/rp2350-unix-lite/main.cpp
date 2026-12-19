@@ -4457,7 +4457,9 @@ libfiles_same (const flash_obj_hdr& h)
  * off, or this app runs from flash already: load it the usual way). An
  * entry linked against shared libraries is for one slot: it is used there
  * only, and only while those units and their files are the same. */
-static int
+/* Out of line: called on the shell thread before cache_build; keeping its
+ * frame out of proc_spawn matters on the RISC-V 8 KB main stack. */
+static int __attribute__ ((noinline))
 cache_lookup (unsigned slot, const char* filename, uint32_t flen, uint32_t crc,
               uint16_t machine, cache_hit_t* hit)
 {
@@ -4841,7 +4843,9 @@ app_link (const char* filename, const uint8_t* file, uint32_t flen, lib_scan_t* 
  * arrays to `hdr`; *entry_off = offset of app_entry from the code.
  * `guest`: an app of the other ISA, run on Core 1 (its supervisor runs
  * the constructors); `sys`: the table libunix's __unix_sys gets. */
-static int
+/* Out of line: proc_spawn's cache path runs with the 8 KB RISC-V main/shell
+ * stack; inlining the fallback loader there pushed the streamed link over it. */
+static int __attribute__ ((noinline))
 elf_load (proc_slot_t* p, const char* filename, const uint8_t* file, uint32_t flen,
           uint32_t* entry_off, const unix_api_t* sys, bool guest, uint8_t* code_blk,
           uint32_t code_sz, const lib_link_t& link, lib_scan_t* libs, lib_hdr_t* hdr,
@@ -5571,58 +5575,69 @@ static int
 unit_get (unsigned slot, const char* filename, lib_scan_t& s, unsigned u, bool guest,
           uint16_t machine, const unit_ref_t* deps, unit_ref_t* out)
 {
-  uint8_t  mq[kMaxLibs];
-  unsigned nm = 0u;
+  /* Scratch lives in tmp_mem (PSRAM app area / SRAM pool), not on the
+   * caller's stack: the RISC-V root's main/shell stack is 8 KB. */
+  struct scratch_t
+  {
+    uint8_t              mq[kMaxLibs];
+    unit_ref_t           du[kMaxLibs];
+    uint8_t              dids[kMaxLibs];
+    uint32_t             keyw[3u * kMaxLibs + 2u * kMaxLibs + 1u];
+    char                 uname[FAT32_NAME_MAX];
+    unsigned             stale[16];
+    loader::byte_source* srcs[kMaxLibs];
+    bool                 in[kMaxLibs];
+    uint8_t              ctor[kMaxLibs];
+  };
+  tmp_mem scratch_mem (sizeof (scratch_t));
+  if (scratch_mem.p == nullptr)
+    return -1;
+  scratch_t& sc = *new (scratch_mem.p) scratch_t{};
+  unsigned   nm = 0u;
   for (unsigned q = 0u; q < s.n; ++q)
     if (s.unit[q] == u)
-      mq[nm++] = static_cast<uint8_t> (q);
+      sc.mq[nm++] = static_cast<uint8_t> (q);
   /* The units it imports from, in the order met. */
-  unit_ref_t du[kMaxLibs];
-  uint8_t    dids[kMaxLibs];
-  unsigned   nd = 0u;
+  unsigned nd = 0u;
   for (unsigned k = 0u; k < nm; ++k)
     for (unsigned d = 0u; d < s.n; ++d)
-      if (s.dep[mq[k]][d] && s.unit[d] != u)
+      if (s.dep[sc.mq[k]][d] && s.unit[d] != u)
         {
           bool have = false;
           for (unsigned j = 0u; j < nd && !have; ++j)
-            have = dids[j] == s.unit[d];
+            have = sc.dids[j] == s.unit[d];
           if (!have)
             {
-              dids[nd] = s.unit[d];
-              du[nd++] = deps[s.unit[d]];
+              sc.dids[nd] = s.unit[d];
+              sc.du[nd++] = deps[s.unit[d]];
             }
         }
   const bool     is_share  = s.unit_share[u];
   const uint32_t want_kind = is_share ? FK_LIBSHARE : FK_LIBUNIT;
   /* The key: the members (name, size, CRC), the units it imports from,
    * the slot (or the fixed-VA share flavor). */
-  struct key_t
-  {
-    uint32_t w[3u * kMaxLibs + 2u * kMaxLibs + 1u];
-  } key{};
-  unsigned kw = 0u;
+  uint32_t* const keyw = sc.keyw;
+  unsigned        kw   = 0u;
   uint32_t ksize = 0u;
   for (unsigned k = 0u; k < nm; ++k)
     {
-      key.w[kw++] = name_hash_ci (s.name[mq[k]]);
-      key.w[kw++] = s.size[mq[k]];
-      key.w[kw++] = s.crc[mq[k]];
-      ksize += s.size[mq[k]];
+      keyw[kw++] = name_hash_ci (s.name[sc.mq[k]]);
+      keyw[kw++] = s.size[sc.mq[k]];
+      keyw[kw++] = s.crc[sc.mq[k]];
+      ksize += s.size[sc.mq[k]];
     }
   for (unsigned j = 0u; j < nd; ++j)
     {
-      key.w[kw++] = du[j].extent;
-      key.w[kw++] = du[j].generation;
+      keyw[kw++] = sc.du[j].extent;
+      keyw[kw++] = sc.du[j].generation;
     }
-  key.w[kw++]        = is_share ? 0x53484152u /* "SHAR" */ : slot;
-  const uint32_t kcrc = crc32_ieee (reinterpret_cast<const uint8_t*> (key.w), kw * 4u);
-  char           uname[FAT32_NAME_MAX];
+  keyw[kw++]        = is_share ? 0x53484152u /* "SHAR" */ : slot;
+  const uint32_t kcrc = crc32_ieee (reinterpret_cast<const uint8_t*> (keyw), kw * 4u);
   if (is_share)
-    std::snprintf (uname, sizeof uname, "%.50s@share", s.name[mq[0]]);
+    std::snprintf (sc.uname, sizeof sc.uname, "%.50s@share", s.name[sc.mq[0]]);
   else
-    std::snprintf (uname, sizeof uname, "%.56s@%u", s.name[mq[0]], slot);
-  const uint32_t nh = name_hash_ci (uname);
+    std::snprintf (sc.uname, sizeof sc.uname, "%.56s@%u", s.name[sc.mq[0]], slot);
+  const uint32_t nh = name_hash_ci (sc.uname);
 
   pool_tmp<flash_obj_hdr> ht;
   if (ht.p == nullptr)
@@ -5630,7 +5645,6 @@ unit_get (unsigned slot, const char* filename, lib_scan_t& s, unsigned u, bool g
   flash_obj_hdr& h = *ht.p;
   /* Older copies of it (another build, changed files or libraries it
    * imports from): dropped once the new one is in. */
-  unsigned stale[16];
   unsigned nstale = 0u;
   for (unsigned i = 1u; i < kFlashDirEntries; ++i)
     {
@@ -5638,7 +5652,7 @@ unit_get (unsigned slot, const char* filename, lib_scan_t& s, unsigned u, bool g
       std::memcpy (&e, dir_ent_at (s_dir_copy, i), sizeof (e));
       if (ent_valid (e) && e.kind == want_kind && e.name_hash == nh
           && (is_share || e.reserved[0] == slot + 1u) && nstale < 16u)
-        stale[nstale++] = i;
+        sc.stale[nstale++] = i;
       if (!ent_valid (e) || e.kind != want_kind || e.isa != machine || e.key_crc != kcrc
           || e.key_size != ksize || e.key_build != g_build_id
           || e.reserved[0] != (is_share ? 0u : slot + 1u) || e.name_hash != nh
@@ -5646,7 +5660,7 @@ unit_get (unsigned slot, const char* filename, lib_scan_t& s, unsigned u, bool g
         continue;
       bool same = true;
       for (unsigned k = 0u; k < nm && same; ++k)
-        same = strcasecmp (h.libfiles[k].name, s.name[mq[k]]) == 0;
+        same = strcasecmp (h.libfiles[k].name, s.name[sc.mq[k]]) == 0;
       if (!same)
         continue;
       unit_ref_fill (e, h, out);
@@ -5656,21 +5670,20 @@ unit_get (unsigned slot, const char* filename, lib_scan_t& s, unsigned u, bool g
   /* Not there: link it. The sources are flash-XIP memory views (no copy);
    * code is streamed straight into the new extent, writable sections into
    * the slot's library window (or the fixed-VA staged template). */
-  loader::memory_byte_source mem_src[kMaxLibs];
-  loader::byte_source*       srcs[kMaxLibs];
+  loader::memory_byte_source        mem_src[kMaxLibs];
   for (unsigned k = 0u; k < nm; ++k)
     {
       mem_src[k] = loader::memory_byte_source (
-          std::span<const std::byte> (reinterpret_cast<const std::byte*> (s.f[mq[k]]),
-                                      s.size[mq[k]]));
-      srcs[k] = &mem_src[k];
+          std::span<const std::byte> (reinterpret_cast<const std::byte*> (s.f[sc.mq[k]]),
+                                      s.size[sc.mq[k]]));
+      sc.srcs[k] = &mem_src[k];
     }
   reloc::stream_layout layout{};
   if (auto me = reloc::measure_split_set_no_init (
-          std::span<loader::byte_source* const> (srcs, nm), layout);
+          std::span<loader::byte_source* const> (sc.srcs, nm), layout);
       me != loader::error::OK)
     {
-      shprintf ("exec: '%s': measuring %s: %s\n", filename, s.name[mq[0]],
+      shprintf ("exec: '%s': measuring %s: %s\n", filename, s.name[sc.mq[0]],
                 scl_error_name (me));
       return -1;
     }
@@ -5678,7 +5691,7 @@ unit_get (unsigned slot, const char* filename, lib_scan_t& s, unsigned u, bool g
   const uint32_t exidx  = layout.exidx_entries * 8u;
   uint32_t       nexp = 0u, strb = 0u;
   for (unsigned k = 0u; k < nm; ++k)
-    elf_each_global (elf_view (s.f[mq[k]], s.size[mq[k]]), [&] (const char* sy, bool def) {
+    elf_each_global (elf_view (s.f[sc.mq[k]], s.size[sc.mq[k]]), [&] (const char* sy, bool def) {
       if (def)
         {
           nexp++;
@@ -5697,14 +5710,14 @@ unit_get (unsigned slot, const char* filename, lib_scan_t& s, unsigned u, bool g
       if (!share_va_alloc (share_bytes, &share_va))
         {
           shprintf ("cache: '%s': %s: no room in the fixed shared-library data window\n",
-                    filename, s.name[mq[0]]);
+                    filename, s.name[sc.mq[0]]);
           return -1;
         }
     }
   else if (!win_alloc (slot, data_b, &woff))
     {
       shprintf ("cache: '%s': %s: its globals (%lu B) do not fit in slot %u's library window\n",
-                filename, s.name[mq[0]], static_cast<unsigned long> (data_b), slot);
+                filename, s.name[sc.mq[0]], static_cast<unsigned long> (data_b), slot);
       return -1;
     }
   const uint32_t code_off    = MU_FLASH_SECTOR;
@@ -5721,7 +5734,7 @@ unit_get (unsigned slot, const char* filename, lib_scan_t& s, unsigned u, bool g
   uint32_t extent = 0u;
   if (extent_alloc (extent_bytes, &extent) != 0)
     {
-      shprintf ("cache: no extent for %s (%lu bytes)\n", s.name[mq[0]],
+      shprintf ("cache: no extent for %s (%lu bytes)\n", s.name[sc.mq[0]],
                 static_cast<unsigned long> (extent_bytes));
       return -1;
     }
@@ -5740,7 +5753,7 @@ unit_get (unsigned slot, const char* filename, lib_scan_t& s, unsigned u, bool g
       if (!share_extra->p)
         {
           shprintf ("cache: '%s': %s: no temporary block for its %lu B data\n", filename,
-                    s.name[mq[0]], static_cast<unsigned long> (share_bytes));
+                    s.name[sc.mq[0]], static_cast<unsigned long> (share_bytes));
           return -1;
         }
       dbuf = share_extra->p;
@@ -5762,7 +5775,7 @@ unit_get (unsigned slot, const char* filename, lib_scan_t& s, unsigned u, bool g
   if (!work.p)
     {
       shprintf ("cache: '%s': %s: no temporary block for the streaming link\n", filename,
-                s.name[mq[0]]);
+                s.name[sc.mq[0]]);
       return -1;
     }
   uint8_t* const sink_sector = work.p;
@@ -5772,7 +5785,7 @@ unit_get (unsigned slot, const char* filename, lib_scan_t& s, unsigned u, bool g
   lib_link_t link{ guest,
                    is_share ? kShareSysVa
                             : static_cast<uint32_t> (reinterpret_cast<uintptr_t> (&whdr->sys)),
-                   nullptr, du, nd };
+                   nullptr, sc.du, nd };
   reloc::module_set& ls  = *s.set[0];
   const uint32_t     run = kAppStoreBase + extent + code_off;
   std::memset (dbuf, 0, dbuf_cap);
@@ -5785,7 +5798,7 @@ unit_get (unsigned slot, const char* filename, lib_scan_t& s, unsigned u, bool g
   opt.scratch  = std::span<std::byte> (reinterpret_cast<std::byte*> (scratch), scratch_bytes);
   opt.exidx    = std::span<std::byte> (exidx_buf, exidx_bytes);
   const loader::error le = reloc::load_split_set_stream_no_init (
-      std::span<loader::byte_source* const> (srcs, nm), opt,
+      std::span<loader::byte_source* const> (sc.srcs, nm), opt,
       reloc::area{ std::span<std::byte> (reinterpret_cast<std::byte*> (dbuf), dbuf_cap),
                    data_run },
       loader::symbol_source{ link_resolve, &link }, ls, true);
@@ -5793,9 +5806,9 @@ unit_get (unsigned slot, const char* filename, lib_scan_t& s, unsigned u, bool g
     {
       if (is_share)
         shprintf ("exec: '%s': linking %s as a shared fixed-VA library: %s\n", filename,
-                  s.name[mq[0]], scl_error_name (le));
+                  s.name[sc.mq[0]], scl_error_name (le));
       else
-        shprintf ("exec: '%s': linking %s for slot %u: %s\n", filename, s.name[mq[0]], slot,
+        shprintf ("exec: '%s': linking %s for slot %u: %s\n", filename, s.name[sc.mq[0]], slot,
                   scl_error_name (le));
       flash_txn_end ();
       return -1;
@@ -5803,7 +5816,7 @@ unit_get (unsigned slot, const char* filename, lib_scan_t& s, unsigned u, bool g
   if (!flash_code_sink_finish (&sink) || sink.flushed != layout.code_bytes)
     {
       flash_txn_end ();
-      shprintf ("exec: '%s': linking %s: code stream incomplete\n", filename, s.name[mq[0]]);
+      shprintf ("exec: '%s': linking %s: code stream incomplete\n", filename, s.name[sc.mq[0]]);
       return -1;
     }
   const uint32_t code_used = layout.code_bytes, data_used = layout.data_bytes;
@@ -5836,7 +5849,7 @@ unit_get (unsigned slot, const char* filename, lib_scan_t& s, unsigned u, bool g
   uint32_t        ne = 0u, so = nexp * 12u;
   bool            exp_ok = true;
   for (unsigned k = 0u; k < nm && exp_ok; ++k)
-    elf_each_global (elf_view (s.f[mq[k]], s.size[mq[k]]), [&] (const char* sy, bool def) {
+    elf_each_global (elf_view (s.f[sc.mq[k]], s.size[sc.mq[k]]), [&] (const char* sy, bool def) {
       if (!def || ne == nexp || !exp_ok)
         return false;
       const uint32_t a = reloc::sym (ls.mods[k], sy);
@@ -5861,7 +5874,7 @@ unit_get (unsigned slot, const char* filename, lib_scan_t& s, unsigned u, bool g
   const uint32_t names_start = nexp * 12u;
   (void)names_start;
   for (unsigned k = 0u; k < nm && exp_ok; ++k)
-    elf_each_global (elf_view (s.f[mq[k]], s.size[mq[k]]), [&] (const char* sy, bool def) {
+    elf_each_global (elf_view (s.f[sc.mq[k]], s.size[sc.mq[k]]), [&] (const char* sy, bool def) {
       if (!def || !exp_ok)
         return false;
       const uint32_t a = reloc::sym (ls.mods[k], sy);
@@ -5882,7 +5895,7 @@ unit_get (unsigned slot, const char* filename, lib_scan_t& s, unsigned u, bool g
   if (!exp_ok || so > data_off - export_abs)
     {
       flash_txn_end ();
-      shprintf ("exec: '%s': linking %s: export table failed\n", filename, s.name[mq[0]]);
+      shprintf ("exec: '%s': linking %s: export table failed\n", filename, s.name[sc.mq[0]]);
       return -1;
     }
   const uint32_t exp_len = so;
@@ -5890,7 +5903,7 @@ unit_get (unsigned slot, const char* filename, lib_scan_t& s, unsigned u, bool g
   h = flash_obj_hdr{};
   h.magic        = kObjMagic;
   h.header_bytes = sizeof (h);
-  std::snprintf (h.name, sizeof h.name, "%s", uname);
+  std::snprintf (h.name, sizeof h.name, "%s", sc.uname);
   h.kind       = want_kind;
   h.isa        = machine;
   h.file_size  = ksize;
@@ -5902,20 +5915,18 @@ unit_get (unsigned slot, const char* filename, lib_scan_t& s, unsigned u, bool g
   h.data_bytes = is_share ? share_bytes : data_used;
   h.lib_exidx_off   = exidx ? code_off + layout.exidx_offset : 0u;
   h.lib_exidx_count = layout.exidx_entries;
-  bool in[kMaxLibs] = {};
   for (unsigned k = 0u; k < nm; ++k)
-    in[mq[k]] = true;
-  uint8_t        ctor[kMaxLibs];
-  const unsigned nc = lib_ctor_order (s, in, ctor);
+    sc.in[sc.mq[k]] = true;
+  const unsigned nc = lib_ctor_order (s, sc.in, sc.ctor);
   for (unsigned c = 0u; c < nc; ++c)
     {
       unsigned k = 0u;
-      while (k < nm && mq[k] != ctor[c])
+      while (k < nm && sc.mq[k] != sc.ctor[c])
         k++;
       uint32_t ib, ic, fb, fc;
       if (k == nm || !module_rt (ls.mods[k], &ib, &ic, &fb, &fc))
         {
-          shprintf ("exec: '%s': more than one .init_array/.fini_array section\n", s.name[ctor[c]]);
+          shprintf ("exec: '%s': more than one .init_array/.fini_array section\n", s.name[sc.ctor[c]]);
           flash_txn_end ();
           return -1;
         }
@@ -5928,14 +5939,14 @@ unit_get (unsigned slot, const char* filename, lib_scan_t& s, unsigned u, bool g
   h.nlibfiles = nm;
   for (unsigned k = 0u; k < nm; ++k)
     {
-      std::snprintf (h.libfiles[k].name, sizeof h.libfiles[k].name, "%s", s.name[mq[k]]);
-      h.libfiles[k].size = s.size[mq[k]];
-      h.libfiles[k].crc  = s.crc[mq[k]];
+      std::snprintf (h.libfiles[k].name, sizeof h.libfiles[k].name, "%s", s.name[sc.mq[k]]);
+      h.libfiles[k].size = s.size[sc.mq[k]];
+      h.libfiles[k].crc  = s.crc[sc.mq[k]];
     }
   h.slot   = is_share ? 0u : slot + 1u;
   h.nunits = nd;
   for (unsigned j = 0u; j < nd; ++j)
-    h.units[j] = { du[j].extent, du[j].generation };
+    h.units[j] = { sc.du[j].extent, sc.du[j].generation };
   h.win_off       = is_share ? 0u : woff;
   h.win_bytes     = is_share ? 0u : data_b;
   h.share_va      = share_va;
@@ -5975,16 +5986,16 @@ unit_get (unsigned slot, const char* filename, lib_scan_t& s, unsigned u, bool g
   e.crc        = ent_crc (e);
   if (dir_add (e) != 0)
     {
-      shprintf ("cache: directory add failed (%s)\n", uname);
+      shprintf ("cache: directory add failed (%s)\n", sc.uname);
       return -1;
     }
   if (is_share)
     shprintf ("  linking %s as a shared fixed-VA library in flash (%lu KB code, %lu B data at 0x%08lx)\n",
-              s.name[mq[0]], static_cast<unsigned long> ((code_used + 1023u) >> 10),
+              s.name[sc.mq[0]], static_cast<unsigned long> ((code_used + 1023u) >> 10),
               static_cast<unsigned long> (data_used), static_cast<unsigned long> (share_va));
   else
     shprintf ("  linking %s for slot %u in flash (%lu KB code, %lu B globals at +%lu)\n",
-              s.name[mq[0]], slot, static_cast<unsigned long> ((code_used + 1023u) >> 10),
+              s.name[sc.mq[0]], slot, static_cast<unsigned long> ((code_used + 1023u) >> 10),
               static_cast<unsigned long> (data_used), static_cast<unsigned long> (woff));
   unit_ref_fill (e, h, out);
   /* The older copies, with what was linked against them (the next exec
@@ -5992,9 +6003,9 @@ unit_get (unsigned slot, const char* filename, lib_scan_t& s, unsigned u, bool g
   for (unsigned k = 0u; k < nstale; ++k)
     {
       flash_dir_ent x;
-      std::memcpy (&x, dir_ent_at (s_dir_copy, stale[k]), sizeof (x));
+      std::memcpy (&x, dir_ent_at (s_dir_copy, sc.stale[k]), sizeof (x));
       if (ent_valid (x) && x.kind == e.kind && x.name_hash == nh && x.extent != e.extent)
-        (void)store_drop_cascade (stale[k]);
+        (void)store_drop_cascade (sc.stale[k]);
     }
   return 0;
 }
@@ -6289,8 +6300,19 @@ cache_build (unsigned slot, const char* filename, const elf_view& app, uint32_t 
     }
 
   /* Its shared libraries: the units of this slot, dependencies first. */
+  struct scratch_t
+  {
+    unit_ref_t           refs[kMaxLibs];
+    loader::byte_source* srcs[kMaxLibs + 1u];
+  };
+  tmp_mem scratch_mem (sizeof (scratch_t));
+  if (scratch_mem.p == nullptr)
+    {
+      cache_note ("no workspace");
+      return 1;
+    }
+  scratch_t& sc = *new (scratch_mem.p) scratch_t{};
   static unit_ref_t by_unit[kMaxLibs];
-  unit_ref_t        refs[kMaxLibs];
   unsigned          nu = 0u;
   struct unpin_t
   {
@@ -6309,12 +6331,12 @@ cache_build (unsigned slot, const char* filename, const elf_view& app, uint32_t 
           cache_note ("shared library failed");
           return 1;
         }
-      refs[nu++] = by_unit[u];
+      sc.refs[nu++] = by_unit[u];
       pin_extent (by_unit[u].extent);
     }
   bool bound = false;
   for (unsigned k = 0u; k < nu; ++k)
-    bound = bound || !refs[k].share;
+    bound = bound || !sc.refs[k].share;
 
   /* The app and the per-app libraries linked with it: sources, measure. */
   loader::memory_byte_source app_mem;
@@ -6325,22 +6347,21 @@ cache_build (unsigned slot, const char* filename, const elf_view& app, uint32_t 
           reinterpret_cast<const std::byte*> (app.f), app.n));
       app_src = &app_mem;
     }
-  loader::memory_byte_source lib_src[kMaxLibs];
-  loader::byte_source*       srcs[kMaxLibs + 1u];
-  unsigned                   ksrc = 0u;
+  loader::memory_byte_source        lib_src[kMaxLibs];
+  unsigned                          ksrc = 0u;
   for (unsigned q = 0u; q < s.n; ++q)
     if (!s.shared[q])
       {
         lib_src[ksrc] = loader::memory_byte_source (
             std::span<const std::byte> (reinterpret_cast<const std::byte*> (s.f[q]),
                                         s.size[q]));
-        srcs[ksrc] = &lib_src[ksrc];
+        sc.srcs[ksrc] = &lib_src[ksrc];
         ksrc++;
       }
-  srcs[ksrc++] = app_src;
+  sc.srcs[ksrc++] = app_src;
   reloc::stream_layout layout{};
   if (auto me = reloc::measure_split_set_no_init (
-          std::span<loader::byte_source* const> (srcs, ksrc), layout);
+          std::span<loader::byte_source* const> (sc.srcs, ksrc), layout);
       me != loader::error::OK)
     {
       shprintf ("exec: '%s': measuring: %s\n", filename, scl_error_name (me));
@@ -6405,7 +6426,7 @@ cache_build (unsigned slot, const char* filename, const elf_view& app, uint32_t 
                          : (hdr_in_blk ? reinterpret_cast<lib_hdr_t*> (data_blk) : nullptr);
   lib_link_t link{ guest,
                    hdr ? static_cast<uint32_t> (reinterpret_cast<uintptr_t> (&hdr->sys)) : 0u,
-                   nullptr, refs, nu };
+                   nullptr, sc.refs, nu };
   static app_link_out_t s_link_out;
   app_link_out_t&        a = s_link_out;
   const uint32_t         run = kAppStoreBase + extent + code_off;
@@ -6417,7 +6438,7 @@ cache_build (unsigned slot, const char* filename, const elf_view& app, uint32_t 
   opt.sink     = reloc::stream_sink{ flash_code_sink_write, &sink };
   opt.scratch  = std::span<std::byte> (reinterpret_cast<std::byte*> (scratch), scratch_bytes);
   opt.exidx    = std::span<std::byte> (exidx_buf, exidx_bytes);
-  if (app_link_stream (filename, std::span<loader::byte_source* const> (srcs, ksrc), &s, opt,
+  if (app_link_stream (filename, std::span<loader::byte_source* const> (sc.srcs, ksrc), &s, opt,
                        reloc::area{ std::span<std::byte> (
                                         reinterpret_cast<std::byte*> (data_blk + grp_off),
                                         data_mem - grp_off),
@@ -6488,7 +6509,7 @@ cache_build (unsigned slot, const char* filename, const elf_view& app, uint32_t 
   h.slot   = bound ? slot + 1u : 0u;
   h.nunits = nu;
   for (unsigned k = 0u; k < nu; ++k)
-    h.units[k] = { refs[k].extent, refs[k].generation };
+    h.units[k] = { sc.refs[k].extent, sc.refs[k].generation };
   h.crc = obj_crc (h);
 
   flash_write_bytes (store_rel (extent), &h, sizeof (h));
@@ -6540,7 +6561,7 @@ cache_build (unsigned slot, const char* filename, const elf_view& app, uint32_t 
 
 /* Start an app from its cache entry (cache_lookup reserved its globals
  * block). 0: ready; 1: fall back to the normal loader. */
-static int
+static int __attribute__ ((noinline))
 cache_start (unsigned slot, const char* filename, const cache_hit_t& hit,
              const app_needs_t& nd, bool guest)
 {
@@ -7858,7 +7879,7 @@ guest_proxy_func (void*)
 static int proc_launch (unsigned slot, const char* filename, int nargs,
                         char* const* args, bool is_guest_app, uint32_t flen);
 
-static bool
+static bool __attribute__ ((noinline))
 crc32_view (const elf_view& v, uint32_t* out)
 {
   uint32_t c   = 0xFFFFFFFFu;
