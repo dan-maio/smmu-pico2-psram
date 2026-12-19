@@ -5850,8 +5850,10 @@ unit_get (unsigned slot, const char* filename, lib_scan_t& s, unsigned u, bool g
   bool            exp_ok = true;
   for (unsigned k = 0u; k < nm && exp_ok; ++k)
     elf_each_global (elf_view (s.f[sc.mq[k]], s.size[sc.mq[k]]), [&] (const char* sy, bool def) {
-      if (!def || ne == nexp || !exp_ok)
+      if (!exp_ok)
         return false;
+      if (!def || ne == nexp)
+        return true;
       const uint32_t a = reloc::sym (ls.mods[k], sy);
       if (a == 0u)
         return true;
@@ -5875,8 +5877,10 @@ unit_get (unsigned slot, const char* filename, lib_scan_t& s, unsigned u, bool g
   (void)names_start;
   for (unsigned k = 0u; k < nm && exp_ok; ++k)
     elf_each_global (elf_view (s.f[sc.mq[k]], s.size[sc.mq[k]]), [&] (const char* sy, bool def) {
-      if (!def || !exp_ok)
+      if (!exp_ok)
         return false;
+      if (!def)
+        return true;
       const uint32_t a = reloc::sym (ls.mods[k], sy);
       if (a == 0u)
         return true;

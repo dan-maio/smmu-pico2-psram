@@ -169,7 +169,7 @@ mapped so a later eviction of the same page reuses it, and is freed on
 
 | Medium | Contribution |
 |---|---|
-| **Flash (16 MB QSPI, XIP)** | Non-volatile firmware and code storage. Kernel image at `0x10000000` (with `--all` builds in this tree the image ends at `0x1021d488` ARM / `0x1022f7c0` RISC-V, about 2.11 / 2.18 MB), `rv_sup_xip` C++ runtime slot at `0x103F0000` (ARM root), and the **12 MB app store** at `0x10400000`: two directory copies, cached app/per-app-library extents, per-slot shared-library units, global fixed-VA `FK_LIBSHARE` units, library-file copies, and data files. Flash writes are rare (cache misses, `flash put`, directory commits). |
+| **Flash (16 MB QSPI, XIP)** | Non-volatile firmware and code storage. Kernel image at `0x10000000` (with `--all` builds in this tree the image ends at `0x1021d470` ARM / `0x1022f700` RISC-V, about 2.11 / 2.18 MB), `rv_sup_xip` C++ runtime slot at `0x103F0000` (ARM root), and the **12 MB app store** at `0x10400000`: two directory copies, cached app/per-app-library extents, per-slot shared-library units, global fixed-VA `FK_LIBSHARE` units, library-file copies, and data files. Flash writes are rare (cache misses, `flash put`, directory commits). |
 | **SRAM (520 KB)** | The active execution/memory space: process table (6 × ~1 KB), one **SRAM arena** (388 KB ARM / 344 KB RISC-V): the variable **process pool** for globals/heap/stacks and the **VRAM frames** (what the pool leaves, at least 64 KB), soft-TLBs/L1s/swap bitmap, kernel data, shell/guest-proxy stacks, guest supervisor (SRAM part) and 1 KB mailbox at `0x2007F000`. |
 | **PSRAM (8 MB)** | CPU-accessible cached backing: L2 page tables, app area (fallback RAM code/temp workspace + cached global blocks), per-slot library data windows, ARM app heap overflow area, and fast DMA swap. Cached app code streams to flash. Shared by all apps; page tables/swap entries are owned per ASID/PTE. |
 | **SD card** | **Partition 1 (FAT32):** `.elf` apps, `.lib` libraries, data files for `flash put`, user files, `rx`/`tx` uploads. **Partition 2 (raw swap):** cold VRAM pages once PSRAM swap is full. One 4 KB page = 8 sectors. |
@@ -501,7 +501,7 @@ uncached alias, avoiding cache-coherence maintenance on code/data.
 
 | Flash range | Use |
 |---|---|
-| `0x10000000`–`0x1022f7c0` | Kernel image (XIP): OS code/rodata, generated µOS++ export table, seed arrays of built-in apps/libraries. Current `--all` images end at `0x1021d488` (ARM, ~2.11 MB / 2,165 KB) and `0x1022f7c0` (RISC-V, ~2.18 MB / 2,237 KB). Link asserts the image stays below `0x10400000` (and ARM below `0x103F0000` plus `rv_sup_xip`). |
+| `0x10000000`–`0x1022f700` | Kernel image (XIP): OS code/rodata, generated µOS++ export table, seed arrays of built-in apps/libraries. Current `--all` images end at `0x1021d470` (ARM, ~2.11 MB / 2,165 KB) and `0x1022f700` (RISC-V, ~2.18 MB / 2,237 KB). Link asserts the image stays below `0x10400000` (and ARM below `0x103F0000` plus `rv_sup_xip`). |
 | `0x103F0000`–`0x10400000` | `rv_sup_xip` 64 KB slot (ARM root): RISC-V guest C++ runtime (libsupc++/DWARF unwinder), 33,864 B used; runs XIP on Core 1, never in the supervisor park loop. |
 | `0x10400000`–`0x10404000` | App-store directory copy 0 (16 KB = superblock + 256 entries × 64 B). |
 | `0x10404000`–`0x10408000` | App-store directory copy 1 (alternate copy; newer valid generation wins). |

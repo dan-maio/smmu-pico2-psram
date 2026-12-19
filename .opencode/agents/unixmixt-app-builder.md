@@ -150,7 +150,7 @@ docs (some say "not implemented yet" and keep later *implemented* notes).
 - **Seeded files/counts/addresses**: `--all` currently seeds 20 built-in
   apps plus 38 standalone/library-test apps and 34 libraries = 92 files
   (58 `.elf` + 34 `.lib`). The kernel image ends are link-time facts
-  (current `--all` baseline: ARM `0x1021d488`, RISC-V `0x1022f7c0`, with
+  (current `--all` baseline: ARM `0x1021d470`, RISC-V `0x1022f700`, with
   `rv_sup_xip` at `0x103F0000`); the optional `huge` fixture (>300 KB code,
   >500 KB file) is built separately and added with `--app`, not in
   `--all`. If app/library bytes change, rebuild both
