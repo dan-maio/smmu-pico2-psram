@@ -814,6 +814,108 @@ tests/rp2350-unix-mixt/mux.py --test /dev/ttyACM0
 tests/rp2350-unix-mixt/test-shell.py /dev/ttyACM0
 ```
 
+### 7.5.1 Testing the opt-in code-VMEM arena (`code_arena_kb`)
+
+The committed default is `code_arena_kb = 0` (off). To test the executable
+code arena on the board, temporarily set it to `512` (KB) in
+`os_config.json`, then build/flash/test both roots. Close any other program
+using the serial port first.
+
+From the project folder:
+
+```sh
+cd /home/dan/Downloads/cortex-m33/mmu/micro-os-tlb-smmu-code-reloc-dyn
+
+# Set code_arena_kb = 512 in os_config.json (or edit the value by hand):
+python3 - <<'PY'
+import json
+p = "os_config.json"
+d = json.load(open(p))
+d["psram"]["code_arena_kb"]["value"] = 512
+open(p, "w").write(json.dumps(d, indent=2) + "\n")
+PY
+```
+
+This reserves the 512 KB arena plus its 4 KB staging block and descriptor
+metadata, so the PSRAM swap tier becomes **5.0 MB on ARM** and **6.0 MB on
+RISC-V** (instead of 5.5 / 6.5 MB at the default 0).
+
+**ARM root:**
+
+```sh
+./shell.sh --root arm --test
+```
+
+Expected at the end:
+
+```text
+=== Shell Test Summary: 46 pass / 0 fail ===
+RESULT: PASS
+==> --test: both tests PASS
+```
+
+With `code_arena_kb > 0`, the boot self-test also runs `codetest` as an
+extra check. Run the probe explicitly and check its output:
+
+```sh
+./shell.sh --cmd "codetest"
+# codetest: page-in=OK value=42 loads=1 faults=1 free=OK
+
+./shell.sh --cmd "free"
+# the Tiered Swap line should show: PSRAM 5.0 MB:
+```
+
+**RISC-V root:**
+
+```sh
+./shell.sh --root riscv --test
+```
+
+Expected likewise `Shell Test Summary: 46 pass / 0 fail`,
+`RESULT: PASS`, `--test: both tests PASS`, then:
+
+```sh
+./shell.sh --cmd "codetest"
+# codetest: page-in=OK value=42 loads=1 faults=1 free=OK
+
+./shell.sh --cmd "free"
+# the Tiered Swap line should show: PSRAM 6.0 MB:
+```
+
+**Interactive check** (after a `--test` run the board is already at the
+shell prompt):
+
+```sh
+./shell.sh --mux      # attach without rebuilding/flashing
+```
+
+Then type `help` (lists `codetest`), `codetest`, and `free`. When
+reflashing directly with `--mux`, add `--all` so the test apps stay on the
+card:
+
+```sh
+./shell.sh --root arm --all --mux
+```
+
+**Check the disabled default too:**
+
+```sh
+git checkout -- os_config.json   # restore code_arena_kb = 0
+# rebuild/flash as desired, then:
+./shell.sh --cmd "codetest"
+# codetest: code arena disabled (set code_arena_kb > 0 in os_config.json)
+```
+
+**Host tests** (no board needed):
+
+```sh
+make -C tests/code-vmem test
+# code-vmem host test: 106 checks, 0 failed
+
+make -C tests/rp2350-unix-mixt/host test
+# Host tests: 42 passed, 0 failed
+```
+
 ## 7.6 Files without reflashing
 
 ```sh
