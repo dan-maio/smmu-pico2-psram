@@ -119,21 +119,23 @@ def mem_sram():
                                    "heap, main stack, 2nd-thread stack, rx/tx"]),
         ("0x20068000", 40, "os", ["other .bss + s_procs[16] pointers",
                                   "pool-allocated descriptors, tlb_g"]),
-        ("0x200713B0", 34, "os", ["µOS++ heap 32 KB (.heap)"]),
-        ("0x200793B0", 26, "os", ["boot stack 8 KB (.stack)"]),
-        ("0x2007B3B0", 20, "free", ["spare ~3.1 KB"]),
+        ("0x20071170", 34, "os", ["µOS++ heap 32 KB (.heap)"]),
+        ("0x20079170", 26, "os", ["boot stack 8 KB (.stack)"]),
+        ("0x2007B170", 20, "free", ["spare 3,728 B"]),
         ("0x2007C000", 34, "guest", ["rv_sup 8 KB (uses 5,688 B)"]),
         ("0x2007F000", 30, "guest", ["mailbox 1 KB + guest stack 3 KB"]),
     ]
     rv = [
-        ("0x20000000", 40, "os", [".data / .bss + stacks: OS data, tlb_g"]),
-        ("0x2000D000", 190, "vm", ["SRAM arena s_sram: 344 KB (86 x 4 KB)",
+        ("0x20000000", 40, "os", [".psram_ram + .data/hot MMU + pad"]),
+        ("0x20007000", 30, "os", ["other .bss + s_procs[16] pointers",
+                                  "pool descriptors, tables/stacks"]),
+        ("0x2000C000", 190, "vm", ["SRAM arena s_sram: 344 KB (86 x 4 KB)",
                                    "TLB frames (min 64 KB / 16 frames) + process pool",
                                    "(up to 280 KB RISC-V): blocks for globals,",
                                    "heap, main stack, 2nd-thread stack, rx/tx"]),
         ("0x20062000", 30, "os", ["rest of .bss + tlb_g, buffers"]),
         ("0x20068D30", 34, "os", ["irq stack 8 KB + boot stack 8 KB"]),
-        ("0x2006CD30", 60, "os", ["µOS++ heap ~54 KB (to 0x2007A000)"]),
+        ("0x2006CD30", 60, "os", ["µOS++ heap 53,968 B (to 0x2007A000)"]),
         ("0x2007A000", 70, "guest", ["arm_sup 20 KB (uses 19,008 B),", "mailbox 1 KB + 3 KB stack"]),
     ]
     column(s, 120, 70, 270, "ARM root", arm, "0x20080000")
@@ -154,14 +156,14 @@ def mem_psram():
         ("512 KB", 50, "app", ["app area 512 KB (cached): 256 KB", "fallback/temp code, 256 KB Cache Data"]),
         ("1 MB", 50, "app", ["library data windows (cached)", "8 x 64 KB runtime pool, 512 KB"]),
         ("1.5 MB", 60, "app", ["apps' heap area 1 MB (cached)", "heaps grow here when the", "SRAM pool is full"]),
-        ("2.5 MB", 200, "vm", ["swap tier 5.5 MB (uncached, DMA)", "1,408 slots: 4 KB VRAM pages",
+        ("2.5 MB", 200, "vm", ["swap tier 5.5 MB nominal (uncached, DMA)", "1,400 usable slots after 32 KB bitmap",
                                "evicted from the SRAM frames,", "before the SD card"]),
     ]
     rv = [
         ("0 KB", 50, "vm", ["L2 page tables 512 KB"]),
         ("512 KB", 50, "app", ["app area 512 KB (cached)", "the same split"]),
         ("1 MB", 50, "app", ["library data windows (cached)", "8 x 64 KB runtime pool, 512 KB"]),
-        ("1.5 MB", 260, "vm", ["swap tier 6.5 MB (uncached, DMA)", "1,664 slots",
+        ("1.5 MB", 260, "vm", ["swap tier 6.5 MB nominal (uncached, DMA)", "1,656 usable slots",
                                "(no PSRAM heap area: RISC-V", "heaps stay in the SRAM pool)"]),
     ]
     column(s, 110, 70, 270, "ARM root", arm, "8 MB")
@@ -280,13 +282,13 @@ def sd_layout():
     s.text(410, 160, "One 32 KB swap bitmap: 262,144 slots of 4 KB = 1,024 MiB", 12.5, weight="bold")
     y2 = 180
     s.rect(60, y2, 170, 56, "vm")
-    s.lines(145, y2 + 28, ["slots 0 .. 1,407", "PSRAM 5.5 MB (0x15280000)"], 11)
+    s.lines(145, y2 + 28, ["slots 0 .. 1,399", "PSRAM 5.5 MiB nominal (0x15280000)"], 11)
     s.rect(240, y2, 520, 56, "store")
-    s.lines(500, y2 + 28, ["slots 1,408 .. 262,143", "SD partition 2: 1,018.5 MB, the cold spill"], 11)
+    s.lines(500, y2 + 28, ["slots 1,400 .. 262,143", "SD partition 2: 1,018.5 MB, the cold spill"], 11)
     s.line(740, 120, 740, 178, arrow=True, dash=True)
-    s.text(410, 268, "SD slot: soff = (slot - 1408) * 4096;   LBA = part2_lba + (soff >> 9)   (8 sectors a page)",
+    s.text(410, 268, "SD slot: soff = (slot - 1400) * 4096;   LBA = part2_lba + (soff >> 9)   (8 sectors a page)",
            11.5, mono=True)
-    s.text(410, 292, "ARM root shown; the RISC-V root's PSRAM tier is 6.5 MB, slots 0 .. 1,663 (0x15180000), SD from 1,664.  "
+    s.text(410, 292, "ARM root shown; the RISC-V root's PSRAM tier is 6.5 MiB nominal, 1,656 usable slots (0x15180000), SD from 1,656.  "
            "PSRAM: DMA CH0 at 125 MHz; SD: SPI1 at 42 MHz (or PIO SDIO)", 10, fill="#555")
     legend(s, 250, 318, ["app", "vm", "store"])
     s.save("sd-layout")

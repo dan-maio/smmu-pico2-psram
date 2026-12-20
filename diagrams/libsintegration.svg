@@ -27,7 +27,7 @@
 <rect x="20" y="215" width="390" height="170" rx="7" fill="#ecfdf5" stroke="#10b981" stroke-width="1.1"/>
 <text x="215" y="237" text-anchor="middle" font-family="DejaVu Sans" font-size="12.2" font-weight="bold" fill="#065f46">PSRAM (cached, direct - no VRAM trap)</text>
 <rect x="34" y="248" width="362" height="62" rx="7" fill="#d1fae5" stroke="#10b981" stroke-width="1.1"/>
-<text x="215" y="267" text-anchor="middle" font-family="DejaVu Sans" font-size="10.8" font-weight="bold" fill="#064e3b">Slot k library window: 64 KB @0x11100000 + k*64K</text>
+<text x="215" y="267" text-anchor="middle" font-family="DejaVu Sans" font-size="10.8" font-weight="bold" fill="#064e3b">Library window (dynamic): 64 KB @0x11100000 + win*64K (8-window pool)</text>
 <text x="215" y="284" text-anchor="middle" font-family="DejaVu Sans" font-size="10.1" font-weight="normal" fill="#065f46">lib_hdr_t (__unix_sys, ctors, unwind)</text>
 <text x="215" y="300" text-anchor="middle" font-family="DejaVu Sans" font-size="10.1" font-weight="normal" fill="#065f46">+ shared unit globals (fresh copy per exec)</text>
 <rect x="34" y="318" width="362" height="55" rx="7" fill="#a7f3d0" stroke="#059669" stroke-width="1.1"/>
@@ -55,9 +55,9 @@
 <rect x="20" y="405" width="390" height="100" rx="7" fill="#fef3c7" stroke="#d97706" stroke-width="1.1"/>
 <text x="215" y="425" text-anchor="middle" font-family="DejaVu Sans" font-size="11.5" font-weight="bold" fill="#78350f">At run time</text>
 <text x="215" y="444" text-anchor="middle" font-family="DejaVu Sans" font-size="10.2" font-weight="normal" fill="#78350f">app code calls shared unit code directly in Flash</text>
-<text x="215" y="460" text-anchor="middle" font-family="DejaVu Sans" font-size="10.2" font-weight="normal" fill="#78350f">per-slot unit globals in slot window; app globals in Cache Data</text>
+<text x="215" y="460" text-anchor="middle" font-family="DejaVu Sans" font-size="10.2" font-weight="normal" fill="#78350f">per-slot unit globals in process library window; app globals in Cache Data</text>
 <text x="215" y="476" text-anchor="middle" font-family="DejaVu Sans" font-size="10.2" font-weight="normal" fill="#78350f">fixed-VA .unix_share: global code + private CoW data at share_va</text>
-<text x="215" y="492" text-anchor="middle" font-family="DejaVu Sans" font-size="10.2" font-weight="normal" fill="#78350f">per-slot other slots have own copy/window; heap/stack in pool</text>
+<text x="215" y="492" text-anchor="middle" font-family="DejaVu Sans" font-size="10.2" font-weight="normal" fill="#78350f">per-slot units reuse code; each library-using process gets a window; heap/stack in pool</text>
 <text x="20" y="535" text-anchor="start" font-family="DejaVu Sans" font-size="10.7" font-weight="normal" fill="#334155">Per app: code/constants never enter VRAM; per-slot units have per-slot code/globals; .unix_share units are global fixed-VA with private CoW VRAM data; per-app libs live with app.</text>
 <text x="20" y="553" text-anchor="start" font-family="DejaVu Sans" font-size="10.7" font-weight="normal" fill="#334155">Cache key includes library files/units; a changed library invalidates dependent apps; lib ls/lib rm manage entries; evicted oldest unused entries free space.</text>
 <text x="20" y="571" text-anchor="start" font-family="DejaVu Sans" font-size="10.7" font-weight="normal" fill="#334155">Guests use the same layout; rv_sup/arm_sup runs constructors/unwind tables (fixed-VA accesses go via VRAM RPC).</text>

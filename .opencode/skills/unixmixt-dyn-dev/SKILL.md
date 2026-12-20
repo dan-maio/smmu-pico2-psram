@@ -7,8 +7,8 @@ description: "Work safely in RP2350-UnixMixt dyn (micro-os-tlb-smmu-code-reloc-d
 
 Use this skill for every change in
 `/home/dan/Downloads/cortex-m33/mmu/micro-os-tlb-smmu-code-reloc-dyn`
-(branch `micro-os-tlb-smmu-code-reloc-dyn`; current work is the opt-in
-code-VMEM/code-relocation slice, `code-vmem-smmu.md` §11, default
+(branch `micro-os-tlb-smmu-code-reloc-dyn`; this branch implements the
+code-VMEM slices 1–6, `code-vmem-smmu.md` §3.1.3.1/§11, default
 `code_arena_kb = 0`). For new apps/libraries also load
 `unixmixt-portable-app`; for docs/counts/PDFs/tests load
 `unixmixt-docs-and-tests`.
@@ -27,7 +27,7 @@ planning paragraphs:
 | PSRAM app area, flash writer, code cache, data files, store, libraries, µOS++ API | `docs/psram_flash_apps_design.md` (read *as implemented* notes in §9; intro is historical) |
 | Dynamic memory/counts analysis and what is actually implemented | `docs/dynamic_design.md` (only `*Implemented...*` paragraphs apply; most of §5 is still design) |
 | Shared-code/PIC feasibility and two-version strategy | `PIC.md` |
-| Code-VMEM analysis/design + implementation status | `code-vmem-smmu.md` (root analysis/design; §11 current status: portable core, host test, `code_arena_kb`; §3.1.3.1 dynamic process admission is design only) |
+| Code-VMEM analysis/design + implementation status | `code-vmem-smmu.md` (root analysis/design; §11 current status: portable core + 164-check host test, `code_arena_kb`, `codetest`/`code`, Flash-backed persistent native/guest paged apps with CRC manifests, LRU eviction/refill, `RV_RPC_CODE_FAULT`; §3.1.3.1 dynamic process admission implemented up to `MAX_PROC_SLOTS = 16`) |
 | Full OS shell, SMMU, guest switch, OpenOCD, app-writing handbook | `docs/TLB-SMMU-MIXT.md` |
 | High-level overview/memory/performance/counts | `docs/ABSTRACT.md`, `docs/ABSTRACT_explained.md`, `example.md`, `execution_steps.md` |
 | Host Linux gate | `tests/rp2350-unix-mixt/host/README.md`, `host/unix_host.h` |
@@ -99,8 +99,9 @@ maps and `main.cpp` before updating docs.
     (globals of cached apps); first 256 KB fallback RAM code + temporary
     streaming buffers (`app_area_blocks 96`). Cached code streams into
     flash (SCL patch 0007), not bounded by this 256 KB.
-  - `0x11100000` +512 KB (`lib_area_kb`): per-slot library windows,
-    `lib_window_kb` 64 KB each, `max_procs × 64 KB`; header 528 B then
+  - `0x11100000` +512 KB (`lib_area_kb`): runtime bitmap of
+    `lib_area_kb / lib_window_kb` windows (8 × 64 KB default), allocated
+    only for library-using processes and freed at exit; header 528 B then
     globals of slot units.
   - `0x11180000` +1 MB (`psram_heap_kb`): ARM root native/guest heap
     growth fallback; RISC-V keeps it as swap.
@@ -126,7 +127,7 @@ maps and `main.cpp` before updating docs.
   kernel image XIP; ARM root also embeds `rv_sup` C++ runtime XIP at
   `0x103F0000` (64 KB slot, current size 0x8448); 12 MB app store
   `0x10400000`–`0x10FFFFFF` for code cache and data files.
-- **Flash writes:** `flash_rp2350.cpp` runs from SRAM (`.data.ramfunc`),
+- **Flash writes:** `flash_rp2350.cpp` runs from SRAM (`.text.ramfunc`),
   cleans XIP cache, saves/restores QMI/PSRAM settings, parks Core 1 per
   XIP-off sector, erases/programs via ROM; never read flash/PSRAM while
   XIP is off; sector erase can freeze board up to ~81 ms (measured) and
@@ -166,6 +167,11 @@ maps and `main.cpp` before updating docs.
     PSRAM;
   - SRAM frames + process pool share one arena implementing frame
     lending/eviction/floor and poison/frame checks;
+  - OS-decided dynamic process admission up to `MAX_PROC_SLOTS = 16`:
+    `max_procs` optional cap default 0, descriptors (~0.9 KB) from the SRAM
+    pool on admission/freed on reap, runtime library windows, guest mailbox
+    task IDs decoupled from slots, `TLB_MAX_THREAD_BINDS = 64` checked on
+    bind, `DL_EXIDX_MAX = 64`, partial-allocation cleanup;
   - process globals+heap and stack separate blocks, size-based placement
     (small from top <8 KB, big from bottom), PSRAM fallback for ARM
     globals+heap;
@@ -174,32 +180,28 @@ maps and `main.cpp` before updating docs.
     ≥1 KB; killed runs learn with bigger margin);
   - guest heap grows via `RV_RPC_HEAP_GROW` up to 4 extra regions per
     task.
-  - opt-in code-VMEM slice (`CODE_ARENA_PAGES > 0`): portable core
+  - code-VMEM slices 1–6 (`CODE_ARENA_PAGES > 0`): portable core
     `tlb_smmu/code_vmem.c` (not under `src`) + header
     `tlb_smmu/include/tlb_smmu/code_vmem.h`, host test `tests/code-vmem`
-    (`make -C tests/code-vmem test`, 127 checks, including fixed-base
-    `code_vmem_alloc_span_at`), runtime manager/callbacks (Flash XIP → SRAM
-    `s_code_stage` → cached PSRAM arena + XIP cache maintenance), ARM
-    UsageFault hook `tlb_usagefault_hook` (`SHCSR.USGFAULTENA` bit 18 enabled
-    per core in `tlb_mpu_install`) and RISC-V hook `tlb_code_fault_rv` called
-    from `tlb_smmu/src/tlb_emulate_rv.c`, shell `codetest` (disabled message
-    when arena 0), and the Flash-backed persistent `UNIX_CODE_PAGED` native
-    path/fixtures (`tests/rp2350-unix-mixt/paged/`: page-separated `paged.c`
-    and normal libunix `paged_main.c`; first `exec` stream-links directly to
-    an `FK_APP` Flash extent, later runs reuse the cached `code_base` span
-    via `code_vmem_alloc_span_at`, fixed RO pages stay resident, RX pages
-    trap-stub/page in from Flash through SRAM staging, globals stay in PSRAM
-    `Cache Data`, live span/backing freed on exit; old `paged_load` remains
-    the no-Flash fallback). Default `code_arena_kb = 0` compiles none of the
-    runtime integration. General SCL page-aware/arbitrary-layout loading,
-    PSRAM/SD code stores, guest/multi-core paging and eviction/shootdown are
-    still pending.
+    (`make -C tests/code-vmem test`, 164 checks incl. fixed-base spans,
+    LRU/pin/can_evict/BUSY, mixed ISA and CRC), runtime manager/callbacks
+    (Flash XIP → SRAM `s_code_stage` → cached PSRAM arena + cache
+    maintenance), ARM `tlb_usagefault_hook` (`USGFAULTENA` enabled per core
+    in `tlb_mpu_install`), RISC-V `tlb_code_fault_rv`,
+    `codetest`/`code [info|stats|limit|evict|reset]`, BUSY retry/timing/
+    failure diagnostics, and Flash-backed persistent `UNIX_CODE_PAGED`
+    native/guest path/fixtures (`tests/rp2350-unix-mixt/paged/`: `paged.c`
+    and normal libunix `paged_main.c`; `dyn-share-objhdr-v4`, per-page
+    CRC-32 manifests verified on page-in and `flash check`, fixed/exec
+    sections in any order via `fixed_map`, cached `code_base`, fixed RO
+    pinned, RX page-in through SRAM staging, LRU eviction/refill,
+    `RV_RPC_CODE_FAULT`, kill/exit cleanup, old `paged_load` no-Flash
+    fallback; libraries not allowed in paged apps yet). Default
+    `code_arena_kb = 0` compiles none of the runtime integration.
   - Not implemented: full unified SRAM manager with OS heap, unified
-    PSRAM manager/elastic swap, dynamic process table/count removal
-    (dynamic OS-decided process admission is design only in
-    `code-vmem-smmu.md` §3.1.3.1/§11; current code keeps compile-time
-    `max_procs = 6`), persistent learned sizes, SCL code-page loader/backing
-    map. Do not assume design sections are code.
+    PSRAM manager/elastic swap, dynamic PTY/ASID counts, persistent learned
+    sizes, arbitrary-layout SCL page-aware loader, PSRAM/SD code stores.
+    Do not assume design sections are code.
 
 ### Loader, guest, C++ runtime
 
@@ -211,9 +213,10 @@ maps and `main.cpp` before updating docs.
   work. `MAX_SECTIONS=64`. `scl::static`/`xip-static` are not drop-in
   substitutes.
 - Guest supervisors are raw binaries at fixed SRAM addresses; mailbox
-  task slot is 80 B, max 11 tasks (1 KB mailbox), `guest_max_tasks ≥
-  max_procs`. Keep `rv_bridge.h` and `guest_bridge.h` in sync (static
-  asserts guard size).
+  task slot is 80 B, max 11 tasks (1 KB mailbox). Guest task IDs are
+  allocated dynamically and decoupled from process slots (`guest_max_tasks`
+  1..11, independent of `max_procs`). Keep `rv_bridge.h` and
+  `guest_bridge.h` in sync (static asserts guard size).
 - Guest apps are cooperative single-task; `sys_thread_create()` returns
   -1; guest syscalls/VRAM traps are synchronous RPCs to Core 0
   `guest-proxy`; guest heap can grow via RPC; progress prints and
@@ -304,7 +307,7 @@ cmake --preset riscv && cmake --build --preset riscv -j4
 # host-Linux portability gate (apps, libraries, fixtures, solvers, shm_cpp)
 make -C tests/rp2350-unix-mixt/host test
 
-# portable code-VMEM core host test (127 checks)
+# portable code-VMEM core host test (164 checks)
 make -C tests/code-vmem test
 
 # build+flash+run everything on board (user runs hardware unless authorized)
@@ -338,9 +341,9 @@ readers.
 | guest `Core 1 did not leave scheduler` | native Core1 thread held interrupts during long SD swap/syscall; check timeouts/locks |
 | app stack overflow/corruption | raise `.stack`/`.thread_stack`; learned sizing helps after clean runs but never traps overflow automatically |
 | `help` truncated | `shprintf` 256-byte buffer; split lines |
-| `codetest: code arena disabled` | set `code_arena_kb > 0` in `os_config.json` and reconfigure; default 0 keeps arena/runtime integration out |
+| `codetest: code arena disabled` | set `code_arena_kb > 0` in `os_config.json` and reconfigure; default 0 keeps arena/runtime integration out (`code` prints the same disabled message) |
 | RISC-V guest solver looks stalled | single-task cooperative guest + soft float + Core0 RPC; check progress lines/`ps`; expected slower |
 | app runs from SRAM by accident | check `UNIX_CODE_IN_SRAM` in `.unix_needs`; `UNIX_APP_NEEDS` guarded on host |
-| `exec: '...': UNIX_CODE_PAGED needs page-separated .text/.rodata and no libraries` | build the paged app with `-O2 -falign-functions=4096 -ffunction-sections` (or `app_elf_paged.ld` `SUBALIGN(4096)`), page-aligned `.rodata`, one leading `.text` section before fixed sections (`tests/rp2350-unix-mixt/paged/`); general arbitrary-layout SCL paging is still pending |
+| `exec: '...': UNIX_CODE_PAGED needs page-separated .text/.rodata and no libraries` | build the paged app with `-O2 -falign-functions=4096 -ffunction-sections` (or `app_elf_paged.ld` `SUBALIGN(4096)`), page-aligned `.rodata`, functions confined to 4 KB pages (`tests/rp2350-unix-mixt/paged/`); SCL arbitrary-layout page-aware loading is still future work |
 | Host test fails only on Linux | guard `unix.h`/`unix_abi.h`/`UNIX_APP_NEEDS`; include `host/unix_host.h` under `__linux__`; check POSIX semantics |
 | image address/count mismatch docs | rebuild both roots, read actual map addresses and seed counts, sweep docs/figures/PDFs |

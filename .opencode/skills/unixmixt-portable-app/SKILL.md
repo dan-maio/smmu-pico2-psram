@@ -26,15 +26,17 @@ test bookkeeping). Read `unixmixt-dyn-dev` first for build/config rules.
   switch the loader to PIC/Scl static as a side effect.
 - `code-vmem-smmu.md` — root code-VMEM analysis/design + §11 implementation
   status; opt-in `code_arena_kb` (default 0) has a portable core
-  `tlb_smmu/code_vmem.c` + `tlb_smmu/include/tlb_smmu/code_vmem.h`, host test
-  `tests/code-vmem`, runtime hooks/`codetest`, and the `UNIX_CODE_PAGED`
-  native path/fixtures (`tests/rp2350-unix-mixt/paged/`: page-separated
-  `paged.c` and normal libunix `paged_main.c`, persistent Flash-backed page
-  images, cached `code_base` reuse, SRAM staging, PSRAM `Cache Data`
-  globals); general page-aware/arbitrary-layout SCL loading, PSRAM/SD code
-  stores, eviction/shootdown, guest/multi-core paging and §3.1.3.1 dynamic
-  process admission remain pending (current code keeps compile-time
-  `max_procs = 6`).
+  `tlb_smmu/code_vmem.c` + `tlb_smmu/include/tlb_smmu/code_vmem.h`, 164-check
+  host test `tests/code-vmem`, runtime hooks/`codetest`/`code`, and the
+  `UNIX_CODE_PAGED` single-module native/guest path/fixtures
+  (`tests/rp2350-unix-mixt/paged/`: page-separated `paged.c` and normal
+  libunix `paged_main.c`, persistent Flash-backed page images with per-page
+  CRC manifests, cached `code_base` reuse, SRAM staging, LRU
+  eviction/refill, guest `RV_RPC_CODE_FAULT`, PSRAM `Cache Data` globals);
+  dynamic OS-decided process admission (`MAX_PROC_SLOTS = 16`, `max_procs`
+  optional cap default 0) is implemented. Remaining future work: general
+  arbitrary-layout SCL page-aware loading, PSRAM/SD code stores, libraries
+  inside paged apps.
 - `tests/rp2350-unix-mixt/host/README.md`, `host/unix_host.h` — Linux
   portability shim and gate.
 - Skill references in this directory:
@@ -139,10 +141,11 @@ Reference sources in the tree:
    - `code_arena_kb` in `os_config.json` defaults to `0`, keeping the
      baseline PSRAM layout, 5.5/6.5 MiB nominal swap and all current app
      placement/addresses valid; when >0 it carves an executable arena +
-     metadata from the swap tier and enables the runtime `codetest` probe
-     (compiled only when `CODE_ARENA_PAGES > 0`), not an app-code loader.
-     Current process limit remains compile-time `max_procs = 6` (dynamic
-     OS-decided admission is design only, `code-vmem-smmu.md`
+     metadata from the swap tier and enables `UNIX_CODE_PAGED` paged apps
+     plus the runtime `codetest`/`code` shell commands (compiled only when
+     `CODE_ARENA_PAGES > 0`). Process admission is OS-decided dynamically up
+     to `MAX_PROC_SLOTS = 16` (`max_procs = 0` optional cap, pool descriptors,
+     runtime library windows, decoupled guest tasks; `code-vmem-smmu.md`
      §3.1.3.1/§11).
    - Guest heap grows via `RV_RPC_HEAP_GROW` up to 4 extra regions, but
      guest stack is fixed per run; guest `malloc`/`new` may still fail if
@@ -180,8 +183,9 @@ Reference sources in the tree:
   RISC-V also `app_elf_eh.ld` + `crtbegin-rv.o`/`crtend-rv.o` and
   `--localize-symbol=__dso_handle`; test both ISAs and native/guest cases.
 - Runtime placement: library files copied to flash `FK_LIBFILE`; shared
-  units `FK_LIBUNIT` linked per slot (code XIP in store, globals in slot's
-  64 KB PSRAM window); a self-contained library carrying a non-empty
+  units `FK_LIBUNIT` linked per slot (code XIP in store, globals in the
+  process's dynamically allocated 64 KB PSRAM window from the 8-window
+  default pool); a self-contained library carrying a non-empty
   `.unix_share` section becomes one global `FK_LIBSHARE` per ISA: flash
   code XIP + page-aligned data template, writable data mapped privately
   at fixed VRAM VA `0x6F001000+` in `0x6F000000`–`0x6FEFFFFF`
@@ -220,7 +224,7 @@ Reference sources in the tree:
 1. **Host gate:** `make -C tests/rp2350-unix-mixt/host test` (must
    compile with warnings and pass markers; add new app/library to host
    Makefile/run_host_tests.py if created). For code-VMEM core changes also
-   run `make -C tests/code-vmem test` (127 checks).
+   run `make -C tests/code-vmem test` (164 checks).
 2. **Both target roots build:**
    ```sh
    cmake --preset arm && cmake --build --preset arm -j4

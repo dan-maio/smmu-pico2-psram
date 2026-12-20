@@ -158,9 +158,11 @@ After boot and the built-in self-test, the OS has:
 - set up the PSRAM partitioning (L2 page tables, app area, library windows,
   optional code arena when `code_arena_kb > 0`, swap tier; default
   `code_arena_kb = 0` keeps the 5.5 / 6.5 MB nominal swap tiers unchanged),
-- initialized the SRAM process pool and process table (up to 6 processes by
-  current compile-time `max_procs` default; OS-decided dynamic admission is
-  design-only in `code-vmem-smmu.md` §3.1.3.1/§11),
+- initialized the SRAM process pool and process descriptors: OS-decided
+  dynamic process admission up to `MAX_PROC_SLOTS = 16` (`max_procs` optional
+  cap default 0; descriptors allocated from the pool, runtime library-window
+  bitmap of 8 × 64 KB by default, dynamic guest task IDs, 64 TLB thread
+  binds; `code-vmem-smmu.md` §3.1.3.1/§11),
 - installed the software-MMU trap window (`0x60000000`–`0x6FFFFFFF`),
 - started the shell (whose command list includes `codetest`; it requires
   `code_arena_kb > 0` and reports disabled at the default 0):
@@ -185,7 +187,7 @@ already copied in the Flash app store from an earlier run).
 - Code arena config/core/design: `os_config.json` (`code_arena_kb`),
   `cmake/os-config.cmake`, `tlb_smmu/code_vmem.c`,
   `tlb_smmu/include/tlb_smmu/code_vmem.h`, `code-vmem-smmu.md` (§11
-  implementation status; §3.1.3.1 dynamic admission design only).
+  implementation status; §3.1.3.1 dynamic admission implemented).
 - Boot/flash/build workflow: `README.md` §§6–7.
 
 # Step 2 — `exec APP.elf`: read the file, validate it, and find its memory needs
@@ -203,11 +205,15 @@ rp2350-arm:/# exec hello-arm.elf arg1 arg2
 
 the shell:
 
-1. finds a free entry in the process table (`proc_find_free_slot()`);
-   there are up to `max_procs` entries (current compile-time default 6;
-   OS-decided dynamic admission is design-only in `code-vmem-smmu.md`
-   §3.1.3.1/§11, not implemented);
-2. if none is free, prints `exec: all N process slots busy` and stops;
+1. finds a free pointer-table entry (`proc_find_free_slot()`, scanning the
+   `MAX_PROC_SLOTS = 16` slots) after reaping finished processes; admission
+   is then decided from runtime resources in `proc_spawn` / `proc_launch`
+   (`max_procs` optional cap default 0; descriptor, SRAM pool blocks, TLB
+   space/thread bind, library window, guest task, code-arena span);
+2. if all 16 slots are occupied or the optional `max_procs` cap is reached,
+   prints `exec: all 16 process descriptors busy (use 'ps' / 'kill')` and
+   stops; a resource admission failure prints a specific `exec: ...` error
+   and releases any partial allocation;
 3. calls `proc_spawn(slot, filename, nargs, args)`.
 
 `spawn app1.elf app2.elf ...` does the same thing for each file, one free
@@ -1212,10 +1218,11 @@ and Core 0 runs all native µOS++ threads plus the shell.
 
 ### Fill the mailbox task slot
 
-For this process slot, `proc_launch` fills `GUEST_BRIDGE->tasks[slot]`
-(`rv_task_slot_t`):
+For this process, `proc_launch` allocates a free mailbox task ID
+(`p->guest_task`, independent of the process slot index) and fills
+`GUEST_BRIDGE->tasks[p->guest_task]` (`rv_task_slot_t`):
 
-- `code_addr = p->code_base` (Flash XIP, PSRAM, or SRAM address);
+- `code_addr = p->code_base` (Flash XIP, PSRAM, SRAM, or code-arena span);
 - `entry_off = p->entry_off`;
 - `arg = p->arg` (command line in the slot);
 - `stack_top = p->stack_lo + p->stack_sz`;
@@ -1310,7 +1317,7 @@ unpinned) which:
   - releases terminal channel;
   - `tlb_space_destroy(&p->space)`;
   - `elf_release(p)`;
-  - resets `GUEST_BRIDGE->tasks[slot]` to `RV_TASK_IDLE`, clears `stop_req`;
+  - resets `GUEST_BRIDGE->tasks[p->guest_task]` to `RV_TASK_IDLE`, clears `stop_req` and frees the guest task ID;
   - decrements `g_guest_active_count`;
   - if it was the **last guest**, `core1_leave_guest()`:
     - sets `sup_halt_req`, waits for supervisor to halt in SRAM;
@@ -2127,7 +2134,7 @@ loading, while `scl::static` and the dynamic loaders assume a different model.
 2. **Two ISAs and four run modes:** ARM native, RISC-V native, ARM guest on
    RISC-V root, RISC-V guest on ARM root — ARM `SHT_REL` and RISC-V
    `SHT_RELA`.
-3. **Shared OS with up to 6 concurrent apps** — each app resolves its own
+3. **Shared OS with dynamic concurrent apps (up to `MAX_PROC_SLOTS = 16`, `max_procs` optional cap default 0)** — each app resolves its own
    imports in its own arena; the kernel must not be patched per app; each
    process has its own globals, heap, stack, ASID.
 4. **Libraries found from symbols** — no manifest; app→lib, lib→lib,

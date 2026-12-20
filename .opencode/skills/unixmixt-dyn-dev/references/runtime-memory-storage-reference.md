@@ -123,10 +123,13 @@ default `code_arena_kb = 0` keeps the baseline map below unchanged.
 
 - Kernel image XIP from `0x10000000`; ARM root also embeds `.rv_sup_xip`
   at `0x103F0000` (64 KB slot, currently 0x8448 B).
-- Current `--all` kernel ends: ARM `__flash_image_end = 0x1021d558`
-  (`.data` load address `0x10216cd4`, size `0x6870`); RISC-V `0x1022fb20`
-  (`.data` load address `0x102292c0`, size `0x6860`; includes `.eh_frame`
-  and `.psram_ram`/data load). Re-read from maps after any build.
+- Current `--all` kernel ends: default-0 canonical 92-file baseline ARM
+  `__flash_image_end = 0x1021d97c` (`.data` load address `0x102170f8`, size
+  `0x6870`); RISC-V `0x1022ff20` (`.data` load address `0x102296c0`, size
+  `0x6860`; includes `.eh_frame` and `.psram_ram`/data load). Adding the
+  four paged fixtures gives `0x10260740` / `0x10272cf0` at default 0 and
+  `0x10264ec4` / `0x10277c30` with `code_arena_kb = 512`. Re-read from maps
+  after any build.
 - App store 12 MB at `0x10400000`–`0x10FFFFFF`:
   - directory: two 16 KB copies of 256 × 64 B slots; slot 0 is the
     superblock, leaving 255 usable entries per copy; per-sector CRC32;
@@ -168,7 +171,7 @@ default `code_arena_kb = 0` keeps the baseline map below unchanged.
     in use); units also lazily linked/replaced; `lib rm NAME`,
     `flash rm NAME`, `flash clear`, `flash put`, `flash ls`, `flash test`,
     `flash check`, `flash evtest`, `flash pctest`.
-- **Flash writer:** `flash_rp2350.cpp` in SRAM `.data.ramfunc`; saves QMI
+- **Flash writer:** `flash_rp2350.cpp` in SRAM `.text.ramfunc`; saves QMI
   CS0/PSRAM settings, clean XIP cache, boot-ROM flash exit XIP, erase 4 KB
   / program 256 B, restore fast XIP + PSRAM; Core 1 parked per XIP-off
   operation; no flash/PSRAM access while off. Measured one sector op up to

@@ -38,7 +38,7 @@ itself (no probe needed), and Section 12 the questions that were open.
 | Fact | Where |
 |---|---|
 | Both roots run the kernel from flash (XIP): `main` and `proc_spawn` are at `0x1000xxxx`; hot `libtlb_smmu` code, `.psram_ram` and the SRAM flash writer are copied to SRAM. (Earlier revisions said the ARM root runs from SRAM: only true of that hot code.) | `unix.ld`, `unix_rv.ld`; `nm` of both builds |
-| The kernel image takes about 2.11 MB of flash on the ARM root (`0x10000000`–`0x1021d558`, `--all`: 58 apps and 34 libraries built in, with the µOS++ export table; 2.18 MB on the RISC-V root, ending at `0x1022fb20`). OpenOCD's `program` erases only the sectors it writes, so flash above the image survives a reflash. | `objdump -h`; `shell.sh` (`program $ELF verify`) |
+| The kernel image takes about 2.11 MB of flash on the ARM root (`0x10000000`–`0x1021d97c` for the default-0 92-file `--all` baseline, 58 apps + 34 libraries and the µOS++ export table; 2.18 MB on the RISC-V root, ending at `0x1022ff20`). With the four paged fixtures seeded the image ends are `0x10260740` / `0x10272cf0` at default 0 and `0x10264ec4` / `0x10277c30` with `code_arena_kb = 512`. OpenOCD's `program` erases only the sectors it writes, so flash above the image survives a reflash. | `objdump -h`; `shell.sh` (`program $ELF verify`) |
 | PSRAM (8 MB, QMI chip select 1) is mapped at `0x11000000` (cached) and `0x15000000` (uncached). Used today: 0–512 KB the L2 page tables (cached alias), 1–1.5 MB the library data windows (`docs/libraries.md`), on the ARM root 1.5–2.5 MB the apps' heap area, then the swap tier to 8 MB (nominal 5.5 MiB on ARM / 6.5 MiB on RISC-V; 1,400 / 1,656 usable 4 KB slots after the top 32 KiB bitmap, uncached alias, DMA; it was 1–8 MB, 7 MB, before the libraries). These sizes are with default `code_arena_kb = 0`; a nonzero `code_arena_kb` inserts the executable arena plus a reserved 4 KB PSRAM staging slot and 16 B/page `code_page_t` metadata after the heap/library area, shifting `TLB_PSRAM_SWAP_OFF` and reducing nominal swap (active page-in staging is a 4 KB SRAM buffer). 512 KB–1 MB is the app area, which `sdbench` borrows a 64 KB block of. | `tlb_smmu/src/ports/rp2350_uos_smp.cpp`, `cmake/os-config.cmake` |
 | Apps run privileged (ARM: MPU with `PRIVDEFENA`; RISC-V: M-mode, PMP entry 1 is RWX for all memory). Code may run from PSRAM or flash without protection changes. | `tlb_mpu.c`, `tlb_pmp_rv.c` |
 | VRAM (`0x60000000`) is emulated: every load / store traps (about 2 µs). It can hold data but never code. | `tlb_emulate.c`, `tlb_emulate_rv.c` |
@@ -239,7 +239,7 @@ room left; an app that needs 100 KB of heap can have it, alone. See
 
 ## 6.1 The flash-safe writer (`flash_op`)
 
-One function in SRAM (`.sram_text`), used for every erase and program:
+One function group in SRAM (`.text.ramfunc`, with `.data.ramfunc.d` state), used for every erase and program:
 
 1. Take the loader lock and the swap lock (no DMA to PSRAM in flight, no
    page fault being served).
@@ -262,7 +262,7 @@ A cache fill is many such steps, one sector erase or one page program
 each, so the system runs (and the UART is read) between them.
 
 *As implemented (Section 9, steps 3 to 5): the writer is
-`tlb_smmu/src/ports/flash_rp2350.cpp` in `.data.ramfunc`, one call per
+`tlb_smmu/src/ports/flash_rp2350.cpp` in `.text.ramfunc`, one call per
 sector (an erase and 16 page programs); a native Core 1 leaves scheduling
 (`cpu_online`) and spins on a park flag, not a FIFO message; no swap lock
 is needed (a swap transfer runs under `tlb_port_lock` with interrupts

@@ -547,7 +547,8 @@ structures and fixed resources:
   `0x11100000 + slot × 64 KB` (`lib_area_kb` currently holds six inside
   512 KB; eight × 64 KB also fits 512 KB);
 - guest mailbox task slots: `72 + 80 B` per task in the 1 KB mailbox, at
-  most **11** guest tasks, with `guest_max_tasks ≥ max_procs` currently;
+  most **11** guest tasks (then tied to `guest_max_tasks ≥ max_procs`;
+  now task IDs are allocated dynamically and decoupled from process slots);
 - TLB thread binds: now `MAX_PROC_SLOTS × (2 + uos_threads_per_proc) ≤ 64`
   (64, checked on bind; 24 at the old fixed six);
 - eight mux terminal channels (apps beyond eight can run headless);

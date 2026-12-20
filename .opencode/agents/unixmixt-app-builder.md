@@ -10,9 +10,10 @@ You are the UnixMixt application and shared-library integration agent for
 code-VMEM/code-relocation work (`code-vmem-smmu.md`, §11 implementation
 status; default `code_arena_kb = 0`). This is the **dyn/PSRAM** tree: both
 roots have 8 MB PSRAM, a 12 MB flash app store, variable-size SRAM blocks
-and compile-time `max_procs = 6` (dynamic OS-decided process admission is
-design only in `code-vmem-smmu.md` §3.1.3.1/§11). It is not the no-PSRAM
-Pico 2/WeAct port.
+and OS-decided dynamic process admission up to `MAX_PROC_SLOTS = 16`
+(`max_procs` optional cap default `0`; descriptors from the SRAM pool,
+runtime library windows, decoupled guest tasks; `code-vmem-smmu.md`
+§3.1.3.1/§11). It is not the no-PSRAM Pico 2/WeAct port.
 
 Before editing, load and follow these project skills:
 
@@ -34,14 +35,16 @@ Read the relevant docs before changing behavior:
 - `PIC.md` — shared-code PIC analysis and two-version strategy; the
   current default remains per-slot linked units.
 - `code-vmem-smmu.md` — root analysis/design for code-VMEM demand-paged
-  executable code; §11 is the current implementation status (portable core
-  `tlb_smmu/code_vmem.c` + `tlb_smmu/include/tlb_smmu/code_vmem.h`, host test
-  `tests/code-vmem` (127 checks), opt-in `code_arena_kb` config/runtime
-  hooks/`codetest`, and the Flash-backed persistent `UNIX_CODE_PAGED` native
-  path/fixtures `tests/rp2350-unix-mixt/paged/` (`paged.c` and normal libunix
-  `paged_main.c`); general page-aware/arbitrary-layout SCL loading, PSRAM/SD
-  code stores, eviction/shootdown, guest/multi-core paging and dynamic
-  process admission remain pending).
+  executable code; §3.1.3.1 and §11 record the implemented slices (portable
+  core `tlb_smmu/code_vmem.c` + `tlb_smmu/include/tlb_smmu/code_vmem.h`, host
+  test `tests/code-vmem` (164 checks), opt-in `code_arena_kb` config/runtime
+  hooks/`codetest`/`code [info|stats|limit|evict|reset]`, Flash-backed
+  persistent `UNIX_CODE_PAGED` native/guest path/fixtures
+  `tests/rp2350-unix-mixt/paged/` (`paged.c` and normal libunix
+  `paged_main.c`, `dyn-share-objhdr-v4` per-page CRC manifests, SRAM staging,
+  LRU eviction/refill, `RV_RPC_CODE_FAULT`), and OS-decided dynamic process
+  admission). Remaining future work: general arbitrary-layout SCL page-aware
+  loading, PSRAM/SD code stores, libraries inside paged apps.
 - `tests/rp2350-unix-mixt/host/README.md` and
   `tests/rp2350-unix-mixt/host/unix_host.h` — Linux portability gate.
 - `tests/rp2350-unix-mixt/libs/Makefile`, `elf-app.mk`,
@@ -83,7 +86,8 @@ docs (some say "not implemented yet" and keep later *implemented* notes).
      -fno-use-cxa-atexit`; C++ EH: `-fexceptions -frtti`; RISC-V EH also
      needs `app_elf_eh.ld`, `crtbegin-rv.o` first, `crtend-rv.o` last.
    - Shared-library flavors: legacy per-slot `FK_LIBUNIT` with globals in
-     the slot's 64 KB PSRAM window, and the opt-in global fixed-VA
+     the process's dynamically allocated 64 KB PSRAM window (8-window pool
+     by default), and the opt-in global fixed-VA
      `FK_LIBSHARE` flavor selected by a non-empty `.unix_share` ELF
      section in a self-contained library (code XIP + fixed-VA private
      data in `0x6F000000`–`0x6FEFFFFF`; see `docs/libraries.md` and
@@ -107,14 +111,16 @@ docs (some say "not implemented yet" and keep later *implemented* notes).
      Guard `UNIX_APP_NEEDS` with `#ifndef __linux__`.
    - `UNIX_CODE_IN_SRAM` forces the whole app into one SRAM block (no
      flash cache, no libraries); use only when SRAM speed is required.
-   - `UNIX_CODE_PAGED` opts a native single-module app into the code-VMEM
-     arena when `code_arena_kb > 0`; it needs the page-separated layout
-     (`-O2 -falign-functions=4096`, `-ffunction-sections` + 4 KB function
-     sections, page-aligned fixed `.rodata`; see
-     `tests/rp2350-unix-mixt/paged/`) and currently no libraries/guests.
-     The first `exec` stream-links directly into a persistent `FK_APP` Flash
-     extent; later runs reuse the cached arena `code_base` span with SRAM-
-     staged Flash page-ins and PSRAM `Cache Data` globals.
+   - `UNIX_CODE_PAGED` opts a single-module native or guest app into the
+     code-VMEM arena when `code_arena_kb > 0`; it needs the page-separated
+     layout (`-O2 -falign-functions=4096`, `-ffunction-sections` + 4 KB
+     function sections, page-aligned fixed `.rodata`; see
+     `tests/rp2350-unix-mixt/paged/`) and cannot use libraries yet. The
+     first `exec` stream-links directly into a persistent `FK_APP` Flash
+     extent (`dyn-share-objhdr-v4`) with a per-page CRC-32 manifest; later
+     runs reuse the cached arena `code_base` span with SRAM-staged Flash
+     page-ins, LRU eviction/refill, guest `RV_RPC_CODE_FAULT` forwarding and
+     PSRAM `Cache Data` globals.
    - Large working sets belong in VRAM (`mmap`, `sys_vmalloc`,
      `.vram_bss`) and are copied in blocks with `sys_vread`/`sys_vwrite`.
      Direct PSRAM (cached alias) can hold big globals/heap, but is slower
@@ -171,15 +177,19 @@ docs (some say "not implemented yet" and keep later *implemented* notes).
 - **Seeded files/counts/addresses**: `--all` currently seeds 20 built-in
   apps plus 38 standalone/library-test apps and 34 libraries = 92 files
   (58 `.elf` + 34 `.lib`). The kernel image ends are link-time facts
-  (current `--all` baseline: ARM `0x1021d558`, RISC-V `0x1022fb20`, with
-  `rv_sup_xip` at `0x103F0000`); the optional `huge` fixture (>300 KB code,
+  (default-0 canonical `--all` 92-file baseline: ARM `0x1021d97c`, RISC-V
+  `0x1022ff20`; with the four paged fixtures seeded they are `0x10260740` /
+  `0x10272cf0` at default 0 and `0x10264ec4` / `0x10277c30` at 512 KB; see
+  `references/configuration-and-build-reference.md`, with `rv_sup_xip` at
+  `0x103F0000`); the optional `huge` fixture (>300 KB code,
   >500 KB file) is built separately and added with `--app`, not in
   `--all`. If app/library bytes change, rebuild both
   presets, read actual `__flash_image_end` from the maps, and update every
   affected doc/figure/seed count (let the docs skill guide the sweep).
-- Code-VMEM core host test: `make -C tests/code-vmem test` (127 checks,
-  including fixed-base `code_vmem_alloc_span_at`). Runtime hooks/manager and
-  shell `codetest` compile only when `CODE_ARENA_PAGES > 0`
+- Code-VMEM core host test: `make -C tests/code-vmem test` (164 checks,
+  including fixed-base `code_vmem_alloc_span_at`, LRU/pin/can_evict, mixed
+  ISA and CRC). Runtime hooks/manager and shell `codetest`/`code` compile
+  only when `CODE_ARENA_PAGES > 0`
   (`code_arena_kb` in `os_config.json`); default `0` keeps the 5.5/6.5 MiB
   nominal swap, the 388/344 KB SRAM arena and all baseline addresses valid,
   and `codetest` prints a disabled message. When enabled, active page-in

@@ -8,10 +8,11 @@ date: "20 December 2026"
 
 Today a library file is copied to flash once (`FK_LIBFILE`). For an
 ordinary library, its **linked code is still linked once per process slot**
-(`FK_LIBUNIT`: up to `max_procs` = 6 copies). Two apps in the same slot
-share a unit; apps in different slots do not. The globals of a unit live
-in that slot's 64 KB PSRAM library window, and the unit's code is linked
-specifically for those addresses. A self-contained library marked with
+(`FK_LIBUNIT`: one copy per live process slot, up to `MAX_PROC_SLOTS = 16`).
+Two apps in the same slot share a unit; apps in different slots do not. The
+globals of a unit live in that process slot's dynamically allocated 64 KB
+PSRAM library window, and the unit's code is linked specifically for those
+addresses. A self-contained library marked with
 `.unix_share` instead uses the implemented global fixed-VA flavor
 (`FK_LIBSHARE`, Section 8.8): one flash code copy for every slot and
 private copy-on-write VRAM data at fixed VAs per process, at the cost of
@@ -87,12 +88,16 @@ From `docs/libraries.md` and `tests/rp2350-unix-lite/main.cpp`:
 | `FK_LIBSHARE` | library file CRCs, imported unit extents/generations, ISA/build/share flavor; **no slot** | Code, sorted `.ARM.exidx`, export table, page-aligned initial data template, fixed `share_va` | Yes: one global entry per ISA/root build (`.unix_share` flavor, Section 8.8) |
 | `FK_APP` | app file, library CRCs, unit refs, OS build; slot if it uses per-slot units | The app and its per-app libraries, linked together | Per app; bound to a slot when it uses per-slot units, global (`slot = 0`) when all its shared units are `FK_LIBSHARE` |
 
-A slot's library window is:
+A process's library window is allocated from a runtime bitmap:
 
 ```
-LIB_WINDOW_BASE + slot * LIB_WINDOW_KB
-= 0x11100000 + slot * 64 KB        (max_procs = 6, lib_area_kb = 512)
+LIB_WINDOW_BASE + win_id * LIB_WINDOW_KB
+= 0x11100000 + win_id * 64 KB      (lib_area_kb = 512 / 64 KB = 8 windows by default)
 ```
+
+Windows are taken only when a process actually uses `.lib` files and are
+freed at exit; `max_procs` is an optional process cap (`0` default, dynamic
+admission bounded by `MAX_PROC_SLOTS = 16`).
 
 The first `kLibHdrBytes` (528 B, `sizeof(lib_hdr_t)` rounded to 8) hold
 `lib_hdr_t`: `__unix_sys`, constructor/destructor arrays, and unwind table
@@ -125,8 +130,8 @@ Consequently:
   because the app's addresses are also baked in.
 
 The raw `.lib` file is already one flash copy; what is duplicated is the
-**linked unit**. For a library used in all six slots there can be six
-units, each with its own code and its own export table. In the built-in
+**linked unit**. For a library used in all live slots there can be one unit
+per live slot (up to 16), each with its own code and its own export table. In the built-in
 test set (`--all`: 58 apps, 34 libraries) this is still well inside the
 12 MB app store, but the duplication is real and grows with the number of
 slots and large libraries. (`libc-arm.lib` alone is 215,408 B = 210 KB
@@ -136,16 +141,16 @@ as a file, about 122 KB of code and about 5 KB of globals.)
 
 | Constant | Value | Consequence for shared code |
 |---|---:|---|
-| `max_procs` | 6 | Up to six simultaneous process slots (current compile-time default; OS-decided dynamic admission is design-only in `code-vmem-smmu.md` §3.1.3.1/§11, not implemented) |
-| `lib_window_kb` | 64 KB per slot | Per-slot GOT and data must fit after the 528-byte header |
-| `lib_area_kb` | 512 KB | `6 × 64 KB`; additional PSRAM after the windows/heap (opt-in `code_arena_kb > 0` plus reserved 4 KB PSRAM staging slot and 16-byte/page descriptor metadata; active staging is 4 KB SRAM) shifts `TLB_PSRAM_SWAP_OFF` down, while default `code_arena_kb = 0` leaves the 5.5/6.5 MB nominal swap tier unchanged |
-| `code_arena_kb` | 0 | Opt-in executable code arena after the heap/library area; default off. `cmake/os-config.cmake` validates multiple of 4, 0–4096 KB, ≤65535 pages, and `lib_area_kb + psram_heap_kb + code_arena_kb + CODE_ARENA_META_KB ≤ 4096`; portable core is `tlb_smmu/code_vmem.c`, host-tested by `tests/code-vmem` (127 checks) |
+| `max_procs` | 0 (optional cap) | OS-decided dynamic process admission up to `MAX_PROC_SLOTS = 16`; descriptors allocated from the SRAM pool, optional `max_procs` cap accepted 0..16 (`code-vmem-smmu.md` §3.1.3.1/§11, implemented) |
+| `lib_window_kb` | 64 KB per process | Process GOT and data must fit after the 528-byte header |
+| `lib_area_kb` | 512 KB | 8 × 64 KB runtime window pool by default; additional PSRAM after the windows/heap (opt-in `code_arena_kb > 0` plus reserved 4 KB PSRAM staging slot and 16-byte/page descriptor metadata; active staging is 4 KB SRAM) shifts `TLB_PSRAM_SWAP_OFF` down, while default `code_arena_kb = 0` leaves the 5.5/6.5 MB nominal swap tier unchanged |
+| `code_arena_kb` | 0 | Opt-in executable code arena after the heap/library area; default off. `cmake/os-config.cmake` validates multiple of 4, 0–4096 KB, ≤65535 pages, and `lib_area_kb + psram_heap_kb + code_arena_kb + CODE_ARENA_META_KB ≤ 4096`; portable core is `tlb_smmu/code_vmem.c`, host-tested by `tests/code-vmem` (164 checks) |
 | library files looked at | dynamic per ISA | Root `*-arm.lib`/`*-riscv.lib` files are listed into the workspace; no fixed 24-file cap |
 | libraries merged per app | 15 (`kMaxLibs` 16 incl. app) | One `scl::reloc` module set |
 | `kMaxLibs` / `MAX_SET` | 16 | A single app links at most this many library modules |
 | `MAX_SECTIONS` in `scl::reloc` | 64 | C++ sections are merged by `app_elf.ld`; new GOT-related sections must respect this |
-| `DL_EXIDX_MAX` | `4 × max_procs`, at least 16 | Registered ARM unwind tables; shared code changes the ownership/refcount model |
-| `LIB_HDR_MAX` / `guest_bridge.h` | 16; task slot 80 B | Guest mailbox and header changes must keep both roots' layouts identical |
+| `DL_EXIDX_MAX` | 64 (`4 × MAX_PROC_SLOTS`) | Registered ARM unwind tables; shared code changes the ownership/refcount model |
+| `LIB_HDR_MAX` / `guest_bridge.h` | 16; task slot 80 B | Guest mailbox and header changes must keep both roots' layouts identical; guest task IDs decoupled from process slots |
 
 # 3. Platform constraints: no hardware remapping
 
@@ -172,7 +177,7 @@ emulation**:
 Outside that window, addresses are physical. There is no per-process page
 table, ASID or TLB for flash, SRAM or PSRAM: those direct addresses cannot
 be remapped per process, and a shared flash code page cannot be mapped to
-six different GOT pages. The MPU/PMP only provide permissions and the
+several different GOT pages. The MPU/PMP only provide permissions and the
 trap window.
 
 Inside the VRAM window there **is** a real per-process `tlb_space_t`,
@@ -204,15 +209,18 @@ library windows or PIC.
   `cmake/os-config.cmake` from `TLB_PSRAM_SWAP_OFF`, not hardcoded in
   `main.cpp`. Runtime code-VMEM integration is behind `CODE_ARENA_PAGES > 0`
   (callbacks, ARM `tlb_usagefault_hook`, RISC-V `tlb_code_fault_rv` called
-  from `tlb_emulate_rv.c`, the `codetest` shell probe, and the
-  `UNIX_CODE_PAGED` native path/fixtures in `tests/rp2350-unix-mixt/paged/`:
-  `paged.c` and normal libunix `paged_main.c`, first `exec` stream-links into
-  an `FK_APP` Flash extent, later runs reuse the cached arena `code_base`
-  span, globals in PSRAM `Cache Data`, SRAM-staged Flash page-ins, fixed RO
-  pages resident; old PSRAM-backed `paged_load` is the no-Flash fallback);
-  general SCL page-aware/arbitrary-layout loading, PSRAM/SD code stores,
-  eviction/shootdown, guest/multi-core paging and dynamic admission remain
-  pending (`code-vmem-smmu.md` §11).
+  from `tlb_emulate_rv.c`, `codetest` and `code [info|stats|limit|evict|reset]`,
+  and the `UNIX_CODE_PAGED` native/guest path/fixtures in
+  `tests/rp2350-unix-mixt/paged/`: `paged.c` and normal libunix
+  `paged_main.c`, first `exec` stream-links into an `FK_APP` Flash extent
+  (`dyn-share-objhdr-v4`, per-page CRC manifests verified on page-in and
+  `flash check`), later runs reuse the cached arena `code_base` span, globals
+  in PSRAM `Cache Data`, SRAM-staged Flash page-ins, fixed RO pages
+  resident/pinned, LRU eviction/refill with `can_evict`, BUSY retry, guest
+  `RV_RPC_CODE_FAULT` forwarding and kill/exit cleanup; old PSRAM-backed
+  `paged_load` is the no-Flash fallback; libraries are not allowed in paged
+  apps yet). General arbitrary-layout SCL page-aware loading and PSRAM/SD
+  code stores remain future work (`code-vmem-smmu.md` §11).
 - Flash writes already have a strict protocol (`flash_txn_begin/end`,
   Core 1 parked, XIP off, cache clean/invalidate). A global code entry would
   be written once when first provisioned, exactly like a current unit's
@@ -994,7 +1002,7 @@ data.
    addresses are fixed in shared flash, so a shared exidx table can be
    registered once globally for the shared code range (with lifetime
    tied to the global code entry) rather than once per slot. Current
-   `DL_EXIDX_MAX = 4 × max_procs` and `dl_exidx_register/unregister` are
+   `DL_EXIDX_MAX = 64` (`4 × MAX_PROC_SLOTS`) and `dl_exidx_register/unregister` are
    per-unit/per-slot; shared code needs shared registration or
    refcounted registration, and `lib_hdr_t` guest ranges must identify
    the shared code range. If per-slot extab is chosen, each slot needs its
@@ -1083,7 +1091,7 @@ engineering estimates/considerations, not measured UnixMixt results.
 **Benefits**
 
 - One flash code copy per library (or bundle) across all slots instead of
-  up to `max_procs` = 6 linked units; raw `.lib` file duplication already
+  one linked unit per live slot (up to 16); raw `.lib` file duplication already
   avoided by `FK_LIBFILE`. For large libraries used in many slots this is
   the main flash-space and flash-write saving.
 - One link/relocation of the code at global first use; later slots only
@@ -1145,7 +1153,7 @@ at first, remains per-slot.
 | **Custom base-register GOT for RISC-V** | RISC-V | Yes, with a custom ABI/compiler/linker/rewriter and loader | Reserve a register (natural choice `gp`/x3 or a dedicated `s11`/x27) as slot GOT/data base; fixed-offset GOT or monolithic bundle | **No**: no `-msingle-pic-base`, no `-shared`/`-pie`; must add backend option/new relocation or post-link rewrite and rebuild runtime/libs | Same global fixed-register invariant; RISC-V context/mailbox changes; prebuilt libc/libm/libgcc rebuild | Conceptually the RISC-V counterpart to ARM; substantial toolchain R&D, not a loader-only change |
 | **GP-relative small-data variant** | RISC-V | Only if all shared per-slot data/GOT fits within ±2 KB of `gp` | `gp` = per-slot small-data anchor; no general GOT or tiny anchor; fixed offsets within 12-bit range | **No**: GCC 15.2.0 / pinned binutils test with `-msmall-data-limit=8` still emitted `auipc` PC-relative references; project uses `-mno-relax` and loader does no relaxation; would need custom assembly/linker/codegen | Similar register reservation plus severe 2 KB limit; libc (~5 KB globals + GOT) does not fit | Restricted to small, new libraries; not general `.lib` support |
 | **Explicit context-pointer / stateless libraries** | Both (especially useful for RISC-V) | Yes: no writable static data, code + rodata in shared flash, state passed as an argument | Caller-provided `ctx*`; no GOT/base register needed if all imports are through `ctx` or fixed code/OS calls | **Yes** for code generation if source follows the contract (compile non-PIC or PIC and relocate code once globally); no compiler change | No new register invariant; source/API redesign; not binary-compatible with existing `.lib` files | Practical for new/reworked libraries; works on both ISAs |
-| **Per-slot non-PIC units (current model)** | Both, especially RISC-V fallback | No: up to 6 linked code copies per slot | Per-slot data with absolute/PC-relative addresses baked in by loader | **Yes**: current `scl::reloc` path | None; already supports C++ exceptions, cycles, callbacks, guests | Safe default for RISC-V if no custom RISC-V PIC ABI is built |
+| **Per-slot non-PIC units (current model)** | Both, especially RISC-V fallback | No: one linked code copy per live process slot (up to 16) | Per-slot data with absolute/PC-relative addresses baked in by loader | **Yes**: current `scl::reloc` path | None; already supports C++ exceptions, cycles, callbacks, guests | Safe default for RISC-V if no custom RISC-V PIC ABI is built |
 
 ## 7.2 The ARM version: GOT/PLT/r10 particulars
 
@@ -1304,7 +1312,7 @@ version:
 - no RISC-V toolchain or ABI work;
 - correct C++ exceptions, callbacks, cycles, guests and all current
   libraries;
-- up to six linked RISC-V code copies across slots remain, while ARM can
+- up to one linked RISC-V code copy per live slot remains, while ARM can
   use its globally shared PIC version;
 - the same source can still be built into both files: `name-arm.lib` as
   ARM PIC, `name-riscv.lib` as current non-PIC, or both current, or both
@@ -1673,7 +1681,7 @@ libm, libgcc, subject to relocation coverage) could be reused functionally.
 
 | Property | SMMU-aliased fixed-VA data | ARM PIC/GOT + `r10` (Section 6) | Current per-slot `scl::reloc` |
 |---|---|---|---|
-| One flash code copy across slots | Yes | Yes (with redesign) | No (up to 6 units) |
+| One flash code copy across slots | Yes | Yes (with redesign) | No (one unit per live slot, up to 16) |
 | Private per-process library data | Yes: per-ASID CoW/demand-zero pages at same VA | Yes: direct PSRAM window per slot, GOT indirection | Yes: direct PSRAM window per slot |
 | Compiler flags / ABI changes | **None** (normal `-fno-pic` flags; both ISAs) | `-fPIC` single-pic-base/r10, reserved-register ABI across OS/runtime/supervisor | None |
 | Prebuilt newlib/libm/libgcc | Usable unchanged if relocations supported (but slow) | Must rebuild PIC + reserved-register runtime (or wrap) | Current per-slot objects work |
@@ -1797,24 +1805,28 @@ The technique above is implemented in this copy
   functional `--test` runs have been executed on this copy (no dedicated
   trap-cost timing benchmark yet).
 
-**Also in this branch (separate from shared-library PIC):** the first
-opt-in code-VMEM slice provides the portable executable-arena core
+**Also in this branch (separate from shared-library PIC):** the code-VMEM
+slices 1–6 provide the portable executable-arena core
 (`tlb_smmu/code_vmem.c`, header `tlb_smmu/include/tlb_smmu/code_vmem.h`,
-host test `tests/code-vmem` with 127 checks), `code_arena_kb` layout
-(default `0`), OS callbacks/hooks, the `codetest` probe, and the first
-`UNIX_CODE_PAGED` native path/fixtures (`tests/rp2350-unix-mixt/paged/`:
-page-separated `paged.c` and normal libunix `paged_main.c`, Flash-backed
-persistent page images in an `FK_APP` extent, SRAM staging, cached
-`code_base` reuse, PSRAM `Cache Data` globals, resident fixed RO pages, RX
-trap-stub page-in, live span/backing freed on exit; old PSRAM `paged_load`
-fallback). Other apps still use the Flash/PSRAM/SRAM paths; general SCL
-page-aware/arbitrary-layout loading, PSRAM/SD code stores,
-eviction/shootdown, guest/multi-core paging and OS-decided dynamic process
-admission remain pending in `code-vmem-smmu.md` §3.1.3.1/§11.
+host test `tests/code-vmem` with 164 checks covering allocator, fault state
+machine, BUSY, LRU eviction/pin/can_evict, mixed ISA and CRC),
+`code_arena_kb` layout (default `0`), OS callbacks/hooks, `codetest` and
+`code [info|stats|limit|evict|reset]`, and the Flash-backed persistent
+`UNIX_CODE_PAGED` native/guest path/fixtures (`tests/rp2350-unix-mixt/paged/`:
+page-separated `paged.c` and normal libunix `paged_main.c`, per-page CRC
+manifests in an `FK_APP` extent, SRAM staging, cached `code_base` reuse,
+PSRAM `Cache Data` globals, resident/pinned fixed RO pages, RX trap-stub
+page-in with LRU eviction/refill, guest `RV_RPC_CODE_FAULT`, kill/exit
+cleanup; old PSRAM `paged_load` fallback). OS-decided dynamic process
+admission is implemented up to `MAX_PROC_SLOTS = 16` (pool descriptors,
+runtime library windows, decoupled guest tasks, optional `max_procs` cap
+default 0). Other apps still use the Flash/PSRAM/SRAM paths; general
+arbitrary-layout SCL page-aware loading, PSRAM/SD code stores and libraries
+inside paged apps remain future work (`code-vmem-smmu.md` §3.1.3.1/§11).
 
 **Remaining limits in this implementation:** the initial data image of
 a marked unit still needs a temporary contiguous buffer for relocation; it
-is staged in the 64 KB slot window when it fits and falls back to a
+is staged in the process's 64 KB window when it fits and falls back to a
 temporary PSRAM/SRAM block for larger data (the fixed-VA window itself is
 15 MB); `.init_array`/`.fini_array` live at fixed VRAM VAs (so supervisors
 read them through trapped accesses); a marked library that imports from a

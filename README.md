@@ -107,14 +107,18 @@ also carry apps, which it writes to the SD card at every boot. By default
 
 **Tested on the board:** both images were flashed and used with
 `./shell.sh --root arm --mux` and `./shell.sh --root riscv --mux` (Waveshare
-RP2350-PiZero, 16 December 2026). On 19 December 2026 the streamed path
-passed the host stream test (`measure`/`load_split_set_stream_no_init`
-compared byte-for-byte with the RAM loader on ARM/RISC-V, exidx and huge
-fixtures), the host portability gate (`42/42`), and the ARM board
-`--all --test` (44/44, and 46/46 with `huge-arm.elf`/`huge-riscv.elf`
-seeded; the current 512 KB-arena suite with paged fixtures is 52/52 shell
-tests on RISC-V). The RISC-V board was also confirmed working with the final streamed
-build (user report); its boot self-test and full test run are noticeably slow.
+RP2350-PiZero, 16 December 2026). On 20 December 2026 the host stream test
+(`measure`/`load_split_set_stream_no_init` compared byte-for-byte with the
+RAM loader on ARM/RISC-V, exidx and huge fixtures), the host portability gate
+(`42/42`), the code-VMEM host test (`164/164`), and the board suites passed:
+with `code_arena_kb = 512` and the paged fixtures seeded, both ARM and
+RISC-V `--all --test` passed `mux.py` 19/19 and `test-shell.py` 52/52
+(including LRU eviction/refill, paged kill/arena-full cleanup and CRC
+checks); boot self-test totals were ARM 348 pass / 0 fail / 1 skipped and
+RISC-V 341–342 pass / 0 fail / 3–4 skipped (default-0 RISC-V `--all`:
+321 pass / 0 fail / 4 skipped). The first boot after a fresh image is
+slower while the flash cache fills; later boots with the same build are
+fast.
 
 The four steps, each described below:
 
@@ -842,6 +846,98 @@ terminal first. Each script can also be run alone:
 tests/rp2350-unix-mixt/mux.py --test /dev/ttyACM0
 tests/rp2350-unix-mixt/test-shell.py /dev/ttyACM0
 ```
+
+### Hardware test quick route (full suite with paged fixtures)
+
+Prerequisites: the Waveshare RP2350-PiZero board connected over CMSIS-DAP/SWD
+and its USB serial port, the microSD card inserted, and no other program
+holding the serial port. The scripts auto-detect the serial device; if needed
+pass `DEV=/dev/ttyACM0` (or your `ttyACM*`).
+
+Check the configuration first. The committed default is `code_arena_kb = 0`;
+for the full code-VMEM and paged-app coverage the worktree setting is `512`:
+
+```sh
+grep -A2 '"code_arena_kb"' os_config.json   # 512 for paged tests
+make -C tests/rp2350-unix-mixt/paged all
+```
+
+Host gates (no board needed):
+
+```sh
+make -C tests/code-vmem test              # 164 checks, 0 failed
+make -C tests/rp2350-unix-mixt/host test  # 42 passed, 0 failed
+```
+
+Build, flash/reset, and run both board suites (`--root ... --test` implies
+`--all`; the four `--app` files add both native and guest paged fixtures):
+
+```sh
+# ARM root:
+./shell.sh --root arm --test \
+  --app "$(pwd)/tests/rp2350-unix-mixt/paged/paged-arm.elf" \
+  --app "$(pwd)/tests/rp2350-unix-mixt/paged/paged-main-arm.elf" \
+  --app "$(pwd)/tests/rp2350-unix-mixt/paged/paged-riscv.elf" \
+  --app "$(pwd)/tests/rp2350-unix-mixt/paged/paged-main-riscv.elf"
+
+# RISC-V root:
+./shell.sh --root riscv --test \
+  --app "$(pwd)/tests/rp2350-unix-mixt/paged/paged-arm.elf" \
+  --app "$(pwd)/tests/rp2350-unix-mixt/paged/paged-main-arm.elf" \
+  --app "$(pwd)/tests/rp2350-unix-mixt/paged/paged-riscv.elf" \
+  --app "$(pwd)/tests/rp2350-unix-mixt/paged/paged-main-riscv.elf"
+```
+
+If the serial device is not auto-detected:
+
+```sh
+DEV=/dev/ttyACM0 ./shell.sh --root arm --test --app ...
+```
+
+Force a reflash when the built image matches the last flashed one:
+
+```sh
+./shell.sh --root arm --flash --test --app ...
+```
+
+Expected results with `code_arena_kb = 512` and paged fixtures seeded:
+
+- boot self-test: ARM **348 pass / 0 fail / 1 skipped**; RISC-V
+  **341–342 pass / 0 fail / 3–4 skipped** (the skip count varies with
+  flash-cache state; default-0 RISC-V `--all` is **321 pass / 0 fail / 4
+  skipped**);
+- `mux.py --test`: **19/19**; `test-shell.py`: **52/52**;
+- final line: `==> --test: both tests PASS`.
+
+The first boot after a fresh image can take about 1–2.5 minutes while the
+flash cache fills; later boots with the same build are fast. If the scripts
+time out before the prompt, wait for `Interactive shell ready on UART0` and
+then attach without rebuilding/flashing:
+
+```sh
+./shell.sh --test          # run both board suites on the board that is running
+./shell.sh --attach        # interactive shell prompt
+./shell.sh --mux           # split-screen TUI / mux test mode
+```
+
+Manual checks from the interactive shell (or with `./shell.sh --cmd "..."`):
+
+```text
+codetest
+code info
+code stats
+free
+exec paged-arm.elf
+exec paged-main-arm.elf
+flash check
+```
+
+Expected: `codetest` prints
+`page-in=OK value=42 loads=1 faults=1 free=OK`; the paged fixtures print
+`PAGED OK` / `PAGED MAIN OK`; `free` shows the arena clean after exit; `flash
+check` verifies the page CRCs and reports `OK`. `codetest` and `code ...`
+compile/print a disabled message when `code_arena_kb = 0`. See §7.5.1 for
+the detailed paged-fixture expectations and default-0 check.
 
 ### 7.5.1 Testing the opt-in code-VMEM arena and paged apps (`code_arena_kb`)
 

@@ -20,17 +20,17 @@
 <text x="255.0" y="316.8" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="11.5" text-anchor="middle" font-weight="bold" fill="#222">other .bss + s_procs[16] pointers</text>
 <text x="255.0" y="331.2" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="11.5" text-anchor="middle" font-weight="normal" fill="#222">pool-allocated descriptors, tlb_g</text>
 <rect x="120.0" y="340.0" width="270.0" height="34.0" rx="0" fill="#dbe9f6" stroke="#4a78a8" stroke-width="1.2"/>
-<text x="114.0" y="344.0" font-family="DejaVu Sans Mono, Menlo, monospace" font-size="10.5" text-anchor="end" font-weight="normal" fill="#444">0x200713B0</text>
+<text x="114.0" y="344.0" font-family="DejaVu Sans Mono, Menlo, monospace" font-size="10.5" text-anchor="end" font-weight="normal" fill="#444">0x20071170</text>
 <line x1="116.0" y1="340.0" x2="120.0" y2="340.0" stroke="#888" stroke-width="1"/>
 <text x="255.0" y="361.0" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="11.5" text-anchor="middle" font-weight="bold" fill="#222">µOS++ heap 32 KB (.heap)</text>
 <rect x="120.0" y="374.0" width="270.0" height="26.0" rx="0" fill="#dbe9f6" stroke="#4a78a8" stroke-width="1.2"/>
-<text x="114.0" y="378.0" font-family="DejaVu Sans Mono, Menlo, monospace" font-size="10.5" text-anchor="end" font-weight="normal" fill="#444">0x200793B0</text>
+<text x="114.0" y="378.0" font-family="DejaVu Sans Mono, Menlo, monospace" font-size="10.5" text-anchor="end" font-weight="normal" fill="#444">0x20079170</text>
 <line x1="116.0" y1="374.0" x2="120.0" y2="374.0" stroke="#888" stroke-width="1"/>
 <text x="255.0" y="390.7" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="10.5" text-anchor="middle" font-weight="bold" fill="#222">boot stack 8 KB (.stack)</text>
 <rect x="120.0" y="400.0" width="270.0" height="20.0" rx="0" fill="#f4f4f4" stroke="#9a9a9a" stroke-width="1.2" stroke-dasharray="5 3"/>
-<text x="114.0" y="404.0" font-family="DejaVu Sans Mono, Menlo, monospace" font-size="10.5" text-anchor="end" font-weight="normal" fill="#444">0x2007B3B0</text>
+<text x="114.0" y="404.0" font-family="DejaVu Sans Mono, Menlo, monospace" font-size="10.5" text-anchor="end" font-weight="normal" fill="#444">0x2007B170</text>
 <line x1="116.0" y1="400.0" x2="120.0" y2="400.0" stroke="#888" stroke-width="1"/>
-<text x="255.0" y="413.7" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="10.5" text-anchor="middle" font-weight="bold" fill="#222">spare ~3.1 KB</text>
+<text x="255.0" y="413.7" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="10.5" text-anchor="middle" font-weight="bold" fill="#222">spare 3,728 B</text>
 <rect x="120.0" y="420.0" width="270.0" height="34.0" rx="0" fill="#e8dff5" stroke="#7a5aa8" stroke-width="1.2"/>
 <text x="114.0" y="424.0" font-family="DejaVu Sans Mono, Menlo, monospace" font-size="10.5" text-anchor="end" font-weight="normal" fill="#444">0x2007C000</text>
 <line x1="116.0" y1="420.0" x2="120.0" y2="420.0" stroke="#888" stroke-width="1"/>
@@ -45,33 +45,38 @@
 <rect x="530.0" y="70.0" width="270.0" height="40.0" rx="0" fill="#dbe9f6" stroke="#4a78a8" stroke-width="1.2"/>
 <text x="524.0" y="74.0" font-family="DejaVu Sans Mono, Menlo, monospace" font-size="10.5" text-anchor="end" font-weight="normal" fill="#444">0x20000000</text>
 <line x1="526.0" y1="70.0" x2="530.0" y2="70.0" stroke="#888" stroke-width="1"/>
-<text x="665.0" y="94.0" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="11.5" text-anchor="middle" font-weight="bold" fill="#222">.data / .bss + stacks: OS data, tlb_g</text>
-<rect x="530.0" y="110.0" width="270.0" height="190.0" rx="0" fill="#fbe5cc" stroke="#c07a24" stroke-width="1.2"/>
-<text x="524.0" y="114.0" font-family="DejaVu Sans Mono, Menlo, monospace" font-size="10.5" text-anchor="end" font-weight="normal" fill="#444">0x2000D000</text>
+<text x="665.0" y="94.0" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="11.5" text-anchor="middle" font-weight="bold" fill="#222">.psram_ram + .data/hot MMU + pad</text>
+<rect x="530.0" y="110.0" width="270.0" height="30.0" rx="0" fill="#dbe9f6" stroke="#4a78a8" stroke-width="1.2"/>
+<text x="524.0" y="114.0" font-family="DejaVu Sans Mono, Menlo, monospace" font-size="10.5" text-anchor="end" font-weight="normal" fill="#444">0x20007000</text>
 <line x1="526.0" y1="110.0" x2="530.0" y2="110.0" stroke="#888" stroke-width="1"/>
-<text x="665.0" y="187.5" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="11.5" text-anchor="middle" font-weight="bold" fill="#222">SRAM arena s_sram: 344 KB (86 x 4 KB)</text>
-<text x="665.0" y="201.8" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="11.5" text-anchor="middle" font-weight="normal" fill="#222">TLB frames (min 64 KB / 16 frames) + process pool</text>
-<text x="665.0" y="216.2" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="11.5" text-anchor="middle" font-weight="normal" fill="#222">(up to 280 KB RISC-V): blocks for globals,</text>
-<text x="665.0" y="230.6" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="11.5" text-anchor="middle" font-weight="normal" fill="#222">heap, main stack, 2nd-thread stack, rx/tx</text>
-<rect x="530.0" y="300.0" width="270.0" height="30.0" rx="0" fill="#dbe9f6" stroke="#4a78a8" stroke-width="1.2"/>
-<text x="524.0" y="304.0" font-family="DejaVu Sans Mono, Menlo, monospace" font-size="10.5" text-anchor="end" font-weight="normal" fill="#444">0x20062000</text>
-<line x1="526.0" y1="300.0" x2="530.0" y2="300.0" stroke="#888" stroke-width="1"/>
-<text x="665.0" y="318.7" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="10.5" text-anchor="middle" font-weight="bold" fill="#222">rest of .bss + tlb_g, buffers</text>
-<rect x="530.0" y="330.0" width="270.0" height="34.0" rx="0" fill="#dbe9f6" stroke="#4a78a8" stroke-width="1.2"/>
-<text x="524.0" y="334.0" font-family="DejaVu Sans Mono, Menlo, monospace" font-size="10.5" text-anchor="end" font-weight="normal" fill="#444">0x20068D30</text>
+<text x="665.0" y="122.1" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="10.5" text-anchor="middle" font-weight="bold" fill="#222">other .bss + s_procs[16] pointers</text>
+<text x="665.0" y="135.2" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="10.5" text-anchor="middle" font-weight="normal" fill="#222">pool descriptors, tables/stacks</text>
+<rect x="530.0" y="140.0" width="270.0" height="190.0" rx="0" fill="#fbe5cc" stroke="#c07a24" stroke-width="1.2"/>
+<text x="524.0" y="144.0" font-family="DejaVu Sans Mono, Menlo, monospace" font-size="10.5" text-anchor="end" font-weight="normal" fill="#444">0x2000C000</text>
+<line x1="526.0" y1="140.0" x2="530.0" y2="140.0" stroke="#888" stroke-width="1"/>
+<text x="665.0" y="217.5" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="11.5" text-anchor="middle" font-weight="bold" fill="#222">SRAM arena s_sram: 344 KB (86 x 4 KB)</text>
+<text x="665.0" y="231.8" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="11.5" text-anchor="middle" font-weight="normal" fill="#222">TLB frames (min 64 KB / 16 frames) + process pool</text>
+<text x="665.0" y="246.2" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="11.5" text-anchor="middle" font-weight="normal" fill="#222">(up to 280 KB RISC-V): blocks for globals,</text>
+<text x="665.0" y="260.6" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="11.5" text-anchor="middle" font-weight="normal" fill="#222">heap, main stack, 2nd-thread stack, rx/tx</text>
+<rect x="530.0" y="330.0" width="270.0" height="30.0" rx="0" fill="#dbe9f6" stroke="#4a78a8" stroke-width="1.2"/>
+<text x="524.0" y="334.0" font-family="DejaVu Sans Mono, Menlo, monospace" font-size="10.5" text-anchor="end" font-weight="normal" fill="#444">0x20062000</text>
 <line x1="526.0" y1="330.0" x2="530.0" y2="330.0" stroke="#888" stroke-width="1"/>
-<text x="665.0" y="351.0" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="11.5" text-anchor="middle" font-weight="bold" fill="#222">irq stack 8 KB + boot stack 8 KB</text>
-<rect x="530.0" y="364.0" width="270.0" height="60.0" rx="0" fill="#dbe9f6" stroke="#4a78a8" stroke-width="1.2"/>
-<text x="524.0" y="368.0" font-family="DejaVu Sans Mono, Menlo, monospace" font-size="10.5" text-anchor="end" font-weight="normal" fill="#444">0x2006CD30</text>
-<line x1="526.0" y1="364.0" x2="530.0" y2="364.0" stroke="#888" stroke-width="1"/>
-<text x="665.0" y="398.0" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="11.5" text-anchor="middle" font-weight="bold" fill="#222">µOS++ heap ~54 KB (to 0x2007A000)</text>
-<rect x="530.0" y="424.0" width="270.0" height="70.0" rx="0" fill="#e8dff5" stroke="#7a5aa8" stroke-width="1.2"/>
-<text x="524.0" y="428.0" font-family="DejaVu Sans Mono, Menlo, monospace" font-size="10.5" text-anchor="end" font-weight="normal" fill="#444">0x2007A000</text>
-<line x1="526.0" y1="424.0" x2="530.0" y2="424.0" stroke="#888" stroke-width="1"/>
-<text x="665.0" y="455.8" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="11.5" text-anchor="middle" font-weight="bold" fill="#222">arm_sup 20 KB (uses 19,008 B),</text>
-<text x="665.0" y="470.2" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="11.5" text-anchor="middle" font-weight="normal" fill="#222">mailbox 1 KB + 3 KB stack</text>
-<text x="524.0" y="498.0" font-family="DejaVu Sans Mono, Menlo, monospace" font-size="10.5" text-anchor="end" font-weight="normal" fill="#444">0x20080000</text>
-<line x1="526.0" y1="494.0" x2="530.0" y2="494.0" stroke="#888" stroke-width="1"/>
+<text x="665.0" y="348.7" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="10.5" text-anchor="middle" font-weight="bold" fill="#222">rest of .bss + tlb_g, buffers</text>
+<rect x="530.0" y="360.0" width="270.0" height="34.0" rx="0" fill="#dbe9f6" stroke="#4a78a8" stroke-width="1.2"/>
+<text x="524.0" y="364.0" font-family="DejaVu Sans Mono, Menlo, monospace" font-size="10.5" text-anchor="end" font-weight="normal" fill="#444">0x20068D30</text>
+<line x1="526.0" y1="360.0" x2="530.0" y2="360.0" stroke="#888" stroke-width="1"/>
+<text x="665.0" y="381.0" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="11.5" text-anchor="middle" font-weight="bold" fill="#222">irq stack 8 KB + boot stack 8 KB</text>
+<rect x="530.0" y="394.0" width="270.0" height="60.0" rx="0" fill="#dbe9f6" stroke="#4a78a8" stroke-width="1.2"/>
+<text x="524.0" y="398.0" font-family="DejaVu Sans Mono, Menlo, monospace" font-size="10.5" text-anchor="end" font-weight="normal" fill="#444">0x2006CD30</text>
+<line x1="526.0" y1="394.0" x2="530.0" y2="394.0" stroke="#888" stroke-width="1"/>
+<text x="665.0" y="428.0" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="11.5" text-anchor="middle" font-weight="bold" fill="#222">µOS++ heap 53,968 B (to 0x2007A000)</text>
+<rect x="530.0" y="454.0" width="270.0" height="70.0" rx="0" fill="#e8dff5" stroke="#7a5aa8" stroke-width="1.2"/>
+<text x="524.0" y="458.0" font-family="DejaVu Sans Mono, Menlo, monospace" font-size="10.5" text-anchor="end" font-weight="normal" fill="#444">0x2007A000</text>
+<line x1="526.0" y1="454.0" x2="530.0" y2="454.0" stroke="#888" stroke-width="1"/>
+<text x="665.0" y="485.8" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="11.5" text-anchor="middle" font-weight="bold" fill="#222">arm_sup 20 KB (uses 19,008 B),</text>
+<text x="665.0" y="500.2" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="11.5" text-anchor="middle" font-weight="normal" fill="#222">mailbox 1 KB + 3 KB stack</text>
+<text x="524.0" y="528.0" font-family="DejaVu Sans Mono, Menlo, monospace" font-size="10.5" text-anchor="end" font-weight="normal" fill="#444">0x20080000</text>
+<line x1="526.0" y1="524.0" x2="530.0" y2="524.0" stroke="#888" stroke-width="1"/>
 <text x="410.0" y="655.0" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" font-weight="normal" fill="#555">The OS's code runs from flash; TLB frames and the process pool share one SRAM arena (dynamic OS-decided admission, MAX_PROC_SLOTS = 16).</text>
 <text x="410.0" y="672.0" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" font-weight="normal" fill="#555">With code_arena_kb &gt; 0, 4 KB of the arena is the SRAM s_code_stage buffer (384/340 KB at 512 KB; default 0 keeps 388/344 KB).</text>
 <rect x="150.0" y="694.0" width="14.0" height="12.0" rx="2" fill="#dbe9f6" stroke="#4a78a8" stroke-width="1.2"/>

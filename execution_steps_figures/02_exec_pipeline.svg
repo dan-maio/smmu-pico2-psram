@@ -9,7 +9,7 @@
 <rect x="270" y="70" width="200" height="100" rx="12" ry="12" fill="#F4F6F8" stroke="#64748B" stroke-width="2"/>
 <text x="370.0" y="98" font-family="DejaVu Sans,sans-serif" font-size="16" font-weight="bold" fill="#64748B" text-anchor="middle">free slot</text>
 <text x="370.0" y="122" font-family="DejaVu Sans,sans-serif" font-size="13" font-weight="normal" fill="#1F2937" text-anchor="middle">proc_find_free_slot</text>
-<text x="370.0" y="140" font-family="DejaVu Sans,sans-serif" font-size="13" font-weight="normal" fill="#1F2937" text-anchor="middle">max_procs = 6</text>
+<text x="370.0" y="140" font-family="DejaVu Sans,sans-serif" font-size="13" font-weight="normal" fill="#1F2937" text-anchor="middle">dynamic admission: up to MAX_PROC_SLOTS = 16</text>
 <rect x="520" y="70" width="260" height="100" rx="12" ry="12" fill="#E8F1FB" stroke="#2F6FAB" stroke-width="2"/>
 <text x="650.0" y="98" font-family="DejaVu Sans,sans-serif" font-size="16" font-weight="bold" fill="#2F6FAB" text-anchor="middle">open FAT byte_source (cache path)</text>
 <text x="650.0" y="122" font-family="DejaVu Sans,sans-serif" font-size="13" font-weight="normal" fill="#1F2937" text-anchor="middle">PSRAM app-area gap</text>

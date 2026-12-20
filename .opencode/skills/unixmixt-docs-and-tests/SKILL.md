@@ -8,7 +8,7 @@ description: "Keep RP2350-UnixMixt dyn documentation, figures, PDFs, seed/app/li
 Repository:
 `/home/dan/Downloads/cortex-m33/mmu/micro-os-tlb-smmu-code-reloc-dyn`
 (branch `micro-os-tlb-smmu-code-reloc-dyn`; current work is the opt-in
-code-VMEM/code-relocation slice in `code-vmem-smmu.md` §11, default
+code-VMEM slices 1–6 in `code-vmem-smmu.md` §11, default
 `code_arena_kb = 0`). For OS/app changes also load
 `unixmixt-dyn-dev` (and `unixmixt-portable-app` for apps/libraries).
 
@@ -28,9 +28,9 @@ via `docs/build-pdf.sh`):
 | `docs/elf_combinations.md` | Four ISA/root combinations and limits §9 |
 | `docs/psram_flash_apps_design.md` | PSRAM app area/flash writer/code cache/data files/store/guests/libraries/µOS++ API; historical intro + as-implemented §9 notes |
 | `docs/libraries.md` | `.lib` build/rules, shared units, flash store, newlib, PSRAM, fixtures/tests |
-| `docs/dynamic_design.md` | Dynamic SRAM/PSRAM/count analysis; only paragraphs marked *Implemented* reflect current code; §10.5 has latest implemented sizes/learning/arena/guest growth |
+| `docs/dynamic_design.md` | Dynamic SRAM/PSRAM/count analysis; paragraphs marked *Implemented/implemented* reflect current code (including dynamic process admission §5.3, descriptors/windows/guest tasks); §10.5 has latest implemented sizes/learning/arena/guest growth |
 | `PIC.md` | Shared-library PIC/GOT/PLT/`scl::static` analysis and ARM/RISC-V two-version strategies |
-| `code-vmem-smmu.md` | Root analysis/design for code-VMEM demand-paged executable code; §11 implementation status (portable core `tlb_smmu/code_vmem.c` + `tlb_smmu/include/tlb_smmu/code_vmem.h`, host test `tests/code-vmem`, opt-in `code_arena_kb`/metadata/swap shift, runtime hooks + `codetest`; §3.1.3.1 dynamic process admission is design only) |
+| `code-vmem-smmu.md` | Root analysis/design for code-VMEM demand-paged executable code; §11 implementation status (portable core, 164-check host test, opt-in `code_arena_kb`/metadata/swap shift, runtime hooks + `codetest`/`code`, Flash-backed native/guest `UNIX_CODE_PAGED` with CRC manifests, LRU eviction/refill, `RV_RPC_CODE_FAULT`; §3.1.3.1 dynamic process admission implemented up to `MAX_PROC_SLOTS = 16`) |
 | `example.md`, `execution_steps.md` | Worked examples, memory/address explanations, build/flash/setup steps |
 | `tests/rp2350-unix-mixt/host/README.md` | Host portability gate and shim rules |
 | `tests/rp2350-unix-mixt/shm_cpp/README.md` | C++ SHM pair example |
@@ -54,7 +54,8 @@ headers, `main.cpp`) before copying them.
    `build/<root>/gen/os_config.h` / `CFG_*` (pools, stacks, app area,
    library windows, heap, code arena, flash/app store; `PSRAM_SWAP_MB_STR`
    is generated from the swap offset).
-2. Build both roots, then read actual:
+2. Build both roots with the intended configuration (the committed default for
+   docs is `code_arena_kb = 0`, `APPS=all`, no `EXTRA_APPS`), then read actual:
    - `__flash_image_end` from linker maps:
      `build/arm/rp2350-unix-lite.map`,
      `build/riscv/rp2350-unix-mixt-rv.map`;
@@ -67,34 +68,44 @@ headers, `main.cpp`) before copying them.
 3. Current baseline (verified 19 Dec 2026):
    - 20 built-in apps; 18 standalone examples; 20 library test apps;
      34 libraries (17 per ISA); `--all` seeds **58 `.elf` + 34 `.lib` =
-     92 files** (`SEED_NAPPS 92u`).
-   - ARM image end `0x1021d558`; RISC-V `0x1022fb20`;
-     `rv_sup_xip` at `0x103F0000` size `0x8448` (33,864 B);
-     `rv_sup.bin` 5,688 B; `arm_sup.bin` 19,008 B.
+     92 files** (`SEED_NAPPS 92u`); paged fixtures are added with `--app`
+     (96 files when all four are seeded).
+   - Default-0 canonical `--all` 92-file baseline: ARM image end
+     `0x1021d97c`; RISC-V `0x1022ff20`. Adding the four paged fixtures gives
+     `0x10260740` / `0x10272cf0` at default 0 and `0x10264ec4` / `0x10277c30`
+     at 512 KB arena (rebuild and read maps after changes).
+     `rv_sup_xip` at `0x103F0000` size `0x8448` (33,864 B); `rv_sup.bin`
+     5,688 B; `arm_sup.bin` 19,008 B.
    - SRAM arena ARM 388 KB (97 frames) / RV 344 KB (86), floor 64 KB
-     (16), max pool 324/280 KB; compile-time max_procs 6 (dynamic
-     OS-decided admission is design only, `code-vmem-smmu.md`
-     §3.1.3.1/§11); guest_max_tasks 6;
-     app area 512 KB; lib windows 512 KB (6×64 KB); PSRAM heap 1 MB ARM;
-     swap nominal 5.5/6.5 MiB (1,400/1,656 usable 4 KB slots after top
-     bitmap) with default `code_arena_kb = 0` (arena/meta + reserved 4 KB PSRAM staging slot
-     when >0 shifts swap; active page-in staging is 4 KB SRAM `s_code_stage`,
-     which shrinks the shared SRAM arena by 4 KB; keep this caveat in
-     references and docs);
-     app store 12 MB at `0x10400000`.
-   - Boot self-test counts with `--all` are quoted in README/ABSTRACT
-     (~327 ARM / ~323 RISC-V, with first-boot skips varying); always
-     record actual board output rather than assuming a hard count.
-   - Host gate currently 42 checks (verified 42 passed / 0 failed; includes
-     the `huge` fixture); the standalone `tests/reloc-stream-test.cpp` in
-     SCL compares streamed vs RAM relocation on ARM/RISC-V/exidx/huge.
-     The portable code-VMEM core host test is `make -C tests/code-vmem
-     test` (127 checks). Run and report actual summary lines.
-   - `test-shell.py` default covers shell/FAT32, apps, `shm_cpp` pair,
-     14 shared-library/multi-library app runs (including `shx`) plus the
-     concurrent `cb` + `shx` pair for both ISAs, line editing; `--mat`
-     adds `mat-arm`, `mat-riscv`, native `smp_mat_cpp`; exact count
-     printed in summary.
+     (16), max pool 324/280 KB; dynamic process admission up to
+     `MAX_PROC_SLOTS = 16` (`max_procs = 0` default optional cap; pool
+     descriptors, runtime library windows, decoupled guest tasks;
+     `code-vmem-smmu.md` §3.1.3.1/§11); `guest_max_tasks` 6 (1..11,
+     independent of `max_procs`); `TLB_MAX_THREAD_BINDS = 64`;
+     `DL_EXIDX_MAX = 64`; app area 512 KB; lib windows 512 KB (8 × 64 KB
+     runtime pool); PSRAM heap 1 MB ARM; swap nominal 5.5/6.5 MiB
+     (1,400/1,656 usable 4 KB slots after top bitmap) with default
+     `code_arena_kb = 0` (arena/meta + reserved 4 KB PSRAM staging slot
+     when >0 shifts swap; active page-in staging is 4 KB SRAM
+     `s_code_stage`, shrinking the shared SRAM arena by 4 KB; at 512 KB
+     ARM 384 KB/96 frames, RISC-V 340 KB/85); app store 12 MB at
+     `0x10400000`.
+   - Current memory facts: ARM default-0 `.bss` ends `0x2007116c`, heap
+     `.heap` `0x20071170`–`0x20079170`, boot stack 8 KB to `0x2007b170`
+     (~3.7 KB spare to `0x2007c000`); RISC-V heap `0x2006cd30`–`0x2007a000`
+     = 53,968 B (12 KB main-thread stack from it; peak 45,696 B over
+     `--all`).
+   - Board boot self-test with `--all` at 512 KB arena + paged fixtures:
+     ARM 348 pass / 0 fail / 1 skipped; RISC-V 341–342 pass / 0 fail /
+     3–4 skipped (default-0 RISC-V `--all`: 321 pass / 0 fail / 4 skipped).
+     Always record actual board output.
+   - Host gate currently 42 checks (includes the `huge` fixture); the
+     portable code-VMEM core host test is `make -C tests/code-vmem test`
+     (164 checks). Run and report actual summary lines.
+   - `test-shell.py` covers shell/FAT32, apps, `shm_cpp` pair, shared
+     libraries, paged fixtures + LRU limit + paged-kill checks (52/52 with
+     paged fixtures); `--mat` adds 3 long solvers; exact count printed in
+     summary.
 4. Do not silently change counts/paths in only one file: grep old values
    and update all affected docs, figure script, generated figures/PDFs.
 
@@ -144,7 +155,7 @@ headers, `main.cpp`) before copying them.
 ```sh
 make -C tests/rp2350-unix-mixt/host          # build apps, .so fixtures, test apps
 make -C tests/rp2350-unix-mixt/host test     # run full gate
-make -C tests/code-vmem test                 # portable code-VMEM core, 127 checks
+make -C tests/code-vmem test                 # portable code-VMEM core, 164 checks
 ```
 - `host/unix_host.h` maps libunix: guard `#ifdef __linux__` →
   `host/unix_host.h`, `#else` → `unix.h`; host shim provides pthreads,

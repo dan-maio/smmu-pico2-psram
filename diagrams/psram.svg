@@ -26,9 +26,9 @@
 <line x1="200.00" y1="166.25" x2="210.00" y2="166.25" stroke="#94a3b8" stroke-width="1"/>
 <text x="196" y="170.25" text-anchor="end" font-family="DejaVu Sans Mono" font-size="11" font-weight="normal" fill="#334155">0x11100000</text>
 <line x1="400.00" y1="187.81" x2="422.00" y2="173.81" stroke="#94a3b8" stroke-width="1" stroke-dasharray="3,2"/>
-<text x="428" y="177.8125" text-anchor="start" font-family="DejaVu Sans" font-size="11.5" font-weight="bold" fill="#0f172a">Library data windows: 512 KB at 0x11100000</text>
-<text x="428" y="192.8125" text-anchor="start" font-family="DejaVu Sans" font-size="11.5" font-weight="normal" fill="#334155">6 slots x 64 KB: header + per-slot unit globals (.unix_share data in fixed VRAM)</text>
-<text x="428" y="207.8125" text-anchor="start" font-family="DejaVu Sans" font-size="11.5" font-weight="normal" fill="#334155">max_procs = 6; one window per process slot</text>
+<text x="428" y="177.8125" text-anchor="start" font-family="DejaVu Sans" font-size="11.5" font-weight="bold" fill="#0f172a">Library window pool: 512 KB at 0x11100000</text>
+<text x="428" y="192.8125" text-anchor="start" font-family="DejaVu Sans" font-size="11.5" font-weight="normal" fill="#334155">runtime bitmap: 8 x 64 KB windows (header + per-slot unit globals; .unix_share data in fixed VRAM)</text>
+<text x="428" y="207.8125" text-anchor="start" font-family="DejaVu Sans" font-size="11.5" font-weight="normal" fill="#334155">allocated only for library-using processes and freed at exit</text>
 <rect x="210.00" y="209.38" width="190.00" height="86.25" rx="3" fill="#fef3c7" stroke="#64748b" stroke-width="1"/>
 <text x="305.0" y="248.5" text-anchor="middle" font-family="DejaVu Sans" font-size="12" font-weight="bold" fill="#0f172a">Heap 1 MB (ARM) / swap (RV)</text>
 <line x1="200.00" y1="209.38" x2="210.00" y2="209.38" stroke="#94a3b8" stroke-width="1"/>
@@ -43,11 +43,11 @@
 <text x="196" y="299.625" text-anchor="end" font-family="DejaVu Sans Mono" font-size="11" font-weight="normal" fill="#334155">0x11280000</text>
 <line x1="400.00" y1="532.81" x2="422.00" y2="511.81" stroke="#94a3b8" stroke-width="1" stroke-dasharray="3,2"/>
 <text x="428" y="515.8125" text-anchor="start" font-family="DejaVu Sans" font-size="11.5" font-weight="bold" fill="#0f172a">Swap tier (DMA, uncached alias)</text>
-<text x="428" y="530.8125" text-anchor="start" font-family="DejaVu Sans" font-size="11.5" font-weight="normal" fill="#334155">ARM: 5.5 MB = 1,408 slots (0x15280000)</text>
-<text x="428" y="545.8125" text-anchor="start" font-family="DejaVu Sans" font-size="11.5" font-weight="normal" fill="#334155">RISC-V: 6.5 MB = 1,664 slots from 0x15180000</text>
+<text x="428" y="530.8125" text-anchor="start" font-family="DejaVu Sans" font-size="11.5" font-weight="normal" fill="#334155">ARM: 5.5 MiB nominal, 1,400 usable slots after 32 KiB bitmap (0x15280000)</text>
+<text x="428" y="545.8125" text-anchor="start" font-family="DejaVu Sans" font-size="11.5" font-weight="normal" fill="#334155">RISC-V: 6.5 MiB nominal, 1,656 usable slots from 0x15180000</text>
 <text x="428" y="560.8125" text-anchor="start" font-family="DejaVu Sans" font-size="11.5" font-weight="normal" fill="#334155">uses slots 0..fast_n-1; SD swap after them</text>
 <line x1="200.00" y1="770.00" x2="210.00" y2="770.00" stroke="#94a3b8" stroke-width="1"/>
 <text x="196" y="774" text-anchor="end" font-family="DejaVu Sans Mono" font-size="11" font-weight="normal" fill="#334155">0x11800000</text>
-<text x="24" y="808" text-anchor="start" font-family="DejaVu Sans" font-size="11.5" font-weight="normal" fill="#475569">Swap slot numbers: fast_n = 1,408 (ARM) or 1,664 (RISC-V); SD cold-swap slots start at fast_n up to slot 262,143.</text>
+<text x="24" y="808" text-anchor="start" font-family="DejaVu Sans" font-size="11.5" font-weight="normal" fill="#475569">Swap slot numbers: fast_n = 1,400 (ARM) or 1,656 (RISC-V) after the top 32 KiB bitmap; SD cold-swap slots start at fast_n up to slot 262,143.</text>
 <text x="24" y="825" text-anchor="start" font-family="DejaVu Sans" font-size="11.5" font-weight="normal" fill="#475569">Cached alias is used for CPU code/globals/page tables; DMA swap uses the uncached alias (XIP cache coherence).</text>
 </svg>

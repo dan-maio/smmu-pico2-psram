@@ -1,8 +1,8 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="840" height="660" viewBox="0 0 840 660">
 <rect width="840" height="660" fill="white"/>
 <text x="420.0" y="32" text-anchor="middle" font-family="DejaVu Sans" font-size="18" font-weight="bold" fill="#0f172a">Figure 1 - Process table, variable-size SRAM pool and heap growth (code-reloc-dyn)</text>
-<text x="420.0" y="54" text-anchor="middle" font-family="DejaVu Sans" font-size="12" font-weight="normal" fill="#475569">No fixed 24+16+4 KB slots: each process takes one block from s_pool sized by UNIX_APP_NEEDS (or defaults)</text>
-<text x="50" y="92" text-anchor="start" font-family="DejaVu Sans" font-size="13" font-weight="bold" fill="#0f172a">Process table: s_procs[6] (912 B ARM / 864 B RISC-V each; VRAM tables in PSRAM)</text>
+<text x="420.0" y="54" text-anchor="middle" font-family="DejaVu Sans" font-size="12" font-weight="normal" fill="#475569">No fixed 24+16+4 KB slots: each process takes one block from s_pool sized by UNIX_APP_NEEDS (or defaults); dynamic admission up to MAX_PROC_SLOTS = 16</text>
+<text x="50" y="92" text-anchor="start" font-family="DejaVu Sans" font-size="13" font-weight="bold" fill="#0f172a">s_procs[16]: 64 B pointer table; descriptors (~912 B ARM / ~864 B RISC-V) allocated from the SRAM pool on admission</text>
 <rect x="50.00" y="104.00" width="113.00" height="54.00" rx="4" fill="#e0e7ff" stroke="#6366f1" stroke-width="1"/>
 <text x="106" y="126" text-anchor="middle" font-family="DejaVu Sans" font-size="12" font-weight="bold" fill="#1e1b4b">slot 0</text>
 <text x="106" y="144" text-anchor="middle" font-family="DejaVu Sans" font-size="9.8" font-weight="normal" fill="#312e81">pid, ASID, space</text>
@@ -56,5 +56,5 @@
 <text x="615" y="546" text-anchor="middle" font-family="DejaVu Sans" font-size="10.2" font-weight="normal" fill="#064e3b">takes a separate 4 KB stack block from s_pool</text>
 <text x="50" y="590" text-anchor="start" font-family="DejaVu Sans" font-size="10.8" font-weight="normal" fill="#475569">Code placement: cached app code streams to flash (XIP, patch 0007); fallback RAM code/temp in PSRAM app area;</text>
 <text x="50" y="608" text-anchor="start" font-family="DejaVu Sans" font-size="10.8" font-weight="normal" fill="#475569">UNIX_CODE_IN_SRAM puts the whole app in its pool block; without PSRAM the whole app is in one pool block.</text>
-<text x="50" y="626" text-anchor="start" font-family="DejaVu Sans" font-size="10.8" font-weight="normal" fill="#475569">Partial block: globals in SRAM pool, code in PSRAM/flash; heap and stack from pool.</text>
+<text x="50" y="626" text-anchor="start" font-family="DejaVu Sans" font-size="10.8" font-weight="normal" fill="#475569">Partial block: globals in SRAM pool, code in PSRAM/flash; heap and stack from pool. Dynamic admission also bounds 8 runtime library windows, guest tasks and 64 TLB binds.</text>
 </svg>
