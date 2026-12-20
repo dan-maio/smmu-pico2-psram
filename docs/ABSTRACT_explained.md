@@ -108,7 +108,7 @@ fixed-VA SMMU-aliased library per ISA (Section 6).
 |----------------------|--------------------------------------|----------------------------------------|
 | Virtual address window | 256 MB (`0x60000000`–`0x6FFFFFFF`), 4 KB pages | 255 MB private / ASID + 1 MB global SHM |
 | Page tables & Soft-TLB | 2-level demand `L1 → L2` (PSRAM) + per-core 32-entry 2-way ASID TLB | `~2.12 µs` TLB hit (`2.13×` vs 1-entry cache), `0 B` SRAM for L2 |
-| 3-tier memory backing | 64–388 KB SRAM cache (ARM; 64–344 KB RISC-V: the frames the process pool leaves) + **5.5 MB (ARM) / 6.5 MB (RISC-V) PSRAM DMA (125 MHz)** + **1 GB microSD** | PSRAM **56.3 / 44.9 MB/s** (ARM), **54.1 / 43.5 MB/s** (RV32); SD **3.44 MB/s** SPI1 (default) / **4.93 MB/s** opt-in PIO 4-bit SDIO |
+| 3-tier memory backing | 64–388 KB SRAM cache (ARM; 64–344 KB RISC-V: the frames the process pool leaves) + **5.5 MiB (ARM) / 6.5 MiB (RISC-V) nominal PSRAM DMA (125 MHz; 1,400/1,656 usable 4 KB slots after top bitmap)** + **1 GB microSD** | PSRAM **56.3 / 44.9 MB/s** (ARM), **54.1 / 43.5 MB/s** (RV32); SD **3.44 MB/s** SPI1 (default) / **4.93 MB/s** opt-in PIO 4-bit SDIO |
 | Dual-root SMP + cross-ISA | Unpinned µOS++ IIIe SMP; live `ARCHSEL` Core 1 switch | boot self-test with all 58 apps and 34 libraries: **327 checks** (`--all`, ARM root; 323 on the RISC-V root); `mux.py` and `test-shell.py` pass on both roots |
 | Real 1000×1000 float solvers | `mat-arm.elf` (6.4 MB, hw FPU) & `mat-riscv.elf` (4.0 MB, soft-float) | **23.6 s** (`mat-arm`) & **13.4 s** (`mat-riscv`), `max\|x-x_true\| < 5e-6 PASS`, `0` SD wear |
 
@@ -136,7 +136,7 @@ fixed-VA SMMU-aliased library per ISA (Section 6).
 - `backend_sdio_pio.cpp` (PIO SDIO)
 - config in `tlb_smmu/include/tlb_smmu/uos_smp.h`
 
-*Explanation: Memory is backed in three tiers: 32 hot 4 KB frames in SRAM, a PSRAM swap tier using DMA (5.5 MB on the ARM root, 6.5 MB on the RISC-V root), and a 1 GB microSD cold-swap tier. PSRAM is much faster than SD; SD has a default SPI mode and an optional 4-bit PIO SDIO mode.*
+*Explanation: Memory is backed in three tiers: the SRAM arena's hot 4 KB frames (up to 97 ARM / 86 RISC-V when the process pool is empty, with a 16-frame / 64 KB floor), a PSRAM swap function using DMA (5.5 / 6.5 MiB nominal regions; 1,400 / 1,656 usable 4 KB slots after the top 32 KiB swap bitmap), and a 1 GB microSD cold-swap tier. PSRAM is much faster than SD; SD has a default SPI mode and an optional 4-bit PIO SDIO mode.*
 
 *Codebase involved:*
 
@@ -293,7 +293,7 @@ therefore keeps a **32-entry, 2-way set-associative Software TLB** (`16 sets ×
 | Tier | Physical Medium | Capacity | Role & Throughput |
 |---------------|--------------------|-----------------|------------------------------------------------|
 | **Tier 1 (Hot)** | Internal SRAM | the SRAM arena's frames the pool leaves: 388 KB (97 × 4 KB) idle on ARM, 344 KB (86) on RISC-V, at least 64 KB | Resident active pages, Clock-LRU eviction |
-| **Tier 2 (Fast Swap)** | Uncached QSPI PSRAM (`0x15280000` ARM, `0x15180000` RISC-V) | **`5.5 MB`** ARM (`1,408` slots), **`6.5 MB`** RISC-V (`1,664` slots) | Auto-tuned **125.0 MHz** QMI (`CLKDIV=2`, centered `RXDELAY`, 64 KB DMA-verified at boot) + **RP2350 32-bit DMA CH0**: **56.3 MB/s wr (`71 µs`) / 44.9 MB/s rd (`89 µs`)** on ARM; **54.1 / 43.5 MB/s** on RISC-V |
+| **Tier 2 (Fast Swap)** | Uncached QSPI PSRAM (`0x15280000` ARM, `0x15180000` RISC-V) | **`5.5 MiB`** ARM region (**1,400** usable 4 KB slots after the 32 KiB bitmap), **`6.5 MiB`** RISC-V region (**1,656** usable slots) | Auto-tuned **125.0 MHz** QMI (`CLKDIV=2`, centered `RXDELAY`, 64 KB DMA-verified at boot) + **RP2350 32-bit DMA CH0**: **56.3 MB/s wr (`71 µs`) / 44.9 MB/s rd (`89 µs`)** on ARM; **54.1 / 43.5 MB/s** on RISC-V |
 | **Tier 3 (Cold Swap)** | microSD MBR Partition 2 (`0x82`) | **`1 GB`** (`262,080` slots) | Automatic spill when working sets exceed the PSRAM tier; **SPI1 @ 41.66 MHz** default (**3.44 MB/s rd / ~2.0–2.5 MB/s wr**), or opt-in **PIO0 4-bit SDIO @ 41.66 MHz** (**4.93 MB/s rd / 2.7 MB/s wr**) |
 
 *Codebase involved:*
@@ -311,7 +311,7 @@ therefore keeps a **32-entry, 2-way set-associative Software TLB** (`16 sets ×
 - swap slot layout and fast-tier count in `tlb_core.c`/`uos_smp.h`
 - boot tuning in `tests/rp2350-unix-lite/main.cpp` and platform code
 
-*Explanation: The second tier is part of the external PSRAM used as swap space: 5.5 MB on the ARM root (1 MB more is the apps' heap area), 6.5 MB on the RISC-V root. The QSPI controller is tuned at boot to run PSRAM at 125 MHz, and DMA channel 0 moves 4 KB pages between SRAM and PSRAM without CPU copy loops.*
+*Explanation: The second tier is part of the external PSRAM used as swap space: nominal 5.5 MiB on the ARM root (1 MB more is the apps' heap area; 1,400 usable 4 KB slots after the top bitmap), 6.5 MiB on the RISC-V root (1,656 usable slots). The QSPI controller is tuned at boot to run PSRAM at 125 MHz, and DMA channel 0 moves 4 KB pages between SRAM and PSRAM without CPU copy loops.*
 
 *Codebase involved:*
 
@@ -323,7 +323,7 @@ therefore keeps a **32-entry, 2-way set-associative Software TLB** (`16 sets ×
 *Explanation: The third tier is a raw Linux-swap-type partition on the SD card, giving 1 GB of cold page slots. Pages spill here only when the PSRAM tier is full. The default driver uses hardware SPI1; an optional PIO-driven 4-bit SDIO driver is faster but opt-in.*
 
 `swap_alloc_l()` always fills the PSRAM part of the bitmap first (`__builtin_ctz`) and
-spills to microSD only when it is full. Workloads that fit it (5.5 MB on ARM, 6.5 MB on RISC-V) run with **zero microSD
+spills to microSD only when it is full. Workloads that fit it (nominal 5.5/6.5 MiB regions; 1,400/1,656 usable 4 KB slots) run with **zero microSD
 wear**.
 
 *Codebase involved:*
@@ -331,7 +331,7 @@ wear**.
 - `swap_alloc_l()` and `swap_free_l()` in `tlb_core.c` (PSRAM fast range then circular `swap_hand` across SD slots)
 - bitmap state in the port/init code
 
-*Explanation: Swap-slot allocation scans the fast PSRAM bitmap for a free bit first and only uses SD slots if all PSRAM slots are occupied (1,408 on ARM, 1,664 on RISC-V). Therefore workloads that fit the PSRAM tier never write swap pages to the card.*
+*Explanation: Swap-slot allocation scans the fast PSRAM bitmap for a free bit first and only uses SD slots if all PSRAM slots are occupied (1,400 on ARM, 1,656 on RISC-V after the 32 KiB bitmap at the top of PSRAM). Therefore workloads that fit the PSRAM tier never write swap pages to the card.*
 
 ## 2.5 Kernel C++ Virtual Memory & POSIX Virtual-Memory API
 
@@ -495,9 +495,9 @@ Clock-LRU eviction, zero-IPI shootdown, and 3-tier swapping:
 
 *Explanation: If the tag is already in Core 0’s set 6, the handler finds the physical frame pointer directly, performs the 4-byte FPU load from SRAM, skips the instruction, and returns without touching slow memory.*
 
-3. **Cold swap path (TLB miss + all 32 SRAM frames full):**
+3. **Cold swap path (TLB miss + all available SRAM arena frames full):**
    - Page walk reads `space->l1[2]` (SRAM) → L2 table at `0x11001800` (PSRAM)
-     → `pte[5]` = `SWAPPED(slot 412)` (`412 < 1,408`, ARM root → PSRAM `0x1541C000`).
+     → `pte[5]` = `SWAPPED(slot 412)` (`412 < 1,400`, ARM root → PSRAM `0x1541C000`).
 
 *Codebase involved:*
 
@@ -510,7 +510,7 @@ Clock-LRU eviction, zero-IPI shootdown, and 3-tier swapping:
    - Clock-LRU picks dirty victim frame #17 (`0x20017000`, `VPN = 0x0014`),
      shoots down `0x00030014` in both Core 0 and Core 1 TLBs, allocates free
      fast-tier PSRAM slot #519 (`0x15387000`), and **DMA CH0** writes 4 KB at
-     125 MHz in **`71 µs`** (or spills to microSD Partition 2 slot `>= 1,408`
+     125 MHz in **`71 µs`** (or spills to microSD Partition 2 slot `>= 1,400`
      if more than 5.5 MB is swapped out).
 
 *Codebase involved:*
@@ -596,7 +596,7 @@ cold 4 KB pages onto a dedicated raw partition on the onboard microSD card:
 
 2. **Unified swap bitmap (`g_swap_bitmap`, 32 KB for 1 GB, at the top of PSRAM, sized from the swap found at boot):** tracks all
    `262,144` × 4 KB slots (`1 bit/slot`). On every dirty eviction,
-   `swap_alloc_l()` always checks PSRAM slots `0..1,407` first (ARM; `0..1,663` on RISC-V) via
+   `swap_alloc_l()` always checks PSRAM slots `0..1,399` first (ARM; `0..1,655` on RISC-V) via
    `__builtin_ctz`. Only when the PSRAM tier is full does a **circular
    rover** (`G.swap_hand`) allocate across the SD slots after it (to `262,143`), spreading
    writes evenly across the partition on top of the card's internal FTL.
@@ -1129,7 +1129,7 @@ folder, and CMake recompiles only what the change affects:
 | `SD_SPI_MHZ` | `42` (`41.66 MHz`) | microSD bus clock (`25`, `32`, or `42` MHz) |
 | `INTERACTIVE_SHELL` | `ON` (presets, `shell.sh`) | `ON` = run the boot self-test (327 checks on the ARM root, 323 on the RISC-V root, with all 58 apps and 34 libraries, `--all`) then open interactive board shell; `OFF` = automated exit via `run.sh` |
 | `frames_kb` (`os_config.json`, not `-D`) | `128` | TLB frames; with the pool, one SRAM arena the TLB uses except what the pool holds (`frames_min_kb`, 64: the TLB's floor) |
-| `UNIX_SWAP_KIND` | `TLB_SWAP_TIERED` | PSRAM fast swap (5.5 MB ARM, 6.5 MB RISC-V) + 1 GB microSD cold spill (override with `-DEXTRA_DEFS=UNIX_SWAP_KIND=TLB_SWAP_SDCARD` or `TLB_SWAP_PSRAM`) |
+| `UNIX_SWAP_KIND` | `TLB_SWAP_TIERED` | PSRAM fast swap (nominal 5.5/6.5 MiB, 1,400/1,656 usable 4 KB slots) + 1 GB microSD cold spill (override with `-DEXTRA_DEFS=UNIX_SWAP_KIND=TLB_SWAP_SDCARD` or `TLB_SWAP_PSRAM`) |
 
 *Codebase involved:*
 
@@ -1312,7 +1312,7 @@ SECTIONS {
   } > RAM AT > FLASH
 
   .bss  : ALIGN(4)  { *(.bss*) *(COMMON) } > RAM
-  .heap (NOLOAD)    : ALIGN(8) { . += 0x4000; } > RAM /* 16 KB SRAM   */
+  .heap (NOLOAD)    : ALIGN(8) { . += 0x8000; } > RAM /* 32 KB ARM; RISC-V uses rest of RAM */
   .stack (NOLOAD)   : ALIGN(8) { . += 0x2000; } > RAM /* RV32: 2x8 KB */
 
   /* Virtual memory sections: 4 KB aligned, 0 bytes of SRAM at boot!  */
@@ -1379,9 +1379,10 @@ SECTIONS {
 *Explanation: The RP2350 boot ROM reads a small metadata block at the start of the image to choose CPU architecture and boot behavior before running any code. Keeping it in Flash ensures the ROM can find it.*
 
 - **Top-of-SRAM reservation:** `RAM` stops at `496K` (`0x2007C000`) on the ARM
-  root (leaving 16 KB for `rv_sup.bin`, 8 KB, the mailbox, and stack) and at `488K`
-  (`0x2007A000`) on the RISC-V root (leaving 24 KB for `arm_sup.bin`, mailbox,
-  and stack).
+  root (leaving 16 KB: 8 KB `rv_sup` slot (5,688 B; its C++ runtime is the
+  separate `rv_sup_xip` in flash), 4 KB gap, mailbox, and guest stack) and at
+  `488K` (`0x2007A000`) on the RISC-V root (leaving 24 KB: 20 KB `arm_sup`
+  slot (19,008 B), mailbox, and guest stack).
 
 *Codebase involved:*
 
@@ -1418,9 +1419,11 @@ SECTIONS {
 
 *Explanation: A huge zero-initialized array costs no Flash image bytes and no SRAM upfront; the OS maps its virtual range as anonymous demand-zero pages, allocating SRAM only when the program first touches each page.*
 
-- **Small `16 KB` `.heap`:** serves small RTOS/C++ objects (`< 8 KB`); anything
-  `>= 8 KB` from `new[]` is routed automatically to `VRAM` by the hybrid
-  `pmr::memory_resource`.
+- **Small `.heap`:** 32 KB on the ARM root and the rest of RAM above the boot
+  stacks (~50 KB) on the RISC-V root; serves small RTOS/C++ objects (`< 8 KB`).
+  Kernel allocations `>= 8 KB` from `new[]` are routed automatically to `VRAM`
+  by the hybrid `pmr::memory_resource`; app allocations use the app heap,
+  which grows from the SRAM pool (and, on ARM, the 1 MB PSRAM heap area).
 
 *Codebase involved:*
 
@@ -1428,7 +1431,7 @@ SECTIONS {
 - port hybrid memory resource/new/delete overrides in `rp2350_uos_smp.cpp`/`rp2350_uos_smp_rv.cpp`
 - `tlb_vmalloc`/`tlb_vmalloc_global` in `tlb_vma.c`
 
-*Explanation: The fixed SRAM heap is intentionally small. Small objects need low latency and fit there; large allocations are redirected through the software MMU to virtual memory so they can spill to PSRAM/SD rather than exhausting SRAM.*
+*Explanation: The kernel's SRAM heap is kept small (32 KB on ARM; whatever remains of RAM on RISC-V). Small objects need low latency and fit there; kernel allocations of 8 KB or more are redirected through the software MMU to virtual memory so they can spill to PSRAM/SD rather than exhausting SRAM.*
 
 # 6. Userland App Development (`.ELF` apps, ARM & RISC-V)
 
@@ -1446,12 +1449,15 @@ the compiler makes with `-r` (`ET_REL`), with no packer and no host tool. At
   the file into the PSRAM app area or the SRAM pool's largest free block;
 - runs it natively if its `e_machine` is the root's ISA, else as a guest on
   Core 1 — the app source does not need to know which root is booted;
-- places its code in flash (or the PSRAM fallback) and its globals in
-  **one block of the SRAM pool**, followed by its heap (8 KB) and its main
-  stack (sizes from `UNIX_APP_NEEDS`, or the defaults; without PSRAM the
-  code goes in the block too); up to 6 apps run at once; it resolves its
-  imports by name and applies its relocations (SCL's `scl::reloc`; ARM
-  `SHT_REL`, RISC-V `SHT_RELA`);
+- places its code in flash (or the PSRAM fallback); on the cache path its
+  globals go to a PSRAM `Cache Data` block (or library window/fixed VA) while
+  heap (starts at 8 KB) and main stack are separate SRAM pool blocks (sizes
+  from `UNIX_APP_NEEDS` or the defaults); on the PSRAM fallback, globals +
+  heap share one pool block and main stack another; without PSRAM code +
+  globals + heap + stack share one block. Heaps grow (native up to 7 regions,
+  guests up to 4 via RPC); up to 6 apps run at once; it resolves its imports
+  by name and applies its relocations (SCL's `scl::reloc`; ARM `SHT_REL`,
+  RISC-V `SHT_RELA`);
 - calls `app_entry (sys, arg)`: libunix's `crt0` keeps `sys` and calls
   `main (argc, argv)`. The value `main` returns is the exit code.
 
@@ -1462,7 +1468,7 @@ the compiler makes with `-r` (`ET_REL`), with no packer and no host tool. At
 - `tests/rp2350-unix-lite/libunix/crt0.c`
 - `unix_args_t`, `unix_api_t` in `tests/rp2350-unix-lite/unix_abi.h`
 
-*Explanation: The app file is what the compiler produces: sections, symbols and relocations, not yet at an address. On the flash-cache path the OS opens it as a FAT byte source, streams sections and relocations chunk by chunk into the flash extent (SCL patch 0007), and keeps only writable globals in RAM; on the fallback it reads the file into the PSRAM app area or SRAM pool and copies sections there. Either way every address is fixed at `exec`, so an app can use global variables, constant tables with pointers and C++ vtables. The ELF header's machine field says whether it is ARM or RISC-V code, which decides native execution or the guest supervisor.*
+*Explanation: The app file is what the compiler produces: sections, symbols and relocations, not yet at an address. On the flash-cache path the OS opens it as a FAT byte source, streams sections and relocations chunk by chunk into the flash extent (SCL patch 0007), and keeps only writable globals in the PSRAM `Cache Data` block; on the fallback it reads the file into the PSRAM app area or SRAM pool and copies sections there. Either way every address is fixed at `exec`, so an app can use global variables, constant tables with pointers and C++ vtables. The ELF header's machine field says whether it is ARM or RISC-V code, which decides native execution or the guest supervisor.*
 
 **Stacks & float:** 16 KB main stack (4 KB for a native app's optional second
 thread, taken from the pool when the app creates it; an app can ask for
@@ -1980,7 +1986,7 @@ optimized step by step:
 
 *Explanation: An ASID is like a process label included in TLB tags and page-table ownership, so cached translations for one process cannot be mistaken for another after a thread switch.*
 
-- **Clock-LRU:** The page-replacement algorithm that picks which of the 32 SRAM frames to evict to swap when all frames are full, scanning frames in a ring and giving recently accessed pages a "second chance."
+- **Clock-LRU:** The page-replacement algorithm that picks which of the arena's SRAM frames (up to 97 ARM / 86 RISC-V when the process pool is empty, with a 16-frame floor) to evict to swap when all available frames are full, scanning frames in a ring and giving recently accessed pages a "second chance."
 
 *Codebase involved:*
 

@@ -27,7 +27,8 @@ branch ("elf-opt") expanded the rest of the hierarchy:
   `Cache Data` for cached apps' globals), 512 KB
   **library data windows** (64 KB per process slot), on the ARM root a 1 MB
   **PSRAM heap area** for growing native app heaps, and the **fast swap tier**
-  (5.5 MB on ARM, 6.5 MB on RISC-V).
+  (nominal 5.5 MiB on ARM / 6.5 MiB on RISC-V; 1,400 / 1,656 usable 4 KB slots
+  after the top 32 KiB bitmap).
 * **Flash (16 MB)** holds the kernel image and XIP runtime, plus a **12 MB app
   store** at `0x10400000`: a flash **code cache** (apps and shared libraries
   run in place), library-file copies and **data files**. Self-contained
@@ -55,8 +56,8 @@ chip**, not zero-wait-state on-chip memory, and it already carries five roles:
    DMA-swapping cold ones (~71/89 µs) is much faster than serving every access
    from PSRAM.
 3. **PSRAM has finite space already assigned:** 512 KB L2 page tables, 512 KB
-   app area, 512 KB library windows, 1 MB ARM heap area, and only 5.5/6.5 MB
-   left for swap. Adding live frames would eat swap and share the 16 KB XIP
+   app area, 512 KB library windows, 1 MB ARM heap area, and only 5.5/6.5 MiB
+   nominal (1,400/1,656 usable 4 KB slots after the top bitmap) left for swap. Adding live frames would eat swap and share the 16 KB XIP
    cache with code and page tables.
 4. **Cache/DMA coherence is simpler:** cached PSRAM (`0x11000000`) holds
    CPU-only data/code/page tables; the uncached alias (`0x15000000`) is used by
@@ -109,8 +110,9 @@ as the app uses addresses inside the window and stays within limits:
 
 Limits and caveats: addresses must be in-window; 65,536 pages (256 MB total);
 SRAM frames share the arena with the process pool (at least 16 frames / 64 KB,
-up to 97/86 frames when the pool is empty); swap capacity PSRAM (5.5/6.5 MB)
-then SD cold swap; up to 85 VMAs per address space; global ASID-0 mappings
+up to 97/86 frames when the pool is empty); swap capacity PSRAM (nominal
+5.5/6.5 MiB; 1,400/1,656 usable 4 KB slots after the top bitmap) then SD cold
+swap; up to 85 VMAs per address space; global ASID-0 mappings
 (`.vram_bss`, `tlb_vmalloc_global`, `new[] >= 8 KB`) are visible to all
 processes; the top 1 MB is named SHM and the 15 MB below it is reserved for
 fixed-VA `.unix_share` library data; VRAM is active only after
@@ -152,8 +154,9 @@ heap area at `0x11180000`; a region completely freed goes back.
 only when a dirty VRAM page is evicted from an SRAM frame. The 32 KB swap
 bitmap covers 262,144 slots total:
 
-* **PSRAM fast slots:** `0..fast_n-1`, where `fast_n = 1,408` on ARM (5.5 MB)
-  or `1,664` on RISC-V (6.5 MB); addresses `0x15280000` / `0x15180000`
+* **PSRAM fast slots:** `0..fast_n-1`, where `fast_n = 1,400` on ARM (5.5 MiB
+  nominal region) or `1,656` on RISC-V (6.5 MiB nominal region); addresses
+  `0x15280000` / `0x15180000`
   uncached.
 * **SD cold slots:** `fast_n..262,143` in raw Partition 2 (up to 1 GB total
   with the PSRAM tier).
@@ -233,7 +236,8 @@ rp2350-arm:/# spawn prod-arm.elf cons-riscv.elf
    Core 1 runs `cons-riscv.elf` under `rv_sup`. They exchange data via named
    SHM at `0x6FF00000`; VRAM faults on Core 1 are decoded by `rv_sup`, sent as
    RPC, and resolved by Core 0's proxy (soft-TLB/L2/frames). Both apps' VRAM
-   pages share the 32 SRAM frames, PSRAM swap and SD cold swap.
+   pages share the same SRAM arena frames (up to 97 ARM / 86 RISC-V when the
+   pool is empty, 16-frame floor), PSRAM swap and SD cold swap.
 4. If a cache miss needs flash writing, `flash_txn_begin` takes a staging block
    from the SRAM pool and parks Core 1 via `sup_halt_req`; after the write the
    supervisor resumes exactly where it paused. `ps` lists both slots; when the
@@ -338,8 +342,9 @@ always stays on the root ISA and owns the OS.
    resolves it through `libtlb_smmu` for the guest process's `p->space`
    (ASID, L1/L2, SRAM frame, PSRAM/SD swap) and returns the result. Core 0 is
    the single owner of page tables, frames, soft-TLBs and swap; Core 1 never
-   modifies them directly. Guests therefore share the same 32 SRAM frames,
-   PSRAM swap and SD cold swap as native apps.
+   modifies them directly. Guests therefore share the same SRAM arena frames
+   (up to 97 ARM / 86 RISC-V, 16-frame floor), PSRAM swap and SD cold swap as
+   native apps.
 9. **Flash writes while a guest runs.** A cache miss/`flash put` uses
    `flash_txn_begin` (takes flash + SCL locks and a 4 KB staging sector from
    the SRAM pool). For each XIP-off call (at most one 4 KB sector), Core 0's
@@ -464,10 +469,11 @@ L2  = VPN & 0xFF (4 KB per PTE, L2 table 2 KB in PSRAM pool)
 * **L2 page table:** 256 PTEs × 8 B = 2 KB, allocated lazily from a 256-table
   pool (512 KB) in cached PSRAM at `0x11000000`.
 * **PTE (8 bytes):** flags `VALID`, `PRESENT`, `READ`, `WRITE`, `DIRTY`,
-  `ACCESSED`, `SWAPPED`, `COW`; `frame` (0..31 SRAM frame index when present);
+  `ACCESSED`, `SWAPPED`, `COW`; `frame` (arena frame index when present; up to
+  97/86 in the current default, metadata cap 512);
   `backing` (swap slot 0..262143 when swapped, or backend offset);
   `src_kind` (`ANON`, `DIRECT`, `BACKEND`).
-* **VMA list:** up to 32 ranges per address space. `mmap` / `.vram_bss` only
+* **VMA list:** up to 85 ranges per address space (one 2 KB PSRAM table). `mmap` / `.vram_bss` only
   registers VMAs; L2 tables, PTEs and SRAM frames are materialised on first
   touch.
 * **Hardware trap window:** two overlapping Armv8-M MPU regions (Arm root) or
@@ -487,8 +493,8 @@ L2  = VPN & 0xFF (4 KB per PTE, L2 table 2 KB in PSRAM pool)
 | 512 KB–1 MB | 512 KB | `0x11080000` | — | **App area:** first 256 KB = fallback RAM-loaded code and streaming temp buffers (FAT cluster map, SCL sink/scratch, exidx); last 256 KB = `Cache Data` (fixed globals blocks of cached apps); cached code streams to flash |
 | 1 MB–1.5 MB | 512 KB | `0x11100000` | — | **Library data windows:** 64 KB per process slot (header + per-slot unit globals), 6 slots (`max_procs` = 6). Global `.unix_share` units keep their data in fixed VRAM VAs instead |
 | 1.5–2.5 MB | 1 MB | `0x11180000` | — | **ARM root only:** PSRAM heap area where native app heaps grow when pool is full. **RISC-V root:** kept as swap |
-| 2.5–8 MB (ARM) | 5.5 MB | — | `0x15280000` | ARM fast swap tier: 1,408 × 4 KB slots |
-| 1.5–8 MB (RISC-V) | 6.5 MB | — | `0x15180000` | RISC-V fast swap tier: 1,664 × 4 KB slots |
+| 2.5–8 MB (ARM) | 5.5 MiB nominal | — | `0x15280000` | ARM fast swap tier: 1,400 × 4 KB usable slots after top bitmap |
+| 1.5–8 MB (RISC-V) | 6.5 MiB nominal | — | `0x15180000` | RISC-V fast swap tier: 1,656 × 4 KB usable slots after top bitmap |
 
 The swap base `TLB_PSRAM_SWAP_OFF` is computed at CMake configure time from
 `os_config.json` (`lib_window_base`, `lib_area_kb`, `psram_heap_kb` per root).
@@ -503,7 +509,7 @@ uncached alias, avoiding cache-coherence maintenance on code/data.
 |---|---|
 | `0x10000000`–`0x1022f700` | Kernel image (XIP): OS code/rodata, generated µOS++ export table, seed arrays of built-in apps/libraries. Current `--all` images end at `0x1021d470` (ARM, ~2.11 MB / 2,165 KB) and `0x1022f700` (RISC-V, ~2.18 MB / 2,237 KB). Link asserts the image stays below `0x10400000` (and ARM below `0x103F0000` plus `rv_sup_xip`). |
 | `0x103F0000`–`0x10400000` | `rv_sup_xip` 64 KB slot (ARM root): RISC-V guest C++ runtime (libsupc++/DWARF unwinder), 33,864 B used; runs XIP on Core 1, never in the supervisor park loop. |
-| `0x10400000`–`0x10404000` | App-store directory copy 0 (16 KB = superblock + 256 entries × 64 B). |
+| `0x10400000`–`0x10404000` | App-store directory copy 0 (16 KB = 256 × 64 B slots; slot 0 is the superblock, 255 usable entries). |
 | `0x10404000`–`0x10408000` | App-store directory copy 1 (alternate copy; newer valid generation wins). |
 | `0x10408000`–`0x10FFF000` | Extents (~11.97 MB, 4 KB aligned, first fit) for apps, library units, library-file copies, data files. |
 | `0x10FFF000`–`0x11000000` | Last sector: flash writer scratch/test sector (4 KB). |
@@ -558,7 +564,7 @@ are inaccessible while XIP is off.
 * **Partition 2 — raw swap (MBR type `0x82`, up to 1 GB):** found at boot from
   the MBR, first/last 64 KB zeroed by `tlb_sd_clean_swap()`. One 4 KB page =
   8 consecutive sectors, one multi-block transaction. Cold slots begin at
-  `fast_n` (1408 ARM / 1664 RISC-V). SPI1 default ~41.66 MHz (~3.4 MB/s read,
+  `fast_n` (1400 ARM / 1656 RISC-V). SPI1 default ~41.66 MHz (~3.4 MB/s read,
   ~2.0–2.5 MB/s write); opt-in PIO0 4-bit SDIO ~4.9/2.7 MB/s.
 
 ## 3.4 Three-tier VRAM backing
@@ -569,7 +575,7 @@ are inaccessible while XIP is off.
    when idle on ARM, at least 16), shared by every process;
    Clock-LRU with second-chance `ACCESSED` bit; dirty victims write back.
 2. **Tier 2 — PSRAM swap:** `fast_n` slots at root-dependent base/size
-   (ARM 5.5 MB/1408; RISC-V 6.5 MB/1664); DMA CH0 copies ~71 µs write / ~89 µs
+   (ARM 5.5 MiB nominal/1400 usable; RISC-V 6.5 MiB nominal/1656 usable); DMA CH0 copies ~71 µs write / ~89 µs
    read; zero SD wear for working sets fitting PSRAM swap.
 3. **Tier 3 — SD Partition 2:** slots `fast_n..262143`, circular rover, ~2 ms
    write / ~1.16 ms read; used only when PSRAM swap is full.
@@ -590,7 +596,8 @@ tiers on unmap/exit/discard. `TLB_SWAP_KIND` can be `TLB_SWAP_TIERED` (default),
   TLB.
 * **Zero-IPI shootdown:** page-table mutations/evictions hold SIO spinlock 31
   and clear stale entries directly in both cores' SRAM TLB arrays.
-* **Clock-LRU:** up to two sweeps over 32 frame metadata entries; dirty
+* **Clock-LRU:** up to two sweeps over the arena's frame metadata entries (up to
+  97 ARM / 86 RISC-V in the current default); dirty
   anonymous/private pages write back to the tiered swap backend; clean
   `DIRECT` pages (`.vram_data` or flash data-file views) are simply dropped
   (no swap write). Shared backend mappings write back to their backend.

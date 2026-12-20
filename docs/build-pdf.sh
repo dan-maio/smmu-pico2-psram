@@ -24,7 +24,7 @@ done
 pandoc_doc "$ROOT/README.md" "$ROOT/README.pdf" pdf-style.typ
 (
   cd "$ROOT" || exit 1
-  for doc in summary example execution_steps PIC; do
+  for doc in summary example execution_steps PIC scl-tlb-smmu-synt; do
     pandoc_doc "$doc.md" "$doc.pdf" docs/pdf-style.typ
   done
 )

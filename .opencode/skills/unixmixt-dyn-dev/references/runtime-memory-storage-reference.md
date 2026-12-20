@@ -54,19 +54,23 @@ Verified against current `tests/rp2350-unix-lite/main.cpp`, `os_config.json`,
     poison-free pattern guard stale frame reuse; `free` shows `Frame chk`.
 - **Process memory** (per process):
   - generated code/data: code elsewhere (PSRAM app area/flash) with PSRAM;
-  - globals + first heap: one pool block; main stack: separate pool
-    block (with PSRAM; without PSRAM code+globals+heap+stack one block);
+    on the cached path globals live in a PSRAM `Cache Data` block (or slot
+    library window / fixed-VA VRAM), with heap and main stack as separate
+    pool blocks; on PSRAM fallback globals + first heap share one pool block
+    and main stack is a separate block; without PSRAM code+globals+heap+stack
+    one block;
   - block placement: blocks <8 KB (`kSmallBlk`) from highest fitting gap
     (top); bigger blocks first-fit from bottom; bigger piece first;
-  - ARM root only: if pool cannot hold globals+heap block, it may come
-    from the 1 MB PSRAM heap area (`0x11180000`); stacks never PSRAM
-    (flash writer cannot access PSRAM while XIP off);
+  - ARM root only: if pool cannot hold the globals+heap block (fallback)
+    or a grown heap region, it may come from the 1 MB PSRAM heap area
+    (`0x11180000`); stacks never PSRAM (flash writer cannot access PSRAM
+    while XIP off);
   - second-thread stack: separate pool block at `sys_thread_create`, freed
     at join; native heap grows by extra pool blocks (then PSRAM heap on
     ARM), up to 7 growth regions, min 8 KB doubling, returned when free;
-  - guest heap starts fixed, grows via `RV_RPC_HEAP_GROW` up to 4 regions
-    borrowed like native (pool then PSRAM heap on ARM), counted/freed at
-    process end;
+  - guest heap starts at its default/declared size (8 KB default) and grows
+    via `RV_RPC_HEAP_GROW` up to 4 extra regions, borrowed like native (pool
+    then PSRAM heap on ARM), counted/freed at process end;
   - process table entries now ~900 B ARM / 852 B RISC-V (VRAM L1/VMA
     tables on demand in PSRAM).
 - **`memstat` / learned sizes:** `memstat` and end-of-self-test print what
@@ -90,7 +94,7 @@ Verified against current `tests/rp2350-unix-lite/main.cpp`, `os_config.json`,
 | App area | `0x11080000`, 512 KB (`app_area_kb`) | first 256 KB fallback RAM code + temporary stream buffers (FAT cluster map, SCL scratch/sink, exidx); last 256 KB `Cache Data` globals for cached apps; 96-block table, 32 B alignment; `sdbench` can borrow 64 KB. Cached code streams to flash |
 | Library windows | `0x11100000`, 512 KB (`lib_area_kb`) | `max_procs` × 64 KB (`lib_window_kb`); each slot header `lib_hdr_t` (528 B) + unit globals first-fit |
 | PSRAM heap (ARM only) | `0x11180000`, 1 MB (`psram_heap_kb`) | native/guest heap/globals fallback; RISC-V `PSRAM_HEAP_ROOT_KB=0`, region is swap |
-| Swap tier | ARM uncached `0x15280000` 5.5 MB; RISC-V `0x15180000` 6.5 MB | PSRAM swap slots; bitmap at top of PSRAM |
+| Swap tier | ARM uncached `0x15280000`, nominal 5.5 MiB (1,400 usable 4 KB slots); RISC-V `0x15180000`, nominal 6.5 MiB (1,656 usable slots) | PSRAM swap slots; boot-sized bitmap at top of PSRAM takes up to 32 KiB for a 1 GB card |
 
 - `app_area_base/align/blocks`, `lib_window_*`, `lib_area_kb`,
   `psram_heap_kb` are validated by `cmake/os-config.cmake`; derived
@@ -108,9 +112,10 @@ Verified against current `tests/rp2350-unix-lite/main.cpp`, `os_config.json`,
   `0x10219644`..`0x1021d470`); RISC-V `0x1022f700` (includes `.eh_frame`
   + `.psram_ram`/data load). Re-read from maps after any build.
 - App store 12 MB at `0x10400000`–`0x10FFFFFF`:
-  - directory: two 16 KB copies (256 entries × 64 B + superblock) with
-    per-sector CRC32; written alternately; entry `state/CRC` last for
-    power-cut safety; last 4 KB sector is scratch;
+  - directory: two 16 KB copies of 256 × 64 B slots; slot 0 is the
+    superblock, leaving 255 usable entries per copy; per-sector CRC32;
+    written alternately; entry `state/CRC` last for power-cut safety;
+    last 4 KB sector is scratch;
   - extents: 4 KB aligned, first fit; file data/code pages; last 4 KB of
     store reserved scratch (`kFlashScratchOff`); erase on reuse;
   - entry kinds: `FK_APP` (linked app + per-app libs), `FK_DATA` (data
@@ -200,7 +205,8 @@ From `docs/dynamic_design.md` and code annotations:
   constructors, commits/rolls back flash transaction; random-access
   `byte_source` only; non-PIC `ET_REL`/supported relocations; fallback
   still reads whole file into RAM. OS limits: 12 MB store shared by code/
-  data/scratch (256 dir entries, 48 cached apps, 256 KB `Cache Data`),
+  data/scratch (256 × 64 B dir slots incl. superblock = 255 usable entries,
+  48 cached apps, 256 KB `Cache Data`),
   seeded `.lib` ≤1 MB, pushed files ≤216 KB, closure ≤15 libs. Loader is
   serialized; cache misses write flash and park Core 1 (~81 ms/sector).
   RISC-V board was confirmed working with the final streaming fix (user
@@ -295,7 +301,7 @@ From `help` in `main.cpp`:
 | PSRAM app area | 512 KB (`0x11080000`): 256 KB fallback RAM code/temp stream workspace + 256 KB cached globals |
 | Library windows | 512 KB (`0x11100000`): 6 × 64 KB (header 528 B + globals) |
 | PSRAM heap | ARM 1 MB (`0x11180000`); RISC-V 0 (all swap) |
-| PSRAM swap tier | 5.5 MB ARM / 6.5 MB RISC-V (uncached aliases above) |
+| PSRAM swap tier | 5.5 MiB nominal ARM / 6.5 MiB nominal RISC-V (1,400 / 1,656 usable 4 KB slots after top bitmap; uncached aliases above) |
 | Flash app store | 12 MB (`0x10400000`): 2×16 KB dirs + extents + scratch |
 | Seed limits | app ≤ app store size (`seed-apps.py --max`; kernel image must fit); `.lib` ≤1 MB; fallback RAM load still bounded by free gap/pool; push ≤216 KB |
 | Current `--all` | 20 built-in apps; 58 `.elf` + 34 `.lib` = 92 files; ARM end `0x1021d470`, RV `0x1022f700`; `rv_sup_xip` `0x103F0000` (0x8448 B) |

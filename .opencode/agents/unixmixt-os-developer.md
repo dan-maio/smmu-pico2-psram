@@ -77,8 +77,9 @@ historical design notes:
   code/temp streaming buffers; cached code streams to flash), library
   windows `0x11100000` 512 KB (`max_procs` slots × 64 KB), PSRAM heap
   `0x11180000` 1 MB on ARM only (`0` root size on RISC-V), then swap
-  tier to 8 MB: `0x15280000` uncached (5.5 MB) ARM, `0x15180000` (6.5 MB)
-  RISC-V. Derived from `os_config.json` (`TLB_PSRAM_SWAP_OFF`,
+  tier to 8 MB: `0x15280000` uncached (5.5 MiB nominal, 1,400 usable 4 KB
+  slots) ARM, `0x15180000` (6.5 MiB nominal, 1,656 usable slots) RISC-V
+  after the top swap bitmap. Derived from `os_config.json` (`TLB_PSRAM_SWAP_OFF`,
   `PSRAM_HEAP_BASE`, `PSRAM_HEAP_ROOT_KB`).
 - **Flash 16 MB** XIP at `0x10000000`; kernel image + `rv_sup_xip` at
   `0x103F0000` (64 KB slot) on ARM; app store 12 MB at `0x10400000`.
@@ -112,8 +113,9 @@ historical design notes:
   unified PSRAM manager/elastic swap, dynamic process table/count removal,
   learned sizes persisted to flash, etc. Check annotations in
   `docs/dynamic_design.md` §5/§10.5.
-- **Flash app store:** 12 MB, 256 directory entries (two 16 KB copies +
-  CRC superblock), extents 4 KB; kinds `FK_APP`, `FK_DATA`, `FK_LIBUNIT`,
+- **Flash app store:** 12 MB, two 16 KB directory copies of 256 × 64 B
+  slots including slot-0 superblock (255 usable entries per copy), extents
+  4 KB; kinds `FK_APP`, `FK_DATA`, `FK_LIBUNIT`,
   `FK_LIBFILE`, `FK_LIBSHARE`; keys include file CRC, ISA, dependencies and build-id hash
   of export tables. Cached app runs XIP, one instance from flash at a
   time; second instance loads into PSRAM app area. Cache hit copies

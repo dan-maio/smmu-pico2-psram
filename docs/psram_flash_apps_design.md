@@ -19,7 +19,7 @@ The choices (decided):
    writes it there; every later `exec` runs it straight from flash, with no
    loading, across reboots. Flash is written only when an app is new or
    changed: a rare event.
-2. **PSRAM stays the swap tier** (6.5 MB since the libraries, option A: 1–1.5 MB holds their data windows; 5.5 MB on the ARM root since the apps' heap area, Section 9). Only the free 512 KB
+2. **PSRAM stays the swap tier** (6.5 MiB nominal since the libraries, option A: 1–1.5 MB holds their data windows, 1,656 usable slots after the top bitmap; 5.5 MiB nominal on the ARM root since the apps' heap area, Section 9, 1,400 usable slots). Only the free 512 KB
    below it is used: a small code area for an app while it is not (yet) in
    flash, and the globals of the apps whose code is in flash.
 3. **Flash in the VRAM machinery:** a data file kept in flash can be mapped
@@ -37,9 +37,9 @@ itself (no probe needed), and Section 12 the questions that were open.
 
 | Fact | Where |
 |---|---|
-| Both roots run the kernel from flash (XIP): `main` and `proc_spawn` are at `0x1000xxxx`; only `libtlb_smmu` is copied to SRAM. (Some docs say the ARM root runs from SRAM: only true of the MMU code.) | `unix.ld`, `unix_rv.ld`; `nm` of both builds |
+| Both roots run the kernel from flash (XIP): `main` and `proc_spawn` are at `0x1000xxxx`; hot `libtlb_smmu` code, `.psram_ram` and the SRAM flash writer are copied to SRAM. (Earlier revisions said the ARM root runs from SRAM: only true of that hot code.) | `unix.ld`, `unix_rv.ld`; `nm` of both builds |
 | The kernel image takes about 2.11 MB of flash on the ARM root (`0x10000000`–`0x1021d470`, `--all`: 58 apps and 34 libraries built in, with the µOS++ export table; 2.18 MB on the RISC-V root, ending at `0x1022f700`). OpenOCD's `program` erases only the sectors it writes, so flash above the image survives a reflash. | `objdump -h`; `shell.sh` (`program $ELF verify`) |
-| PSRAM (8 MB, QMI chip select 1) is mapped at `0x11000000` (cached) and `0x15000000` (uncached). Used today: 0–512 KB the L2 page tables (cached alias), 1–1.5 MB the library data windows (`docs/libraries.md`), on the ARM root 1.5–2.5 MB the apps' heap area, then the swap tier to 8 MB (5.5 MB on ARM, 6.5 MB on RISC-V) (uncached alias, DMA; it was 1–8 MB, 7 MB, before the libraries). 512 KB–1 MB is the app area, which `sdbench` borrows a 64 KB block of. | `tlb_smmu/src/ports/rp2350_uos_smp.cpp` |
+| PSRAM (8 MB, QMI chip select 1) is mapped at `0x11000000` (cached) and `0x15000000` (uncached). Used today: 0–512 KB the L2 page tables (cached alias), 1–1.5 MB the library data windows (`docs/libraries.md`), on the ARM root 1.5–2.5 MB the apps' heap area, then the swap tier to 8 MB (nominal 5.5 MiB on ARM / 6.5 MiB on RISC-V; 1,400 / 1,656 usable 4 KB slots after the top 32 KiB bitmap, uncached alias, DMA; it was 1–8 MB, 7 MB, before the libraries). 512 KB–1 MB is the app area, which `sdbench` borrows a 64 KB block of. | `tlb_smmu/src/ports/rp2350_uos_smp.cpp` |
 | Apps run privileged (ARM: MPU with `PRIVDEFENA`; RISC-V: M-mode, PMP entry 1 is RWX for all memory). Code may run from PSRAM or flash without protection changes. | `tlb_mpu.c`, `tlb_pmp_rv.c` |
 | VRAM (`0x60000000`) is emulated: every load / store traps (about 2 µs). It can hold data but never code. | `tlb_emulate.c`, `tlb_emulate_rv.c` |
 | `libtlb_smmu` already maps a direct ROM / flash pointer into VRAM (`TLB_MAP_DIRECT`, `TLB_SRC_DIRECT`): a fault copies the 4 KB page from the source into a frame; a clean page is dropped on eviction (only dirty pages are written back); a write to a private mapping is copy-on-write. | `posix.h`, `tlb_vma.c`, `tlb_core.c` (fill, `evict`) |
@@ -190,7 +190,7 @@ has no libraries (they need the app area).*
   ![One block of the SRAM pool per process](figures/pool-block.svg){width=100%}
 
   An app in the flash cache has its globals in the PSRAM app area, so its
-  pool block is only heap and stack.
+  pool blocks are only heap and stack (separate blocks after step 3).
 
   and, only if it calls `thread_create`, a second block for the second
   thread's stack (allocated then; `thread_create` returns `-1` if the pool
@@ -354,8 +354,9 @@ stale or not, free space); `flash rm NAME`; `flash clear`.
   boot-time flash write. This prevents stale entries from breaking
   `flash check`, filling the directory, or forcing library files/apps to be
   recopied every boot after an OS update.
-- **Directory:** **256 entries** of 64 bytes, 16 KB (4 sectors), in two
-  copies used alternately (32 KB): entries {magic, kind (code / data file), name, key (size, CRC32, ISA,
+- **Directory:** **256 slots** of 64 bytes per copy, 16 KB (4 sectors), in two
+  copies used alternately (32 KB); slot 0 is the superblock, leaving 255
+  usable entries: entries {magic, kind (code / data file), name, key (size, CRC32, ISA,
   build id), flash offset and size, initial-`.data` offset and size, `.bss`
   size, PSRAM globals address, entry, init / fini ranges, exidx, the
   `unix_needs_t`, CRC}.
@@ -363,9 +364,10 @@ stale or not, free space); `flash rm NAME`; `flash clear`.
   leaves no half entry: an entry without a valid CRC is ignored and its
   extent is free space.
 - **Dropping an entry** programs its state word to zero (flash bits go from
-  1 to 0 without an erase). When the directory copy in use is full (256
-  entries written since it was erased), the live entries are copied to the
-  other copy, and the old one is erased: 4 sector erases per 256 fills.
+  1 to 0 without an erase). In the earlier per-entry update design, when the
+  directory copy in use was full (255 entries written since it was erased),
+  the live entries were copied to the other copy; as implemented below every
+  change writes the whole other copy (4 sector erases per change).
   *As implemented: every change writes the whole other copy (4 sector
   erases per change), its superblock last; Section 9. An entry keeps a
   hash of the name; the name is in the extent's header. The superblock
@@ -463,11 +465,14 @@ the board, and committed on its own.
   thread's stack and 7 grown heap regions per process).
 - `exec`: the needs come from the file (`elf_needs`: the `.unix_needs`
   section by name, magic and version checked; a field left 0 takes the
-  default; stacks capped at 64 KB; RISC-V apps get no heap, they have no
-  allocator). With PSRAM the process takes two pool blocks, globals + heap and the main
-  stack: one below 8 KB from the highest gap that fits, a bigger one first
-  fit from the bottom; globals + heap from the PSRAM heap area when the
-  pool has no gap (ARM root; `dynamic_design.md` §10).
+  default; stacks capped at 64 KB; heap capped at the pool size; both ISAs
+  have an allocator/heap). On the cached path the app's globals go to a
+  PSRAM `Cache Data` block (or library window/fixed VA), while heap and main
+  stack are separate SRAM pool blocks. On the PSRAM fallback path the process
+  takes two pool blocks, globals + heap and the main stack: one below 8 KB
+  from the highest gap that fits, a bigger one first fit from the bottom;
+  globals + heap from the PSRAM heap area when the pool has no gap (ARM root;
+  `dynamic_design.md` §10).
   Without PSRAM the file is read into the pool's largest free block, the
   loader places everything from its start, and the block shrinks to what
   was placed + heap + stack. `exec` refuses an app that does not fit,
@@ -501,11 +506,14 @@ after step 2; board, `--all`: ARM 148 pass, RISC-V 141 pass):
 - Regions come from the SRAM pool first; when it has no room, from the
   **PSRAM heap area**: 1 MB (`psram_heap_kb`) at `0x11180000`, right after
   the library windows, taken from the swap tier, which now starts at
-  2.5 MB on the ARM root (5.5 MB, 1,408 slots). PSRAM is slower than SRAM
+  2.5 MB on the ARM root (5.5 MiB nominal, 1,400 usable 4 KB slots after the top bitmap). PSRAM is slower than SRAM
   (it shares the 16 KB XIP cache with code) but much faster than VRAM.
-- The ARM root only: native RISC-V apps have no heap, and an ARM guest's
-  heap on the RISC-V root is run by `arm_sup` on Core 1, so it keeps its
-  fixed size. The RISC-V root keeps the 1 MB as swap (6.5 MB).
+- The 1 MB PSRAM heap area exists on the ARM root only; the RISC-V root
+  keeps that MB as swap (6.5 MiB nominal, 1,656 usable slots). Initially
+  native RISC-V apps had no heap and guests kept a fixed size; now both
+  roots' native apps have growing heaps (RISC-V from the SRAM pool only, up
+  to 7 regions) and guests grow up to 4 extra regions via `RV_RPC_HEAP_GROW`
+  (pool, then PSRAM heap on the ARM root).
 - The pool now takes the µOS++ kernel lock on the ARM root (the heap grows
   inside it, where a mutex cannot be taken); the RISC-V root keeps the
   pool's mutex.
@@ -548,7 +556,8 @@ RISC-V 150 pass / 0 fail):
   `FK_DATA`, `FK_LIBFILE` and per-slot `FK_LIBUNIT`, a marked
   `.unix_share` library is one global `FK_LIBSHARE` entry (code + data
   template + fixed VRAM data VA, `docs/libraries.md`): two directory copies of 16 KB
-  (256 entries of 64 B; entry 0 is a superblock with a generation number).
+  (256 × 64 B slots; slot 0 is a superblock with a generation number, leaving
+  255 usable entries).
   **Differs from Section 6.4:** every change (an entry added or dropped)
   writes the whole other copy, its superblock last, and the newer valid
   copy wins at boot: 4 sector erases per change, not per 256 changes.
@@ -594,8 +603,8 @@ RISC-V 150 pass / 0 fail):
   writable sections into the PSRAM globals block). Temporary buffers
   (workspace, 4 KB sink sector, SCL scratch, exidx entries, cluster map)
   are borrowed from PSRAM/SRAM; the shell prints `caching NAME in flash`.
-  **Hit:** the initial globals are copied into the block, a pool block
-  holds the heap and main stack, and the app runs from flash. One instance
+  **Hit:** the initial globals are copied into the block, separate pool
+  blocks hold the heap and the main stack, and the app runs from flash. One instance
   runs from flash at a time: a second one uses the PSRAM fallback.
 - **Data files:** `flash put FILE [NAME]`, `flash rm`, `flash clear`, and
   `flash` lists the store. Apps (and guests, through two new RPCs):
@@ -643,9 +652,10 @@ RISC-V 150 pass / 0 fail):
 - Code in flash or PSRAM is slower than in SRAM when it does not fit in the
   16 KB cache, which it shares with the kernel.
 - The SRAM pool still bounds the sum of all stacks (up to 324 KB on ARM,
-  280 KB on RISC-V, taken from the TLB frames); heaps of native ARM apps can also use the 1 MB PSRAM heap
-  area. A guest's heap grows too: `rv_sup` / `arm_sup` ask Core 0 for
-  regions (`RV_RPC_HEAP_GROW`), taken the same way.
+  280 KB on RISC-V, taken from the TLB frames). Native heaps on both roots
+  grow from the SRAM pool (up to 7 regions; ARM can also use the 1 MB PSRAM
+  heap area). A guest's heap grows too: `rv_sup` / `arm_sup` ask Core 0 for
+  up to 4 regions (`RV_RPC_HEAP_GROW`), taken the same way.
 - Code can never run from VRAM.
 - The writer uses the standard 4 KB erase and 256 B program commands
   through the boot ROM, whatever the chip; its JEDEC id gives only its size.
@@ -683,7 +693,7 @@ image. Everything `flash_op` needs, the OS reads on the board itself:
 | Flash in the VRAM machinery | **done:** VRAM views of data files in flash: read-only (`sys_flash_mmap`) and copy-on-write (`sys_flash_mmap_rw`) |
 | PSRAM | **decided:** swap tier kept at 7 MB, then 6.5 MB for the library windows (option A, done), then 5.5 MB on the ARM root for the apps' 1 MB heap area (done) |
 | App store location and size | **done:** `0x10400000`, 12 MB, shared by all apps |
-| Directory | **decided:** 256 entries (apps and data files) |
+| Directory | **decided:** 256 × 64 B slots per 16 KB copy including the superblock (255 usable entries for apps and data files) |
 | Default needs of an app | **decided:** main stack 16 KB, heap 8 KB, second-thread stack 4 KB |
 | Pool size | **decided history:** 184 KB on ARM, 164 KB on RISC-V, then 204 KB and 212 KB on 18 December 2026; current as-implemented form is the shared SRAM arena 388/344 KB (97/86 frames) with a pool up to 324/280 KB (`docs/dynamic_design.md` §10.5, `os_config.json` `sram_pool_kb_*`) |
 | Max processes | **decided:** 6 (8 was proposed) |

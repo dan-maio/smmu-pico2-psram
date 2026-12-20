@@ -113,9 +113,11 @@ Reference sources in the tree:
      `byte_source` and code/exports stream into the 12 MB flash store (SCL
      patch 0007); globals stay in PSRAM `Cache Data`. The first 256 KB of
      the PSRAM app area (`0x11080000`) is fallback RAM code/temp workspace,
-     not a code-size cap. Globals+heap and main stack are separate dynamic
-     SRAM pool blocks; ARM root can fall back to 1 MB PSRAM heap area for
-     globals+heap. `free` shows current gaps/pool/app area/store.
+     not a code-size cap. With PSRAM fallback, globals+heap and main stack
+     are separate dynamic SRAM pool blocks; without PSRAM code+globals+heap+
+     stack share one block. ARM root can fall back to the 1 MB PSRAM heap
+     area for the globals+heap block or a grown heap region. `free` shows
+     current gaps/pool/app area/store.
    - `UNIX_CODE_IN_SRAM` forces full app into one SRAM block, never
      cached and cannot use libraries; use for SRAM-speed checks.
    - Big working sets belong in VRAM (`mmap`, `sys_vmalloc`,

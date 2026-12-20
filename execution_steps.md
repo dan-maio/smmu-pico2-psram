@@ -88,7 +88,8 @@ can run directly from Flash without reading the app/library from SD again.
 ## 1.5 The app store directory
 
 The 12 MB app store has a small **directory** (two alternating copies, each
-with 256 entries). Each entry records things like:
+with 256 × 64 B slots; slot 0 is a superblock, leaving 255 usable entries).
+Each entry records things like:
 
 - file name and key (size, CRC32, ISA, build ID),
 - kind: `FK_APP` (app), `FK_LIBUNIT` (linked shared library unit per slot), `FK_LIBSHARE` (global fixed-VA shared library unit),
@@ -310,7 +311,7 @@ struct unix_needs_t {
 Fields left at zero take defaults from `os_config.json`:
 
 - main stack: **16 KB** default;
-- heap: **8 KB** default on ARM;
+- heap: **8 KB** default (both ISAs; native grows up to 7 regions, guests up to 4 via RPC);
 - second-thread stack: **4 KB** default;
 - `UNIX_CODE_IN_SRAM` flag: false by default.
 
@@ -687,8 +688,9 @@ exec APP.elf
 - **PSRAM app area (fallback):** used when the Flash cache is off/not ready,
   the store is full, linking/cache build fails, the same app is already
   running from its single cached globals block, or a benchmark forces it.
-  Code runs from cached PSRAM; globals/heap/stack still use the SRAM pool.
-  Code is linked again on every `exec`; block freed on exit.
+  Code runs from cached PSRAM; globals+heap use one SRAM pool block and the
+  main stack another. Code is linked again on every `exec`; blocks freed on
+  exit.
 - **SRAM pool (only when required/requested):** used for `UNIX_CODE_IN_SRAM`
   or when no PSRAM gap exists (including no-PSRAM boards). Fastest code, but
   scarce shared SRAM; whole file + placed code + globals + heap + stack must
@@ -701,8 +703,12 @@ exec APP.elf
   SRAM pool block; per-slot shared library globals → the slot's PSRAM library
   window; `.unix_share` fixed-VA library globals → private CoW VRAM pages in
   `0x6F001000+`; per-app library globals → with the app's globals block.
-- **Heap and stacks:** always from the SRAM pool (native ARM heap may grow
-  into the 1 MB PSRAM heap area).
+- **Heap and stacks:** from the SRAM pool; cached path uses separate heap
+  and main-stack blocks (globals are in PSRAM Cache Data); fallback with
+  PSRAM uses globals+heap block plus stack block; without PSRAM everything
+  is in one block. Native heaps may grow into the ARM-only 1 MB PSRAM heap
+  area; RISC-V native and guest heaps grow from the SRAM pool, guests up to
+  4 extra regions via `RV_RPC_HEAP_GROW`.
 - **Library code:** Flash XIP with a cached app/unit (`FK_APP`/`FK_LIBUNIT`/
   `FK_LIBSHARE`), or PSRAM without the store.
 
@@ -1053,7 +1059,7 @@ tlb_space_init (&p->space, p->name)
 This gives the process its own `tlb_space_t`:
 
 - a unique 16-bit **ASID** (1..65535; 0 is global SHM/kernel);
-- an empty L1 directory (256 pointers, 1 KB) and VMA table;
+- an empty `tlb_space_t` with null L1 and VMA table pointers (each 2 KB table is allocated on demand from the PSRAM table pool; L1 has 256 entries and 1.5 KB payload, VMA table holds up to 85 VMAs);
 - future virtual-memory mappings use this ASID.
 
 If this fails, `elf_release(p)` frees everything already allocated and the

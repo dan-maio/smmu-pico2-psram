@@ -683,7 +683,7 @@ time, directories.
 | 512 KB – 1 MB | 512 KB | app area: first 256 KB for fallback RAM-loaded code and temporary streaming buffers, last 256 KB (`Cache Data`) for the globals of cached apps and their libraries |
 | 1 MB – 1.5 MB | 512 KB (`lib_area_kb`) | library windows, `lib_window_kb` (64 KB) per slot |
 | 1.5 MB – 2.5 MB | 1 MB (`psram_heap_kb`) | ARM root: the apps' heap area (heaps grow there when the SRAM pool is full); swap on the RISC-V root |
-| 2.5 MB – 8 MB | 5.5 MB | swap tier on the ARM root (1,408 slots of 4 KB); the RISC-V root's starts at 1.5 MB (6.5 MB, 1,664 slots) |
+| 2.5 MB – 8 MB | 5.5 MiB nominal | swap tier on the ARM root (1,400 usable slots of 4 KB after the top bitmap); the RISC-V root's starts at 1.5 MB (6.5 MiB nominal, 1,656 usable slots) |
 
 The swap tier starts where the windows end, after the ARM root's heap area
 (`TLB_PSRAM_SWAP_OFF`, computed by `cmake/os-config.cmake`), so

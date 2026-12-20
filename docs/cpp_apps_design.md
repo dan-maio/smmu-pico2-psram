@@ -52,8 +52,10 @@ project's compilers (`xpacks/.bin`).
 ![An .ELF app from the compiler to its first instruction](figures/elf-load.svg){width=100%}
 
 The ELF object *is* the format: it already holds the section sizes, the
-symbol names and the relocations. The file itself is not kept: once
-placed, its bytes in the main stack become the thread's stack.
+symbol names and the relocations. The file itself is not kept as a runtime
+image: code and globals are placed (streamed to flash on the cache path;
+placed in PSRAM/SRAM on fallback), and the source file remains on SD or in
+the flash cache as a source for later links.
 
 # 4. The loader: SCL's `scl::reloc`
 
@@ -220,9 +222,10 @@ that prints carries libgcc's soft float (about 7 KB placed) for `printf`'s
    aligned). With PSRAM, `elf_split_bytes` gives the code (sections that
    are not writable, plus the sorted `.ARM.exidx`), which must stay below
    the file. The app's needs come from its `.unix_needs` section
-   (`elf_needs`, `UNIX_APP_NEEDS`; the defaults otherwise). With PSRAM, two
-   pool blocks are taken: globals + heap, and the main stack
-   (`dynamic_design.md` §10). Without PSRAM,
+   (`elf_needs`, `UNIX_APP_NEEDS`; the defaults otherwise). On the PSRAM
+   fallback path, two pool blocks are taken: globals + heap, and the main
+   stack (`dynamic_design.md` §10); on the cache path globals are in PSRAM
+   `Cache Data` and heap + main stack are separate pool blocks. Without PSRAM,
    `elf_placed_bytes` adds up everything; it must stay below the file, and
    placed + heap + main stack must fit in the block.
 4. **Load:** on the flash-cache path,
@@ -273,7 +276,7 @@ that prints carries libgcc's soft float (about 7 KB placed) for `printf`'s
 |---|---|
 | `malloc`, `free`, `calloc`, `realloc`, `new`, `delete` (all forms) | a first-fit heap per slot: blocks of `[8-byte header | payload]`, free neighbours merge while searching |
 | `operator new` out of memory | the app thread ends with `-1` (`fatal: out of memory in operator new`); the `nothrow` forms return null |
-| global constructors / destructors | `.init_array` before `app_entry`; `__aeabi_atexit`, `__cxa_atexit`, `atexit` (16 entries) and `.fini_array` after, in reverse |
+| global constructors / destructors | `.init_array` before `app_entry`; `__aeabi_atexit`, `__cxa_atexit`, `atexit` (dynamic list from the process heap; no fixed 16-entry table) and `.fini_array` after, in reverse |
 | function-local statics | `__cxa_guard_acquire` / `release` / `abort` |
 | `__cxa_pure_virtual`, `__cxa_deleted_virtual` | the app thread ends with `-1` |
 | exceptions, RTTI | the **full** libsupc++ (the newlib nano one has no unwind tables: a throw could not leave `__cxa_throw`) and libgcc's ARM EHABI unwinder |
@@ -323,7 +326,7 @@ libsupc++ and libgcc's DWARF unwinder (`unwind-dw2.o`, `unwind-dw2-fde.o`).
 |---|---|---|
 | where | `main.cpp`, `ELF_NATIVE_RT` (the kernel links libsupc++ of the `rv32imc/ilp32` multilib) | `tests/rp2350-unix-lite/rv_sup/rv_rt.c`: 8 KB of SRAM at `0x2007C000`; libsupc++ and the unwinder in flash at `0x103F0000` (`rv_sup_xip.bin`, 33.8 KB, in the ARM root's image) |
 | export table | `g_app_exports[]` + `APP_RT_SYMBOLS` (the ARM-only names left out) | `shared/rv_sup_exports.h` (85 names), table built by `rv_exports.c` |
-| heap | per slot, grows from the SRAM pool | per slot, fixed |
+| heap | per slot, grows from the SRAM pool | per slot, starts at default and grows up to 4 extra regions via `RV_RPC_HEAP_GROW` (pool, then ARM PSRAM heap if present) |
 | heap lock, guards | µOS++ mutexes | none: cooperative |
 | exception state | per app thread | per task |
 | exception object header | 96 B (`__cxa_refcounted_exception` on RISC-V) | 96 B |
@@ -342,13 +345,20 @@ unwinder (`libraries.md`, "RISC-V C++ and exceptions").
 
 - `s_procs` is bookkeeping only: 6 entries of 900 B on ARM, 852 B on
   RISC-V (an address space's L1 and VMA tables are in the PSRAM table
-  pool, `dynamic_design.md` §5.5). The memory is one block of the SRAM pool per
-  process (globals, heap, main stack; the code too without PSRAM), and a
-  second block for the second thread's stack while that thread exists.
-- The heap follows the globals in the block: 8 KB by default, or what the
-  app declares with `UNIX_APP_NEEDS`. `operator new` finds the process
-  from the calling thread (`current_proc()`, native) or the running task
-  (`g_cur_slot`, `arm_sup` and `rv_sup`).
+  pool, `dynamic_design.md` §5.5). The placement depends on the path:
+  - cached path: code in flash extents; globals in the PSRAM `Cache Data`
+    block (or slot library window / fixed-VA VRAM for shared units); heap
+    and main stack are two separate SRAM pool blocks;
+  - fallback with PSRAM: code in the PSRAM app-area gap; globals + first
+    heap in one SRAM pool block and main stack in a second block;
+  - without PSRAM: code + globals + heap + main stack in one SRAM pool block.
+  A second thread's stack is another pool block while that thread exists.
+- The heap starts at 8 KB by default, or what the app declares with
+  `UNIX_APP_NEEDS`. Native heaps grow by extra regions from the SRAM pool,
+  then (ARM root only) the 1 MB PSRAM heap area, up to 7 regions; guest
+  heaps grow via `RV_RPC_HEAP_GROW` up to 4 extra regions. `operator new`
+  finds the process from the calling thread (`current_proc()`, native) or
+  the running task (`g_cur_slot`, `arm_sup` and `rv_sup`).
 - Big data belongs in virtual memory (`mmap`, `sys_vmalloc`), not in the
   process heap.
 - The sizes are in `os_config.json`: `default_stack_kb` (16),
@@ -507,7 +517,7 @@ library: they need parts of libstdc++ that are not exported.
 | file format | the compiler's relocatable object, `.elf`, long names (`name-arm.elf`, `name-riscv.elf`) |
 | loader | SCL's `scl::reloc`, cloned and patched by `scripts/clone-deps.sh` |
 | program support | on the app side, libunix (`crt0`: `main (argc, argv)`) |
-| process memory | blocks of the SRAM pool (up to 324 KB ARM, 280 KB RISC-V, shared with the TLB frames): globals + heap, the main stack (one block, with the code, without PSRAM); sizes from `UNIX_APP_NEEDS`, the defaults, or what earlier runs used |
+| process memory | cached app: code in flash, globals in PSRAM `Cache Data`/library window/fixed VA, heap + main stack in separate SRAM pool blocks; fallback with PSRAM: code in PSRAM gap, globals + heap in one pool block and main stack in another; without PSRAM: code + globals + heap + stack in one block. Pool max 324 KB ARM / 280 KB RISC-V shared with TLB frames; sizes from `UNIX_APP_NEEDS`, defaults, or learned values |
 | app code | the flash app store when cached (steps 4–5), streamed directly into the extent via SCL patch 0007; fallback: the PSRAM app area's 256 KB code part at `0x11080000` (in the pool block without PSRAM) |
 | file limit | cache path: the 12 MB app store extent (FAT streaming, no whole-file/code RAM staging); fallback: the largest free gap of the app area, or without PSRAM the pool's largest free block; seeded files up to the app store; pushed files 216 KB (`xfer.py`; 221,184 B) |
 | libgcc soft float for RISC-V | in the app (`-lgcc` with `-r`), so one `.ELF` runs on both roots |
@@ -518,8 +528,9 @@ library: they need parts of libstdc++ that are not exported.
 
 # 16. Not done
 
-- **A growing heap for guests:** a guest's heap stays at its starting
-  size (`elf_combinations.md` 9.11).
+Guest heap growth is implemented (up to 4 extra regions via
+`RV_RPC_HEAP_GROW`); remaining limitations:
+
 - **A sorted frame-table lookup in `rv_sup`:** throws in RISC-V guests
   search linearly (9.11).
 - **Smaller RISC-V files:** libgcc's soft float built without relaxation

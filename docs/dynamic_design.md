@@ -9,7 +9,7 @@ date: "18 December 2026"
 one block of an SRAM pool sized from what it needs. But the memory is still
 **cut into fixed parts at build time** (TLB frames, process pool, OS heap,
 PSRAM areas), and most **counts are fixed** (6 processes, 16 address spaces,
-8 terminals, 16 libraries per app, 32 VMAs, ...). A part that is full fails
+8 terminals, 16 libraries per app, 85 VMAs, ...). A part that is full fails
 even when another part is empty.
 
 A really dynamic version would have:
@@ -67,9 +67,13 @@ the same with a 216 KB pool (its `s_sram` arena is 344 KB), the µOS++ heap as
 the rest (50,992 B, peak 41,600 B), and `arm_sup` (19,008 B in a 20 KB slot)
 at the top.
 
-**So, of about 500 KB, three users have a fixed share**: frames 128 KB,
-pool 260 / 216 KB, OS heap 32 / 50 KB. At boot, while no app runs, the
-pool's 260 KB are empty; with one big app, the frames' 128 KB may be cold.
+**So, of about 500 KB, the big allocations are**: the shared SRAM arena
+388 / 344 KB (`frames_kb` 128 + pool 260 / 216 KB; the TLB keeps a 64 KB
+floor and borrows every 4 KB not covered by pool blocks), the OS heap
+32 KB / ~50 KB, stacks and fixed structures. This is not two fixed
+partitions: at boot, while no app runs, the pool is empty and up to 97 / 86
+frames are available to the TLB; with a full pool the TLB keeps its 64 KB
+floor.
 
 ## 2.2 PSRAM today (8 MB)
 
@@ -77,7 +81,8 @@ pool's 260 KB are empty; with one big app, the frames' 128 KB may be cold.
 fallback RAM code + temporary stream buffers, last 256 KB cached globals,
 `app_area_blocks` 96); library windows 6 × 64 KB (one per process slot,
 `lib_area_kb` 512); PSRAM heap 1 MB (ARM root); then the swap tier
-(5.5 MB ARM, 6.5 MB RISC-V). Cached app code streams into flash (SCL patch
+(nominal 5.5 / 6.5 MiB; 1,400 / 1,656 usable 4 KB slots after the top
+32 KiB bitmap). Cached app code streams into flash (SCL patch
 0007), so the first 256 KB is not a code-size cap. Every border is a
 constant in `os_config.json`.
 
@@ -89,7 +94,7 @@ hardware or protocol.
 
 | What | Value | Kind | Where | Dynamic? |
 |---|---|---|---|---|
-| SRAM: frames / pool / OS heap | 128 / 260 / 32 KB (ARM; RISC-V 128 / 216 / ~50 KB) | P | `os_config.json`, `unix.ld` | yes (§5.1) |
+| SRAM arena (`frames_kb` + pool) / OS heap | 388 KB = 128 + 260 KB (ARM), 344 KB = 128 + 216 KB (RISC-V); OS heap 32 KB ARM / ~50 KB RISC-V | P | `os_config.json`, `unix.ld` | yes (§5.1) |
 | PSRAM: L2 / app area (fallback code/temp + Cache Data) / lib windows / heap / swap | 512 K / 512 K (256 K + 256 K) / 6×64 K / 1 M / rest | P | `os_config.json` | yes (§5.2) |
 | processes | 6 (`max_procs`) | C | `s_procs[kMaxProcs]` | yes (§5.3) |
 | guest tasks (mailbox) | 6, at most 11 (1 KB mailbox) | C, X | `guest_bridge.h` | yes, with a mailbox in pool memory (§5.7) |
@@ -100,17 +105,17 @@ hardware or protocol.
 | libraries per app / files looked at | 16 / dynamic (`kMaxLibs`, `LIB_HDR_MAX`) | A | `main.cpp` | yes (§5.4) |
 | unwind tables per process (RISC-V) | dynamic list from the process heap (was 18) | A | `proc_slot_t::eh` | yes (§5.4, implemented) |
 | heap regions a heap may grow by | 7 (`kHeapGrowRegions`) | A | `xheap[]` | yes (§5.4) |
-| `atexit` entries | dynamic list from the process heap (was 16) | A | `app_atexit_push` | yes (§5.4, implemented) |
-| VMAs per space | 32 (`TLB_MAX_VMAS`, 768 B per space) | A | `tlb_space_t` | yes (§5.5) |
-| L1 table per space | 256 entries, 1.5 KB, always | A | `tlb_space_t` | on demand (§5.5) |
-| frames | 32 frames = 128 KB (max 512 frames) | C | `TLB_MAX_FRAMES` | yes (§5.1) |
+| `atexit` entries | dynamic list from the process heap (was a fixed 16-entry array) | A | `app_atexit_push` | yes (§5.4, implemented) |
+| VMAs per space | 85 (`TLB_MAX_VMAS` = entries in one 2 KB PSRAM table) | A | `tlb_space_t` | implemented on demand (§5.5) |
+| L1 table per space | 256 entries, 1.5 KB payload in a 2 KB PSRAM table, on demand | A | `tlb_space_t` | implemented (§5.5) |
+| frames (arena) | 97 ARM / 86 RISC-V × 4 KB idle; 64 KB floor; max 512 metadata entries (`TLB_MAX_FRAMES`) | C | `TLB_MAX_FRAMES`, arena | dynamic borrow/lend (§5.1, §10.5) |
 | swap bitmap | 32 KB for 1 GB (in PSRAM, sized at boot) | P | `g_swap_bitmap` | sized at boot (§5.6, implemented) |
 | SHM regions | 16 × 1 MB | C | `posix.h` | yes (§5.5) |
 | pool / app-area / PSRAM-heap block tables | `kPoolBlocks`, 96, `kPsramHeapBlocks` | C | `blk_t` arrays | yes (§5.1) |
 | code-cache entries in PSRAM | 48 (`kMaxCachedApps`) | C | `s_cdata_v` | yes (§5.2) |
-| flash app store directory | 256 entries (16 KB) | C | `kFlashDirBytes` | could grow by chaining; low priority |
+| flash app store directory | 256 × 64 B slots incl. superblock (255 usable entries, 16 KB) | C | `kFlashDirBytes` | could grow by chaining; low priority |
 | main stack | 16 KB default, `UNIX_APP_NEEDS`, cap 64 KB | S | loader | learned (§5.8) |
-| heap | 8 KB default; native grows, guest fixed | S | loader, `rv_rt.c`, `arm_rt.c` | learned + growing guests (§5.7, §5.8) |
+| heap | 8 KB default; native grows up to 7 regions; guest grows up to 4 regions via RPC | S | loader, `rv_rt.c`, `arm_rt.c` | learned + growing guests (§5.7, §5.8) |
 | input ring | 64 B per process | S | `rx_buf` | could be a pool block; low priority |
 | `rv_sup` / `arm_sup` SRAM | 8 KB at `0x2007C000` / 20 KB at `0x2007A000` | X | linked there | no: the guest core runs it at that address |
 | mailbox, guest stack | `0x2007F000`, `0x20080000` | X | `guest_bridge.h` | the base stays; its contents can point to pool memory |
@@ -200,8 +205,9 @@ process and costs nothing to an app that does not use it. The loader's
 
 *Implemented where no other side shares the size:*
 
-- *`atexit` entries (16): a list whose nodes come from the process's heap,
-  run last registered first (`app_atexit_push`, `elf_run_fini`). Self-test
+- *`atexit` entries (previously a fixed 16-entry table): a list whose nodes
+  come from the process's heap, run last registered first
+  (`app_atexit_push`, `elf_run_fini`). Self-test
   (2 checks): 40 handlers on a free slot with a 4 KB heap, all registered
   and run in reverse order, the list empty after.*
 - *`memstat` app table (was a fixed 72 entries on the OS heap): now grows
@@ -228,9 +234,10 @@ heap regions (the guest runtimes' `RT_HEAP_RGNS`), the command line
 
 ## 5.5 The TLB space on demand
 
-- The **L1 table** (1.5 KB per space, always) is allocated on the first
-  VRAM fault of the process: an app that never touches VRAM pays nothing.
-- **VMAs** (32 × 24 B per space, always) become a list of blocks of 8.
+- The **L1 table** (1.5 KB payload in a 2 KB PSRAM table) is allocated on
+  the first VRAM fault of the process: an app that never touches VRAM pays
+  nothing.
+- **VMAs** (previously a fixed 32 × 24 B array per space) are now one 2 KB PSRAM table holding up to 85 entries (implemented in §5.5).
 - **SHM regions** (16) become a list.
 
 *Implemented (L1 and VMAs): `tlb_space_t` keeps two pointers. Its L1
@@ -266,9 +273,9 @@ before the TLB starts, `tlb_init` zeroes the bitmap after.*
 **Where the SRAM went (§5.5 + §5.6).** 32 KB (the bitmap) + about 15 KB
 (6 entries and the kernel's space) on each root: 48 KB went to the arena
 (`sram_pool_kb_arm` 212 → 260, `sram_pool_kb_riscv` 164 → 212). The arena
-is now 388 KB on the ARM root (97 frames), 340 KB on the RISC-V root (85);
-the pool can hold up to 324 / 276 KB at that step; after §5.4 it is
-324 / 280 KB.
+at that step was 388 KB on the ARM root (97 frames) and 340 KB on the
+RISC-V root (85); the pool could hold up to 324 / 276 KB then; after §5.4
+it is 324 / 280 KB (arena 388 / 344 KB, 97 / 86 frames).
 
 **After §5.4** (about 2.9 KB more per root): on RISC-V 4 KB more went to
 the arena (`sram_pool_kb_riscv` 216: 344 KB, 86 frames, pool up to
@@ -277,10 +284,11 @@ the arena (`sram_pool_kb_riscv` 216: 344 KB, 86 frames, pool up to
 
 ## 5.7 Guests
 
-- **Growing guest heaps.** A guest's heap is fixed (8 KB default). `rv_sup`
-  and `arm_sup` ask Core 0, through the mailbox, for another region when
-  `malloc` finds no room; Core 0 takes it from the SRAM manager, then the
-  PSRAM manager, as for native apps (`xheap`). Point 3 of the open list.
+- **Growing guest heaps.** *Implemented:* a guest starts with the default
+  heap (8 KB) and `rv_sup` / `arm_sup` ask Core 0, through the mailbox
+  (`RV_RPC_HEAP_GROW`), for another region when `malloc` finds no room;
+  Core 0 takes it from the SRAM pool, then the PSRAM heap area on the ARM
+  root, as for native apps (`xheap`), up to 4 guest heap regions.
 - **A mailbox without a task cap.** The 1 KB mailbox keeps its address and
   holds a pointer to the task array, a pool block that grows with the
   processes (11 today at most).
@@ -473,8 +481,9 @@ PSRAM together have no room.
    50 % (at least + 1 KB), rounded to 256 B, above µOS++'s minimum for a
    native thread (256 B ARM, 2,048 B RISC-V: below it µOS++ takes the
    stack from its own heap); a native heap's first region = its peak,
-   rounded, at most 8 KB (it grows past that); a guest's heap (fixed) =
-   its peak with the stack's margin. `UNIX_APP_NEEDS` stays a minimum.
+   rounded, at most 8 KB (it grows past that); a guest's first heap region =
+   its peak with the stack's margin (guests may still grow up to 4 extra
+   regions via `RV_RPC_HEAP_GROW`). `UNIX_APP_NEEDS` stays a minimum.
    A stack with no magic word left at its bottom (it may have overflowed:
    nothing traps it yet) prints a warning and doubles the next run's.
    Measured on the board before this step (`--all`): RISC-V root, 42 apps
@@ -486,17 +495,19 @@ PSRAM together have no room.
    killed (`case`, `smp`, `prod`, `cons`, `vmem`) learn as well; what is
    learned only grows. 2 self-test checks: `case` native and guest.*
 3. Separate blocks; placement by size. *Implemented: the main stack is
-   a pool block of its own (`stack_blk`) beside the globals + heap block,
-   on every path with PSRAM (code-cache hit, streamed cache build, or
-   fallback load into the PSRAM app area; without PSRAM the code is in the
-   block, which stays one). A block below 8 KB (`kSmallBlk`) is taken from the highest gap
+   a pool block of its own (`stack_blk`) on every path with PSRAM: on the
+   cached path (cache hit or streamed cache build) globals are in PSRAM
+   `Cache Data`, so heap and stack are separate pool blocks; on fallback
+   into the PSRAM app area, globals + heap share a block and main stack has
+   its own. Without PSRAM code+globals+heap+stack stay in one block. A block
+   below 8 KB (`kSmallBlk`) is taken from the highest gap
    that fits, a bigger one first fit from the bottom; the bigger of the
    two pieces is taken first. The second thread's stack is placed the
    same way. The self-test checks it on the empty pool (3 checks): 12
    small blocks pack at the top and leave one free block from the bottom;
    every other one freed, that block is unchanged; a big block takes all
    of it.*
-4. PSRAM fallback for big globals / stacks; guest heaps that grow.
+4. PSRAM fallback for big globals + heap; guest heaps that grow.
    *PSRAM fallback implemented (ARM root, the only one with a PSRAM heap
    area): when the pool has no gap for a process's globals + heap block,
    it comes from the PSRAM heap area, as the heap's grown regions do.

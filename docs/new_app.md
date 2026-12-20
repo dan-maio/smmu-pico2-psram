@@ -81,10 +81,10 @@ unless a step says otherwise.
 | A relocatable object: `gcc -r` with `app_elf.ld` (the flags of `elf-app.mk`) | the OS places it at an address it knows only at run time, and links it there |
 | Plain code: `-fno-pic`; on ARM `-mlong-calls`; on RISC-V `-mcmodel=medany -mno-relax -msmall-data-limit=0` | the loader writes the real addresses into the code; RISC-V code must reach everything PC-relative, and the loader does not relax |
 | No C library (`-ffreestanding -nostdlib`): libunix gives `printf`, the string functions and the calls into the OS | there is no newlib on the board for apps |
-| Global and static variables are fine | `.data` and `.bss` are placed in the process's block of the SRAM pool |
+| Global and static variables are fine | `.data` and `.bss` live in the PSRAM `Cache Data` block for cached apps, a library window or fixed-VA VRAM for shared library data, or the process's SRAM pool block on fallback; see the memory row below |
 | C or C++, on both ISAs: global objects, `new` / `delete`, exceptions and RTTI when the app is built for them | the C++ runtime (`new`, `__cxa_*`, the unwinder) is not in the app: it is in each root's OS for native apps, in `arm_sup` / `rv_sup` for guests (Section 12) |
-| With PSRAM and the flash cache: the app file is opened as a FAT stream source and its code is streamed directly into a flash extent (`measure_split_set_no_init` / `load_split_set_stream_no_init`), so file and linked code are not limited by the 256 KB PSRAM code part; globals + heap + main stack fit in pool blocks (up to 324 KB ARM, 280 KB RISC-V; globals + heap may go to the PSRAM heap area on ARM). Fallback without cache/PSRAM: the file is read into the PSRAM app area gap or the SRAM pool's largest free block. Seeded files: up to the 12 MB app store; pushed files: 216 KB (221,184 B, `xfer.py` buffers in the pool) | `exec` opens the FAT source, measures/link-streams to flash on a cache miss, and places writable sections in RAM (Section 7); the fallback reads the file into RAM |
-| Stack 16 KB, heap 8 KB, second-thread stack 4 KB, unless the app declares other sizes with `UNIX_APP_NEEDS` (Section 13) | `exec` sizes the app's pool block from the declaration |
+| With PSRAM and the flash cache: the app file is opened as a FAT stream source and its code is streamed directly into a flash extent (`measure_split_set_no_init` / `load_split_set_stream_no_init`), so file and linked code are not limited by the 256 KB PSRAM code part; globals live in a PSRAM `Cache Data` block (or library window/fixed VA for shared units), and heap + main stack are dynamic SRAM pool blocks (pool up to 324 KB ARM, 280 KB RISC-V; ARM heap may grow into the 1 MB PSRAM heap area). Fallback with PSRAM: file in app-area gap, globals + heap in one pool block and stack in another; without PSRAM: file/placed code + globals + heap + stack in one pool block. Seeded files: up to the 12 MB app store; pushed files: 216 KB (221,184 B, `xfer.py` buffers in the pool) | `exec` opens the FAT source, measures/link-streams to flash on a cache miss, and places writable sections in RAM (Section 7); the fallback reads the file into RAM |
+| Stack 16 KB, heap 8 KB, second-thread stack 4 KB, unless the app declares other sizes with `UNIX_APP_NEEDS` (Section 13) | `exec` sizes the app's heap/stack pool blocks from the declaration |
 | A file name `name-arm.elf` / `name-riscv.elf` (at most 63 characters; with libraries `name-lib1-lib2-arm.elf`), e.g. `tpc-riscv.elf` | the convention for every app (`libraries.md`); the board's FAT32 code reads long names in the root folder |
 | Check `sys_should_stop()` in long loops | that is how `kill` and Ctrl-C stop an app |
 | **Portable to host Linux:** guard `unix.h` / `unix_abi.h` with `#ifdef __linux__` and include `tests/rp2350-unix-mixt/host/unix_host.h` on Linux; guard `UNIX_APP_NEEDS`; keep target-only behavior in small `#ifdef __linux__` blocks | every app and library must also build and run on the Linux host (`make -C tests/rp2350-unix-mixt/host test`; Section 2.1) |
@@ -971,7 +971,7 @@ CPPEH are ARM apps; the RISC-V library test apps (`libs/`: `cpp3`,
 | templates, classes, virtual functions | yes | yes |
 | global variables (`.data`, `.bss`) | yes | yes |
 | global objects with constructors / destructors | no | yes, run by the process's own thread |
-| `new` / `delete`, `malloc` / `free` | no | yes, on the process heap (it starts at 8 KB in its pool block and grows; as a guest, it stays at its starting size) |
+| `new` / `delete`, `malloc` / `free` | no | yes, on the process heap (starts at 8 KB in its pool block; grows up to 7 extra native regions and up to 4 extra guest regions via `RV_RPC_HEAP_GROW`) |
 | function-local statics (guarded) | no | yes |
 | exceptions, RTTI | no | yes |
 
@@ -1135,17 +1135,18 @@ and it cannot use libraries. Example: `tests/rp2350-unix-mixt/insram/`.
   version, `stack`, `heap`, `thread_stack`, `flags`) in the section
   `.unix_needs`; `exec` reads it from the file. A field left out (0) takes
   the default of `os_config.json`.
-- `exec` rounds each size up to 32 bytes; a stack is capped at 64 KB.
+- `exec` rounds each size up to 32 bytes; a stack is capped at 64 KB and the heap at the pool size.
 - Everything comes out of the SRAM pool while the app runs, so ask only
   for what the app uses; `free` shows the pool (`Proc Pool`). Big buffers
   belong in virtual memory (`mmap`, `sys_vmalloc`).
-- **The heap grows by itself** (native ARM apps): when `malloc` or `new`
-  finds no room, the OS adds a block from the SRAM pool, else from the
-  1 MB PSRAM heap area (`PSRAM Heap` in `free`), up to 7 more blocks, and
-  takes each back once it is entirely free. So `.heap` is only the
-  starting size: worth raising only to keep a known amount in the app's
-  own block. A guest's heap grows too, by up to 4 regions its supervisor
-  asks Core 0 for (`RV_RPC_HEAP_GROW`). After a first run (a killed one too, with a bigger margin), the OS gives
+- **The heap grows by itself** (native apps on both roots; guests via
+  `RV_RPC_HEAP_GROW`): when `malloc` or `new` finds no room, the OS adds a
+  block from the SRAM pool, else on the ARM root from the 1 MB PSRAM heap
+  area (`PSRAM Heap` in `free`), up to 7 more blocks, and takes each back
+  once it is entirely free. Native RISC-V heaps grow from the SRAM pool
+  only; guest heaps grow up to 4 extra regions via Core 0. So `.heap` is
+  only the starting size: worth raising only to keep a known amount in the
+  app's own block. After a first run (a killed one too, with a bigger margin), the OS gives
   the next runs what the app used + 50% instead of what it declares
   (`memstat`, `dynamic_design.md` §10).
 - Example: `uosapi-arm.elf` declares nothing, and its µOS++ threads'

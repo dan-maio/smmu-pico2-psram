@@ -49,11 +49,13 @@ shim `host/unix_host.h`.
 ### Memory, heap, stack, learned sizes
 
 - Process gets dynamic blocks from one SRAM arena shared with TLB frames:
-  with PSRAM, globals+first heap in one block, main stack in another;
-  without PSRAM (not this board's default path) code+globals+heap+stack
-  one block. PSRAM app area holds fallback RAM code/temp buffers (first
-  256 KB) and cached app globals (`Cache Data`, last 256 KB); cached code
-  streams to flash.
+  on the cached path globals are in PSRAM `Cache Data` (or library window/
+  fixed VA), with heap and main stack as separate pool blocks; on PSRAM
+  fallback globals+first heap share one block and main stack is separate;
+  without PSRAM (not this board's default path) code+globals+heap+stack one
+  block. PSRAM app area holds fallback RAM code/temp buffers (first 256 KB)
+  and cached app globals (`Cache Data`, last 256 KB); cached code streams
+  to flash.
 - ARM root: globals+heap may fall back to 1 MB PSRAM heap area if pool
   can't fit; stacks always SRAM. Native heap grows by pool regions (then
   PSRAM heap on ARM), up to 7 extra blocks (`min 8 KB`, doubling), freed

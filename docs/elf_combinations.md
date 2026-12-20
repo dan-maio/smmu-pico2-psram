@@ -20,11 +20,14 @@ the same or the other ISA. It describes the current tree (branch
   - `rv_sup` for RISC-V guests on the ARM root;
   - `arm_sup` for ARM guests on the RISC-V root.
 - **Slot.** One of the 6 entries of the process table (`max_procs`,
-  `os_config.json`): bookkeeping only. A process's memory is **one block
-  of the SRAM pool** (up to 324 KB on the ARM root, 280 KB on the RISC-V
-  root: it shares the SRAM arena with the TLB frames, `dynamic_design.md` §5.1):
-  its globals, heap and main stack (its code too without PSRAM), sized
-  from its `UNIX_APP_NEEDS` record or the defaults (16 KB stack, 8 KB heap).
+  `os_config.json`): bookkeeping only. A process's memory comes from the
+  SRAM pool (up to 324 KB on the ARM root, 280 KB on the RISC-V root,
+  shared with the TLB frames in the SRAM arena, `dynamic_design.md` §5.1):
+  on the cache path globals live in a PSRAM `Cache Data` block, while heap
+  and main stack are separate pool blocks; on the PSRAM fallback globals +
+  heap share one pool block and main stack another; without PSRAM code +
+  globals + heap + stack share one block. Sizes come from its
+  `UNIX_APP_NEEDS` record or the defaults (16 KB stack, 8 KB heap).
 
 ## 2. The four combinations at a glance
 
@@ -91,11 +94,11 @@ With PSRAM fallback (`reloc::load_split_no_init`, cache off/failed):
    at `0x11080000`), reserved while the app loads.
 2. Move the file to the end of the gap.
 3. Check, with `elf_split_bytes`, that the code (sections that are not
-   writable, and merged unwind table) stays below the file, then take a
-   pool block for the globals + heap + main stack.
+   writable, and merged unwind table) stays below the file, then take one
+   pool block for globals + heap and a second for the main stack.
 4. Place the code from the start of the gap and globals from the pool
    block, apply relocations.
-5. The gap shrinks to the code; the block is freed when the process ends.
+5. The gap shrinks to the code; the blocks are freed when the process ends.
 
 Without PSRAM (`reloc::load_no_init`):
 
@@ -342,7 +345,7 @@ is slower. `sys_vread` / `sys_vwrite` (one call per block) help most there.
 | Imports | full C++ runtime (with exceptions), in the OS; its libraries | full C++ runtime (with exceptions), in the OS; 5 math functions; its libraries | full C++ runtime (with exceptions), in `rv_sup` on Core 1; its libraries | full C++ runtime (with exceptions), in `arm_sup` on Core 1; its libraries |
 | Unwind tables | `.ARM.exidx`, sorted, in SCL's registry | DWARF `.eh_frame`, registered by each module | DWARF `.eh_frame`, registered by each module (linear lookup) | `.ARM.exidx`, passed in the task slot |
 | Constructors / destructors | yes | yes | yes, run by `rv_sup` | yes, run by `arm_sup` |
-| Slot heap (`new`, `malloc`) | yes, grows (SRAM pool, then PSRAM) | yes, grows (SRAM pool) | yes, fixed | yes, fixed |
+| Slot heap (`new`, `malloc`) | yes, grows (SRAM pool, then PSRAM) | yes, grows (SRAM pool) | yes, grows (SRAM pool, then ARM PSRAM, up to 4 regions via RPC) | yes, grows (SRAM pool, up to 4 regions via RPC) |
 | OS calls | direct | direct | mailbox `0x2007F000` | mailbox `0x2007F000` |
 | VRAM traps | MPU, local | PMP, local | PMP on Core 1, served by Core 0 | MPU on Core 1, served by Core 0 |
 
@@ -640,12 +643,17 @@ area, and globals, heap and stack use the pool.
   cost is code size in the OS (or in the supervisors, whose areas would
   grow); or put the code in a library.
 
-### 9.13 At most 16 atexit entries per app
+### 9.13 `atexit` entries: dynamic list (no fixed cap)
 
-- **What:** a 17th global destructor can't be registered (`atx[16]`).
-- **Why:** a fixed array per slot keeps it simple.
-- **How to relax:** a bigger array (8 bytes per entry per slot), or a list
-  on the slot heap.
+- **What:** an app's `atexit` / global destructor registrations form a
+  linked list whose nodes come from the process's heap; the old fixed
+  16-entry table is gone. The self-test registers 40 handlers on a free slot
+  with a 4 KB heap, runs them in reverse order, and checks the list is empty
+  afterwards.
+- **Why:** heap nodes make an unused app pay nothing and let the list die
+  with the process.
+- **Limits:** registration fails only if the process heap cannot allocate
+  another node.
 
 ### 9.14 Shared libraries: per-slot copies vs fixed-VA global flavor
 
@@ -765,8 +773,9 @@ area, and globals, heap and stack use the pool.
   register unwind tables, run constructors, or commit/roll back flash store
   metadata; the source must remain valid for later symbol/section queries.
   Non-PIC `ET_REL` and supported ARM/RISC-V relocations only (no GOT/TLS).
-  The OS keeps 12 MB total app store (256 directory entries, 4 KB extents,
-  two 16 KB dir copies), max 48 PSRAM cached-app entries, fixed 256 KB
+  The OS keeps 12 MB total app store (two 16 KB directory copies; each
+  copy has 256 × 64 B slots with slot 0 a superblock, so 255 usable entries;
+  4 KB extents), max 48 PSRAM cached-app entries, fixed 256 KB
   `Cache Data`, 64 KB per-slot library windows; seeded `.lib` ≤1 MB, seeded
   app ≤12 MB, pushed file ≤216 KB; fallback still needs the whole file in
   RAM (PSRAM app-area gap or SRAM pool).

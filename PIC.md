@@ -1600,13 +1600,15 @@ or a base register to indirect to per-slot addresses:
   physical pointer for kernel/DMA, not a fast CPU access path;
   `sys_vread`/`sys_vwrite` only help apps that explicitly bulk-copy VRAM
   into local buffers, which generic compiled library code does not do.
-- **Auto-VA allocator and fixed range:** `find_free_va_l` starts at
-  `window_base` and reserves only the top 1 MB SHM; a library fixed range
-  must be reserved/mapped before app `mmap`, and app `MAP_FIXED` could
-  alias it unless the kernel rejects fixed overlaps. Each process's VMA
-  table is limited (85 VMAs, in PSRAM), L2 tables 256 in PSRAM (one L2
-  table per 1 MB VA range per process); one library data range per 1 MB
-  chunk keeps this small.
+- **Auto-VA allocator and fixed range:** `find_free_va_l` skips both the
+  15 MB fixed shared-library window (`0x6F000000`–`0x6FEFFFFF`) and the top
+  1 MB SHM (`0x6FF00000`–`0x6FFFFFFF`), so automatic `mmap` gets 240 MB of
+  the 256 MB window; `tlb_mmap_in` rejects any mapping overlapping the
+  fixed window unless `TLB_MAP_LIB` is set (and then requires it to lie
+  inside), so app `MAP_FIXED` cannot alias it. Each process's VMA table is
+  limited (85 VMAs, in PSRAM), L2 tables 256 in PSRAM (one L2 table per
+  1 MB VA range per process); one library data range per 1 MB chunk keeps
+  this small.
 
 ## 8.4 A `TLB_MAP_GLOBAL` variant for explicitly shared state
 

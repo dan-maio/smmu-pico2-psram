@@ -39,7 +39,7 @@ undefined symbols.
 | Named global SHM | 1 MB at `0x6FF00000`–`0x6FFFFFFF`, ASID 0 |
 | Fixed shared-library VA window | 15 MB at `0x6F000000`–`0x6FEFFFFF` |
 | SRAM arena | ARM 388 KB (97 × 4 KB), RISC-V 344 KB (86 × 4 KB); shared by TLB frames and process pool |
-| PSRAM layout | L2 tables 512 KB; app area 512 KB; library windows 512 KB; ARM heap area 1 MB; swap 5.5 / 6.5 MB |
+| PSRAM layout | L2 tables 512 KB; app area 512 KB; library windows 512 KB; ARM heap area 1 MB; swap regions 5.5 / 6.5 MiB nominal (top 32 KiB bitmap, leaving 1,400 / 1,656 usable 4 KB slots) |
 | Flash app store | 12 MB at `0x10400000`–`0x10FFFFFF` |
 | Seeded files (`--all`) | 92 files: 58 `.elf` + 34 `.lib` (20 built-in apps, 18 standalone examples, 20 library test apps; 17 libraries per ISA) |
 | ARM kernel image end | `0x1021d470` (~2.11 MB; 2,165 KB) |
@@ -96,7 +96,7 @@ A Soft-TLB hit costs about **2.1 µs**; a full PSRAM page walk costs about
 | Tier | Backing | Current size/role |
 |---|---|---|
 | 1 | SRAM frames | Share the SRAM arena with the process pool; TLB keeps at least 64 KB (16 frames), up to 388 KB ARM / 344 KB RISC-V when the pool is empty |
-| 2 | PSRAM fast swap | 5.5 MB ARM at uncached `0x15280000`; 6.5 MB RISC-V at `0x15180000`; 32-bit DMA ~71–89 µs per page |
+| 2 | PSRAM fast swap | 5.5 / 6.5 MiB nominal regions at uncached `0x15280000` / `0x15180000`; 1,400 / 1,656 usable 4 KB slots after the 32 KiB top bitmap; 32-bit DMA ~71–89 µs per page |
 | 3 | microSD raw swap | Partition 2, 1 GB (~1.16 ms read / ~2 ms write per 4 KB page) |
 
 Clock-LRU eviction picks victims; dirty pages go to PSRAM swap, then SD.
@@ -332,8 +332,8 @@ constructor/vtable/new). Both pass on ARM and RISC-V native/guest builds.
 ## Flash app store and cache behavior
 
 The 12 MB store at `0x10400000` uses two 16 KB directory copies (256 × 64 B
-entries + superblock with per-sector CRC32; 4 KB aligned extents; last
-sector is scratch). Entry kinds: `FK_APP`, `FK_DATA`, `FK_LIBFILE`,
+slots per copy, slot 0 a superblock, 255 usable entries; per-sector CRC32;
+4 KB aligned extents; last sector is scratch). Entry kinds: `FK_APP`, `FK_DATA`, `FK_LIBFILE`,
 `FK_LIBUNIT` (per slot), `FK_LIBSHARE` (global fixed-VA).
 
 - Cache hit: checks app identity, OS build id, library file CRCs and unit
@@ -397,7 +397,8 @@ sector is scratch). Entry kinds: `FK_APP`, `FK_DATA`, `FK_LIBFILE`,
 
 - **Flash app store:** 12 MB total (`0x10400000`–`0x10FFFFFF`) shared by
   cached app/library code, data files and the scratch sector; two 16 KB
-  directory copies of 256 × 64 B entries; 4 KB extents. Eviction drops
+  directory copies of 256 × 64 B slots (slot 0 superblock, 255 usable
+  entries per copy); 4 KB extents. Eviction drops
   oldest unused entries (apps, library-file copies, units).
 - **Cache capacity:** at most 48 cached app entries in PSRAM
   (`kMaxCachedApps`); `Cache Data` is a fixed 256 KB for cached-app

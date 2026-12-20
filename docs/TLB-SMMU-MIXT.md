@@ -49,7 +49,7 @@ What every app gets, whichever ISA it is written for and whichever root is
 running:
 
 - its own private **255 MB virtual address space** at `0x60000000`, backed
-  by the SRAM frames the processes leave (one arena with the process pool: 388 KB idle on ARM, 344 KB on RISC-V, at least 64 KB), a **QSPI PSRAM fast swap tier** (5.5 MB on the ARM root, 6.5 MB on the RISC-V root; auto-tuned to
+  by the SRAM frames the processes leave (one arena with the process pool: 388 KB idle on ARM, 344 KB on RISC-V, at least 64 KB), a **QSPI PSRAM fast swap tier** (nominal 5.5 / 6.5 MiB regions; top 32 KiB bitmap leaves 1,400 / 1,656 usable 4 KB slots; auto-tuned to
   **125.0 MHz** with 32-bit RP2350 DMA: **56 MB/s wr / 45 MB/s rd**), and
   **1 GB of cold swap on the microSD card** (SPI1 @ 41.66 MHz default, or
   opt-in PIO0 4-bit SDIO @ 41.66 MHz), provided by the software MMU library
@@ -85,7 +85,7 @@ reset the probe's internal UART ring buffer automatically on open (Section 6.5.8
 | **Root** | The ISA the OS kernel runs on, on **both** cores, most of the time |
 | **Native app** | An app built for the root's ISA. It runs as normal OS threads, on either core |
 | **Guest app** | An app built for the other ISA. It runs only on Core 1, after Core 1 has been switched |
-| **Guest supervisor** | A tiny program (≈3–4 KB) that the OS loads onto Core 1 when Core 1 switches ISA. It runs guest apps and forwards their system calls to the OS on Core 0 |
+| **Guest supervisor** | Small resident monitor loaded onto Core 1 when Core 1 switches ISA: `rv_sup` 5,688 B in SRAM + `rv_sup_xip` 33,864 B in flash at `0x103F0000` (ARM root), or `arm_sup` 19,008 B in a 20 KB slot (RISC-V root). It runs guest apps and forwards syscalls/VRAM traps to Core 0 over the mailbox |
 | **`ARCHSEL`** | The register (`0x40120158`) that chooses the ISA of each socket at its next reset. Bit 0 = Core 0, bit 1 = Core 1; `0` = Arm, `1` = RISC-V. `ARCHSEL_STATUS` (`0x4012015C`) shows what is running now |
 | **µOS++ IIIe SMP** | The real-time kernel. "SMP" means one shared list of ready threads, served by both cores |
 | **Unpinned** | A thread may run on any core (`AFF=0+1` in `ps`). In this OS **no thread is ever pinned** |
@@ -99,7 +99,7 @@ reset the probe's internal UART ring buffer automatically on open (Section 6.5.8
 |---|---|---|
 | Kernel cores | 2 × Arm Cortex-M33 | 2 × Hazard3 RV32IMAC |
 | Kernel | µOS++ IIIe SMP + `micro-os-plus-iii-cortexm` RP2350 port (kernel `cortexm-pico2` board files) | µOS++ IIIe SMP + `micro-os-plus-iii-riscv` port (kernel `riscv-pico2` board files) |
-| Kernel code runs from | SRAM | XIP flash (16 MB at `0x10000000`) |
+| Kernel code runs from | XIP flash (16 MB at `0x10000000`); hot `libtlb_smmu` code, `.psram_ram` and the SRAM flash writer are copied to SRAM | XIP flash (16 MB at `0x10000000`); hot `libtlb_smmu` code, `.psram_ram` and the SRAM flash writer are copied to SRAM |
 | MMU library | `libtlb_smmu` for Arm (MPU trap window) | `libtlb_smmu` for RISC-V (locked PMP trap window) |
 | `ARCHSEL` normally | `0x0` (Arm + Arm) | `0x3` (RISC-V + RISC-V) |
 | `ARCHSEL` with a guest app running | `0x2` (Core 1 = RISC-V) | `0x1` (Core 1 = Arm) |
@@ -162,10 +162,12 @@ Beyond that, only three places have a real `#if ROOT_RV`:
 
 1. **Starting Core 1 through the boot ROM.** Arm uses `sev` to wake the
    other core's boot ROM; Hazard3 uses `h3_unblock()`.
-2. **Start-up order.** The RISC-V root runs from flash, so it must bring up
-   PSRAM (which shares the QSPI controller with flash) and the SD swap
-   **before** Core 1 starts fetching code from flash. The ARM root runs from
-   SRAM, so it starts Core 1 first.
+2. **Start-up order.** The ARM root launches Core 1 before
+   `tlb_uos_smp_init()` (PSRAM is brought up by the early constructor and
+   `tlb_uos_smp_init()` then builds the MMU/swap state); the RISC-V root
+   runs `tlb_uos_smp_init()` (including PSRAM/QMI bring-up) before launching
+   Core 1. Both roots execute kernel text XIP from flash; only hot
+   `libtlb_smmu` code, `.psram_ram` and the SRAM flash writer live in SRAM.
 3. **Guest launch details.** The ARM root masks Core 0's SIO FIFO interrupt
    while the FIFO carries the boot-ROM launch words (that FIFO is also its
    IPI); the RISC-V root's IPI is the CLINT, so it does not need to.
@@ -389,7 +391,7 @@ What `./shell.sh --root ...` does, in order:
    screen) or `mux.py --pty`.
 
 After every reset the board first runs its whole **boot self-test**
-(about **6 s** with the default 6.5 MB PSRAM fast swap tier, down from ~40 s on
+(about **6 s** with the default tiered PSRAM fast swap, nominal 5.5/6.5 MiB by root, down from ~40 s on
 SD-only swap) and then prints `Interactive shell ready on UART0`. With
 `--mux`/`--pty`, `mux.py` waits quietly for that idle prompt before it
 switches to framed mode.
@@ -854,15 +856,17 @@ At `clk_sys = 250 MHz`, the Waveshare RP2350-PiZero memory buses run at:
 | Bus / Memory | Controller & Divider | Clock | Role in `RP2350-UnixMixt` |
 |---|---|---|---|
 | **QSPI Flash (16 MB)** | `QMI_M0_TIMING`, `CLKDIV = 5` | **50.0 MHz** | Firmware code (XIP on RISC-V root), embedded seed apps |
-| **QSPI PSRAM (8 MB, APS6404, GP47)** | `QMI_M1_TIMING`, auto-tuned `CLKDIV = 2` (fallback `3`/`4`), centered `RXDELAY`, `DMA CH0` | **125.0 MHz** (64 KB DMA-verified at boot) | `512 KB` L2 page-table pool (`0x11000000`) + app area, library windows, ARM's 1 MB app heap area + **fast swap tier**: 5.5 MB on ARM (`0x15280000`–`0x157FFFFF`), 6.5 MB on RISC-V (`0x15180000`–`0x157FFFFF`) |
+| **QSPI PSRAM (8 MB, APS6404, GP47)** | `QMI_M1_TIMING`, auto-tuned `CLKDIV = 2` (fallback `3`/`4`), centered `RXDELAY`, `DMA CH0` | **125.0 MHz** (64 KB DMA-verified at boot) | `512 KB` L2 page-table pool (`0x11000000`) + app area, library windows, ARM's 1 MB app heap area + **fast swap tier**: nominal 5.5 MiB on ARM (`0x15280000`–`0x157FFFFF`, 1,400 usable 4 KB slots) / 6.5 MiB on RISC-V (`0x15180000`–`0x157FFFFF`, 1,656 usable slots), minus the top 32 KiB swap bitmap |
 | **microSD Card (GP30/31/40–43)** | `SPI1` (`SD_PIO_SDIO=0`) or **`PIO0` 4-bit SDIO** (`SD_PIO_SDIO=1`) | **25.0 / 31.25 / 41.66 MHz** | FAT32 apps/files (Partition 1) + **1 GB cold swap tier** (Partition 2) |
 
 ### Three Complementary Swap Speedups
 
 1. **2-Tier Swap + 125 MHz QMI PSRAM + 32-Bit RP2350 DMA (`TLB_SWAP_TIERED`, default):**
    - `tlb_smmu/src/backends/backend_tiered.c` layers a fast **PSRAM** tier
-     (ARM root: `1,408 × 4 KB` slots at uncached `0x15280000`–`0x157FFFFF`; RISC-V root: `1,664` slots from `0x15180000`; leaving the
-     first 1 MB for the `512 KB` L2 page-table pool and scratch) in front of the
+     (nominal regions 5.5 / 6.5 MiB; after the top 32 KiB swap bitmap:
+     1,400 × 4 KB slots from uncached `0x15280000` on the ARM root and 1,656
+     slots from `0x15180000` on the RISC-V root; the first 1 MB holds the
+     `512 KB` L2 page-table pool and other PSRAM areas) in front of the
      **1 GB microSD** Partition 2 backing store (the slots after the PSRAM ones, up to `262,143`).
    - `backend_memory.c` copies aligned 4 KB swap pages via **RP2350 DMA
      Channel 0** (32-bit unthrottled burst, `1,024` words/page) — eliminating
@@ -874,7 +878,7 @@ At `clk_sys = 250 MHz`, the Waveshare RP2350-PiZero memory buses run at:
      locking the divider (`125.0 MHz` passes cleanly on both ARM and RISC-V!).
    - `swap_alloc_l()` in `tlb_core.c` always scans the fast PSRAM bitmap first
      (`__builtin_ctz(~word)`) and spills transparently to the microSD card only
-     when swapped-out working sets exceed the PSRAM tier (**5.5 MB** ARM, **6.5 MB** RISC-V). If a board has no PSRAM,
+     when swapped-out working sets exceed the PSRAM tier (nominal **5.5 MiB** ARM / **6.5 MiB** RISC-V; 1,400 / 1,656 usable 4 KB slots after the top bitmap). If a board has no PSRAM,
      `TLB_SWAP_TIERED` automatically falls back to SD-only swap.
    - `free` reports both tiers live (`PSRAM 5.5 MB: rd/wr | SD: rd/wr, err` on ARM, `6.5 MB` on RISC-V).
 2. **SPI1 Clock Boost (`--sd-mhz 42`, now the default, `41.66 MHz`):**
@@ -1090,7 +1094,8 @@ from `exec NAME args`).
   or flash XIP view), non-PIC `ET_REL` with supported relocations only.
   Streaming only removes code RAM staging: fallback still needs the whole
   file in RAM, globals/heap/stacks/workspace still use SRAM/PSRAM, the
-  store is 12 MB / 256 directory entries with max 48 cached apps and fixed
+  store is 12 MB / two 16 KB directory copies of 256 × 64 B slots including
+  the superblock (255 usable entries each) with max 48 cached apps and fixed
   256 KB `Cache Data`, pushed files are ≤216 KB, seeded `.lib` ≤1 MB, and
   closure is ≤15 libraries. Loads are serialized; cache misses write flash
   (Core 1 parked, up to ~81 ms/sector, typed UART can drop). The RISC-V board
@@ -1133,8 +1138,10 @@ SRAM. The OS makes the window `0x60000000`–`0x6FFFFFFF` **untouchable** in
 hardware (an MPU region on Cortex-M33, a locked PMP region on Hazard3). Every
 load or store your app makes there **traps**; the OS decodes the faulting
 instruction, finds (or creates) the page through a 2-level page table and a
-per-core software TLB, brings it into one of 32 SRAM frames (paging older
-pages out to the SD card if needed), performs the load or store, and resumes
+per-core software TLB, brings it into one of the arena's SRAM frames (up to
+97 on ARM / 86 on RISC-V when the process pool is empty, with a floor of
+16 frames / 64 KB; paging older pages out to PSRAM or the SD card if
+needed), performs the load or store, and resumes
 your app after that instruction. You write ordinary C:
 
 ```c
@@ -1388,7 +1395,7 @@ prebuilt with `--app FILE.ELF`, or simply copied to a running board with
 | `shell.sh`; `tests/rp2350-unix-mixt/mux.py`, `xfer.py`, `term.py` | host tools |
 | `run.sh` (original tree only, see 6.3) | automated ARM-root self-test |
 | `tlb_smmu/src/ports/rp2350_uos_smp.cpp`, `rp2350_uos_smp_rv.cpp` | `libtlb_smmu` ports for the two roots (`TLB_SWAP_TIERED`, `TLB_SWAP_SDCARD`, `TLB_SWAP_PSRAM`) |
-| `tlb_smmu/src/backends/backend_tiered.c` | 2-tier swap backend (PSRAM fast tier, 5.5 MB ARM / 6.5 MB RISC-V, + 1 GB microSD cold spill) |
+| `tlb_smmu/src/backends/backend_tiered.c` | 2-tier swap backend (PSRAM fast tier, nominal 5.5/6.5 MiB = 1,400/1,656 usable 4 KB slots, + 1 GB microSD cold spill) |
 | `tlb_smmu/src/backends/backend_sdcard.cpp`, `backend_sdio_pio.cpp` | microSD backends: `SPI1` (25–41.66 MHz) and native RP2350 `PIO0` 4-bit SDIO (25–41.66 MHz) |
 | µOS++ `src/rtos/os-core.cpp`, `os-thread.cpp`, `include/cmsis-plus/rtos/os-sched.h` (in `build/xpacks/@micro-os-plus/micro-os-plus-iii/`) | `cpu_online()` hot-plug and wake placement, from `patches/micro-os-plus-iii/` |
 | `mmu/docs/TLB-SMMU.md` (wider tree) | the MMU library in depth (§8.6 hetero, §8.7 two roots) |

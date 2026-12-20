@@ -69,7 +69,8 @@ headers, `main.cpp`) before copying them.
    - SRAM arena ARM 388 KB (97 frames) / RV 344 KB (86), floor 64 KB
      (16), max pool 324/280 KB; max_procs 6; guest_max_tasks 6;
      app area 512 KB; lib windows 512 KB (6×64 KB); PSRAM heap 1 MB ARM;
-     swap 5.5/6.5 MB; app store 12 MB at `0x10400000`.
+     swap nominal 5.5/6.5 MiB (1,400/1,656 usable 4 KB slots after top
+     bitmap); app store 12 MB at `0x10400000`.
    - Boot self-test counts with `--all` are quoted in README/ABSTRACT
      (~327 ARM / ~323 RISC-V, with first-boot skips varying); always
      record actual board output rather than assuming a hard count.

@@ -83,10 +83,13 @@ maps and `main.cpp` before updating docs.
 - **SRAM arena:** `frames_kb 128 + sram_pool_kb_root` = **388 KB ARM /
   344 KB RISC-V** (97/86 4 KB frames when pool empty). TLB frames can be
   lent to the process pool down to floor `frames_min_kb` 64 KB (16
-  frames); max pool **324 KB ARM / 280 KB RISC-V**. Process globals+heap
-  and main stack are separate blocks; blocks <8 KB allocate from top of
-  pool, big blocks first-fit from bottom. Native ARM big globals+heap may
-  fall back to the 1 MB PSRAM heap area; stacks stay in SRAM.
+  frames); max pool **324 KB ARM / 280 KB RISC-V**. On the cached path
+  globals are in PSRAM `Cache Data` (or library window/fixed VA), with
+  heap and main stack as separate pool blocks; on PSRAM fallback globals +
+  heap share a block and main stack is separate; without PSRAM all share
+  one block. Blocks <8 KB allocate from top of pool, big blocks first-fit
+  from bottom. ARM root big globals+heap/fallback or grown heap may fall
+  back to the 1 MB PSRAM heap area; stacks stay in SRAM.
 - **PSRAM 8 MB:** cached `0x11000000`, uncached `0x15000000`.
   - `0–512 KB`: L2 page tables (512 KB, 256 L2 tables).
   - `0x11080000` +512 KB (`app_area_kb`): last 256 KB `Cache Data`
@@ -98,9 +101,9 @@ maps and `main.cpp` before updating docs.
     globals of slot units.
   - `0x11180000` +1 MB (`psram_heap_kb`): ARM root native/guest heap
     growth fallback; RISC-V keeps it as swap.
-  - Swap tier to 8 MB: ARM uncached `0x15280000` (5.5 MB), RISC-V
-    `0x15180000` (6.5 MB); swap bitmap sized from SD card is kept in
-    PSRAM.
+  - Swap tier to 8 MB: ARM uncached `0x15280000` (5.5 MiB nominal), RISC-V
+    `0x15180000` (6.5 MiB nominal); boot-sized swap bitmap kept at top of
+    PSRAM leaves 1,400 / 1,656 usable 4 KB slots for a 1 GB card.
 - **Flash 16 MB** at `0x10000000`, XIP via 16 KB cache shared with PSRAM:
   kernel image XIP; ARM root also embeds `rv_sup` C++ runtime XIP at
   `0x103F0000` (64 KB slot, current size 0x8448); 12 MB app store
@@ -110,8 +113,9 @@ maps and `main.cpp` before updating docs.
   XIP-off sector, erases/programs via ROM; never read flash/PSRAM while
   XIP is off; sector erase can freeze board up to ~81 ms (measured) and
   drop typed UART bytes.
-- **App store:** two 16 KB directory copies + CRC superblocks, 256
-  entries of 64 B; extents 4 KB; kinds `FK_APP`, `FK_DATA`, `FK_LIBUNIT`,
+- **App store:** two 16 KB directory copies + CRC superblocks, each
+  256 × 64 B slots including slot-0 superblock (255 usable entries);
+  extents 4 KB; kinds `FK_APP`, `FK_DATA`, `FK_LIBUNIT`,
   `FK_LIBFILE`, `FK_LIBSHARE`; keys include file CRC/size/ISA/dependency units/build-id
   hash. Cached app runs XIP, one instance from flash at a time; another
   `exec` uses the PSRAM fallback. Cache hit copies initial `.data` and
