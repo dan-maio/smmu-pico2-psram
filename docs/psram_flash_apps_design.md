@@ -44,7 +44,7 @@ itself (no probe needed), and Section 12 the questions that were open.
 | VRAM (`0x60000000`) is emulated: every load / store traps (about 2 µs). It can hold data but never code. | `tlb_emulate.c`, `tlb_emulate_rv.c` |
 | `libtlb_smmu` already maps a direct ROM / flash pointer into VRAM (`TLB_MAP_DIRECT`, `TLB_SRC_DIRECT`): a fault copies the 4 KB page from the source into a frame; a clean page is dropped on eviction (only dirty pages are written back); a write to a private mapping is copy-on-write. | `posix.h`, `tlb_vma.c`, `tlb_core.c` (fill, `evict`) |
 | At the time of this design, no flash-write code existed in the project; the SRAM flash writer is now implemented (§9, steps 3–5). | `grep` |
-| `max_procs` = 4 and `guest_max_tasks` = 4 by default before step 2 (6 and 6 now) (`os_config.json`; `kMaxProcs`, `RV_MAX_TASKS`; mailbox at `0x2007F000`, 1 KB: 72 B + 80 B per task), 8 terminal channels, 16 address spaces (`TLB_MAX_SPACES`). OS-decided dynamic process admission is design only (`code-vmem-smmu.md` §3.1.3.1); `max_procs = 6` is still the compile-time default. | `os_config.json`, `main.cpp`, `guest_bridge.h`, `rv_bridge.h`, `tlb_smmu.h` |
+| `max_procs` = 0 now (optional cap; OS-decided dynamic admission up to `MAX_PROC_SLOTS = 16`, pool-allocated descriptors) and `guest_max_tasks` = 6 (dynamic guest task allocation independent of slots) (`os_config.json`; `MAX_PROCS`, `RV_MAX_TASKS`; mailbox at `0x2007F000`, 1 KB: 72 B + 80 B per task), 8 terminal channels, 16 address spaces (`TLB_MAX_SPACES`). See `code-vmem-smmu.md` §3.1.3.1/§11. | `os_config.json`, `main.cpp`, `guest_bridge.h`, `rv_bridge.h`, `tlb_smmu.h` |
 | A process's threads take their stacks from the slot (`th_stack_address`); a guest's stack top is passed in its task slot. Any address works. | `main.cpp` |
 
 ## 2.1 Flash and PSRAM at the same time
@@ -229,11 +229,11 @@ UNIX_APP_NEEDS (.stack = 8192, .heap = 32768, .thread_stack = 4096);
 A typical app today uses well under its 44 KB: HELLO places 8 KB of code
 and data and needs no heap. With its code in flash and the defaults, it
 takes about 24 KB from the pool (16 KB stack, 8 KB heap), so the 260 KB ARM
-pool (216 KB RISC-V) holds the 6 processes the table allows (8 in this
-proposal), with room left; an app that needs 100 KB of
-heap can have it, alone. The 6 remains the current compile-time default;
-OS-decided dynamic process admission is design only (`code-vmem-smmu.md`
-§3.1.3.1).
+pool (216 KB RISC-V) holds many processes (admission is OS-decided at run
+time up to `MAX_PROC_SLOTS = 16`; the `--all` self-test spawns 12
+concurrent apps on both roots, each descriptor coming from the pool), with
+room left; an app that needs 100 KB of heap can have it, alone. See
+`code-vmem-smmu.md` §3.1.3.1.
 
 # 6. Flash
 
@@ -402,7 +402,7 @@ stale or not, free space); `flash rm NAME`; `flash clear`.
 | `rp2350_uos_smp.cpp` | app area constants; `sdbench` scratch from the app area |
 | libunix | `UNIX_APP_NEEDS`, `unix_needs_t`; `sys_flash_map`, `sys_flash_mmap` |
 | `unix_abi.h` | the two calls appended; `unix_needs_t` |
-| `os_config.json` | `max_procs` and `guest_max_tasks` 8 (done at step 2: 6) |
+| `os_config.json` | `max_procs` 0 (dynamic, `MAX_PROC_SLOTS = 16`) and `guest_max_tasks` 6 (1..11, decoupled from `max_procs`) |
 | `os_config.json` | `code_arena_kb` default 0 (opt-in executable arena after the heap/library area; derived `CODE_ARENA_*`, shifts `TLB_PSRAM_SWAP_OFF` and generated `PSRAM_SWAP_MB_STR`; `code-vmem-smmu.md` §11) |
 | `rv_sup`, `arm_sup` | park on `sup_halt_req` (for `flash_op`) |
 | `os_config.json` | done: every size is a key there (`sram_pool_kb_arm`, `sram_pool_kb_riscv`, `default_heap_kb`, `app_store_mb`, `app_area_kb`, ..., including opt-in `code_arena_kb`, default `0`), `gen/os_config.h` at configure time; `app_image_kb` went at step 2 |
@@ -448,26 +448,29 @@ the board, and committed on its own.
 
 **Step 2, as implemented** (board, `--all`: ARM 145 pass / 0 fail / 0 skipped, RISC-V 141 pass / 0 fail):
 
-- **6 processes**, not 8 (decided after the first build: 8 apps of 16 KB
-  stack each did not fit the pool without PSRAM). `max_procs` 6,
-  `guest_max_tasks` 6 (mailbox 552 B); `spawn` takes up to 6 names.
-  This snapshot's six is still the current default; OS-decided dynamic
-  process admission remains design only (`code-vmem-smmu.md` §3.1.3.1).
+- **Process admission** was fixed at 6 in the first step-2 build (8 apps of
+  16 KB stack each did not fit the pool without PSRAM). It is now dynamic
+  up to `MAX_PROC_SLOTS = 16` (`max_procs` 0 optional cap), descriptors come
+  from the SRAM pool, `guest_max_tasks` 6 (mailbox 552 B) and guest tasks
+  are decoupled from process slots; the `--all` self-test spawns 12
+  concurrent apps on both roots (`code-vmem-smmu.md` §3.1.3.1/§11).
 - `os_config.json`: `app_image_kb` is gone; `default_stack_kb` 16,
   `thread_stack_kb` 4, `default_heap_kb` 8; the pool is per root,
   `sram_pool_kb_arm` 184 and `sram_pool_kb_riscv` 164 at step 2 (later
   moved to 260 / 216 in the shared arena; so the RISC-V µOS++ heap keeps
-  the rest of RAM: 53,168 B then, 44,976 B after steps 3–5, 50,992 B now). libtlb_smmu's thread binds
-  are sized from the file: `TLB_MAX_THREAD_BINDS` = `max_procs × (2 +
-  uos_threads_per_proc)` = 24 (configure refuses more than 64).
+  the rest of RAM: 53,168 B then, 44,976 B after steps 3–5, 50,992 B
+  before the 12 KB main-thread stack, 53,968 B now). libtlb_smmu's thread
+  binds are sized from the file: `TLB_MAX_THREAD_BINDS` =
+  `MAX_PROC_SLOTS × (2 + uos_threads_per_proc)` = 64 (configure refuses
+  more than 64).
 - `main.cpp`: the process table entry is bookkeeping only (2,980 B on
   ARM, 2,932 B on RISC-V at step 2; 912 / 864 B now; the threads'
   `os::rtos::thread` objects, the
   TLB space and the input ring are most of it). One allocator serves the
   PSRAM app area and the SRAM pool (`blk_area_t`: first fit, a sorted
   table of used blocks, alignment per area: 32 B for the pool; up to
-  `max_procs × 10 + 4` pool blocks: globals + heap, stack, second
-  thread's stack and 7 grown heap regions per process).
+  `MAX_PROC_SLOTS × 11 + 8` pool blocks: one descriptor, globals + heap,
+  stack, second thread's stack and 7 grown heap regions per process).
 - `exec`: the needs come from the file (`elf_needs`: the `.unix_needs`
   section by name, magic and version checked; a field left 0 takes the
   default; stacks capped at 64 KB; heap capped at the pool size; both ISAs
@@ -662,7 +665,7 @@ RISC-V 150 pass / 0 fail):
   heap area). A guest's heap grows too: `rv_sup` / `arm_sup` ask Core 0 for
   up to 4 regions (`RV_RPC_HEAP_GROW`), taken the same way.
 - Code can never run from VRAM (the opt-in executable code arena is ordinary PSRAM, outside VRAM; `code-vmem-smmu.md` §11).
-- Six processes remain the compile-time default (`max_procs = 6`); OS-decided dynamic process admission is design only (`code-vmem-smmu.md` §3.1.3.1/§11).
+- Dynamic process admission is implemented up to `MAX_PROC_SLOTS = 16` (pool descriptors, runtime library windows, decoupled guest tasks, optional `max_procs` cap default 0; `code-vmem-smmu.md` §3.1.3.1/§11).
 - The PSRAM swap sizes above are for default `code_arena_kb = 0`; enabling the opt-in code arena and its metadata reduces the swap tier.
 - The writer uses the standard 4 KB erase and 256 B program commands
   through the boot ROM, whatever the chip; its JEDEC id gives only its size.
@@ -703,7 +706,7 @@ image. Everything `flash_op` needs, the OS reads on the board itself:
 | Directory | **decided:** 256 × 64 B slots per 16 KB copy including the superblock (255 usable entries for apps and data files) |
 | Default needs of an app | **decided:** main stack 16 KB, heap 8 KB, second-thread stack 4 KB |
 | Pool size | **decided history:** 184 KB on ARM, 164 KB on RISC-V, then 204 KB and 212 KB on 18 December 2026; current as-implemented form is the shared SRAM arena 388/344 KB (97/86 frames) with a pool up to 324/280 KB (`docs/dynamic_design.md` §10.5, `os_config.json` `sram_pool_kb_*`) |
-| Max processes | **decided:** 6 (8 was proposed); still the current compile-time default, with OS-decided dynamic admission design only in `code-vmem-smmu.md` §3.1.3.1/§11 |
+| Max processes | **implementation:** dynamic up to `MAX_PROC_SLOTS = 16` (`max_procs = 0` optional cap; pool-allocated descriptors, runtime library windows and dynamic guest tasks; `code-vmem-smmu.md` §3.1.3.1/§11) |
 
 
 # Before step 2: libraries in flash, the µOS++ API, newlib (agreed design; the µOS++ API and stage A of the libraries are implemented)
@@ -766,7 +769,7 @@ API instead.
 - **Flash copies:** the slot-k copy of a library is written to the store
   the first time the library is used in slot k (the flash code cache,
   key: name + build id + ISA + slot); later uses only look it up. At most
-  `max_procs` copies of a library; the 12 MB store holds plenty.
+  one copy per live process slot (dynamic, up to `MAX_PROC_SLOTS = 16`); the 12 MB store holds plenty.
 - **Libraries that use libraries:** linked for the same slot, so their
   addresses are fixed too; the loader orders them by their imports and
   groups cycles into one unit. Later, self-contained libraries carrying
@@ -894,7 +897,7 @@ walk of at most 24 KB.
 - **Thread count.** An app may have `uos_threads_per_proc` µOS++ threads
   at once (`os_config.json`, default 2). Each process uses `2 +
   uos_threads_per_proc` of libtlb_smmu's thread binds, which the build
-  sizes to `max_procs × (2 + uos_threads_per_proc)` (24 today; configure
+  sizes to `MAX_PROC_SLOTS × (2 + uos_threads_per_proc)` (64 today; configure
   refuses more than 64). One thread more ends the app's thread with `too many
   µOS++ threads`.
 - **The app can break the OS.** Apps run privileged and µOS++ trusts its
@@ -1000,12 +1003,16 @@ Code never runs from VRAM.
   `CODE_ARENA_META_KB`; `TLB_PSRAM_SWAP_OFF` and `PSRAM_SWAP_MB_STR` are
   generated by `cmake/os-config.cmake`).
 - Code-VMEM-SMMU: optional executable code arena, runtime hooks and the
-  `UNIX_CODE_PAGED` paged-native path (`tests/rp2350-unix-mixt/paged/`:
-  page-separated `paged.c` and normal libunix `paged_main.c`, persistent
-  Flash-backed pages with SRAM staging and PSRAM `Cache Data` globals, cached
-  `code_base` reuse) are described in `code-vmem-smmu.md` (status §11);
-  general SCL page-aware/arbitrary-layout loading, PSRAM/SD code stores,
-  eviction/shootdown, guest/multi-core paging and OS-decided dynamic process
-  admission (§3.1.3.1) remain pending.
-- Order: libraries (and the µOS++ API, newlib) before step 2; step 2 must
-  keep a fixed window per slot index.
+  `UNIX_CODE_PAGED` native/guest path (`tests/rp2350-unix-mixt/paged/`:
+  page-separated `paged.c` and normal libunix `paged_main.c`, Flash-backed
+  persistent pages with per-page CRC manifests, SRAM staging, LRU
+  eviction/refill, guest `RV_RPC_CODE_FAULT` forwarding and PSRAM `Cache
+  Data` globals, cached `code_base` reuse) are described in
+  `code-vmem-smmu.md` (status §11); OS-decided dynamic process admission
+  (`MAX_PROC_SLOTS = 16`, pool descriptors, runtime library windows,
+  decoupled guest tasks; §3.1.3.1) is implemented. General SCL
+  arbitrary-layout loading, PSRAM/SD code stores and libraries inside paged
+  apps remain future work.
+- Order: libraries (and the µOS++ API, newlib) before step 2; step 2 now
+  uses dynamic process admission (pool descriptors, runtime library-window
+  bitmap, decoupled guest tasks; `code-vmem-smmu.md` §3.1.3.1).

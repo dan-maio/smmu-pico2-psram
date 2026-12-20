@@ -6,7 +6,7 @@ date: "20 December 2026"
 
 *This copy belongs to `micro-os-tlb-smmu-code-reloc-dyn`: paths are relative to that folder, and the OS is built with CMake on µOS++ IIIe SMP, fetched by `scripts/clone-deps.sh` (Section 6.1).*
 
-*Branch purpose: `micro-os-tlb-smmu-code-reloc-dyn` is a copy of `micro-os-tlb-smmu-elf-opt-dyn-share-stream_reloc` starting the Code-VMEM-SMMU implementation slice (`code-vmem-smmu.md`, §11): the portable executable-code arena core (`tlb_smmu/code_vmem.c`, header `tlb_smmu/include/tlb_smmu/code_vmem.h`, host test `tests/code-vmem/`, 127 checks), opt-in `code_arena_kb` in `os_config.json` (default `0`, off), runtime code-manager/UsageFault/illegal-instruction hooks, shell probe `codetest` (disabled message when `code_arena_kb = 0`), and the Flash-backed persistent `UNIX_CODE_PAGED` paged-native path plus fixtures `tests/rp2350-unix-mixt/paged/` (`paged.c` direct entry and `paged_main.c` normal libunix `main()`/crt0): first `exec` stream-links directly into an `FK_APP` Flash extent, later runs reuse the cached arena `code_base` span (`code_vmem_alloc_span_at`), fixed RO pages stay resident, RX page-ins stage Flash → 4 KB SRAM `s_code_stage` → cached PSRAM arena, and globals use a persistent PSRAM `Cache Data` block. General SCL page-aware loading/arbitrary layouts, PSRAM/SD code backings, eviction/shootdown, guest/multi-core paging and OS-decided dynamic process admission (`code-vmem-smmu.md` §3.1.3.1) remain pending; `max_procs = 6` remains the compile-time default.*
+*Branch purpose: `micro-os-tlb-smmu-code-reloc-dyn` is a copy of `micro-os-tlb-smmu-elf-opt-dyn-share-stream_reloc` implementing the Code-VMEM-SMMU design (`code-vmem-smmu.md`, §3.1.3.1 and §11): the portable executable-code arena core (`tlb_smmu/code_vmem.c`, header `tlb_smmu/include/tlb_smmu/code_vmem.h`, host test `tests/code-vmem/`, 164 checks), opt-in `code_arena_kb` in `os_config.json` (default `0`, off), runtime code-manager/UsageFault/illegal-instruction hooks, `codetest` and `code [info|stats|limit|evict|reset]`, and the Flash-backed persistent `UNIX_CODE_PAGED` paged path for native and guest apps plus fixtures `tests/rp2350-unix-mixt/paged/` (`paged.c` direct entry and `paged_main.c` normal libunix `main()`/crt0, both ISAs): first `exec` stream-links directly into an `FK_APP` Flash extent (`dyn-share-objhdr-v4`) with a persistent per-page CRC-32 manifest verified on page-in and by `flash check`, later runs reuse the cached arena `code_base` span (`code_vmem_alloc_span_at`), fixed RO pages stay resident/pinned, RX page-ins stage Flash → 4 KB SRAM `s_code_stage` → cached PSRAM arena, LRU eviction/refill and BUSY retry are implemented, guest traps forward via `RV_RPC_CODE_FAULT`, and globals use a persistent PSRAM `Cache Data` block. OS-decided dynamic process admission is implemented up to `MAX_PROC_SLOTS = 16`: process descriptors come from the SRAM pool, library windows (`lib_area_kb / lib_window_kb`, 8 by default) are allocated per library-using process, guest mailbox task IDs are decoupled from slots, `max_procs` is an optional cap (default 0), and `exec` returns clean errors for exhausted resources. Remaining future work: arbitrary-layout SCL page-aware loading, PSRAM/SD code backings, libraries inside paged apps and privileged-app hardware W^X (`code-vmem-smmu.md` §11).*
 
 # 1. What This Is, in One Page
 
@@ -114,7 +114,7 @@ reset the probe's internal UART ring buffer automatically on open (Section 6.5.8
 | CMake preset → build folder | `arm` → `build/arm/` | `riscv` → `build/riscv/` |
 | ELF | `rp2350-unix-lite.elf` | `rp2350-unix-mixt-rv.elf` |
 | Boot self-test with the 20 built-in apps (board, 250 MHz) | **75/75 PASS** before steps 3–5 on the then-32-frame build (`0` SD err, `32/32` frames free; current default is 128 KB = 97 frames); steps 3–5 add 3 checks that need no other app | **75/75 PASS** before steps 3–5 on the then-32-frame build (`0` SD err, `32/32` frames free; current default is 128 KB = 86 frames); the same 3 checks added |
-| Boot self-test with all 58 apps and 34 libraries, `--all` (board, 250 MHz) | **327 checks** (326 pass and 1 skipped on the first boot of an image: the SRAM pool placement, the SRAM arena shared with the TLB frames, the frame checks and the PSRAM fallback, uosapi-arm, the growing heap, the flash code cache and data files, the µOS++ API, the 20 library test apps, the RISC-V ones as guests with `rv_sup`'s C++ runtime, a C++ app's hard end) | **323 checks** (319 pass and 4 skipped (no PSRAM heap area; the first-boot cache hit): cppdemo-arm, cppeh-arm and the ARM library test apps as guests with `arm_sup`'s C++ runtime; the native RISC-V C++ apps with the kernel's; the flash code cache and data files) |
+| Boot self-test with all 58 apps and 34 libraries plus paged fixtures, `--all` at `code_arena_kb = 512` (board, 250 MHz) | **348 checks** (0 fail / 1 skipped; adds `codetest`, paged fixtures, eviction/kill/arena-full/CRC checks and dynamic 12-app admission) | **341–342 checks** (0 fail / 3–4 skipped; default-0 RISC-V `--all`: 321 pass / 4 skipped) |
 | `mux.py --test` / `test-shell.py` (board) | PASS / 44 of 44 latest (46 of 46 with `huge` seeded) | Working with the final streaming fix (user-confirmed; slow boot/tests); final full rerun not captured |
 
 Both roots share the guest mailbox at `0x2007F000` (1 KB) and the guest
@@ -129,12 +129,12 @@ The CMake images of this folder were flashed and used on the board with
 **SRAM use** (the CMake builds, `--all`). ARM root: RAM is 496 KB
 (`0x20000000`–`0x2007C000`; the top 16 KB are for the RISC-V guest
 supervisor, 8 KB, the mailbox and its stack). `.data` + `.bss` end at
-`0x200717D8`, then the 32 KB µOS++ heap (`0x200717D8`–`0x200797D8`) and
-the 8 KB stack (to `0x2007B7D8`): 2,088 B stay free. RISC-V root: RAM is 488 KB
+`0x200713B0`, then the 32 KB µOS++ heap (`0x200713B0`–`0x200793B0`) and
+the 8 KB stack (to `0x2007B3B0`): about 3.1 KB stay free. RISC-V root: RAM is 488 KB
 (`0x20000000`–`0x2007A000`; the top 24 KB are `arm_sup`, 20 KB with the C++
 runtime of ARM guests, the mailbox and its stack). `.data` + `.bss` end,
 then the irq and boot stacks (16 KB), and the rest is the
-µOS++ heap: 50,992 B (from `0x2006D8D0` to `0x2007A000`; peak use 41,600 B). The kernel code stays in
+µOS++ heap: 53,968 B (from `0x2006CD30` to `0x2007A000`; peak use 45,696 B with the 12 KB main-thread stack). The kernel code stays in
 flash on both. The apps' memory is the SRAM pool inside `.bss`: one arena with the TLB
 frames (`s_sram`, 388 KB on ARM, 344 KB on RISC-V), of which the pool may
 take all but the TLB's 64 KB floor; per process a globals + heap block and
@@ -360,22 +360,29 @@ place it in SRAM as before.
 
 The library also carries the portable code-VMEM core `tlb_smmu/code_vmem.c`
 and `tlb_smmu/include/tlb_smmu/code_vmem.h` (host test
-`make -C tests/code-vmem test`, 127 checks). Runtime code-VMEM manager,
+`make -C tests/code-vmem test`, 164 checks). Runtime code-VMEM manager,
 install/cache callbacks and ARM UsageFault / RISC-V illegal-instruction hooks
 in `tests/rp2350-unix-lite/main.cpp` (called from `rp2350_uos_smp.cpp` and
 `tlb_emulate_rv.c`), plus the `codetest` shell command, compile only when
 `CODE_ARENA_PAGES > 0`; with `code_arena_kb = 0` `codetest` prints a disabled
-message. With `code_arena_kb > 0`, `UNIX_CODE_PAGED` native apps (fixtures
+message and `code [info|stats|limit|evict|reset]` is available when enabled.
+With `code_arena_kb > 0`, `UNIX_CODE_PAGED` native and guest apps (fixtures
 `tests/rp2350-unix-mixt/paged/`: page-separated `.text`/`.rodata`, `paged.c`
-and normal libunix `paged_main.c`) stream-link on first `exec` into a
-persistent `FK_APP` Flash extent, reuse the cached arena `code_base` span on
-later runs, keep globals in a PSRAM `Cache Data` block, keep fixed RO pages
-resident and demand-page RX pages from Flash through a 4 KB SRAM staging
-buffer; exit frees the live span/backing map while the Flash entry stays
-cached (the PSRAM-backed `paged_load` remains the no-Flash fallback). General
-SCL page-aware/arbitrary-layout loading, PSRAM/SD code stores,
-eviction/shootdown, guest/multi-core forwarding and board timings are still
-pending. Design/status: `code-vmem-smmu.md` §11.
+and normal libunix `paged_main.c`, both ISAs) stream-link on first `exec`
+into a persistent `FK_APP` Flash extent (`dyn-share-objhdr-v4`) with
+per-page CRC-32 manifests verified on page-in and by `flash check`, reuse
+the cached arena `code_base` span on later runs, keep globals in a PSRAM
+`Cache Data` block, keep fixed RO pages resident/pinned and demand-page RX
+pages from Flash through a 4 KB SRAM staging buffer with LRU eviction/refill,
+BUSY retry and guest code-fault forwarding (`RV_RPC_CODE_FAULT`); exit/kill
+frees the live span/backing/descriptor while the Flash entry stays cached
+(the PSRAM-backed `paged_load` remains the no-Flash fallback). Dynamic
+process admission is implemented up to `MAX_PROC_SLOTS = 16`: descriptors
+from the SRAM pool, runtime library windows (`lib_area_kb / lib_window_kb`,
+8 by default), guest tasks decoupled from slots, optional `max_procs` cap
+(default 0). General SCL arbitrary-layout loading, PSRAM/SD code stores and
+`.lib` modules inside paged apps remain future work. Design/status:
+`code-vmem-smmu.md` §3.1.3.1/§11.
 
 ## 6.2 The everyday way: `shell.sh`
 
@@ -553,7 +560,7 @@ Prompt `rp2350-arm:/# ` (ARM root) or `rp2350-riscv:/# ` (RISC-V root), full lin
 | `echo <text>` | print the text |
 | `rx <f> <size>`, `tx <f>` | CRC32-checked file transfer (used by `xfer.py`) |
 | `exec <bin> [arg]` | start one app in the background (native or guest, decided by its header) |
-| `spawn <b1> [b2..]` | start up to 6 apps at once (`max_procs`; current compile-time default, OS-decided dynamic admission design only in `code-vmem-smmu.md` §3.1.3.1/§11) |
+| `spawn <b1> [b2..]` | start several apps at once; admission is OS-decided up to `MAX_PROC_SLOTS = 16` (`max_procs` optional cap, default 0) in `code-vmem-smmu.md` §3.1.3.1/§11 |
 | `ps` | processes: PID, ARCH, TTY, threads, affinity, ASID, state |
 | `kill <pid>`, `kill <name>`, `kill all` (several allowed) | ask apps to stop (they see `should_stop()`), then reap them |
 | `wait` | wait until all apps have finished (`Ctrl-C` aborts) |
@@ -563,7 +570,7 @@ Prompt `rp2350-arm:/# ` (ARM root) or `rp2350-riscv:/# ` (RISC-V root), full lin
 | `memstat` | per app: the most of its main stack, second thread's stack and heap it used over its runs, and what its next run gets (used + 50%, at least 1 KB more; a killed run: used + at least 2 KB first; learned in RAM, lost at reboot; `dynamic_design.md` §10) |
 | `sdbench` | live 256 KB (`64 × 4 KB`) microSD write/read + word-verify + 4 KB PSRAM benchmark (Section 6.6) |
 | `vtest` | 16 MiB `new[]`/`delete[]` + 16 MiB `.vram_bss` test of the kernel's own virtual memory |
-| `codetest` | code-arena page-in probe when `code_arena_kb > 0`; otherwise prints that the code arena is disabled (`code-vmem-smmu.md` §11). `UNIX_CODE_PAGED` apps (fixtures `tests/rp2350-unix-mixt/paged/`: `paged.c` and normal libunix `paged_main.c`, Flash-backed persistent pages, cached `code_base` reuse, SRAM staging) use the arena when enabled and fall back to the normal cache/PSRAM path when it is off |
+| `codetest`, `code [info\|stats\|limit <n>\|evict <pid> [page]\|reset]` | code-arena page-in probe and stats/LRU/diagnostics when `code_arena_kb > 0`; otherwise print disabled (`code-vmem-smmu.md` §11). `UNIX_CODE_PAGED` native/guest apps (fixtures `tests/rp2350-unix-mixt/paged/`: `paged.c` and normal libunix `paged_main.c`, Flash-backed persistent pages + CRC manifests, cached `code_base` reuse, SRAM staging, eviction/refill) use the arena when enabled and fall back to the normal cache/PSRAM path when it is off |
 | `mux on`, `mux off` | framed multi-terminal mode (used by `mux.py`) |
 | `exit` | leave the shell (the board keeps running; `--attach` again later) |
 
@@ -1401,7 +1408,7 @@ prebuilt with `--app FILE.ELF`, or simply copied to a running board with
 | OpenOCD cannot flash after a RISC-V run | Arm debug ports unavailable | rescue reset (7.1), then flash |
 | RISC-V root hangs at SD initialisation | Hazard3 cycle counter stopped (`mcountinhibit`) | fixed in the RISC-V port (cleared on both harts) |
 | `exec: '...' is not an .ELF app` | a file that is not an ELF relocatable object | rebuild it with `elf-app.mk` (`new_app.md`) |
-| `exec: all 6 process slots busy` | 6 apps already running (`max_procs`; current compile-time default, dynamic admission design only in `code-vmem-smmu.md` §3.1.3.1) | `ps`, then `kill` |
+| `exec: all 16 process descriptors busy` | all `MAX_PROC_SLOTS = 16` slots are live (or the optional `max_procs` cap is reached, or a runtime resource such as the SRAM pool/library window/guest task/code span is exhausted; the preceding message names which) | `ps`, then `kill` |
 | `exec: 'X' needs N bytes of SRAM (…); the pool's largest free block is L` | the SRAM pool is too full for this app | `ps`, then `kill`; or declare smaller needs (`new_app.md` §13) |
 | An app's thread call returns `-1` | it runs as a guest | threads exist only for native apps |
 | `tlb_sd_init` returns `-5` (`TLB_E_IO`) right after switching to `--sdio` | microSD card is still latched in SPI mode from an earlier `--spi` run (SD spec) | power-cycle the board once (unplug/replug USB or re-insert the microSD card); subsequent SDIO flashes need no power cycle |
@@ -1433,10 +1440,10 @@ prebuilt with `--app FILE.ELF`, or simply copied to a running board with
 | `tlb_smmu/src/ports/rp2350_uos_smp.cpp`, `rp2350_uos_smp_rv.cpp` | `libtlb_smmu` ports for the two roots (`TLB_SWAP_TIERED`, `TLB_SWAP_SDCARD`, `TLB_SWAP_PSRAM`) |
 | `tlb_smmu/src/backends/backend_tiered.c` | 2-tier swap backend (PSRAM fast tier, nominal 5.5/6.5 MiB = 1,400/1,656 usable 4 KB slots with default `code_arena_kb = 0`, + 1 GB microSD cold spill) |
 | `tlb_smmu/code_vmem.c`, `tlb_smmu/include/tlb_smmu/code_vmem.h` | portable executable-code arena core for the opt-in code-VMEM slice (`code-vmem-smmu.md` §11) |
-| `tests/code-vmem/` | host test of the code-VMEM core (`make -C tests/code-vmem test`, 127 checks) |
-| `tests/rp2350-unix-mixt/paged/` | `UNIX_CODE_PAGED` native fixtures (`paged.c` direct entry and `paged_main.c` normal libunix `main()`/crt0; `app_elf_paged.ld`, `Makefile`; builds `paged-{arm,riscv}.elf` and `paged-main-{arm,riscv}.elf`) |
+| `tests/code-vmem/` | host test of the code-VMEM core (`make -C tests/code-vmem test`, 164 checks) |
+| `tests/rp2350-unix-mixt/paged/` | `UNIX_CODE_PAGED` native/guest fixtures (`paged.c` direct entry and `paged_main.c` normal libunix `main()`/crt0; `app_elf_paged.ld`, `Makefile`; builds `paged-{arm,riscv}.elf` and `paged-main-{arm,riscv}.elf`) |
 | `tlb_smmu/src/tlb_emulate_rv.c`, `tlb_smmu/src/ports/rp2350_uos_smp.cpp` | RISC-V / ARM fault hooks calling the opt-in code-VMEM manager (`CODE_ARENA_PAGES > 0`) |
-| `code-vmem-smmu.md` | code-VMEM-SMMU analysis/design and implementation status (§11); Flash-backed persistent `UNIX_CODE_PAGED` path/fixtures; design-only dynamic process admission (§3.1.3.1) |
+| `code-vmem-smmu.md` | code-VMEM-SMMU analysis/design and implementation status (§11); Flash-backed persistent `UNIX_CODE_PAGED` path/fixtures (CRC, eviction, guest); dynamic process admission (§3.1.3.1) |
 | `tlb_smmu/src/backends/backend_sdcard.cpp`, `backend_sdio_pio.cpp` | microSD backends: `SPI1` (25–41.66 MHz) and native RP2350 `PIO0` 4-bit SDIO (25–41.66 MHz) |
 | µOS++ `src/rtos/os-core.cpp`, `os-thread.cpp`, `include/cmsis-plus/rtos/os-sched.h` (in `build/xpacks/@micro-os-plus/micro-os-plus-iii/`) | `cpu_online()` hot-plug and wake placement, from `patches/micro-os-plus-iii/` |
 | `mmu/docs/TLB-SMMU.md` (wider tree) | the MMU library in depth (§8.6 hetero, §8.7 two roots) |

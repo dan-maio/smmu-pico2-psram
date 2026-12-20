@@ -18,8 +18,8 @@
       "doc": "the TLB's floor in the arena: what it always keeps, however much the process pool takes (a multiple of 4, at least 32)"
     },
     "max_procs": {
-      "value": 6,
-      "doc": "processes at once: each has a table entry (900 B on ARM, 852 B on RISC-V) and takes what it needs from the SRAM pool"
+      "value": 0,
+      "doc": "optional cap on live processes; 0 = OS decides from runtime resources (descriptor, SRAM pool, library window, guest task, code arena), bounded by max_proc_slots 16"
     },
     "default_stack_kb": {
       "value": 16,
@@ -31,7 +31,7 @@
     },
     "uos_threads_per_proc": {
       "value": 2,
-      "doc": "threads an app may create through the \u00b5OS++ API (ARM root), besides its main and second threads; their stacks come from its heap. The TLB gets max_procs x (2 + this) thread binds"
+      "doc": "threads an app may create through the \u00b5OS++ API (ARM root), besides its main and second threads; their stacks come from its heap. The TLB gets MAX_PROC_SLOTS x (2 + this) = 64 thread binds"
     },
     "default_heap_kb": {
       "value": 8,
@@ -43,13 +43,13 @@
     },
     "sram_pool_kb_riscv": {
       "value": 216,
-      "doc": "RISC-V root: the same pool, smaller so that its \u00b5OS++ heap (the rest of RAM) stays about 50 KB"
+      "doc": "RISC-V root: the same pool, smaller so that its \u00b5OS++ heap (the rest of RAM, including the 12 KB main-thread stack) stays about 54 KB"
     }
   },
   "guest": {
     "guest_max_tasks": {
       "value": 6,
-      "doc": "mailbox task slots for guests on Core 1: a guest uses the one of its process slot's index, so at least max_procs; 72 + 80 per task must fit the 1 KB mailbox: at most 11"
+      "doc": "mailbox task slots for guests on Core 1: dynamically allocated per guest process, independent of the process slot index; 72 + 80 per task must fit the 1 KB mailbox: at most 11"
     }
   },
   "psram": {
@@ -71,15 +71,15 @@
     },
     "lib_window_base": {
       "value": "0x11100000",
-      "doc": "library data windows (cached alias): one per process slot, right above the app area's gap"
+      "doc": "library data window pool base (cached alias), right above the app area's gap; windows are allocated dynamically per library-using process"
     },
     "lib_window_kb": {
       "value": 64,
-      "doc": "a slot's library data window: the .data and .bss of the libraries its app uses"
+      "doc": "one dynamically allocated process library window: the .data and .bss of the libraries its app uses"
     },
     "lib_area_kb": {
       "value": 512,
-      "doc": "PSRAM kept for the windows (max_procs x lib_window_kb must fit); taken from the swap tier, which starts after it"
+      "doc": "PSRAM kept for the runtime library-window pool: must be a multiple of lib_window_kb; 512 / 64 = 8 windows, allocated only for .lib-using processes and freed at exit; taken from the swap tier, which starts after it"
     },
     "psram_heap_kb": {
       "value": 1024,

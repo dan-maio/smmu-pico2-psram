@@ -557,7 +557,8 @@ it_advance (uint32_t* xpsr)
 void
 arm_fault_handler (arm_exc_t* x)
 {
-  uint8_t  mmfsr = REG8 (SCB_CFSR);
+  uint32_t cfsr  = REG32 (SCB_CFSR);
+  uint8_t  mmfsr = (uint8_t)(cfsr & 0xFFu);
   uint32_t hfsr  = REG32 (SCB_HFSR);
   uint32_t mmfar = REG32 (SCB_MMFAR);
 
@@ -566,6 +567,19 @@ arm_fault_handler (arm_exc_t* x)
   uint32_t  fwords  = fp_ext ? 26u : 8u;
   uint32_t  sp_val  = (uint32_t)(uintptr_t)(frame + fwords)
                       + ((frame[7] & (1u << 9)) ? 4u : 0u);
+
+  /* Code-VMEM page fault (UDF 0xDE00 trap stub): ask Core 0 to page in the
+   * app's PSRAM code page, then retry the same PC if it was installed. */
+  if ((cfsr & (1u << 16)) != 0u)
+    {
+      if (arm_rpc (RV_RPC_CODE_FAULT, frame[6], 0u, 0u, 0u, NULL) == 1)
+        {
+          REG32 (SCB_CFSR) = cfsr; /* W1C: clear UNDEFINSTR */
+          if (x->kind == 1u && (hfsr & HFSR_FORCED))
+            REG32 (SCB_HFSR) = HFSR_FORCED;
+          return;
+        }
+    }
 
   if ((mmfsr & (MMFSR_DACCVIOL | MMFSR_MMARVALID))
           == (MMFSR_DACCVIOL | MMFSR_MMARVALID)

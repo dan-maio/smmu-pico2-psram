@@ -73,17 +73,19 @@ apps the same way: every app is an `.ELF`.
 All commands below run from the project folder `micro-os-tlb-smmu-code-reloc-dyn/`,
 unless a step says otherwise.
 
-This tree (`micro-os-tlb-smmu-code-reloc-dyn`) also carries the opt-in
-code-VMEM arena slice: the portable `tlb_smmu/code_vmem.c` core, host test
-`tests/code-vmem/` (127 checks), `code_arena_kb` in `os_config.json`
-(default `0`, off), runtime code-manager hooks, shell probe `codetest`
-(available only when `CODE_ARENA_PAGES > 0`; otherwise it prints a disabled
-message), and the `UNIX_CODE_PAGED` native path/fixtures
-(`tests/rp2350-unix-mixt/paged/`). With default `0` the layouts and limits
-in this guide are unchanged; see `code-vmem-smmu.md` §11 and
-`dynamic_design.md` §5.3. OS-decided dynamic process admission is design
-only (`code-vmem-smmu.md` §3.1.3.1); `max_procs = 6` remains the
-compile-time default.
+This tree (`micro-os-tlb-smmu-code-reloc-dyn`) also implements the
+code-VMEM arena: the portable `tlb_smmu/code_vmem.c` core, host test
+`tests/code-vmem/` (164 checks), `code_arena_kb` in `os_config.json`
+(default `0`, off), runtime code-manager hooks, `codetest` and `code`
+(available only when `CODE_ARENA_PAGES > 0`; otherwise they print disabled
+messages), and the `UNIX_CODE_PAGED` native/guest path/fixtures
+(`tests/rp2350-unix-mixt/paged/`: persistent Flash extent with per-page
+CRC manifests, SRAM staging, LRU eviction/refill, guest code-fault
+forwarding). With default `0` the non-paged layouts and limits in this
+guide are unchanged; see `code-vmem-smmu.md` §3.1.3.1/§11 and
+`dynamic_design.md` §5.3. OS-decided dynamic process admission is
+implemented up to `MAX_PROC_SLOTS = 16`; `max_procs` is an optional cap,
+default `0` (no cap).
 
 # 2. The rules every app follows
 
@@ -796,11 +798,12 @@ Then TPC prints `received 10/10 OK` and returns `0x2a`.
 Limits: **2 threads per process** (`kMaxThreadsPerProc = 2`): while the
 worker is active, a second `thread_create` returns `-1`; so does one when
 the SRAM pool has no block for its stack (`p->tstack`, taken at
-`thread_create`, freed at `thread_join`). **6 processes at once**
-(`max_procs`; the current compile-time default, with OS-decided dynamic
-process admission design only in `code-vmem-smmu.md` §3.1.3.1/§11).
-The `UNIX_CODE_PAGED` code-VMEM path (native single-module page-separated
-fixtures) is separate from these limits and described in §13 / `code-vmem-smmu.md` §11.
+`thread_create`, freed at `thread_join`). **Concurrent processes** are
+admitted by the OS at run time up to `MAX_PROC_SLOTS = 16` (the pool, with
+a ~0.9 KB descriptor per process, is the practical limit; `max_procs` is
+an optional cap default 0). The `UNIX_CODE_PAGED` code-VMEM path (native
+and guest single-module page-separated fixtures) is separate from these
+limits and described in §13 / `code-vmem-smmu.md` §11.
 
 ## 8.6 As a guest: no µOS++ threads
 
@@ -1146,23 +1149,28 @@ the SRAM pool, as without PSRAM, and never caches it in flash. Its code
 runs at SRAM speed, but the pool must hold the whole file while it loads,
 and it cannot use libraries. Example: `tests/rp2350-unix-mixt/insram/`.
 
-`.flags = UNIX_CODE_PAGED` opts a **native single-module** app into the
+`.flags = UNIX_CODE_PAGED` opts a **single-module native or guest** app into the
 executable code arena when `code_arena_kb > 0` (with arena off it falls
 back to the normal cache/PSRAM path). For this prototype the app must use a
-page-separated layout: executable sections before fixed non-writable
-sections, `.rodata`/unwind on 4 KB boundaries, and every function starting
-on a 4 KB boundary (`-O2 -falign-functions=4096`, since GCC ignores the flag
-at `-Os`; `tests/rp2350-unix-mixt/paged/app_elf_paged.ld` uses
-`SUBALIGN(4096)` and a kept `.rodata.paged_align` section). The first `exec`
-stream-links the linked page images directly into a persistent `FK_APP`
-Flash extent and stores the initial globals in a persistent PSRAM `Cache
-Data` block; later runs reuse the cached arena `code_base` span. RX `.text`
-pages are trap-stubbed and page in on first fetch from Flash XIP → 4 KB
-SRAM staging → cached PSRAM arena; fixed `.rodata` pages stay resident;
-exit frees the live arena span/backing map while the Flash entry stays
-cached (the older PSRAM-backed `paged_load` remains the no-Flash fallback).
-It cannot use libraries or guests yet; general SCL page-aware/arbitrary
-layouts and PSRAM/SD code stores are pending. Examples:
+page-separated layout: every function starting on a 4 KB boundary
+(`-O2 -falign-functions=4096`, since GCC ignores the flag at `-Os`;
+`tests/rp2350-unix-mixt/paged/app_elf_paged.ld` uses `SUBALIGN(4096)` and a
+kept `.rodata.paged_align` section). SCL's packed sections may mix
+executable and fixed non-writable sections in any order; fixed pages stay
+resident/pinned, a page shared by executable and fixed bytes stays
+resident, and every retained function still must not cross a page. The
+first `exec` stream-links the linked page images directly into a persistent
+`FK_APP` Flash extent (`dyn-share-objhdr-v4`) with a per-page CRC-32
+manifest (verified on every page-in and by `flash check`) and stores the
+initial globals in a persistent PSRAM `Cache Data` block; later runs reuse
+the cached arena `code_base` span. RX `.text` pages are trap-stubbed and
+page in on first fetch from Flash XIP → 4 KB SRAM staging → cached PSRAM
+arena, with LRU eviction/refill (`code limit`), BUSY retry and guest
+`RV_RPC_CODE_FAULT` forwarding; exit/kill frees the live arena
+span/backing/descriptor while the Flash entry stays cached (the older
+PSRAM-backed `paged_load` remains the no-Flash fallback). It cannot use
+libraries yet; general arbitrary-layout SCL loading and PSRAM/SD code
+stores are future work. Examples:
 `tests/rp2350-unix-mixt/paged/` (`paged.c` direct entry, `paged_main.c`
 normal libunix `main()`/crt0, `app_elf_paged.ld`, `Makefile`), run with
 `./shell.sh --root arm|riscv --app ...` as shown in README §7.5.1 and

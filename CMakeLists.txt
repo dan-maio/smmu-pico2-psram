@@ -116,13 +116,13 @@ set_target_properties (${OS_NAME} PROPERTIES SUFFIX ".elf" LINK_DEPENDS "${OS_LD
 
 target_include_directories (${OS_OBJS} PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/gen" "${LITE}")
 
-# The shell runs the ELF loader and the flash cache: the ARM root needs a
-# 16 KB main-thread stack. The RISC-V root's OS heap is small (the rest of
-# RAM), so it keeps the platform's 8 KB.
+# The shell runs the ELF loader and the flash cache: the ARM root uses a
+# 16 KB main-thread stack; the RISC-V root uses 12 KB (the streamed link,
+# page/dynamic-admission diagnostics and self-test call chain need >8 KB).
 if (CMAKE_SYSTEM_PROCESSOR STREQUAL "arm")
   set (OS_MAIN_STACK_DEF "OS_INTEGER_RTOS_MAIN_STACK_SIZE_BYTES=16384")
 else ()
-  set (OS_MAIN_STACK_DEF "OS_INTEGER_RTOS_MAIN_STACK_SIZE_BYTES=8192")
+  set (OS_MAIN_STACK_DEF "OS_INTEGER_RTOS_MAIN_STACK_SIZE_BYTES=12288")
 endif ()
 
 target_compile_definitions (

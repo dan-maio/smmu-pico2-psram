@@ -37,6 +37,13 @@ PAGED_FN (7, 128)
 __attribute__ ((aligned (4096), used)) int
 main (int argc, char** argv)
 {
+  if (argc > 1 && argv[1] != nullptr && argv[1][0] == 'w')
+    {
+      printf ("PAGED WAIT\n");
+      while (!sys_should_stop ())
+        sleep (1);
+      return 0;
+    }
   (void)argv;
   int seed = argc > 0 ? (argc & 1) : 0;
   int sum  = page_fn0 (seed) + page_fn1 (seed) + page_fn2 (seed)

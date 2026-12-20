@@ -261,13 +261,14 @@ trades speed and generality for one global code copy:
   app, and a library depending on a per-slot unit inherits per-slot addresses;
 - `thread_local` / `__thread` is not supported by the loader and would need
   per-thread storage;
-- the initial data template has to fit the 64 KB slot window minus the
+- the initial data template has to fit the 64 KB process window minus the
   528-byte header, and each marked unit consumes fixed VA space in the
   15 MB window; C++ metadata/constructors at fixed VAs also go through
   trapped accesses and guest RPCs;
 - ordinary per-slot units already share code per slot, keep globals in
-  direct PSRAM, and need at most `max_procs` copies; the 12 MB app store
-  has room, so only cold/state-light self-contained libraries benefit.
+  direct PSRAM, and need at most one copy per process slot (dynamic slots,
+  bounded by `MAX_PROC_SLOTS = 16`); the 12 MB app store has room, so only
+  cold/state-light self-contained libraries benefit.
 
 `shc` in `libs/shared/shc.c` is the C test library: a global `s_base = 7`
 and the functions `shc_sum`, `shc_bump`, `shc_addr`; `shx.c` checks its
@@ -286,9 +287,12 @@ for cold/state-light libraries, not for libc or hot state.
 - Constructors and destructors are allowed (`.init_array` /
   `.fini_array`): they run before the app's and after it.
 - The globals (`.data`, `.bss`) of the shared libraries of a slot's apps
-  must fit in the slot's library window (`lib_window_kb`, 64 KB, minus a
-  528-byte header); those of the libraries linked with an app, in the
-  app's `Cache Data` block (uncached: its SRAM pool block).
+  must fit in the process's dynamically allocated library window
+  (`lib_window_kb`, 64 KB, minus a 528-byte header); those of the libraries
+  linked with an app, in the app's `Cache Data` block (uncached: its SRAM
+  pool block). Windows come from `lib_area_kb / lib_window_kb` (8 by
+  default) only when a process actually uses `.lib` files and are freed at
+  exit; a missing window is a clean `exec` admission error.
 - The linked code of an app with its per-app libraries, and of each unit,
   is streamed into a flash extent by SCL patch 0007
   (`measure_split_set_no_init` / `load_split_set_stream_no_init`); it is no
@@ -568,11 +572,11 @@ C++ exceptions cross libraries on both ISAs:
 | Setting | Where | Value | Effect |
 |---|---|---|---|
 | `lib_window_base` | `os_config.json` | `0x11100000` | the windows' start (fixed: the swap follows them) |
-| `lib_window_kb` | `os_config.json` | 64 | one slot's window: the 528-byte header, then the globals of the slot's units (all apps of the slot), or of one uncached app's shared libraries |
-| `lib_area_kb` | `os_config.json` | 512 | PSRAM for the windows: `max_procs × lib_window_kb` must fit |
-| `code_arena_kb` | `os_config.json` | 0 (off) | optional executable code arena after the library windows/heap, taken from swap (multiple of 4, 0–4096, at most 65535 pages); its metadata (`CODE_ARENA_META_KB`: reserved 4 KB PSRAM staging slot + 16 bytes per page, rounded to 4 KB; active page-in staging is a 4 KB SRAM buffer) also comes from swap. CMake derives `CODE_ARENA_BASE`, `CODE_ARENA_PAGES`, `CODE_ARENA_STAGING_BASE`, `CODE_ARENA_DESC_BASE`, shifts `TLB_PSRAM_SWAP_OFF` / generated `PSRAM_SWAP_MB_STR`, and checks `lib_area_kb + psram_heap_kb + code_arena_kb + CODE_ARENA_META_KB <= 4096`. When enabled, native `UNIX_CODE_PAGED` single-module apps (`tests/rp2350-unix-mixt/paged/`: `paged.c` and normal libunix `paged_main.c`, Flash-backed persistent pages with SRAM staging) use the arena (they cannot use libraries yet); the older PSRAM-backed `paged_load` remains the no-Flash fallback; `codetest` probes it too. See `code-vmem-smmu.md` §11 |
+| `lib_window_kb` | `os_config.json` | 64 | one dynamically allocated process window: the 528-byte header, then the globals of the slot's units (all apps of the slot), or of one uncached app's shared libraries |
+| `lib_area_kb` | `os_config.json` | 512 | PSRAM for the window pool: must be a multiple of `lib_window_kb`; 512/64 gives 8 runtime-allocated windows, used only by processes with `.lib` files and freed at exit |
+| `code_arena_kb` | `os_config.json` | 0 (off) | optional executable code arena after the library windows/heap, taken from swap (multiple of 4, 0–4096, at most 65535 pages); its metadata (`CODE_ARENA_META_KB`: reserved 4 KB PSRAM staging slot + 16 bytes per page, rounded to 4 KB; active page-in staging is a 4 KB SRAM buffer) also comes from swap. CMake derives `CODE_ARENA_BASE`, `CODE_ARENA_PAGES`, `CODE_ARENA_STAGING_BASE`, `CODE_ARENA_DESC_BASE`, shifts `TLB_PSRAM_SWAP_OFF` / generated `PSRAM_SWAP_MB_STR`, and checks `lib_area_kb + psram_heap_kb + code_arena_kb + CODE_ARENA_META_KB <= 4096`. When enabled, native and guest `UNIX_CODE_PAGED` single-module apps (`tests/rp2350-unix-mixt/paged/`: `paged.c` and normal libunix `paged_main.c`, Flash-backed persistent pages with per-page CRC manifests, SRAM staging, LRU eviction/refill) use the arena (they cannot use libraries yet); the older PSRAM-backed `paged_load` remains the no-Flash fallback; `codetest` and `code` probe it. See `code-vmem-smmu.md` §11 |
 | `app_area_kb` | `os_config.json` | 512 | half for fallback RAM-loaded code and temporary streaming buffers (FAT cluster map, SCL sink/scratch, exidx scratch), half (`Cache Data`) for cached apps' globals |
-| `DL_EXIDX_MAX` | `cmake/os-config.cmake` | `4 × max_procs` (at least 16) | registered unwind tables: an app and its units per slot |
+| `DL_EXIDX_MAX` | `cmake/os-config.cmake` | `4 × MAX_PROC_SLOTS` (64) | registered unwind tables: an app and its units per slot |
 | `kMaxLibs` | `main.cpp` | 16 | libraries in one group (SCL `MAX_SET`; 15 found per app) |
 | library files looked at | `main.cpp` | dynamic | Root `*-arm.lib`/`*-riscv.lib` files listed into the workspace; no fixed 24-file cap |
 | `LIB_HDR_MAX` | `guest_bridge.h` | 16 | constructor entries and unwind ranges in the header |
@@ -603,10 +607,11 @@ longer stages all code or whole files in the PSRAM app area.
   flash sectors (Core 1 parked, up to ~81 ms erase). The RISC-V board was
   confirmed working with the final streaming fix (user report), with a slow
   boot self-test/test run.
-- Per-slot units: a legacy library used in 6 slots has up to 6 copies in
-  flash, one per slot, each with its own window range (the current
-  compile-time default is `max_procs = 6`; OS-decided dynamic process
-  admission is design only in `code-vmem-smmu.md` §3.1.3.1/§11).
+- Per-slot units: a legacy library used in N live slots has up to N copies
+  in flash, one per slot, each with its own window range. Process slots and
+  library windows are allocated dynamically (up to `MAX_PROC_SLOTS = 16`
+  processes, 8 windows by default from `lib_area_kb / lib_window_kb`);
+  `max_procs` is an optional cap default 0 (`code-vmem-smmu.md` §3.1.3.1).
 - Global fixed-VA libraries: one flash code copy and template for every
   slot; per process data pages live in VRAM (fixed VA), so every writable
   access traps (~2.1 µs native hit; guest trap + mailbox RPC) and touched
@@ -684,7 +689,7 @@ time, directories.
 |---|---|---|
 | 0 – 512 KB | 512 KB | L2 page tables |
 | 512 KB – 1 MB | 512 KB | app area: first 256 KB for fallback RAM-loaded code and temporary streaming buffers, last 256 KB (`Cache Data`) for the globals of cached apps and their libraries |
-| 1 MB – 1.5 MB | 512 KB (`lib_area_kb`) | library windows, `lib_window_kb` (64 KB) per slot |
+| 1 MB – 1.5 MB | 512 KB (`lib_area_kb`) | dynamic library-window pool, `lib_window_kb` (64 KB) each (8 windows by default) |
 | 1.5 MB – 2.5 MB | 1 MB (`psram_heap_kb`) | ARM root: the apps' heap area (heaps grow there when the SRAM pool is full); swap on the RISC-V root |
 | 2.5 MB – 8 MB | 5.5 MiB nominal | swap tier on the ARM root (1,400 usable slots of 4 KB after the top bitmap; with default `code_arena_kb = 0`); the RISC-V root's starts at 1.5 MB (6.5 MiB nominal, 1,656 usable slots) |
 
@@ -696,10 +701,11 @@ The swap tier starts after the library windows and the ARM root's heap area
 the 16-byte-per-page `code_page_t` metadata (`CODE_ARENA_META_KB`) are
 inserted after the heap/library area, shifting `TLB_PSRAM_SWAP_OFF` and
 reducing nominal swap; the derived size string `PSRAM_SWAP_MB_STR` follows
-`TLB_PSRAM_SWAP_OFF`. The window layout itself is still per process slot
-(`max_procs × lib_window_kb`); OS-decided dynamic process admission and
-per-process windows are design only in `code-vmem-smmu.md` §3.1.3.1/§11,
-and `max_procs = 6` remains the compile-time default.
+`TLB_PSRAM_SWAP_OFF`. The window pool is `lib_area_kb / lib_window_kb`
+(8 by default); windows are allocated per library-using process and freed
+at exit, independent of the process-slot index (`code-vmem-smmu.md`
+§3.1.3.1). Process admission is dynamic up to `MAX_PROC_SLOTS = 16`
+(`max_procs` optional cap, default 0).
 
 ## The fixtures (tests/rp2350-unix-mixt/libs)
 

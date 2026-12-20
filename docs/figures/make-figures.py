@@ -117,11 +117,11 @@ def mem_sram():
                                    "TLB frames (min 64 KB / 16 frames) + process pool",
                                    "(up to 324 KB ARM): blocks for globals,",
                                    "heap, main stack, 2nd-thread stack, rx/tx"]),
-        ("0x20068000", 40, "os", ["other .bss + s_procs[6] (912 B each)",
-                                  "tlb_g, stacks, cache/store state"]),
-        ("0x200717D8", 34, "os", ["µOS++ heap 32 KB (.heap)"]),
-        ("0x200797D8", 26, "os", ["boot stack 8 KB (.stack)"]),
-        ("0x2007B7D8", 20, "free", ["spare 2,088 B"]),
+        ("0x20068000", 40, "os", ["other .bss + s_procs[16] pointers",
+                                  "pool-allocated descriptors, tlb_g"]),
+        ("0x200713B0", 34, "os", ["µOS++ heap 32 KB (.heap)"]),
+        ("0x200793B0", 26, "os", ["boot stack 8 KB (.stack)"]),
+        ("0x2007B3B0", 20, "free", ["spare ~3.1 KB"]),
         ("0x2007C000", 34, "guest", ["rv_sup 8 KB (uses 5,688 B)"]),
         ("0x2007F000", 30, "guest", ["mailbox 1 KB + guest stack 3 KB"]),
     ]
@@ -131,15 +131,15 @@ def mem_sram():
                                    "TLB frames (min 64 KB / 16 frames) + process pool",
                                    "(up to 280 KB RISC-V): blocks for globals,",
                                    "heap, main stack, 2nd-thread stack, rx/tx"]),
-        ("0x20063000", 30, "os", ["rest of .bss + tlb_g, buffers"]),
-        ("0x200698D0", 34, "os", ["irq stack 8 KB + boot stack 8 KB"]),
-        ("0x2006D8D0", 60, "os", ["µOS++ heap ~50 KB (to 0x2007A000)"]),
+        ("0x20062000", 30, "os", ["rest of .bss + tlb_g, buffers"]),
+        ("0x20068D30", 34, "os", ["irq stack 8 KB + boot stack 8 KB"]),
+        ("0x2006CD30", 60, "os", ["µOS++ heap ~54 KB (to 0x2007A000)"]),
         ("0x2007A000", 70, "guest", ["arm_sup 20 KB (uses 19,008 B),", "mailbox 1 KB + 3 KB stack"]),
     ]
     column(s, 120, 70, 270, "ARM root", arm, "0x20080000")
     column(s, 530, 70, 270, "RISC-V root", rv, "0x20080000")
     s.text(410, 655, "The OS's code runs from flash; TLB frames and the process pool share one SRAM arena "
-           "(up to 6 processes).", 11, fill="#555")
+           "(dynamic OS-decided admission, MAX_PROC_SLOTS = 16).", 11, fill="#555")
     s.text(410, 672, "With code_arena_kb > 0, 4 KB of the arena is the SRAM s_code_stage buffer "
            "(384/340 KB at 512 KB; default 0 keeps 388/344 KB).", 11, fill="#555")
     legend(s, 150, 704, ["os", "app", "vm", "guest", "free"])
@@ -152,7 +152,7 @@ def mem_psram():
     arm = [
         ("0 KB", 50, "vm", ["L2 page tables 512 KB", "256 x 2 KB: the 256 MB window"]),
         ("512 KB", 50, "app", ["app area 512 KB (cached): 256 KB", "fallback/temp code, 256 KB Cache Data"]),
-        ("1 MB", 50, "app", ["library data windows (cached)", "64 KB x max_procs, 512 KB"]),
+        ("1 MB", 50, "app", ["library data windows (cached)", "8 x 64 KB runtime pool, 512 KB"]),
         ("1.5 MB", 60, "app", ["apps' heap area 1 MB (cached)", "heaps grow here when the", "SRAM pool is full"]),
         ("2.5 MB", 200, "vm", ["swap tier 5.5 MB (uncached, DMA)", "1,408 slots: 4 KB VRAM pages",
                                "evicted from the SRAM frames,", "before the SD card"]),
@@ -160,7 +160,7 @@ def mem_psram():
     rv = [
         ("0 KB", 50, "vm", ["L2 page tables 512 KB"]),
         ("512 KB", 50, "app", ["app area 512 KB (cached)", "the same split"]),
-        ("1 MB", 50, "app", ["library data windows (cached)", "64 KB x max_procs, 512 KB"]),
+        ("1 MB", 50, "app", ["library data windows (cached)", "8 x 64 KB runtime pool, 512 KB"]),
         ("1.5 MB", 260, "vm", ["swap tier 6.5 MB (uncached, DMA)", "1,664 slots",
                                "(no PSRAM heap area: RISC-V", "heaps stay in the SRAM pool)"]),
     ]

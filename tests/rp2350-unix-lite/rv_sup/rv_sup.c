@@ -118,6 +118,17 @@ rv_trap_handler (uint32_t* regs)
   uint32_t mepc   = regs[32];
   uint32_t mcause = regs[33];
 
+  /* Code-VMEM page fault: a guest PSRAM code page was left as trap stubs
+   * (0x0000/0x0001 illegal instruction) by the paged loader. Ask Core 0 to
+   * page it in; if loaded, return to the same PC and retry the instruction. */
+  if (mcause == 2u || mcause == 3u)
+    {
+      if (rv_rpc (RV_RPC_CODE_FAULT, mepc, 0u, 0u, 0u, NULL) == 1)
+        return;
+      rv_abort_task (regs, mcause, 0u, 0u);
+      return;
+    }
+
   /* Only emulate synchronous Load Access Fault (5) and Store/AMO Fault (7). */
   if (mcause != 5u && mcause != 7u)
     {

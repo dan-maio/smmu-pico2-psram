@@ -101,9 +101,9 @@ set_state (code_vmem_t* vm, code_page_t* page, uint8_t state)
 }
 
 static int
-write_stub_page (code_vmem_t* vm, uint32_t index)
+write_stub_page (code_vmem_t* vm, uint32_t index, uint8_t isa)
 {
-  fill_trap_pattern (vm->isa, vm->staging);
+  fill_trap_pattern (isa, vm->staging);
   const uintptr_t addr = vm->base
                          + (uintptr_t)index * (uintptr_t) CODE_VMEM_PAGE_SIZE;
   if (vm->ops.install_page (vm->ctx, addr, vm->staging, CODE_VMEM_PAGE_SIZE)
@@ -182,9 +182,11 @@ code_vmem_init (code_vmem_t* vm, uintptr_t base, uint32_t page_count,
 
 static int
 alloc_span_at (code_vmem_t* vm, uint16_t owner, uint32_t start,
-               uint32_t page_count, uint32_t backing_base,
+               uint32_t page_count, uint32_t backing_base, uint8_t isa,
                uintptr_t* out_base)
 {
+  if (isa != CODE_VMEM_ISA_ARM && isa != CODE_VMEM_ISA_RISCV)
+    return CODE_VMEM_E_INVAL;
   for (uint32_t j = 0u; j < page_count; ++j)
     if (vm->pages[start + j].state != CODE_PAGE_FREE)
       return CODE_VMEM_E_NOSPACE;
@@ -192,7 +194,7 @@ alloc_span_at (code_vmem_t* vm, uint16_t owner, uint32_t start,
   /* Fill the complete span with trap markers before exposing its base. */
   for (uint32_t j = 0u; j < page_count; ++j)
     {
-      const int rc = write_stub_page (vm, start + j);
+      const int rc = write_stub_page (vm, start + j, isa);
       if (rc != CODE_VMEM_OK)
         return rc;
     }
@@ -204,6 +206,8 @@ alloc_span_at (code_vmem_t* vm, uint16_t owner, uint32_t start,
       p->owner       = owner;
       p->span_page   = (uint16_t)j;
       p->flags       = 0u;
+      p->last_used   = 0u;
+      p->isa         = isa;
       p->reserved    = 0u;
       set_state (vm, p, CODE_PAGE_STUBBED);
     }
@@ -217,8 +221,20 @@ int
 code_vmem_alloc_span (code_vmem_t* vm, uint16_t owner, uint32_t page_count,
                       uint32_t backing_base, uintptr_t* out_base)
 {
+  if (!vm_ok (vm))
+    return CODE_VMEM_E_INVAL;
+  return code_vmem_alloc_span_isa (vm, owner, page_count, backing_base,
+                                   vm->isa, out_base);
+}
+
+int
+code_vmem_alloc_span_isa (code_vmem_t* vm, uint16_t owner, uint32_t page_count,
+                          uint32_t backing_base, uint8_t isa,
+                          uintptr_t* out_base)
+{
   if (!vm_ok (vm) || owner == 0u || page_count == 0u || out_base == NULL
-      || page_count > vm->page_count)
+      || page_count > vm->page_count
+      || (isa != CODE_VMEM_ISA_ARM && isa != CODE_VMEM_ISA_RISCV))
     return CODE_VMEM_E_INVAL;
 
   for (uint32_t i = 0u; i < vm->page_count; ++i)
@@ -247,7 +263,8 @@ code_vmem_alloc_span (code_vmem_t* vm, uint16_t owner, uint32_t page_count,
   if (!found)
     return CODE_VMEM_E_NOSPACE;
 
-  return alloc_span_at (vm, owner, start, page_count, backing_base, out_base);
+  return alloc_span_at (vm, owner, start, page_count, backing_base, isa,
+                        out_base);
 }
 
 int
@@ -255,9 +272,21 @@ code_vmem_alloc_span_at (code_vmem_t* vm, uint16_t owner, uintptr_t base,
                          uint32_t page_count, uint32_t backing_base,
                          uintptr_t* out_base)
 {
+  if (!vm_ok (vm))
+    return CODE_VMEM_E_INVAL;
+  return code_vmem_alloc_span_at_isa (vm, owner, base, page_count,
+                                      backing_base, vm->isa, out_base);
+}
+
+int
+code_vmem_alloc_span_at_isa (code_vmem_t* vm, uint16_t owner, uintptr_t base,
+                             uint32_t page_count, uint32_t backing_base,
+                             uint8_t isa, uintptr_t* out_base)
+{
   if (!vm_ok (vm) || owner == 0u || page_count == 0u || out_base == NULL
       || page_count > vm->page_count || base < vm->base
-      || (base & (CODE_VMEM_PAGE_SIZE - 1u)) != 0u)
+      || (base & (CODE_VMEM_PAGE_SIZE - 1u)) != 0u
+      || (isa != CODE_VMEM_ISA_ARM && isa != CODE_VMEM_ISA_RISCV))
     return CODE_VMEM_E_INVAL;
   const uintptr_t offset = base - vm->base;
   if (offset / CODE_VMEM_PAGE_SIZE >= vm->page_count
@@ -270,7 +299,7 @@ code_vmem_alloc_span_at (code_vmem_t* vm, uint16_t owner, uintptr_t base,
 
   return alloc_span_at (vm, owner,
                         (uint32_t) (offset / CODE_VMEM_PAGE_SIZE), page_count,
-                        backing_base, out_base);
+                        backing_base, isa, out_base);
 }
 
 int
@@ -289,8 +318,112 @@ code_vmem_mark_resident (code_vmem_t* vm, uint16_t owner,
   code_page_t* p = &vm->pages[first + span_page];
   if (p->state != CODE_PAGE_STUBBED)
     return CODE_VMEM_E_INVAL;
+  p->flags |= CODE_PAGE_FLAG_PINNED;
+  p->last_used = (uint16_t) ++vm->clock;
   set_state (vm, p, CODE_PAGE_RESIDENT);
   return CODE_VMEM_OK;
+}
+
+int
+code_vmem_set_pinned (code_vmem_t* vm, uint16_t owner, uint32_t span_page,
+                      int pinned)
+{
+  if (!vm_ok (vm) || owner == 0u)
+    return CODE_VMEM_E_INVAL;
+  uint32_t first = 0u;
+  uint32_t count = 0u;
+  const int rc   = span_lookup (vm, owner, &first, &count);
+  if (rc != CODE_VMEM_OK)
+    return rc;
+  if (span_page >= count)
+    return CODE_VMEM_E_INVAL;
+  if (pinned)
+    vm->pages[first + span_page].flags |= CODE_PAGE_FLAG_PINNED;
+  else
+    vm->pages[first + span_page].flags &= (uint8_t) ~CODE_PAGE_FLAG_PINNED;
+  return CODE_VMEM_OK;
+}
+
+int
+code_vmem_set_evict_limit (code_vmem_t* vm, uint32_t max_resident)
+{
+  if (!vm_ok (vm))
+    return CODE_VMEM_E_INVAL;
+  vm->evict_limit = max_resident;
+  return CODE_VMEM_OK;
+}
+
+static int
+evict_page_locked (code_vmem_t* vm, uint32_t idx, uint16_t owner,
+                   uint32_t span_page)
+{
+  code_page_t* p = &vm->pages[idx];
+  if (p->state != CODE_PAGE_RESIDENT)
+    return CODE_VMEM_E_NOTFOUND;
+  if ((p->flags & CODE_PAGE_FLAG_PINNED) != 0u)
+    return CODE_VMEM_E_NOTFOUND;
+  if (vm->ops.can_evict != NULL
+      && vm->ops.can_evict (vm->ctx, owner, span_page) == 0)
+    return CODE_VMEM_E_NOTFOUND;
+  const int rc = write_stub_page (vm, idx, p->isa);
+  if (rc != CODE_VMEM_OK)
+    return rc;
+  set_state (vm, p, CODE_PAGE_STUBBED);
+  p->last_used = 0u;
+  vm->evictions++;
+  return CODE_VMEM_OK;
+}
+
+int
+code_vmem_evict_page (code_vmem_t* vm, uint16_t owner, uint32_t span_page)
+{
+  if (!vm_ok (vm) || owner == 0u)
+    return CODE_VMEM_E_INVAL;
+  uint32_t first = 0u;
+  uint32_t count = 0u;
+  const int rc   = span_lookup (vm, owner, &first, &count);
+  if (rc != CODE_VMEM_OK)
+    return rc;
+  if (span_page >= count)
+    return CODE_VMEM_E_INVAL;
+  return evict_page_locked (vm, first + span_page, owner, span_page);
+}
+
+int
+code_vmem_evict_lru (code_vmem_t* vm, uint16_t owner,
+                     uint32_t protect_span_page)
+{
+  if (!vm_ok (vm) || owner == 0u)
+    return CODE_VMEM_E_INVAL;
+  uint32_t first = 0u;
+  uint32_t count = 0u;
+  int rc = span_lookup (vm, owner, &first, &count);
+  if (rc != CODE_VMEM_OK)
+    return rc;
+  int      victim = -1;
+  uint32_t oldest = 0xFFFFFFFFu;
+  for (uint32_t j = 0u; j < count; ++j)
+    {
+      if (j == protect_span_page)
+        continue;
+      const code_page_t* p = &vm->pages[first + j];
+      if (p->state != CODE_PAGE_RESIDENT
+          || (p->flags & CODE_PAGE_FLAG_PINNED) != 0u)
+        continue;
+      if (vm->ops.can_evict != NULL
+          && vm->ops.can_evict (vm->ctx, owner, j) == 0)
+        continue;
+      if (p->last_used < oldest)
+        {
+          oldest = p->last_used;
+          victim = (int) j;
+        }
+    }
+  if (victim < 0)
+    return CODE_VMEM_E_NOTFOUND;
+  rc = evict_page_locked (vm, first + (uint32_t) victim, owner,
+                          (uint32_t) victim);
+  return rc == CODE_VMEM_E_NOTFOUND ? CODE_VMEM_E_NOTFOUND : rc;
 }
 
 int
@@ -307,7 +440,12 @@ code_vmem_free_span (code_vmem_t* vm, uint16_t owner)
   /* Make sure stale code bytes cannot be executed after the owner is gone. */
   for (uint32_t j = 0u; j < count; ++j)
     {
-      const int src = write_stub_page (vm, first + j);
+      const uint8_t pisa = vm->pages[first + j].isa;
+      const int src = write_stub_page (vm, first + j,
+                                       (pisa == CODE_VMEM_ISA_ARM
+                                        || pisa == CODE_VMEM_ISA_RISCV)
+                                           ? pisa
+                                           : vm->isa);
       if (rc == CODE_VMEM_OK && src != CODE_VMEM_OK)
         rc = src;
     }
@@ -365,10 +503,12 @@ code_vmem_fault (code_vmem_t* vm, uintptr_t pc)
   switch ((code_page_state_t)page->state)
     {
     case CODE_PAGE_RESIDENT:
+      page->last_used = (uint16_t) ++vm->clock;
       return CODE_FAULT_REAL;
     case CODE_PAGE_FAULTED:
       return CODE_FAULT_FAULTED;
     case CODE_PAGE_LOADING:
+      vm->busy++;
       return CODE_FAULT_BUSY;
     case CODE_PAGE_FREE:
       return CODE_FAULT_NOT_OWNED;
@@ -394,7 +534,29 @@ code_vmem_fault (code_vmem_t* vm, uintptr_t pc)
     goto failed;
 
   set_state (vm, page, CODE_PAGE_RESIDENT);
+  page->last_used = (uint16_t) ++vm->clock;
   vm->loads++;
+  /* Optional per-owner resident window: evict oldest evictable pages back
+   * to trap stubs, never the page just loaded and never PINNED/fixed ones. */
+  if (vm->evict_limit != 0u)
+    {
+      for (;;)
+        {
+          uint32_t resident = 0u;
+          uint32_t first    = 0u;
+          uint32_t count    = 0u;
+          if (span_lookup (vm, page->owner, &first, &count) != CODE_VMEM_OK)
+            break;
+          for (uint32_t j = 0u; j < count; ++j)
+            if (vm->pages[first + j].state == CODE_PAGE_RESIDENT)
+              resident++;
+          if (resident <= vm->evict_limit)
+            break;
+          const int er = code_vmem_evict_lru (vm, page->owner, idx - first);
+          if (er != CODE_VMEM_OK)
+            break;
+        }
+    }
   return CODE_FAULT_LOADED;
 
 failed:
@@ -422,4 +584,26 @@ code_vmem_stats_get (const code_vmem_t* vm, code_vmem_stats_t* out)
   out->faults        = vm->faults;
   out->loads         = vm->loads;
   out->load_failures = vm->load_failures;
+  out->evictions     = vm->evictions;
+  out->busy          = vm->busy;
+}
+
+uint32_t
+code_vmem_crc32 (const void* data, uint32_t len)
+{
+  static const uint32_t nibble[16] = {
+    0x00000000u, 0x1DB71064u, 0x3B6E20C8u, 0x26D930ACu,
+    0x76DC4190u, 0x6B6B51F4u, 0x4DB26158u, 0x5005713Cu,
+    0xEDB88320u, 0xF00F9344u, 0xD6D6A3E8u, 0xCB61B38Cu,
+    0x9B64C2B0u, 0x86D3D2D4u, 0xA00AE278u, 0xBDBDF21Cu
+  };
+  const uint8_t* p = (const uint8_t*) data;
+  uint32_t       c = 0xFFFFFFFFu;
+  for (uint32_t i = 0u; i < len; ++i)
+    {
+      c ^= p[i];
+      c = (c >> 4) ^ nibble[c & 0x0Fu];
+      c = (c >> 4) ^ nibble[c & 0x0Fu];
+    }
+  return ~c;
 }

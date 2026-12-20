@@ -37,6 +37,11 @@ extern "C"
 #define CODE_VMEM_ISA_ARM   1u
 #define CODE_VMEM_ISA_RISCV 2u
 
+/* Page flag bit: fixed/resident metadata page that must never be evicted
+ * (for example a .rodata page whose reads do not go through the instruction
+ * fault hook). */
+#define CODE_PAGE_FLAG_PINNED 0x01u
+
 /* Return codes. */
 #define CODE_VMEM_OK        0
 #define CODE_VMEM_E_INVAL   (-1)
@@ -75,8 +80,10 @@ typedef struct
   uint16_t owner;       /* live app/code-space ID; 0 = free */
   uint16_t span_page;   /* page index inside that app's code span */
   uint8_t  state;       /* code_page_state_t */
-  uint8_t  flags;       /* reserved for dirty/pinned policy */
-  uint16_t reserved;
+  uint8_t  flags;       /* CODE_PAGE_FLAG_* */
+  uint16_t last_used;   /* LRU generation within this arena */
+  uint8_t  isa;         /* CODE_VMEM_ISA_* of the code that owns this page */
+  uint8_t  reserved;    /* keep 16-byte descriptor stride */
 } code_page_t;
 
 /* Callbacks supplied by the port/OS. */
@@ -91,6 +98,10 @@ typedef struct
   /* Optional: verify the installed page (read-back/CRC). NULL = skip. */
   int (*verify_page) (void *ctx, uintptr_t dst_addr, const void *src,
                       uint32_t len);
+  /* Optional: return non-zero when evicting this resident page of owner is
+   * safe (single-core execution, RX page, not currently executing).
+   * NULL = allow the core's conservative default (skip PINNED pages). */
+  int (*can_evict) (void *ctx, uint16_t owner, uint32_t span_page);
 } code_vmem_ops_t;
 
 typedef struct
@@ -106,6 +117,8 @@ typedef struct
   uint32_t faults;        /* page-miss traps handled for STUBBED pages */
   uint32_t loads;         /* successful page-ins */
   uint32_t load_failures; /* failed read/install/verify */
+  uint32_t evictions;     /* resident pages turned back into trap stubs */
+  uint32_t busy;          /* faults that found the page already LOADING */
 } code_vmem_stats_t;
 
 typedef struct
@@ -129,6 +142,10 @@ typedef struct
   uint32_t           faults;
   uint32_t           loads;
   uint32_t           load_failures;
+  uint32_t           evictions;
+  uint32_t           busy;
+  uint32_t           evict_limit; /* max resident pages per owner; 0 = no auto eviction */
+  uint32_t           clock;       /* monotonic LRU generation */
 } code_vmem_t;
 
 /* ARM Thumb UDF 0xDE00 repeated on every halfword; RISC-V 0x0000 (illegal
@@ -149,6 +166,13 @@ int code_vmem_alloc_span (code_vmem_t* vm, uint16_t owner,
                           uint32_t page_count, uint32_t backing_base,
                           uintptr_t* out_base);
 
+/* Same as code_vmem_alloc_span, with an explicit instruction-set trap stub
+ * for this span (a mixed-ISA system shares one arena between ARM and RISC-V
+ * code). code_vmem_alloc_span uses vm->isa. */
+int code_vmem_alloc_span_isa (code_vmem_t* vm, uint16_t owner,
+                              uint32_t page_count, uint32_t backing_base,
+                              uint8_t isa, uintptr_t* out_base);
+
 /* Admit a span at a fixed arena address (4 KB aligned, inside the arena).
  * Used when persistent page images were linked once for that code run
  * address (for example a cached Flash-backed paged app). Returns
@@ -157,11 +181,36 @@ int code_vmem_alloc_span_at (code_vmem_t* vm, uint16_t owner, uintptr_t base,
                              uint32_t page_count, uint32_t backing_base,
                              uintptr_t* out_base);
 
+/* code_vmem_alloc_span_at with an explicit per-span trap-stub ISA. */
+int code_vmem_alloc_span_at_isa (code_vmem_t* vm, uint16_t owner,
+                                 uintptr_t base, uint32_t page_count,
+                                 uint32_t backing_base, uint8_t isa,
+                                 uintptr_t* out_base);
+
 /* Mark an already-installed fixed page (for example .rodata copied into the
  * arena by the caller with install_page) as RESIDENT without a fault/load.
  * The page must be STUBBED in owner's span and is not read from backing. */
 int code_vmem_mark_resident (code_vmem_t* vm, uint16_t owner,
                              uint32_t span_page);
+
+/* Pin/unpin a page against LRU eviction (mark_resident pins by default). */
+int code_vmem_set_pinned (code_vmem_t* vm, uint16_t owner, uint32_t span_page,
+                          int pinned);
+
+/* Automatic per-owner resident-page limit: 0 disables eviction (default).
+ * When non-zero, a successful page-in evicts the least-recently-used
+ * non-pinned resident page of the same owner that passes can_evict(). */
+int code_vmem_set_evict_limit (code_vmem_t* vm, uint32_t max_resident);
+
+/* Explicitly turn one resident page back into a trap stub (returns
+ * CODE_VMEM_E_NOTFOUND if the page is not RESIDENT). */
+int code_vmem_evict_page (code_vmem_t* vm, uint16_t owner,
+                          uint32_t span_page);
+
+/* Evict the least-recently-used evictable resident page of owner (skipping
+ * protect_span_page). Returns CODE_VMEM_E_NOTFOUND if none is evictable. */
+int code_vmem_evict_lru (code_vmem_t* vm, uint16_t owner,
+                         uint32_t protect_span_page);
 
 /* Free an owner's complete span, refill it with trap stubs, and return the
  * pages to the free pool. Returns CODE_VMEM_E_NOTFOUND if owner is absent. */
@@ -178,6 +227,10 @@ int           code_vmem_span_info (const code_vmem_t* vm, uint16_t owner,
 int           code_vmem_page_state (const code_vmem_t* vm, uintptr_t pc);
 void          code_vmem_stats_get (const code_vmem_t* vm,
                                    code_vmem_stats_t* out);
+
+/* Standard CRC-32 (IEEE 802.3, polynomial 0xEDB88320) used for optional
+ * persistent page-image manifests (page checksums). */
+uint32_t code_vmem_crc32 (const void* data, uint32_t len);
 
 /* The descriptor is kept compact for PSRAM metadata (+4 KB staging). */
 #if defined(__cplusplus)

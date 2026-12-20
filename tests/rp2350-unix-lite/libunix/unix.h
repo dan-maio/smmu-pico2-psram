@@ -22,8 +22,8 @@
  * the app gets the defaults. `.flags = UNIX_CODE_IN_SRAM` asks for its
  * code in SRAM (its pool block), never in PSRAM or the flash cache;
  * `.flags = UNIX_CODE_PAGED` opts into the code-VMEM arena when
- * `code_arena_kb > 0` (native roots only, page-separated layout; see
- * `tests/rp2350-unix-mixt/paged/`). */
+ * `code_arena_kb > 0` (native or guest, single-module page-separated
+ * layout; see `tests/rp2350-unix-mixt/paged/`). */
 #define UNIX_APP_NEEDS(...)                                                    \
   _Pragma ("GCC diagnostic push")                                              \
   _Pragma ("GCC diagnostic ignored \"-Wmissing-field-initializers\"")          \

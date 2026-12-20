@@ -8,9 +8,13 @@ date: "18 December 2026"
 `micro-os-tlb-smmu-elf-opt` removed the fixed 44 KB slots: a process takes
 one block of an SRAM pool sized from what it needs. But the memory is still
 **cut into fixed parts at build time** (TLB frames, process pool, OS heap,
-PSRAM areas), and most **counts are fixed** (6 processes, 16 address spaces,
-8 terminals, 16 libraries per app, 85 VMAs, ...). A part that is full fails
-even when another part is empty.
+PSRAM areas), and most **counts were fixed** in the starting tree (6
+processes, 16 address spaces, 8 terminals, 16 libraries per app, 85 VMAs,
+...). A part that is full fails even when another part is empty. This branch
+implements the dynamic process-admission part (pool-allocated descriptors,
+runtime library-window pool, decoupled guest tasks, optional `max_procs`
+cap default 0, bounded by `MAX_PROC_SLOTS = 16`); the other dynamic items
+are marked implemented or still analysis below.
 
 A really dynamic version would have:
 
@@ -54,18 +58,18 @@ the decisions that were open at the time.
 | `.data` + hot code (+ alignment to `0x20007000`) | 28,672 B (`.data` 26,736 B) | the image |
 | `s_sram` (SRAM arena: TLB frames + process pool) | 388 KB (`0x20007000`–`0x20068000`) | `frames_kb` + `sram_pool_kb_arm` (128 + 260 KB) |
 | other `.bss` before `s_procs` (guest-proxy stack 4 KB, spin stack 2 KB, loader/scan tables) | 9,072 B | source |
-| `s_procs[6]` (process table) | 5,472 B (912 B each; the VRAM tables are in PSRAM) | `max_procs` |
+| `s_procs[16]` (process pointer table) | 64 B (descriptors ~0.9 KB each are allocated from the SRAM pool on admission and freed on reap) | `MAX_PROC_SLOTS` |
 | other `.bss` after `s_procs` (`tlb_g` 7,932 B, core1/shell stacks, SHM, cache/store state) | 24,328 B | source, `TLB_MAX_FRAMES`, `TLB_MAX_SPACES` |
-| µOS++ heap | 32 KB (peak use 27,120 B) | `unix.ld` |
+| µOS++ heap | 32 KB (peak use ~28.4 KB) | `unix.ld` |
 | boot stack | 8 KB | `unix.ld` |
-| spare | 2,088 B | |
+| spare | ~3.1 KB | |
 | top: `rv_sup` 8 KB slot (uses 5,688 B), 4 KB gap, mailbox 1 KB, guest stack 3 KB | 16 KB | `unix.ld`, `guest_bridge.h` |
 
 The swap bitmap (32 KB for a 1 GB swap, 1 bit per 4 KB) is no longer in SRAM:
 the port reserves it at the top of PSRAM at boot (§5.6). The RISC-V root is
 the same with a 216 KB pool (its `s_sram` arena is 344 KB), the µOS++ heap as
-the rest (50,992 B, peak 41,600 B), and `arm_sup` (19,008 B in a 20 KB slot)
-at the top.
+the rest (53,968 B with the 12 KB main-thread stack, peak 45,696 B over the
+`--all` self-test), and `arm_sup` (19,008 B in a 20 KB slot) at the top.
 
 **So, of about 500 KB, the big allocations are**: the shared SRAM arena
 388 / 344 KB (`frames_kb` 128 + pool 260 / 216 KB; the TLB keeps a 64 KB
@@ -79,8 +83,9 @@ floor.
 
 `0x11000000`: 512 KB L2 page tables; 512 KB app area (first 256 KB
 fallback RAM code + temporary stream buffers, last 256 KB cached globals,
-`app_area_blocks` 96); library windows 6 × 64 KB (one per process slot,
-`lib_area_kb` 512); PSRAM heap 1 MB (ARM root); then the swap tier
+`app_area_blocks` 96); library windows 8 × 64 KB in 512 KB (`lib_area_kb`,
+allocated at run time only by processes that use `.lib` files and freed at
+exit); PSRAM heap 1 MB (ARM root); then the swap tier
 (nominal 5.5 / 6.5 MiB; 1,400 / 1,656 usable 4 KB slots after the top
 32 KiB bitmap). Cached app code streams into flash (SCL patch
 0007), so the first 256 KB is not a code-size cap. Every border is a
@@ -108,12 +113,12 @@ hardware or protocol.
 | SRAM arena (`frames_kb` + pool) / OS heap | 388 KB = 128 + 260 KB (ARM), 344 KB = 128 + 216 KB (RISC-V); OS heap 32 KB ARM / ~50 KB RISC-V | P | `os_config.json`, `unix.ld` | yes (§5.1) |
 | PSRAM: L2 / app area (fallback code/temp + Cache Data) / lib windows / heap / swap | 512 K / 512 K (256 K + 256 K) / 6×64 K / 1 M / rest | P | `os_config.json` | yes (§5.2) |
 | PSRAM code arena (opt-in) | `code_arena_kb` default 0 (off) + reserved 4 KB PSRAM staging slot + 16 B/page `code_page_t` metadata (`CODE_ARENA_META_KB`), between heap/library area and swap; active page-in staging is a 4 KB SRAM buffer | P | `os_config.json`, `cmake/os-config.cmake` | yes (§5.2); `code-vmem-smmu.md` §11 |
-| processes | 6 (`max_procs`) | C | `s_procs[kMaxProcs]` | yes (§5.3) |
+| processes | dynamic, up to `MAX_PROC_SLOTS = 16` (`max_procs = 0` optional cap) | C | `s_procs[16]` pointer table + pool descriptors | implemented (§5.3) |
 | guest tasks (mailbox) | 6, at most 11 (1 KB mailbox) | C, X | `guest_bridge.h` | yes, with a mailbox in pool memory (§5.7) |
 | address spaces | 16 (`TLB_MAX_SPACES`) | C | `tlb_smmu.h` | yes: software ASIDs (§5.3) |
 | app terminals (PTYs) | 8 (`kMaxAppTtys`) | C | `main.cpp`, `mux.py` | yes: the channel is a byte (§5.3) |
 | threads per process | 2 + 2 µOS++ (`kMaxThreadsPerProc`) | A | `proc_slot_t` | yes (§5.4) |
-| thread binds in the TLB | 24 (`TLB_MAX_THREAD_BINDS` = `max_procs × (2 + uos_threads_per_proc)`) | C | ports | yes (§5.4) |
+| thread binds in the TLB | 64 (`TLB_MAX_THREAD_BINDS` = `MAX_PROC_SLOTS × (2 + uos_threads_per_proc)`) | C | ports | bounded by `MAX_PROC_SLOTS`, checked on bind |
 | libraries per app / files looked at | 16 / dynamic (`kMaxLibs`, `LIB_HDR_MAX`) | A | `main.cpp` | yes (§5.4) |
 | unwind tables per process (RISC-V) | dynamic list from the process heap (was 18) | A | `proc_slot_t::eh` | yes (§5.4, implemented) |
 | heap regions a heap may grow by | 7 (`kHeapGrowRegions`) | A | `xheap[]` | yes (§5.4) |
@@ -206,17 +211,26 @@ windows, heaps that grow, and the swap tier.
 - **Admission.** `exec` refuses only when memory is short, naming what is
   missing (as it does for the pool today).
 
-*Status (20 December 2026):* this dynamic admission is still design only.
-The `micro-os-tlb-smmu-code-reloc-dyn` slice adds the portable code-VMEM
-core (`tlb_smmu/code_vmem.c`, header
-`tlb_smmu/include/tlb_smmu/code_vmem.h`, host test `tests/code-vmem/`, 127
-checks), the opt-in `code_arena_kb` PSRAM layout (default `0`) and the
-Flash-backed persistent `UNIX_CODE_PAGED` native path (`tests/rp2350-unix-mixt/paged/`,
-`paged.c` and normal libunix `paged_main.c`) with SRAM staging, cached
-`code_base` reuse and PSRAM `Cache Data` globals; dynamic
-process/window/guest-task allocation and the admission check remain
-unimplemented in `code-vmem-smmu.md` §3.1.3.1/§11, and `max_procs = 6` is
-still the compile-time default.
+*Status (20 December 2026):* **implemented** (slice 5). Process
+descriptors (about 0.9 KB ARM / 0.85 KB RISC-V, including the dynamic slot
+state) are allocated from the SRAM pool when an app is admitted and freed
+when it is reaped; `s_procs[16]` is only the trap-safe pointer index.
+`MAX_PROC_SLOTS = 16` is the explicit interrupt-safe upper bound; the
+optional `max_procs` config key defaults to `0` (OS decides). Library data
+windows are a runtime bitmap over `lib_area_kb / lib_window_kb` (8 × 64 KB
+by default), taken only when a process actually links `.lib` files and
+released at exit; `p->lib_win` no longer equals the slot index. Guest
+mailbox task IDs are allocated independently from per-process slot IDs
+(`guest_max_tasks` no longer has to be ≥ `max_procs`). `exec` checks all
+runtime resources (descriptor, SRAM pool blocks, TLB space/thread bind,
+library window, guest task, code-arena span) and releases partial
+allocations on failure; `--all` self-tests now spawn 12 concurrent `case`
+apps on both roots. The same branch adds the complete code-VMEM slices
+(164-check host core, Flash-backed persistent `UNIX_CODE_PAGED` native and
+guest path with CRC manifests, LRU eviction/refill, `RV_RPC_CODE_FAULT`,
+diagnostics; see `code-vmem-smmu.md` §11). The remaining dynamic items
+(unified elastic SRAM/PSRAM managers, PTY/ASID counts, persisted learned
+sizes, stack guards) remain analysis as marked elsewhere in this document.
 
 ## 5.4 No fixed per-process arrays
 
@@ -246,9 +260,9 @@ process and costs nothing to an app that does not use it. The loader's
   cap; the pins table goes back to a small one on every way out of the
   link).*
 
-*Left as they are, because another side uses the same size: threads per
-process and their binds (the guests' mailbox and the TLB port's table,
-sized by the build from `max_procs`), libraries in one app's group
+*Left bounded, because another side uses the same size: threads per
+process and their binds (the guests' mailbox and the TLB port's table, now
+sized from `MAX_PROC_SLOTS` = 64 and checked on bind), libraries in one app's group
 (`LIB_HDR_MAX` = `scl::reloc`'s `MAX_SET`, the guests' library header),
 heap regions (the guest runtimes' `RT_HEAP_RGNS`), the command line
 (`unix_args_t`, the app ABI). A process-table entry is 912 B now on ARM
@@ -299,12 +313,15 @@ before the TLB starts, `tlb_init` zeroes the bitmap after.*
 (`sram_pool_kb_arm` 212 → 260, `sram_pool_kb_riscv` 164 → 212). The arena
 at that step was 388 KB on the ARM root (97 frames) and 340 KB on the
 RISC-V root (85); the pool could hold up to 324 / 276 KB then; after §5.4
-it is 324 / 280 KB (arena 388 / 344 KB, 97 / 86 frames).
+it is 324 / 280 KB (arena 388 / 344 KB, 97 / 86 frames at default 0;
+96 / 85 with a 512 KB code arena).
 
 **After §5.4** (about 2.9 KB more per root): on RISC-V 4 KB more went to
 the arena (`sram_pool_kb_riscv` 216: 344 KB, 86 frames, pool up to
-280 KB), its µOS++ heap standing at 50,992 B (peak use 41,600 B); on ARM
-2,088 B stay free above the stack.
+280 KB), its µOS++ heap standing at 53,968 B with the 12 KB main-thread
+stack (peak use 45,696 B over the `--all` self-test); on ARM
+about 3.1 KB stay free above the heap limit (the 16 KB shell stack is
+allocated from the 32 KB OS heap; RISC-V uses a 12 KB main-thread stack).
 
 ## 5.7 Guests
 
@@ -423,7 +440,8 @@ The apps of `--all`, read from their files:
 So the pool is filled by **defaults, not by need**: a small app reserves
 24 KB, of which it most likely uses a few KB (nobody measures it yet).
 The 260 KB ARM pool holds 10 of them (the 216 KB RISC-V pool 9);
-`max_procs` stops at 6.
+in the starting tree `max_procs` stopped at 6; now admission is runtime
+resource-driven up to `MAX_PROC_SLOTS = 16`.
 
 ## 10.2 Where a big app fails beside small ones
 

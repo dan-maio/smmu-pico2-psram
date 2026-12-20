@@ -46,6 +46,9 @@ typedef struct
   uint32_t     reentrant_ref;
   uintptr_t    reentrant_pc;
   code_fault_result_t reentrant_result;
+  int          deny_evict;
+  uint16_t     deny_owner;
+  uint32_t     deny_page;
 } mock_t;
 
 static int
@@ -74,6 +77,15 @@ mock_install (void* ctx, uintptr_t addr, const void* src, uint32_t len)
     return -1;
   memcpy ((void*)addr, src, len);
   return 0;
+}
+
+static int
+mock_can_evict (void* ctx, uint16_t owner, uint32_t span_page)
+{
+  mock_t* m = (mock_t*)ctx;
+  if (m->deny_evict && m->deny_owner == owner && m->deny_page == span_page)
+    return 0;
+  return 1;
 }
 
 static int
@@ -113,7 +125,7 @@ mock_init (code_vmem_t* vm, mock_t* m, uint32_t pages, uint8_t isa,
 {
   mock_reset (m, vm);
   code_vmem_ops_t ops = { mock_read, mock_install,
-                         with_verify ? mock_verify : NULL };
+                         with_verify ? mock_verify : NULL, mock_can_evict };
   return code_vmem_init (vm, (uintptr_t)g_arena, pages, g_pages, isa,
                          g_staging, &ops, m);
 }
@@ -153,7 +165,7 @@ test_init_and_alloc (void)
 {
   code_vmem_t vm;
   mock_t      m;
-  code_vmem_ops_t ops = { mock_read, mock_install, mock_verify };
+  code_vmem_ops_t ops = { mock_read, mock_install, mock_verify, NULL };
   memset (&vm, 0, sizeof vm);
   CHECK (code_vmem_init (NULL, (uintptr_t)g_arena, 4u, g_pages,
                          CODE_VMEM_ISA_ARM, g_staging, &ops, &m)
@@ -553,6 +565,112 @@ test_riscv (void)
   check_invariant (&vm, "RISC-V end");
 }
 
+static void
+test_eviction_lru_and_crc (void)
+{
+  code_vmem_t vm;
+  mock_t      m;
+  CHECK (mock_init (&vm, &m, 16u, CODE_VMEM_ISA_ARM, 1) == CODE_VMEM_OK,
+         "init for eviction test");
+  uintptr_t base = 0u;
+  CHECK (code_vmem_alloc_span (&vm, 81u, 4u, 900u, &base) == CODE_VMEM_OK,
+         "alloc app 81 for eviction");
+  CHECK (code_vmem_mark_resident (&vm, 81u, 0u) == CODE_VMEM_OK,
+         "pin fixed page 0");
+  CHECK (code_vmem_set_evict_limit (&vm, 2u) == CODE_VMEM_OK,
+         "set resident limit 2");
+  CHECK (code_vmem_fault (&vm, base + 1u * CODE_VMEM_PAGE_SIZE)
+             == CODE_FAULT_LOADED,
+         "load page 1 (pinned + 1 = limit 2)");
+  CHECK (code_vmem_fault (&vm, base + 2u * CODE_VMEM_PAGE_SIZE)
+             == CODE_FAULT_LOADED,
+         "load page 2 evicts LRU page 1");
+  CHECK (code_vmem_page_state (&vm, base + 1u * CODE_VMEM_PAGE_SIZE)
+             == CODE_PAGE_STUBBED,
+         "LRU page 1 became a trap stub");
+  CHECK (code_vmem_page_state (&vm, base + 2u * CODE_VMEM_PAGE_SIZE)
+             == CODE_PAGE_RESIDENT,
+         "new page 2 is resident");
+  CHECK (code_vmem_page_state (&vm, base) == CODE_PAGE_RESIDENT,
+         "pinned fixed page 0 was not evicted");
+  CHECK (code_vmem_fault (&vm, base + 1u * CODE_VMEM_PAGE_SIZE)
+             == CODE_FAULT_LOADED,
+         "evicted page refills on next fault");
+  CHECK (code_vmem_evict_page (&vm, 81u, 0u) == CODE_VMEM_E_NOTFOUND,
+         "explicit eviction skips pinned page");
+  CHECK (code_vmem_set_pinned (&vm, 81u, 0u, 0) == CODE_VMEM_OK,
+         "unpin fixed page");
+  CHECK (code_vmem_set_evict_limit (&vm, 0u) == CODE_VMEM_OK,
+         "disable automatic eviction");
+  m.deny_evict = 1;
+  m.deny_owner = 81u;
+  m.deny_page  = 0u;
+  CHECK (code_vmem_evict_page (&vm, 81u, 0u) == CODE_VMEM_E_NOTFOUND,
+         "can_evict callback blocks eviction of an active page");
+  m.deny_evict = 0;
+  CHECK (code_vmem_evict_page (&vm, 81u, 0u) == CODE_VMEM_OK,
+         "explicit eviction stubs unpinned page");
+  CHECK (code_vmem_evict_page (&vm, 81u, 0u) == CODE_VMEM_E_NOTFOUND,
+         "second explicit eviction is not found");
+  code_vmem_stats_t s;
+  code_vmem_stats_get (&vm, &s);
+  CHECK (s.evictions >= 3u && s.busy == 0u, "eviction stats");
+  check_invariant (&vm, "eviction end");
+  CHECK (code_vmem_free_span (&vm, 81u) == CODE_VMEM_OK, "free app 81");
+
+  unsigned char vec[10] = "123456789";
+  CHECK (code_vmem_crc32 (vec, 9u) == 0xCBF43926u, "CRC-32 known vector");
+  unsigned char z[4] = { 0u, 0u, 0u, 0u };
+  CHECK (code_vmem_crc32 (z, 4u) == 0x2144DF1Cu, "CRC-32 four zero bytes");
+  CHECK (code_vmem_crc32 (z, 0u) == 0u, "CRC-32 empty buffer is 0");
+}
+
+static void
+test_mixed_isa_spans (void)
+{
+  code_vmem_t vm;
+  mock_t      m;
+  CHECK (mock_init (&vm, &m, 16u, CODE_VMEM_ISA_ARM, 1) == CODE_VMEM_OK,
+         "init mixed-ISA arena");
+  uintptr_t a = 0u, b = 0u;
+  CHECK (code_vmem_alloc_span_isa (&vm, 91u, 2u, 100u, CODE_VMEM_ISA_ARM,
+                                   &a)
+             == CODE_VMEM_OK,
+         "alloc ARM span in ARM-arena");
+  check_arm_stubs (a, 2u, "ARM span filled with Thumb UDF stubs");
+  CHECK (code_vmem_alloc_span_isa (&vm, 92u, 2u, 200u, CODE_VMEM_ISA_RISCV,
+                                   &b)
+             == CODE_VMEM_OK,
+         "alloc RISC-V span in the same arena");
+  const uint8_t* rp = (const uint8_t*)b;
+  int            rz = 1;
+  for (uint32_t i = 0u; i < 2u * CODE_VMEM_PAGE_SIZE; ++i)
+    if (rp[i] != 0u)
+      {
+        rz = 0;
+        break;
+      }
+  CHECK (rz, "RISC-V span filled with 0x0000 illegal-instruction stubs");
+  CHECK (code_vmem_fault (&vm, b + 7u) == CODE_FAULT_LOADED,
+         "RISC-V page faults independently of ARM span");
+  CHECK (code_vmem_evict_page (&vm, 92u, 0u) == CODE_VMEM_OK,
+         "evict RISC-V page");
+  CHECK (rp[0] == 0u && rp[1] == 0u,
+         "evicted RISC-V page restored to 0x0000 stub");
+  CHECK (code_vmem_evict_page (&vm, 91u, 0u) == CODE_VMEM_E_NOTFOUND,
+         "stubbed ARM page is not evictable");
+  CHECK (code_vmem_alloc_span_isa (&vm, 93u, 1u, 300u, 99u, &a)
+             == CODE_VMEM_E_INVAL,
+         "invalid ISA rejected");
+  CHECK (code_vmem_free_span (&vm, 92u) == CODE_VMEM_OK,
+         "free RISC-V span fills its own stub ISA");
+  CHECK (rz, "freed span still 0x0000");
+  CHECK (code_vmem_free_span (&vm, 91u) == CODE_VMEM_OK,
+         "free ARM span");
+  check_arm_stubs (a, 2u, "freed ARM span left as Thumb UDF stubs");
+  check_invariant (&vm, "mixed ISA end");
+}
+
 int
 main (void)
 {
@@ -571,7 +689,9 @@ main (void)
   test_reentrant_busy ();
   test_fixed_span ();
   test_mark_resident ();
+  test_eviction_lru_and_crc ();
   test_riscv ();
+  test_mixed_isa_spans ();
 
   free (g_backing);
   printf ("code-vmem host test: %u checks, %u failed\n", g_checks, g_failed);

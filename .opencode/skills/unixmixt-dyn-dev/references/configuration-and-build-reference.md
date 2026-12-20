@@ -53,21 +53,21 @@ editing the JSON triggers reconfigure. Missing/non-numeric values fail.
 |---|---:|---|
 | `sram.frames_kb` | `128` | nominal 4 KB page frames of TLB in shared SRAM arena |
 | `sram.frames_min_kb` | `64` | TLB floor in arena (16 frames), kept when pool borrows |
-| `sram.max_procs` | `6` | process slots / table entries (up to 11 limited by guest mailbox max) |
+| `sram.max_procs` | `0` | optional compatibility cap on concurrent processes; `0` = OS-decided dynamic admission up to `MAX_PROC_SLOTS = 16` (descriptors from the SRAM pool) |
 | `sram.default_stack_kb` | `16` | default main-thread stack |
 | `sram.thread_stack_kb` | `4` | default second-thread stack, allocated at create |
 | `sram.uos_threads_per_proc` | `2` | extra µOS++ API threads allowed (ARM root); stacks from heap |
 | `sram.default_heap_kb` | `8` | default initial heap |
 | `sram.sram_pool_kb_arm` | `260` | ARM root nominal pool contribution to SRAM arena |
 | `sram.sram_pool_kb_riscv` | `216` | RISC-V root nominal pool contribution (rest of RAM stays µOS++ heap) |
-| `guest.guest_max_tasks` | `6` | mailbox guest tasks, `max_procs..11` (1 KB mailbox) |
+| `guest.guest_max_tasks` | `6` | mailbox guest tasks 1..11 (1 KB mailbox), allocated dynamically independent of process slots |
 | `psram.app_area_base` | `"0x11080000"` | PSRAM app area base (cached alias) |
 | `psram.app_area_kb` | `512` | app area size; last 256 KB cached apps' globals (`Cache Data`), first 256 KB fallback RAM code/temp stream buffers (cached code streams to flash) |
 | `psram.app_area_align` | `32` | block alignment (power of 2, ≥8) |
 | `psram.app_area_blocks` | `96` | app-area block table entries |
 | `psram.lib_window_base` | `"0x11100000"` | fixed library-window base (must equal `0x11100000`) |
-| `psram.lib_window_kb` | `64` | one slot's library data window; header 528 B + globals |
-| `psram.lib_area_kb` | `512` | total library-window PSRAM; must fit `max_procs×lib_window_kb`, ≤4096 |
+| `psram.lib_window_kb` | `64` | one dynamically allocated process library window; header 528 B + globals |
+| `psram.lib_area_kb` | `512` | library-window pool size: multiple of `lib_window_kb`, ≤4096; 512/64 = 8 runtime-allocated windows, used only by library-using processes and freed at exit |
 | `psram.psram_heap_kb` | `1024` | ARM root PSRAM heap area (`PSRAM_HEAP_ROOT_KB`; 0 on RISC-V); taken from swap |
 | `psram.code_arena_kb` | `0` | opt-in executable code arena size (multiple of 4, 0..4096, ≤65535 pages); 0 = off (default) keeps existing layout/swap; >0 inserts arena + reserved 4 KB PSRAM staging slot (active staging is 4 KB SRAM) + 16 B/page metadata after heap/library area, shifting `TLB_PSRAM_SWAP_OFF`/swap |
 | `flash.flash_base` | `"0x10000000"` | XIP flash base |
@@ -78,9 +78,11 @@ editing the JSON triggers reconfigure. Missing/non-numeric values fail.
 ### Derived and checked values (`cmake/os-config.cmake`)
 
 - `CFG_SRAM_POOL_KB` = ARM/RISC-V pool key; `SRAM_POOL_KB` emitted.
-- `CFG_TLB_MAX_THREAD_BINDS = max_procs × (2 + uos_threads_per_proc)`
-  (currently 6×4 = 24, must ≤64); emitted as `TLB_MAX_THREAD_BINDS`.
-- `CFG_DL_EXIDX_MAX = max(16, 4 × max_procs)` (currently 24); passed by
+- `MAX_PROC_SLOTS = 16` emitted as the explicit trap-safe process-slot bound.
+- `CFG_TLB_MAX_THREAD_BINDS = MAX_PROC_SLOTS × (2 + uos_threads_per_proc)`
+  (currently 16×4 = 64, must ≤64); emitted as `TLB_MAX_THREAD_BINDS` and
+  checked on bind.
+- `CFG_DL_EXIDX_MAX = 4 × MAX_PROC_SLOTS` (currently 64); passed by
   `CMakeLists.txt` as `DL_EXIDX_MAX` compile definition.
 - `PSRAM_HEAP_BASE = LIB_WINDOW_BASE + LIB_AREA_KB*1024` =
   `0x11180000` currently; `PSRAM_HEAP_ROOT_KB` = 1024 ARM / 0 RISC-V;
@@ -102,15 +104,16 @@ editing the JSON triggers reconfigure. Missing/non-numeric values fail.
   which reduces `kArenaBytes` by 4 KB when `CODE_ARENA_PAGES > 0` (ARM
   384 KB/96 frames and RISC-V 340 KB/85 frames at `code_arena_kb=512`;
   default 0 keeps 388/344 KB and 97/86 frames).
-- Validation checks include: `max_procs ≥1`; `guest_max_tasks 1..11` and
-  `≥max_procs`; `frames_kb` multiple 4, 4..2048 (`TLB_MAX_FRAMES 512`);
+- Validation checks include: `max_procs` 0..16 (0 = dynamic);
+  `guest_max_tasks` 1..11 (independent of `max_procs`); `frames_kb`
+  multiple 4, 4..2048 (`TLB_MAX_FRAMES 512`);
   `frames_min_kb` multiple 4, 32..frames_kb; stacks 1..64 KB; thread-bind
   product ≤64; each pool multiple of 4 KB and ≥
   `default_stack_kb+default_heap_kb+thread_stack_kb`; app area inside
   `0x11080000..0x110FFFFF`, ≥320 KB, aligned; `app_area_align` power of 2
   ≥8; `app_area_blocks ≥2`; `lib_window_base == 0x11100000`;
-  `lib_window_kb` multiple 4 ≥4; `lib_area_kb` multiple 4 ≤4096 and
-  ≥`max_procs×lib_window_kb`; `psram_heap_kb` multiple 4;
+  `lib_window_kb` multiple 4 ≥4; `lib_area_kb` multiple of `lib_window_kb`,
+  ≤4096 and ≥ one window; `psram_heap_kb` multiple 4;
   `code_arena_kb` multiple 4, 0..4096, ≤65535 pages; combined
   `lib_area_kb + psram_heap_kb + code_arena_kb + CODE_ARENA_META_KB ≤4096`;
   app store 4 KB aligned inside flash.
@@ -124,28 +127,29 @@ editing the JSON triggers reconfigure. Missing/non-numeric values fail.
   with default `code_arena_kb=0`, which keeps the 5.5/6.5 MiB nominal swap
   and all addresses below; setting `code_arena_kb > 0` shifts swap and
   compiles the optional runtime code-VMEM integration):
-  - ARM root: RAM ends `0x2007C000`; `.bss` ends `0x200717D8`; µOS++
-    heap `.heap` `0x200717D8` +`0x8000` (32 KB), boot stack `0x200797D8`
-    +`0x2000` to `0x2007B7D8` (2,088 B spare to `0x2007C000`); `rv_sup`
+  - ARM root: RAM ends `0x2007C000`; `.bss` ends `0x200713B0`; µOS++
+    heap `.heap` `0x200713B0` +`0x8000` (32 KB), boot stack `0x200793B0`
+    +`0x2000` to `0x2007B3B0` (~3,152 B spare to `0x2007C000`); `rv_sup`
     8 KB at `0x2007C000`; mailbox `0x2007F000`; stack top `0x20080000`;
-    `__flash_image_end = 0x1021d558`; `.rv_sup_xip` at `0x103F0000`
-    size `0x8448` (33,864 B), `rv_sup.bin` 5,688 B,
-    `rv_sup_xip.bin` 33,864 B.
+    current `--all` image `__flash_image_end = 0x10264EC4` (at 512 KB
+    arena; default 0 slightly smaller); `.rv_sup_xip` at `0x103F0000`
+    (33,864 B), `rv_sup.bin` 5,688 B.
   - RISC-V root: RAM ends `0x2007A000`; `arm_sup` 20 KB at
-    `0x2007A000` (`arm_sup.bin` 19,008 B); µOS++ heap from
-    `0x2006D8D0` to limit `0x2007A000` (50,992 B); `__flash_image_end =
-    0x1022fb20`.
+    `0x2007A000` (`arm_sup.bin` 19,008 B); 12 KB OS main-thread stack from
+    the heap; µOS++ heap from `0x2006CD30` to limit `0x2007A000`
+    (53,968 B; peak 45,696 B over `--all`); `__flash_image_end =
+    0x10277C30` at 512 KB arena.
   - Seeded files `--all`: `SEED_NAPPS = 92` = 58 `.elf` (20 built-in +
     18 standalone examples + 20 library test apps) + 34 `.lib` (17 per
     ISA).
-    The boot self-test count depends on selection: with `--all`, README
-    quotes ARM ~327 checks / RISC-V ~323 checks (counts marked
-    first-boot skips vary); always record actual board output instead of
-    guessing. Host gate is 42/42; optional `huge` fixture (>300 KB code,
-    >500 KB file) is built separately and added with `--app`, not in
-    `--all`. `test-shell.py` default checks cover shell/FAT32, apps,
-    `shm_cpp`, and shared-library tests; `--mat` adds 3 long solvers (run
-    manually for exact count if needed).
+    The boot self-test count depends on selection: at `code_arena_kb = 512`
+    with paged fixtures seeded, `--all` reported ARM 348 pass / 0 fail /
+    1 skipped and RISC-V 341–342 pass / 0 fail / 3–4 skipped; default 0
+    RISC-V `--all` reported 321 pass / 0 fail / 4 skipped. Always record
+    actual board output. Host gates: `tests/code-vmem` 164/164,
+    `tests/rp2350-unix-mixt/host` 42/42. `--test` shell suite passed 52/52
+    on RISC-V (19/19 mux). Optional `huge` fixture is built separately and
+    added with `--app`, not in `--all`.
 
 ## 4. CMake options (`CMakeLists.txt`)
 
@@ -166,7 +170,7 @@ No `BOARD_PROFILE`, `PICO2_NO_PSRAM`, `FRAMES_KB`/`APP_IMAGE_KB` options
 Kernel compile definitions: `HW_BUILD`, `OS_NCPU=2`,
 `OS_USE_SMP_SCHEDULER=1`, `INTERACTIVE_SHELL`,
 `TLB_PSRAM_SWAP_OFF`, `TLB_MAX_THREAD_BINDS`, `DL_EXIDX_MAX`,
-`OS_INTEGER_RTOS_MAIN_STACK_SIZE_BYTES` (16 KB ARM root / 8 KB RISC-V),
+`OS_INTEGER_RTOS_MAIN_STACK_SIZE_BYTES` (16 KB ARM root / 12 KB RISC-V),
 `EXTRA_DEFS`. Generated `gen/os_config.h` also emits `CODE_ARENA_BASE`,
 `CODE_ARENA_PAGES`, `CODE_ARENA_META_KB`, `CODE_ARENA_STAGING_BASE`,
 `CODE_ARENA_DESC_BASE` and `PSRAM_SWAP_MB_STR`; runtime code-VMEM
@@ -216,10 +220,10 @@ ELF/toolchain flags:
 | `cmake/gen-uos-exports.py` | generates sorted µOS++ export table (`g_uos_exports[]`) for ARM native apps |
 | `cmake/gen-lib-loc.py` | localize-symbol lists for library builds (used by standalone/CMake? check when editing) |
 | `tlb_smmu/CMakeLists.txt` | `tlb-smmu::tlb-smmu` INTERFACE: `code_vmem.c`, core/vma/shm/backends/flash/ports + ARM/RV specific files |
-| `tlb_smmu/code_vmem.c`, `tlb_smmu/include/tlb_smmu/code_vmem.h` | portable code-VMEM core (arena/spans, trap stubs, page-fault state machine); note `code_vmem.c` is at `tlb_smmu/`, not `tlb_smmu/src/` |
-| `tests/rp2350-unix-lite/main.cpp` | OS: boot/seeds, shell/PTY/mux, process/arena/pool, loader/flash store, guest switch/proxy, syscalls, self-test; when `CODE_ARENA_PAGES > 0` also code-VMEM manager/callbacks, Flash-backed persistent `UNIX_CODE_PAGED` path (stream-link into `FK_APP` extent, cached `code_base` reuse via `code_vmem_alloc_span_at`, globals in PSRAM `Cache Data`, fixed RO resident, RX page-in through 4 KB SRAM `s_code_stage`, live span/backing free on exit, PSRAM `paged_load` fallback), `tlb_usagefault_hook` (ARM), `tlb_code_fault_rv` (RISC-V), `codetest` |
-| `tests/rp2350-unix-mixt/paged/` | `UNIX_CODE_PAGED` native fixtures (`paged.c` direct entry and `paged_main.c` normal libunix `main()`/crt0; `app_elf_paged.ld`, `Makefile`; builds `paged-{arm,riscv}.elf` and `paged-main-{arm,riscv}.elf`) for page-separated apps |
-| `tests/code-vmem/` | portable code-VMEM host unit test (`make -C tests/code-vmem test`, 127 checks incl. `code_vmem_alloc_span_at`) |
+| `tlb_smmu/code_vmem.c`, `tlb_smmu/include/tlb_smmu/code_vmem.h` | portable code-VMEM core (arena/spans, per-span ISA trap stubs, page-fault state machine, LRU eviction/pinning/can_evict, CRC-32); note `code_vmem.c` is at `tlb_smmu/`, not `tlb_smmu/src/` |
+| `tests/rp2350-unix-lite/main.cpp` | OS: boot/seeds, shell/PTY/mux, dynamic process admission (MAX_PROC_SLOTS=16, pool descriptors, runtime library windows, decoupled guest tasks), process/arena/pool, loader/flash store, guest switch/proxy, syscalls, self-test; when `CODE_ARENA_PAGES > 0` also code-VMEM manager/callbacks, Flash-backed persistent `UNIX_CODE_PAGED` native/guest path (`dyn-share-objhdr-v4`, per-page CRC manifests, cached `code_base`, SRAM `s_code_stage`, fixed RO pinned, LRU eviction/refill, BUSY retry, guest `RV_RPC_CODE_FAULT`, kill/exit cleanup, PSRAM `paged_load` fallback), `tlb_usagefault_hook` (ARM), `tlb_code_fault_rv` (RISC-V), `codetest` and `code [info\|stats\|limit\|evict\|reset]` |
+| `tests/rp2350-unix-mixt/paged/` | `UNIX_CODE_PAGED` native/guest fixtures (`paged.c` direct entry and `paged_main.c` normal libunix `main()`/crt0 with optional `wait` mode; `app_elf_paged.ld`, `Makefile`; builds `paged-{arm,riscv}.elf` and `paged-main-{arm,riscv}.elf`) for page-separated apps |
+| `tests/code-vmem/` | portable code-VMEM host unit test (`make -C tests/code-vmem test`, 164 checks incl. fixed spans, LRU/pin/can_evict, mixed ISA, CRC) |
 | `tlb_smmu/src/tlb_emulate_rv.c` | RISC-V trap emulation; calls `tlb_code_fault_rv` before handling an illegal-instruction/guest trap |
 | `tests/rp2350-unix-lite/fat32.cpp/.h` | FAT32 partition 1 driver (LFN ≤63 chars) |
 | `tests/rp2350-unix-lite/unix.ld`, `root-rv/unix_rv.ld` | memory maps/asserts |
@@ -326,7 +330,9 @@ less.
   historical design text; look for the *as implemented* / *Implemented*
   annotations for current behavior. `code-vmem-smmu.md` is root design +
   §11 implementation status; its §3.1.3.1 dynamic process admission is
-  design only (current code keeps compile-time `max_procs = 6`).
+  implemented (`MAX_PROC_SLOTS = 16`, `max_procs = 0` optional cap,
+  descriptors from the SRAM pool, runtime library windows, decoupled guest
+  tasks).
 - `shell.sh` header says 18 built-in apps (current 20); treat the build
   list and generated seed arrays as authoritative.
 - Always trust current `os_config.json`, CMake files, maps, `main.cpp`,
