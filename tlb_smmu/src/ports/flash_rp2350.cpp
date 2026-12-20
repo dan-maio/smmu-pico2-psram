@@ -13,7 +13,7 @@
  *   (our clock's divider) and M1; IRQ back.
  *
  * Between exit_xip and the re-entry nothing may come from flash or PSRAM:
- * these functions live in .data.ramfunc (SRAM on both linker scripts),
+ * these functions live in .text.ramfunc (SRAM on both linker scripts),
  * call only the ROM, the stub copy and inline code, and keep their state
  * in SRAM. The caller keeps the other core away from flash/PSRAM.
  */
@@ -22,7 +22,7 @@
 
 #include <cstdint>
 
-#define RAMFUNC __attribute__ ((noinline, section (".data.ramfunc"), used))
+#define RAMFUNC __attribute__ ((noinline, section (".text.ramfunc"), used))
 #define RAMDATA __attribute__ ((section (".data.ramfunc.d")))
 
 namespace
