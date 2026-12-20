@@ -25,14 +25,17 @@ test bookkeeping). Read `unixmixt-dyn-dev` first for build/config rules.
 - `PIC.md` — shared-code PIC constraints/two-version analysis; do not
   switch the loader to PIC/Scl static as a side effect.
 - `code-vmem-smmu.md` — root code-VMEM analysis/design + §11 implementation
-  status; opt-in `code_arena_kb` (default 0) has a portable core
-  `tlb_smmu/code_vmem.c` + `tlb_smmu/include/tlb_smmu/code_vmem.h`, 191-check
-  host test `tests/code-vmem`, runtime hooks/`codetest`/`code`, and the
-  `UNIX_CODE_PAGED` single-module native/guest path/fixtures
-  (`tests/rp2350-unix-mixt/paged/`: page-separated `paged.c` and normal
-  libunix `paged_main.c`, persistent Flash-backed page images with per-page
-  CRC manifests, cached `code_base` reuse, SRAM staging, LRU
-  eviction/refill, guest `RV_RPC_CODE_FAULT`, PSRAM `Cache Data` globals);
+  status; current `os_config.json` sets `code_arena_kb = 512` (0 disables)
+  and has a portable core `tlb_smmu/code_vmem.c` +
+  `tlb_smmu/include/tlb_smmu/code_vmem.h`, 191-check host test
+  `tests/code-vmem` (incl. overlay remap), runtime hooks/`codetest`/`code`,
+  and the `UNIX_CODE_PAGED` single-module native/guest path/fixtures
+  (`tests/rp2350-unix-mixt/paged/`: page-separated `paged.c`, normal libunix
+  `paged_main.c`, Level-2A base `overlay_main.c` + read-only `overlay_a.c`/
+  `overlay_b.c`, persistent Flash-backed page images with per-page CRC
+  manifests, cached `code_base` reuse, SRAM staging, LRU eviction/refill,
+  guest `RV_RPC_CODE_FAULT`, `RV_RPC_OVERLAY_LOAD = 31`,
+  `sys_overlay_load`/`code_vmem_remap_pages`, PSRAM `Cache Data` globals);
   dynamic OS-decided process admission (`MAX_PROC_SLOTS = 16`, `max_procs`
   optional cap default 0) is implemented. Remaining future work: general
   arbitrary-layout SCL page-aware loading, PSRAM/SD code stores, libraries
@@ -133,16 +136,26 @@ Reference sources in the tree:
      current gaps/pool/app area/store.
    - `UNIX_CODE_IN_SRAM` forces full app into one SRAM block, never
      cached and cannot use libraries; use for SRAM-speed checks.
+   - Paged/overlay apps are opt-in (`UNIX_CODE_PAGED`/`UNIX_CODE_OVERLAY`)
+     and use the page-separated fixture Makefile
+     (`tests/rp2350-unix-mixt/paged/`): a paged parent reserves
+     `.overlay_pages` trailing arena pages as a fixed window; overlay ELFs
+     export `overlay_entry`, are self-contained read-only code/rodata (no
+     `.data`/`.bss`, no `.lib` imports), and all link for the same window.
+     Load with `sys_overlay_load(name)`/`sys->overlay_load`; old overlay
+     pointers become invalid after switching. Build all ten fixture ELFs
+     with `make -C tests/rp2350-unix-mixt/paged all` and seed with `--app`
+     (not in the 92-file default `--all`).
    - Big working sets belong in VRAM (`mmap`, `sys_vmalloc`,
      `.vram_bss`) and copies are bulk `sys_vread`/`sys_vwrite`; direct
      PSRAM globals/heap are allowed (cached alias, slower, shares XIP
      cache). Keep local arrays/stacks modest and declare `.stack` /
      `.thread_stack` for deep paths; no automatic stack-overflow trap.
-   - `code_arena_kb` in `os_config.json` defaults to `0`, keeping the
-     baseline PSRAM layout, 5.5/6.5 MiB nominal swap and all current app
-     placement/addresses valid; when >0 it carves an executable arena +
-     metadata from the swap tier and enables `UNIX_CODE_PAGED` paged apps
-     plus the runtime `codetest`/`code` shell commands (compiled only when
+   - `code_arena_kb` in current `os_config.json` is `512` (`0` disables),
+     carving an executable arena + metadata from the swap tier (128 × 4 KB
+     pages at 512; shifts PSRAM swap and shrinks the shared SRAM arena by
+     4 KB) and enabling `UNIX_CODE_PAGED` paged apps, Level-2A overlays and
+     the runtime `codetest`/`code` shell commands (compiled only when
      `CODE_ARENA_PAGES > 0`). Process admission is OS-decided dynamically up
      to `MAX_PROC_SLOTS = 16` (`max_procs = 0` optional cap, pool descriptors,
      runtime library windows, decoupled guest tasks; `code-vmem-smmu.md`
@@ -224,7 +237,9 @@ Reference sources in the tree:
 1. **Host gate:** `make -C tests/rp2350-unix-mixt/host test` (must
    compile with warnings and pass markers; add new app/library to host
    Makefile/run_host_tests.py if created). For code-VMEM core changes also
-   run `make -C tests/code-vmem test` (191 checks).
+   run `make -C tests/code-vmem test` (191 checks incl. overlay remap) and
+   `make -C tests/rp2350-unix-mixt/paged all` for the ten paged/overlay
+   fixtures.
 2. **Both target roots build:**
    ```sh
    cmake --preset arm && cmake --build --preset arm -j4
@@ -250,7 +265,11 @@ Reference sources in the tree:
 8. **Board (user-run unless explicitly authorized):** provide
    `./shell.sh --root arm --test`, `./shell.sh --root riscv --test`, or
    `--mux` + `exec app.elf`; close other serial readers; focus pane in
-   `--mux` for key input; when explicitly authorized run and report actual output/logs, otherwise don't claim board pass without user output.
+   `--mux` for key input; when explicitly authorized run and report actual
+   output/logs, otherwise don't claim board pass without user output. For
+   paged+overlay coverage seed all ten fixture ELFs with repeated
+   `--app /abs/.../paged/<name>.elf`; with `code_arena_kb = 512`,
+   `test-shell.py` reports 54/54 (52/52 with only four paged fixtures).
 
 ## 6. Known traps
 
@@ -278,3 +297,10 @@ Reference sources in the tree:
 - Host gate compiles every fixture as `.so`; target-only constructs must
   be under `#ifndef __linux__`, and host `sys_flash_map` reads files from
   current run directory (e.g. `FMAP.DAT`).
+- Paged apps need page-separated layout (`-O2 -falign-functions=4096
+  -ffunction-sections`, page-aligned `.rodata`) and no `.lib` imports;
+  overlays additionally must be read-only/self-contained (no
+  `.data`/`.bss`, no `.lib`), linked for the parent's reserved
+  `.overlay_pages` window, and old overlay pointers are invalid after
+  `sys_overlay_load` switches the window; `span_pages + overlay_pages`
+  must fit `CODE_ARENA_PAGES` (128 at 512 KB).

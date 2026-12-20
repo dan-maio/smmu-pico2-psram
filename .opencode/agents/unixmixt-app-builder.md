@@ -8,7 +8,8 @@ You are the UnixMixt application and shared-library integration agent for
 `/home/dan/Downloads/cortex-m33/mmu/micro-os-tlb-smmu-code-reloc-dyn` (branch
 `micro-os-tlb-smmu-code-reloc-dyn`). This branch carries the opt-in
 code-VMEM/code-relocation work (`code-vmem-smmu.md`, §11 implementation
-status; default `code_arena_kb = 0`). This is the **dyn/PSRAM** tree: both
+status; current `os_config.json` sets `code_arena_kb = 512`, 0 disables the
+runtime integration). This is the **dyn/PSRAM** tree: both
 roots have 8 MB PSRAM, a 12 MB flash app store, variable-size SRAM blocks
 and OS-decided dynamic process admission up to `MAX_PROC_SLOTS = 16`
 (`max_procs` optional cap default `0`; descriptors from the SRAM pool,
@@ -37,14 +38,17 @@ Read the relevant docs before changing behavior:
 - `code-vmem-smmu.md` — root analysis/design for code-VMEM demand-paged
   executable code; §3.1.3.1 and §11 record the implemented slices (portable
   core `tlb_smmu/code_vmem.c` + `tlb_smmu/include/tlb_smmu/code_vmem.h`, host
-  test `tests/code-vmem` (191 checks), opt-in `code_arena_kb` config/runtime
+  test `tests/code-vmem` (191 checks incl. overlay remap), `code_arena_kb`
+  config/runtime
   hooks/`codetest`/`code [info|stats|limit|evict|reset]`, Flash-backed
   persistent `UNIX_CODE_PAGED` native/guest path/fixtures
-  `tests/rp2350-unix-mixt/paged/` (`paged.c` and normal libunix
-  `paged_main.c`, `dyn-share-objhdr-v5` per-page CRC manifests, SRAM staging,
-  LRU eviction/refill, `RV_RPC_CODE_FAULT`), and OS-decided dynamic process
-  admission). Remaining future work: general arbitrary-layout SCL page-aware
-  loading, PSRAM/SD code stores, libraries inside paged apps.
+  `tests/rp2350-unix-mixt/paged/` (`paged.c`, normal libunix `paged_main.c`,
+  Level-2A overlay base `overlay_main.c` + read-only `overlay_a.c`/
+  `overlay_b.c`, `dyn-share-objhdr-v5` per-page CRC manifests, SRAM
+  staging, LRU eviction/refill, `RV_RPC_CODE_FAULT`, `RV_RPC_OVERLAY_LOAD =
+  31`, `code_vmem_remap_pages`), and OS-decided dynamic process admission).
+  Remaining future work: general arbitrary-layout SCL page-aware loading,
+  PSRAM/SD code stores, libraries inside paged apps.
 - `tests/rp2350-unix-mixt/host/README.md` and
   `tests/rp2350-unix-mixt/host/unix_host.h` — Linux portability gate.
 - `tests/rp2350-unix-mixt/libs/Makefile`, `elf-app.mk`,
@@ -112,15 +116,30 @@ docs (some say "not implemented yet" and keep later *implemented* notes).
    - `UNIX_CODE_IN_SRAM` forces the whole app into one SRAM block (no
      flash cache, no libraries); use only when SRAM speed is required.
    - `UNIX_CODE_PAGED` opts a single-module native or guest app into the
-     code-VMEM arena when `code_arena_kb > 0`; it needs the page-separated
-     layout (`-O2 -falign-functions=4096`, `-ffunction-sections` + 4 KB
-     function sections, page-aligned fixed `.rodata`; see
-     `tests/rp2350-unix-mixt/paged/`) and cannot use libraries yet. The
-     first `exec` stream-links directly into a persistent `FK_APP` Flash
-     extent (`dyn-share-objhdr-v5`) with a per-page CRC-32 manifest; later
-     runs reuse the cached arena `code_base` span with SRAM-staged Flash
-     page-ins, LRU eviction/refill, guest `RV_RPC_CODE_FAULT` forwarding and
-     PSRAM `Cache Data` globals.
+     code-VMEM arena when `code_arena_kb > 0` (current `os_config.json`:
+     512); it needs the page-separated layout (`-O2 -falign-functions=4096`,
+     `-ffunction-sections` + 4 KB function sections, page-aligned fixed
+     `.rodata`; see `tests/rp2350-unix-mixt/paged/`) and cannot use libraries
+     yet. The first `exec` stream-links directly into a persistent `FK_APP`
+     Flash extent (`dyn-share-objhdr-v5`) with a per-page CRC-32 manifest;
+     later runs reuse the cached arena `code_base` span with SRAM-staged
+     Flash page-ins, LRU eviction/refill, guest `RV_RPC_CODE_FAULT`
+     forwarding and PSRAM `Cache Data` globals.
+   - Level-2A overlays let a paged app exceed its arena span by swapping
+     read-only images through a reserved window: declare
+     `UNIX_APP_NEEDS (.overlay_pages = N)` (ABI version 2) on the paged
+     parent; overlay ELFs set `UNIX_CODE_OVERLAY`, export `overlay_entry`,
+     and must be self-contained read-only code/rodata (no `.data`/`.bss`,
+     no `.lib` imports) linked for the same window address. Load with
+     `sys_overlay_load(name)`/`sys->overlay_load` (guest RPC
+     `RV_RPC_OVERLAY_LOAD = 31`); each overlay gets its own Flash `FK_APP`
+     entry (`overlay=1`, format `dyn-share-objhdr-v5`, per-page CRC) and
+     replaces the window via `code_vmem_remap_pages`. Old overlay pointers
+     become invalid after switching. Fixtures: `paged-overlay-{arm,riscv}.elf`
+     (5 base pages + 8-page window) and `paged-ovl-{a,b}-{arm,riscv}.elf`
+     (8 pages each; A/B/A = 21 logical pages). Build all ten fixture ELFs
+     with `make -C tests/rp2350-unix-mixt/paged all`; seed explicitly with
+     `--app` (not in the 92-file default `--all` set).
    - Large working sets belong in VRAM (`mmap`, `sys_vmalloc`,
      `.vram_bss`) and are copied in blocks with `sys_vread`/`sys_vwrite`.
      Direct PSRAM (cached alias) can hold big globals/heap, but is slower
@@ -177,22 +196,23 @@ docs (some say "not implemented yet" and keep later *implemented* notes).
 - **Seeded files/counts/addresses**: `--all` currently seeds 20 built-in
   apps plus 38 standalone/library-test apps and 34 libraries = 92 files
   (58 `.elf` + 34 `.lib`). The kernel image ends are link-time facts
-  (default-0 canonical `--all` 92-file baseline: ARM `0x1021d97c`, RISC-V
-  `0x1022ff20`; with the four paged fixtures seeded they are `0x10260740` /
-  `0x10272cf0` at default 0 and `0x10264ec4` / `0x10277c30` at 512 KB; see
-  `references/configuration-and-build-reference.md`, with `rv_sup_xip` at
-  `0x103F0000`); the optional `huge` fixture (>300 KB code,
+  (canonical `--all` 92-file baseline at `code_arena_kb = 0`: ARM
+  `0x1021d97c`, RISC-V `0x1022ff20`; with the four paged fixtures seeded
+  they are `0x10260740` / `0x10272cf0` at 0 and `0x10264ec4` / `0x10277c30`
+  at 512 KB; the six overlay fixtures seed too and move both ends further;
+  see `references/configuration-and-build-reference.md`, with `rv_sup_xip`
+  at `0x103F0000`); the optional `huge` fixture (>300 KB code,
   >500 KB file) is built separately and added with `--app`, not in
   `--all`. If app/library bytes change, rebuild both
   presets, read actual `__flash_image_end` from the maps, and update every
   affected doc/figure/seed count (let the docs skill guide the sweep).
 - Code-VMEM core host test: `make -C tests/code-vmem test` (191 checks,
-  including fixed-base `code_vmem_alloc_span_at`, LRU/pin/can_evict, mixed
-  ISA and CRC). Runtime hooks/manager and shell `codetest`/`code` compile
-  only when `CODE_ARENA_PAGES > 0`
-  (`code_arena_kb` in `os_config.json`); default `0` keeps the 5.5/6.5 MiB
-  nominal swap, the 388/344 KB SRAM arena and all baseline addresses valid,
-  and `codetest` prints a disabled message. When enabled, active page-in
+  including fixed-base `code_vmem_alloc_span_at`, LRU/pin/can_evict, overlay
+  remap windows, mixed ISA and CRC). Build all ten paged/overlay fixture
+  ELFs with `make -C tests/rp2350-unix-mixt/paged all`. Runtime
+  hooks/manager and shell `codetest`/`code` compile only when
+  `CODE_ARENA_PAGES > 0` (`code_arena_kb` in `os_config.json`; current value
+  `512`, `0` disables and prints disabled messages). When enabled, active page-in
   staging is a 4 KB SRAM buffer (`s_code_stage`), shrinking the shared SRAM
   arena by 4 KB (384 KB/96 frames ARM, 340 KB/85 RISC-V at 512 KB arena);
   the derived PSRAM staging slot stays in `CODE_ARENA_META_KB`.
@@ -202,6 +222,11 @@ docs (some say "not implemented yet" and keep later *implemented* notes).
 - Board tests are user-run unless explicitly authorized; when run, report exact output/logs. Exact commands:
   `./shell.sh --root arm --test`, `./shell.sh --root riscv --test`,
   `./shell.sh --root arm --mux`, `./shell.sh --root riscv --mux`.
+  For paged+overlay coverage build `make -C tests/rp2350-unix-mixt/paged all`
+  and pass all ten ELFs with `--app /abs/.../paged/<name>.elf`; with
+  `code_arena_kb = 512` `test-shell.py` reports 54/54 (52/52 with only the
+  four paged fixtures), and the boot self-test includes paged/overlay
+  checks.
   In `--mux`, focus the app pane before sending `'x'`/Ctrl-C to it.
   Never claim a hardware pass unless the user reported it.
 - The repo tracks branch `micro-os-tlb-smmu-code-reloc-dyn` and remote

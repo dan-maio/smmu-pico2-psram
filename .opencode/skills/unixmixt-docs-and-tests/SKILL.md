@@ -7,9 +7,10 @@ description: "Keep RP2350-UnixMixt dyn documentation, figures, PDFs, seed/app/li
 
 Repository:
 `/home/dan/Downloads/cortex-m33/mmu/micro-os-tlb-smmu-code-reloc-dyn`
-(branch `micro-os-tlb-smmu-code-reloc-dyn`; current work is the opt-in
-code-VMEM slices 1–6 in `code-vmem-smmu.md` §11, default
-`code_arena_kb = 0`). For OS/app changes also load
+(branch `micro-os-tlb-smmu-code-reloc-dyn`; current work is code-VMEM
+slices 1–6 + Level-2A overlays in `code-vmem-smmu.md` §11; current
+`os_config.json` sets `code_arena_kb = 512`, 0 disables). For OS/app
+changes also load
 `unixmixt-dyn-dev` (and `unixmixt-portable-app` for apps/libraries).
 
 ## 1. Documentation map
@@ -30,7 +31,7 @@ via `docs/build-pdf.sh`):
 | `docs/libraries.md` | `.lib` build/rules, shared units, flash store, newlib, PSRAM, fixtures/tests |
 | `docs/dynamic_design.md` | Dynamic SRAM/PSRAM/count analysis; paragraphs marked *Implemented/implemented* reflect current code (including dynamic process admission §5.3, descriptors/windows/guest tasks); §10.5 has latest implemented sizes/learning/arena/guest growth |
 | `PIC.md` | Shared-library PIC/GOT/PLT/`scl::static` analysis and ARM/RISC-V two-version strategies |
-| `code-vmem-smmu.md` | Root analysis/design for code-VMEM demand-paged executable code; §11 implementation status (portable core, 191-check host test, opt-in `code_arena_kb`/metadata/swap shift, runtime hooks + `codetest`/`code`, Flash-backed native/guest `UNIX_CODE_PAGED` with CRC manifests, LRU eviction/refill, `RV_RPC_CODE_FAULT`; §3.1.3.1 dynamic process admission implemented up to `MAX_PROC_SLOTS = 16`) |
+| `code-vmem-smmu.md` | Root analysis/design for code-VMEM demand-paged executable code; §11 implementation status (portable core, 191-check host test incl. overlay remap, `code_arena_kb`/metadata/swap shift, runtime hooks + `codetest`/`code`, Flash-backed native/guest `UNIX_CODE_PAGED` with CRC manifests, LRU eviction/refill, `RV_RPC_CODE_FAULT`, Level-2A overlays `UNIX_CODE_OVERLAY`/`.overlay_pages`/`sys_overlay_load`/`RV_RPC_OVERLAY_LOAD = 31`/`code_vmem_remap_pages` + overlay `FK_APP` entries/fixtures; §3.1.3.1 dynamic process admission implemented up to `MAX_PROC_SLOTS = 16`) |
 | `example.md`, `execution_steps.md` | Worked examples, memory/address explanations, build/flash/setup steps |
 | `tests/rp2350-unix-mixt/host/README.md` | Host portability gate and shim rules |
 | `tests/rp2350-unix-mixt/shm_cpp/README.md` | C++ SHM pair example |
@@ -54,8 +55,10 @@ headers, `main.cpp`) before copying them.
    `build/<root>/gen/os_config.h` / `CFG_*` (pools, stacks, app area,
    library windows, heap, code arena, flash/app store; `PSRAM_SWAP_MB_STR`
    is generated from the swap offset).
-2. Build both roots with the intended configuration (the committed default for
-   docs is `code_arena_kb = 0`, `APPS=all`, no `EXTRA_APPS`), then read actual:
+2. Build both roots with the intended configuration (verify current
+   `os_config.json`: `code_arena_kb = 512`; `0` disables the arena/runtime,
+   `APPS=all`, no `EXTRA_APPS`; record which config each baseline uses),
+   then read actual:
    - `__flash_image_end` from linker maps:
      `build/arm/rp2350-unix-lite.map`,
      `build/riscv/rp2350-unix-mixt-rv.map`;
@@ -68,12 +71,15 @@ headers, `main.cpp`) before copying them.
 3. Current baseline (verified 19 Dec 2026):
    - 20 built-in apps; 18 standalone examples; 20 library test apps;
      34 libraries (17 per ISA); `--all` seeds **58 `.elf` + 34 `.lib` =
-     92 files** (`SEED_NAPPS 92u`); paged fixtures are added with `--app`
-     (96 files when all four are seeded).
-   - Default-0 canonical `--all` 92-file baseline: ARM image end
-     `0x1021d97c`; RISC-V `0x1022ff20`. Adding the four paged fixtures gives
-     `0x10260740` / `0x10272cf0` at default 0 and `0x10264ec4` / `0x10277c30`
-     at 512 KB arena (rebuild and read maps after changes).
+     92 files** (`SEED_NAPPS 92u`); paged/overlay fixtures are added with
+     `--app` (96 files with the four base paged fixtures; 102 files with
+     all ten paged+overlay fixtures including `paged-overlay-*` and
+     `paged-ovl-{a,b}-*`).
+   - Canonical `--all` 92-file baseline at `code_arena_kb = 0`: ARM image
+     end `0x1021d97c`; RISC-V `0x1022ff20`. Adding the four paged fixtures
+     gives `0x10260740` / `0x10272cf0` at 0 and `0x10264ec4` / `0x10277c30`
+     at 512 KB arena; the six overlay fixtures seed too and move both ends
+     further (rebuild and read maps after changes).
      `rv_sup_xip` at `0x103F0000` size `0x8448` (33,864 B); `rv_sup.bin`
      5,688 B; `arm_sup.bin` 19,008 B.
    - SRAM arena ARM 388 KB (97 frames) / RV 344 KB (86), floor 64 KB
@@ -85,27 +91,28 @@ headers, `main.cpp`) before copying them.
      `DL_EXIDX_MAX = 64`; app area 512 KB; lib windows 512 KB (8 × 64 KB
      runtime pool); PSRAM heap 1 MB ARM; swap nominal 5.5/6.5 MiB
      (1,400/1,656 usable 4 KB slots after top bitmap) with default
-     `code_arena_kb = 0` (arena/meta + reserved 4 KB PSRAM staging slot
-     when >0 shifts swap; active page-in staging is 4 KB SRAM
+     `code_arena_kb = 512` in current JSON (arena/meta + reserved 4 KB
+     PSRAM staging slot shifts swap; active page-in staging is 4 KB SRAM
      `s_code_stage`, shrinking the shared SRAM arena by 4 KB; at 512 KB
-     ARM 384 KB/96 frames, RISC-V 340 KB/85); app store 12 MB at
-     `0x10400000`.
-   - Current memory facts: ARM default-0 `.bss` ends `0x2007116c`, heap
+     ARM 384 KB/96 frames, RISC-V 340 KB/85; with 0: ARM 388 KB/97,
+     RISC-V 344 KB/86); app store 12 MB at `0x10400000`.
+   - Current memory facts (at 512 KB arena): ARM `.bss` ends `0x2007116c`, heap
      `.heap` `0x20071170`–`0x20079170`, boot stack 8 KB to `0x2007b170`
      (~3.7 KB spare to `0x2007c000`); RISC-V heap `0x2006cd30`–`0x2007a000`
      = 53,968 B (12 KB main-thread stack from it; peak 45,696 B over
      `--all`).
    - Board boot self-test with `--all` at 512 KB arena + paged fixtures:
      ARM 348 pass / 0 fail / 1 skipped; RISC-V 341–342 pass / 0 fail /
-     3–4 skipped (default-0 RISC-V `--all`: 321 pass / 0 fail / 4 skipped).
+     3–4 skipped (with arena 0 RISC-V `--all`: 321 pass / 0 fail / 4 skipped).
      Always record actual board output.
    - Host gate currently 42 checks (includes the `huge` fixture); the
      portable code-VMEM core host test is `make -C tests/code-vmem test`
-     (191 checks). Run and report actual summary lines.
+     (191 checks incl. overlay remap). Run and report actual summary lines.
    - `test-shell.py` covers shell/FAT32, apps, `shm_cpp` pair, shared
-     libraries, paged fixtures + LRU limit + paged-kill checks (52/52 with
-     paged fixtures); `--mat` adds 3 long solvers; exact count printed in
-     summary.
+     libraries, paged fixtures + LRU limit + paged-kill checks, overlay
+     A/B/A switching and cached reload (52/52 with four paged fixtures;
+     54/54 with all ten paged+overlay fixtures seeded via `--app`); `--mat`
+     adds 3 long solvers; exact count printed in summary.
 4. Do not silently change counts/paths in only one file: grep old values
    and update all affected docs, figure script, generated figures/PDFs.
 
@@ -186,6 +193,7 @@ cmake --preset riscv && cmake --build --preset riscv -j4
   XV-Link/CMSIS-DAP UART.
 - Build/flash/run:
   ```sh
+  make -C tests/rp2350-unix-mixt/paged all  # four paged + six overlay ELFs
   ./shell.sh --root arm --mux
   ./shell.sh --root riscv --mux
   ./shell.sh --root arm --test      # build+flash+Test 1/2 and 2/2
@@ -194,14 +202,20 @@ cmake --preset riscv && cmake --build --preset riscv -j4
   ./shell.sh --push file.elf        # serial copy, no reflash
   ./shell.sh --cmd "free"
   ```
+  Add the paged/overlay fixture ELFs with repeated
+  `--app /abs/.../paged/<name>.elf` so they are seeded on the card (not in
+  `--all`); with all ten `test-shell.py` reports 54/54 (52/52 with four
+  base paged fixtures). The boot self-test covers paged/overlay runs when
+  the arena is enabled.
 - `--test` = `mux.py --test` (windows per app, dynamic exec/kill, SHM
   `ipc0` at `0x6ff00000`, headless `/XXX.TXT`, keyboard `case`, free
-  `N/N` 97/97 ARM or 86/86 RISC-V, SD errors 0) then `test-shell.py`
-  (shell/FAT32, hello/wait, smp kill, prod+cons, `shm_cpp` pair/timeout,
-  vtest, ps/free, line editing, 14 shared-library/multi-library app runs
-  (including `shx`) plus the concurrent `cb` + `shx` pair for both ISAs;
-  `--mat` adds 3
-  long solvers).
+  `N/N` 96/96 ARM or 85/85 RISC-V at current `code_arena_kb = 512`; 97/86
+  with arena 0; SD errors 0) then `test-shell.py` (shell/FAT32, hello/wait,
+  smp kill, prod+cons, `shm_cpp` pair/timeout, vtest, ps/free, line
+  editing, 14 shared-library/multi-library app runs (including `shx`) plus
+  the concurrent `cb` + `shx` pair for both ISAs; with fixtures also paged
+  fixture runs, `code limit` LRU eviction/refill, paged kill cleanup and
+  overlay A/B/A switching/cached reload; `--mat` adds 3 long solvers).
 - `shell.sh --test` automation can lose typed input during flash erase;
   do not type during cache fill/park (up to ~81 ms sector erase measured).
 - In `--mux`, panes have independent scrollback (PgUp/PgDn/wheel) and
