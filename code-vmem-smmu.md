@@ -500,6 +500,101 @@ Changes to existing config/port code:
   12–16 KB SRAM; for larger arenas, put descriptors in cached PSRAM and
   keep a small LRU/active cache in SRAM.
 
+### 3.1.3.1 Dynamic app admission: do not make `max_procs = 6` the design
+
+The current Waveshare UnixMixt tree has `max_procs = 6` in
+`os_config.json`, and the six-app examples in this document describe
+that **current default**, not a property of code paging or of the
+RP2350. The code arena is a shared pool of pages; it is not divided
+one-sixth per process. If the OS admits more apps, the same 512 KB / 1 MB
+arena is simply shared by more live code spans, and each app gets fewer
+pages; if only one or two large apps run, they can use almost the whole
+arena. The constraint is always
+
+```text
+sum over live paged apps of ceil(RX_text_bytes / 4 KB) ≤ arena pages
+```
+
+**Why 6 exists today (and what has to change).** `max_procs` is a
+compile-time configuration in `os_config.json` that sizes several
+static kernel structures and fixed resources:
+
+- `s_procs[max_procs]` (~900 B/slot ARM, ~852 B/slot RISC-V) and other
+  per-process arrays (`s_pool_v`, `s_pheap_v`, `DL_EXIDX_MAX =
+  4 × max_procs`);
+- per-slot library data windows: 64 KB PSRAM each at
+  `0x11100000 + slot × 64 KB` (`lib_area_kb` currently holds six inside
+  512 KB; eight × 64 KB also fits 512 KB);
+- guest mailbox task slots: `72 + 80 B` per task in the 1 KB mailbox, at
+  most **11** guest tasks, with `guest_max_tasks ≥ max_procs` currently;
+- TLB thread binds: `max_procs × (2 + uos_threads_per_proc) ≤ 64`
+  (24 at six);
+- eight mux terminal channels (apps beyond eight can run headless);
+- the SRAM process pool: default apps reserve 16 KB stack + 8 KB heap,
+  so 260 KB ARM / 216 KB RISC-V holds about 10 / 9 default apps before
+  `max_procs` becomes the first limit;
+- an independent `TLB_MAX_SPACES = 16` address-space limit.
+
+Upstream documentation records that six is the default, eight processes
+were built and tested on the ARM root, and the mailbox ceiling is 11 guest
+tasks. RISC-V at eight is close to its µOS++ heap floor and needs board
+validation. So removing the fixed 6 is a real refactor, not one config
+edit: the process control blocks, TLB binds, library windows, pool block
+tables and guest task mapping must become dynamically allocated (or be
+decoupled from the process-slot index) with a safe compile-time upper
+bound only where interrupt/trap-safe storage requires one.
+
+> **In plain English — “let the OS decide” means runtime admission, not
+> no limits.**
+> A microcontroller has no infinite memory: stacks, heap, library windows,
+> TLB address spaces, guest mailbox slots and code-arena pages are all
+> finite. Instead of saying “at most six apps, forever,” the desired model
+> is: when `exec`/`spawn` asks for a new app, the OS checks whether a
+> process descriptor, TLB space, thread binds, library window, SRAM pool
+> block, terminal (or headless), guest task (if a guest) and a contiguous
+> code-arena span are all available. If they are, the app runs; if not,
+> the call returns a clear busy/out-of-memory error. The limit becomes the
+> resources actually free at that moment. Some kernel arrays still need a
+> compile-time **upper bound** for safe trap/IRQ bookkeeping (for example
+> `MAX_PROC_SLOTS` or the existing `TLB_MAX_SPACES = 16`), while the
+> number of apps that can run is chosen dynamically by the allocator.
+
+**Recommended architecture for the implementation.** Treat process
+admission and code-arena admission as two cooperating resource checks at
+`exec`:
+
+1. **Code plane:** the code-arena allocator finds a contiguous free page
+   span for the app's entire linked RX image (rounded to 4 KB plus
+   boundary padding), marks it reserved/stubbed, and returns its fixed
+   base. On app exit the span returns to the arena allocator. Pages are
+   never statically assigned to a process slot, and the multi-app split
+   is never hard-coded.
+2. **OS resources:** the OS allocates a process descriptor from a
+   preallocated bounded pool, a TLB address space, thread-bind entries,
+   an SRAM/PSRAM pool block for stack/globals/heap, a free 64 KB library
+   window if needed (store the chosen window ID in the process, rather
+   than assuming `window = slot`), a terminal or headless flag, and — for
+   a guest — a free mailbox task index (decoupled from the process index,
+   so native apps are not capped at the 11-guests mailbox limit).
+3. **Failure is clean:** if any allocation fails before the app starts,
+   release the partial allocations and return an error; no app is killed
+   and no fixed “max_procs = 6” rejection is needed. If all checks pass,
+   the OS has decided to run the app.
+4. **Keep an upper bound only as a safety bound:** size fixed trap/IRQ
+   arrays (e.g. process-descriptor pool slots, thread binds, guest mailbox
+   tasks) from an explicit maximum such as `MAX_PROC_SLOTS` or
+   `TLB_MAX_SPACES`. Within that bound, occupancy is dynamic and
+   allocator-driven. Raising the absolute bound later is a memory/layout
+   decision, not a change to `exec` semantics.
+
+For the first prototype it is acceptable to retain the existing
+compile-time cap only as the initial `MAX_PROC_SLOTS` upper bound while
+the code-arena path is being validated, but the design and API must not
+assume six: the code manager allocates per live app, admission is a
+runtime check, and the multi-app numbers in this document scale with the
+runtime count. Full removal of the fixed cap is a separate, testable
+refactor of the process/library/guest bookkeeping described above.
+
 ### 3.1.4 Code page descriptor and state machine
 
 ```c
@@ -700,9 +795,11 @@ Loader steps for a Level-1 paged app:
    manifest in the normal flash app store/code cache; `exec` needs only
    the existing keys + code-base/arena span; no relinking if the span base
    is the same (or store per-base variants if dynamic spans are used).
-   A conservative MVP can pin one fixed code span per process slot so its
-   base never changes across execs, or rebuild/relink each time the span
-   changes.
+   A conservative MVP can give a live app a stable fixed code span while
+   it runs (possibly reusing the process slot's cached span) so its base
+   never changes during execution, or rebuild/relink when a new span is
+   assigned. The span is allocated dynamically from the shared arena;
+   nothing requires a fixed six-way partition.
 
 > **In plain English — why the loader needs three buckets instead of two.**
 > Today SCL puts “code + constants + unwind tables” together in the code
@@ -1303,6 +1400,13 @@ orders of magnitude for the fault/page-in budget.
 - Add `code_arena_kb` config + PSRAM layout carve (start 256–512 KB),
   moving swap base/size and bitmap accounting; keep default 0 to preserve
   existing behavior.
+- Implement the code-arena allocator with runtime admission: each live
+  paged app gets a dynamically allocated contiguous page span (plus a
+  free-on-exit path); no fixed per-process partition. Add the
+  `MAX_PROC_SLOTS`/descriptor-pool decoupling and runtime resource
+  admission check described in §3.1.3.1 as the OS-side companion, so the
+  number of live apps is limited by actual resources rather than by a
+  hard-coded `max_procs = 6` check.
 - Add code page descriptor table, trap pattern filler, page manager
   (load from a simple backing: start with a test backing buffer in PSRAM
   or flash app-store extent), cache maintenance, single-core first,
@@ -1419,6 +1523,13 @@ orders of magnitude for the fault/page-in budget.
     writable/JIT code policy; code-page isolation between apps (currently
     only VRAM is isolated by ASID; SRAM/PSRAM are directly accessible to
     privileged apps).
+13. **Dynamic process admission:** which upper bound should size the
+    interrupt/trap-safe descriptor pool (e.g. `TLB_MAX_SPACES = 16`, or a
+    new explicit `MAX_PROC_SLOTS`), how library windows and guest mailbox
+    task IDs are decoupled from the process-slot index, and which
+    resources (`sram_pool`, PSRAM heap, terminals, library windows, code
+    arena pages) form the admission check. The target is OS-decided
+    concurrency bounded by real resources, not hard-coded `max_procs = 6`.
 
 # 10. Closing summary
 
@@ -1456,6 +1567,8 @@ orders of magnitude for the fault/page-in budget.
   guest supervisors, two-core coherence, page-boundary/rodata hazards,
   MPU/PMP priority, and timing with staging), building on the upstream
   `psram-exec` proof of cached-PSRAM execution and cache maintenance.
-  Then build a **Level-1 MVP** with a configurable small PSRAM code arena
-  and clean backing store. Do not attempt transparent arbitrary native
-  code paging or a VRAM-executable window.
+  Then build a **Level-1 MVP** with a configurable small PSRAM code arena,
+  dynamically allocated per-app spans, and OS-decided runtime resource
+  admission (not a hard-coded six-app cap) with clean backing store.
+  Do not attempt transparent arbitrary native code paging or a
+  VRAM-executable window.
