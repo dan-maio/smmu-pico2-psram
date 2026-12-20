@@ -22,7 +22,10 @@ recommended design and a phased implementation/test plan.
 
 This document targets the **Waveshare RP2350-PiZero** tree in
 `micro-os-tlb-smmu-code-reloc-dyn` (a copy of
-`micro-os-tlb-smmu-elf-opt-dyn-share-stream_reloc`):
+`micro-os-tlb-smmu-elf-opt-dyn-share-stream_reloc`).
+For a plain-English guide to code paging, normal big apps and how overlay
+windows help big apps, see
+[`docs/code_vmem_plain_english.md`](docs/code_vmem_plain_english.md).
 
 - RP2350B, 250 MHz, 2 CPU sockets (Cortex-M33 or Hazard3 RISC-V per socket);
 - 520 KB SRAM (`0x20000000`–`0x20081FFF`);

@@ -19,7 +19,10 @@ libunix `main()`/crt0, and Level-2A overlay base + overlay A/B images, both
 ISAs). Level-2A explicit overlays (`UNIX_CODE_OVERLAY`, `.overlay_pages`,
 `sys_overlay_load`, guest RPC `RV_RPC_OVERLAY_LOAD = 31`,
 `code_vmem_remap_pages`) let a paged app swap read-only overlay images
-through a reserved window, so logical code can exceed the arena. First `exec` stream-links a page-separated
+through a reserved window, so logical code can exceed the arena. For a
+plain-English guide to normal big programs, the paged mode, overlay
+windows and when overlays help big apps, see
+[`docs/code_vmem_plain_english.md`](docs/code_vmem_plain_english.md). First `exec` stream-links a page-separated
 app from FAT into a Flash `FK_APP` extent (store format
 `dyn-share-objhdr-v5`) with a persistent per-page CRC-32 manifest verified
 on every page-in and by `flash check`; later runs reuse the cached arena
