@@ -619,13 +619,17 @@ The next `exec` prints the fixed-VA link line and creates a new global
 ## Current verification status (20 December 2026)
 
 - Local builds: both `arm` and `riscv` presets pass with default
-  `code_arena_kb = 0` and also compile/link with a temporary 512 KB arena;
-  host portability gate `42 passed / 0 failed`; code-VMEM host test
-  `106 checks / 0 failed`; host stream test compares the streamed loader
-  byte-for-byte with the RAM split loader on ARM/RISC-V, ARM exidx, data
-  and `huge` fixtures (scratch 64, 512 and 4120 bytes). No new board flash
-  run was made for the code-VMEM slice; the board status below is from
-  19 December 2026.
+  `code_arena_kb = 0` and with a temporary 512 KB arena; host portability
+  gate `42 passed / 0 failed`; code-VMEM host test `106 checks / 0 failed`;
+  host stream test compares the streamed loader byte-for-byte with the RAM
+  split loader on ARM/RISC-V, ARM exidx, data and `huge` fixtures (scratch
+  64, 512 and 4120 bytes).
+- Board code-VMEM test (20 December 2026, temporary `code_arena_kb = 512`):
+  both ARM and RISC-V roots built, flashed and passed the full
+  `./shell.sh --root arm|riscv --test` suites; `codetest` printed
+  `page-in=OK value=42 loads=1 faults=1 free=OK` on both roots. The first
+  ARM attempt exposed the missing SHCSR.USGFAULTENA bit (fixed to bit 18);
+  the retested ARM and RISC-V runs passed.
 - ARM root: `./shell.sh --root arm --all --test` passed both suites (`44
   pass / 0 fail`; `46 pass / 0 fail` when `huge-arm.elf`/`huge-riscv.elf`
   were seeded); log `/tmp/stream-arm-test-huge.log`.

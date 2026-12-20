@@ -1612,7 +1612,12 @@ Implemented so far:
   CODE_ARENA_META_KB <= 4096`), and generates `PSRAM_SWAP_MB_STR` from the
   shifted `TLB_PSRAM_SWAP_OFF`. Both ARM and RISC-V roots build with the
   default (arena off) and with a temporary 512 KB arena configuration;
-  the default remains `0` until the loader/exec path is wired in.
+  both were tested on the board: with `code_arena_kb = 512`,
+  `./shell.sh --root arm --test` and `./shell.sh --root riscv --test`
+  passed, and `codetest` reported
+  `page-in=OK value=42 loads=1 faults=1 free=OK` on both roots. That run
+  also caught and fixed the ARM UsageFault enable bit (SHCSR bit 18, not
+  bit 16). The default remains `0` until the loader/exec path is wired in.
 - **Runtime manager hooks and probe (compiled only when `CODE_ARENA_PAGES >
   0`):** `tests/rp2350-unix-lite/main.cpp` now has the code-manager
   instance, `code_vm_read_page`/`install_page`/`verify_page` callbacks
@@ -1637,6 +1642,7 @@ Not yet implemented (next slices):
 3. Dynamic process admission as described in §3.1.3.1: decouple process
    descriptors, library windows and guest mailbox task IDs from a fixed
    `max_procs = 6`, add runtime resource checks and free-on-exit cleanup.
-4. Board Phase-0 probes from §6.2 (execute `codetest` on both roots,
-   cache coherence, MPU/PMP priority, page-boundary/rodata hazards, timing).
+4. Remaining board Phase-0 probes from §6.2 (multi-core coherence/shootdown,
+   MPU/PMP priority, page-boundary/rodata hazards, timing; the native
+   `codetest` page-in probe has passed on both roots).
 

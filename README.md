@@ -539,9 +539,10 @@ string; each key has a `doc` line.
 
 Only the values above have been tested on the board, except `code_arena_kb`:
 its default `0` leaves the board-tested layout unchanged; a temporary 512 KB
-arena configuration has been compile/link-tested on both roots but its board
-`codetest` probe is still pending. Section 6.6.1 says what each change costs
-and what checks it.
+arena configuration was also built, flashed and tested on both roots on
+20 December 2026 (`--test` passed on both and `codetest` reported
+`page-in=OK value=42 loads=1 faults=1 free=OK`). Section 6.6.1 says what each
+change costs and what checks it.
 
 ### 6.6.1 Changing a value: what is safe, what is not
 

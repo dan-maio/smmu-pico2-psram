@@ -3461,8 +3461,8 @@ cmd_codetest (void)
       return -1;
     }
 #if !ROOT_RV
-  /* Make sure UsageFault is enabled (UNDEFINSTR is escalated otherwise). */
-  *reinterpret_cast<volatile uint32_t*> (0xE000ED24u) |= 1u << 16;
+  /* Make sure UsageFault is enabled (SHCSR bit 18; else UNDEFINSTR escalates). */
+  *reinterpret_cast<volatile uint32_t*> (0xE000ED24u) |= 1u << 18;
   __asm__ volatile ("dsb sy\n\tisb" ::: "memory");
   int (*fn) (void) = reinterpret_cast<int (*) (void)> (base | 1u);
 #else

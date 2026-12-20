@@ -298,8 +298,9 @@ From `help` in `main.cpp`:
   `tests/code-vmem/test_code_vmem.c` against `tlb_smmu/code_vmem.c`
   (106 checks: init, trap stubs, fault/page-in transitions, multi-app
   spans/fragmentation, failures, busy/reentrancy, both ISA patterns). Does
-  not cover RP2350 cache-maintenance callbacks (board `codetest` with
-  `code_arena_kb > 0`).
+  not cover RP2350 cache-maintenance callbacks (the board `codetest` probe
+  with `code_arena_kb = 512` passed on both roots on 20 December 2026; see
+  `code-vmem-smmu.md` §11).
 - **Boot self-test:** runs at boot unless `INTERACTIVE_SHELL=OFF` semantics
   (presets ON runs self-test then shell); prints `[PASS]`/`[SKIP]`/summary
   `checks P pass / F fail / S skipped` + `RESULT: PASS`; groups skip if
