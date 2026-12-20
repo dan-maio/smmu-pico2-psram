@@ -1,10 +1,12 @@
 ---
 title: "RP2350-UnixMixt: One OS, Two Roots (ARM or RISC-V)"
 subtitle: "A plain-English guide to the ARM root, the RISC-V root, building, flashing, OpenOCD, and writing apps for the virtual environment"
-date: "16 December 2026"
+date: "20 December 2026"
 ---
 
-*This copy belongs to `micro-os-tlb-smmu-elf-opt-dyn-share-stream_reloc`: paths are relative to that folder, and the OS is built with CMake on µOS++ IIIe SMP, fetched by `scripts/clone-deps.sh` (Section 6.1).*
+*This copy belongs to `micro-os-tlb-smmu-code-reloc-dyn`: paths are relative to that folder, and the OS is built with CMake on µOS++ IIIe SMP, fetched by `scripts/clone-deps.sh` (Section 6.1).*
+
+*Branch purpose: `micro-os-tlb-smmu-code-reloc-dyn` is a copy of `micro-os-tlb-smmu-elf-opt-dyn-share-stream_reloc` starting the Code-VMEM-SMMU implementation slice (`code-vmem-smmu.md`, §11): the portable executable-code arena core (`tlb_smmu/code_vmem.c`, header `tlb_smmu/include/tlb_smmu/code_vmem.h`, host test `tests/code-vmem/`, 106 checks), opt-in `code_arena_kb` in `os_config.json` (default `0`, off), runtime code-manager/UsageFault/illegal-instruction hooks, and shell probe `codetest` (disabled message when `code_arena_kb = 0`). OS-decided dynamic process admission (`code-vmem-smmu.md` §3.1.3.1) is design only; `max_procs = 6` remains the compile-time default.*
 
 # 1. What This Is, in One Page
 
@@ -38,7 +40,7 @@ handful of lines differ, selected automatically by the compiler (Section 4).
 You pick the root when you start it:
 
 ```sh
-cd micro-os-tlb-smmu-elf-opt-dyn-share-stream_reloc
+cd micro-os-tlb-smmu-code-reloc-dyn
 xpm install                # once: compilers + OpenOCD (Section 6.1)
 scripts/clone-deps.sh      # once: fetch µOS++ (Section 6.1)
 ./shell.sh --root arm      # build, flash and talk to the ARM root
@@ -49,7 +51,7 @@ What every app gets, whichever ISA it is written for and whichever root is
 running:
 
 - its own private **255 MB virtual address space** at `0x60000000`, backed
-  by the SRAM frames the processes leave (one arena with the process pool: 388 KB idle on ARM, 344 KB on RISC-V, at least 64 KB), a **QSPI PSRAM fast swap tier** (nominal 5.5 / 6.5 MiB regions; top 32 KiB bitmap leaves 1,400 / 1,656 usable 4 KB slots; auto-tuned to
+  by the SRAM frames the processes leave (one arena with the process pool: 388 KB idle on ARM, 344 KB on RISC-V, at least 64 KB), a **QSPI PSRAM fast swap tier** (nominal 5.5 / 6.5 MiB regions; top 32 KiB bitmap leaves 1,400 / 1,656 usable 4 KB slots; these defaults assume `code_arena_kb = 0`, a nonzero code arena plus its 4 KB staging/16 B-per-page metadata is inserted before swap and reduces it, `code-vmem-smmu.md` §11; auto-tuned to
   **125.0 MHz** with 32-bit RP2350 DMA: **56 MB/s wr / 45 MB/s rd**), and
   **1 GB of cold swap on the microSD card** (SPI1 @ 41.66 MHz default, or
   opt-in PIO0 4-bit SDIO @ 41.66 MHz), provided by the software MMU library
@@ -326,9 +328,17 @@ its own options:
 | `EXTRA_APPS` | empty | your own prebuilt apps, absolute paths, a `;` list (`--app`, 6.2.1) |
 
 The OS's sizes (`frames_kb`, `max_procs`, the SRAM pool, the default
-stacks and heap, the guest tasks, the PSRAM app area, the flash and app store) are not `-D`
-options: they are in `os_config.json`, turned into `gen/os_config.h` at
-configure time (README §6.6).
+stacks and heap, the guest tasks, the PSRAM app area, the flash and app store,
+`code_arena_kb`) are not `-D` options: they are in `os_config.json`, turned
+into `gen/os_config.h` at configure time (README §6.6). `code_arena_kb`
+(default `0`, off) is the opt-in executable code arena after the PSRAM
+heap/library area; when nonzero, the arena plus a 4 KB staging block and
+16-byte-per-page `code_page_t` metadata (`CODE_ARENA_META_KB`) are inserted
+before swap, shifting `TLB_PSRAM_SWAP_OFF` and generated `PSRAM_SWAP_MB_STR`
+(CMake derives `CODE_ARENA_BASE`, `CODE_ARENA_PAGES`, `CODE_ARENA_META_KB`,
+`CODE_ARENA_STAGING_BASE`, `CODE_ARENA_DESC_BASE` and validates
+`lib_area_kb + psram_heap_kb + code_arena_kb + CODE_ARENA_META_KB <= 4096`;
+see `code-vmem-smmu.md` §11).
 
 The image is made of µOS++-style INTERFACE libraries. Their sources are
 compiled into the one ELF, with its flags:
@@ -346,13 +356,22 @@ The apps, the solvers and the guest supervisor are built by
 `root-rv/unix_rv.ld`) find its code by object path (`*/tlb_smmu/src/*`), to
 place it in SRAM as before.
 
+The library also carries the portable code-VMEM core `tlb_smmu/code_vmem.c`
+and `tlb_smmu/include/tlb_smmu/code_vmem.h` (host test
+`make -C tests/code-vmem test`, 106 checks). Runtime code-VMEM manager,
+install/cache callbacks and ARM UsageFault / RISC-V illegal-instruction hooks
+in `tests/rp2350-unix-lite/main.cpp` (called from `rp2350_uos_smp.cpp` and
+`tlb_emulate_rv.c`), plus the `codetest` shell command, compile only when
+`CODE_ARENA_PAGES > 0`; with `code_arena_kb = 0` `codetest` prints a disabled
+message. Design/status: `code-vmem-smmu.md` §11.
+
 ## 6.2 The everyday way: `shell.sh`
 
-`shell.sh` is at the top of `micro-os-tlb-smmu-elf-opt-dyn-share-stream_reloc`. The host tools it calls
+`shell.sh` is at the top of `micro-os-tlb-smmu-code-reloc-dyn`. The host tools it calls
 are in `tests/rp2350-unix-mixt/`.
 
 ```sh
-cd micro-os-tlb-smmu-elf-opt-dyn-share-stream_reloc
+cd micro-os-tlb-smmu-code-reloc-dyn
 
 ./shell.sh --root arm            # build + flash ARM root (default: 5.5 MB PSRAM swap + SPI1 41.66 MHz)
 ./shell.sh --root riscv          # build + flash RISC-V root (default: 6.5 MB PSRAM swap + SPI1 41.66 MHz)
@@ -522,7 +541,7 @@ Prompt `rp2350-arm:/# ` (ARM root) or `rp2350-riscv:/# ` (RISC-V root), full lin
 | `echo <text>` | print the text |
 | `rx <f> <size>`, `tx <f>` | CRC32-checked file transfer (used by `xfer.py`) |
 | `exec <bin> [arg]` | start one app in the background (native or guest, decided by its header) |
-| `spawn <b1> [b2..]` | start up to 6 apps at once (`max_procs`) |
+| `spawn <b1> [b2..]` | start up to 6 apps at once (`max_procs`; current compile-time default, OS-decided dynamic admission design only in `code-vmem-smmu.md` §3.1.3.1/§11) |
 | `ps` | processes: PID, ARCH, TTY, threads, affinity, ASID, state |
 | `kill <pid>`, `kill <name>`, `kill all` (several allowed) | ask apps to stop (they see `should_stop()`), then reap them |
 | `wait` | wait until all apps have finished (`Ctrl-C` aborts) |
@@ -532,6 +551,7 @@ Prompt `rp2350-arm:/# ` (ARM root) or `rp2350-riscv:/# ` (RISC-V root), full lin
 | `memstat` | per app: the most of its main stack, second thread's stack and heap it used over its runs, and what its next run gets (used + 50%, at least 1 KB more; a killed run: used + at least 2 KB first; learned in RAM, lost at reboot; `dynamic_design.md` §10) |
 | `sdbench` | live 256 KB (`64 × 4 KB`) microSD write/read + word-verify + 4 KB PSRAM benchmark (Section 6.6) |
 | `vtest` | 16 MiB `new[]`/`delete[]` + 16 MiB `.vram_bss` test of the kernel's own virtual memory |
+| `codetest` | code-arena page-in probe when `code_arena_kb > 0`; otherwise prints that the code arena is disabled (`code-vmem-smmu.md` §11) |
 | `mux on`, `mux off` | framed multi-terminal mode (used by `mux.py`) |
 | `exit` | leave the shell (the board keeps running; `--attach` again later) |
 
@@ -856,7 +876,7 @@ At `clk_sys = 250 MHz`, the Waveshare RP2350-PiZero memory buses run at:
 | Bus / Memory | Controller & Divider | Clock | Role in `RP2350-UnixMixt` |
 |---|---|---|---|
 | **QSPI Flash (16 MB)** | `QMI_M0_TIMING`, `CLKDIV = 5` | **50.0 MHz** | Firmware code (XIP on RISC-V root), embedded seed apps |
-| **QSPI PSRAM (8 MB, APS6404, GP47)** | `QMI_M1_TIMING`, auto-tuned `CLKDIV = 2` (fallback `3`/`4`), centered `RXDELAY`, `DMA CH0` | **125.0 MHz** (64 KB DMA-verified at boot) | `512 KB` L2 page-table pool (`0x11000000`) + app area, library windows, ARM's 1 MB app heap area + **fast swap tier**: nominal 5.5 MiB on ARM (`0x15280000`–`0x157FFFFF`, 1,400 usable 4 KB slots) / 6.5 MiB on RISC-V (`0x15180000`–`0x157FFFFF`, 1,656 usable slots), minus the top 32 KiB swap bitmap |
+| **QSPI PSRAM (8 MB, APS6404, GP47)** | `QMI_M1_TIMING`, auto-tuned `CLKDIV = 2` (fallback `3`/`4`), centered `RXDELAY`, `DMA CH0` | **125.0 MHz** (64 KB DMA-verified at boot) | `512 KB` L2 page-table pool (`0x11000000`) + app area, library windows, ARM's 1 MB app heap area + **fast swap tier**: nominal 5.5 MiB on ARM (`0x15280000`–`0x157FFFFF`, 1,400 usable 4 KB slots) / 6.5 MiB on RISC-V (`0x15180000`–`0x157FFFFF`, 1,656 usable slots), minus the top 32 KiB swap bitmap (with default `code_arena_kb = 0`; a nonzero code arena + 4 KB staging/16 B-per-page metadata is inserted before swap and reduces it) |
 | **microSD Card (GP30/31/40–43)** | `SPI1` (`SD_PIO_SDIO=0`) or **`PIO0` 4-bit SDIO** (`SD_PIO_SDIO=1`) | **25.0 / 31.25 / 41.66 MHz** | FAT32 apps/files (Partition 1) + **1 GB cold swap tier** (Partition 2) |
 
 ### Three Complementary Swap Speedups
@@ -866,7 +886,9 @@ At `clk_sys = 250 MHz`, the Waveshare RP2350-PiZero memory buses run at:
      (nominal regions 5.5 / 6.5 MiB; after the top 32 KiB swap bitmap:
      1,400 × 4 KB slots from uncached `0x15280000` on the ARM root and 1,656
      slots from `0x15180000` on the RISC-V root; the first 1 MB holds the
-     `512 KB` L2 page-table pool and other PSRAM areas) in front of the
+     `512 KB` L2 page-table pool and other PSRAM areas; these sizes assume
+     default `code_arena_kb = 0`, a nonzero code arena plus its metadata is
+     inserted before swap and reduces it) in front of the
      **1 GB microSD** Partition 2 backing store (the slots after the PSRAM ones, up to `262,143`).
    - `backend_memory.c` copies aligned 4 KB swap pages via **RP2350 DMA
      Channel 0** (32-bit unthrottled burst, `1,024` words/page) — eliminating
@@ -903,6 +925,8 @@ microSD card). Switching between SDIO clocks (`25` ↔ `42 MHz`) or between ARM
 and RISC-V roots while already in SDIO mode requires **no** power cycle.
 
 ### Measured `sdbench` & Boot Self-Test Results (Waveshare RP2350-PiZero, 250 MHz)
+
+*(Measured with the default `code_arena_kb = 0`, so the PSRAM swap tier sizes are unchanged.)*
 
 The built-in `sdbench` shell command writes **64 × 4 KB = 256 KB** to the top
 scratch tail of Partition 2, reads all 64 pages back, verifies every 32-bit word
@@ -1365,7 +1389,7 @@ prebuilt with `--app FILE.ELF`, or simply copied to a running board with
 | OpenOCD cannot flash after a RISC-V run | Arm debug ports unavailable | rescue reset (7.1), then flash |
 | RISC-V root hangs at SD initialisation | Hazard3 cycle counter stopped (`mcountinhibit`) | fixed in the RISC-V port (cleared on both harts) |
 | `exec: '...' is not an .ELF app` | a file that is not an ELF relocatable object | rebuild it with `elf-app.mk` (`new_app.md`) |
-| `exec: all 6 process slots busy` | 6 apps already running (`max_procs`) | `ps`, then `kill` |
+| `exec: all 6 process slots busy` | 6 apps already running (`max_procs`; current compile-time default, dynamic admission design only in `code-vmem-smmu.md` §3.1.3.1) | `ps`, then `kill` |
 | `exec: 'X' needs N bytes of SRAM (…); the pool's largest free block is L` | the SRAM pool is too full for this app | `ps`, then `kill`; or declare smaller needs (`new_app.md` §13) |
 | An app's thread call returns `-1` | it runs as a guest | threads exist only for native apps |
 | `tlb_sd_init` returns `-5` (`TLB_E_IO`) right after switching to `--sdio` | microSD card is still latched in SPI mode from an earlier `--spi` run (SD spec) | power-cycle the board once (unplug/replug USB or re-insert the microSD card); subsequent SDIO flashes need no power cycle |
@@ -1377,7 +1401,7 @@ prebuilt with `--app FILE.ELF`, or simply copied to a running board with
 
 | Path | What |
 |---|---|
-| `tests/rp2350-unix-lite/main.cpp` | **the OS** (both roots) |
+| `tests/rp2350-unix-lite/main.cpp` | **the OS** (both roots); includes the opt-in code-VMEM manager and `codetest` when `CODE_ARENA_PAGES > 0` |
 | `tests/rp2350-unix-lite/unix_abi.h` | the app ABI |
 | `tests/rp2350-unix-lite/apps/`, `apps_rv/` | Arm and RISC-V apps + linker scripts |
 | `tests/rp2350-unix-mixt/solver/` | the two 1000x1000 float solver apps (`mat-arm.elf`, `mat-riscv.elf`) and the portable C++ block solver shared source `smp_mat_cpp.cpp` (`smp_mat_cpp_arm.elf`, `smp_mat_cpp_rv.elf`) |
@@ -1395,7 +1419,11 @@ prebuilt with `--app FILE.ELF`, or simply copied to a running board with
 | `shell.sh`; `tests/rp2350-unix-mixt/mux.py`, `xfer.py`, `term.py` | host tools |
 | `run.sh` (original tree only, see 6.3) | automated ARM-root self-test |
 | `tlb_smmu/src/ports/rp2350_uos_smp.cpp`, `rp2350_uos_smp_rv.cpp` | `libtlb_smmu` ports for the two roots (`TLB_SWAP_TIERED`, `TLB_SWAP_SDCARD`, `TLB_SWAP_PSRAM`) |
-| `tlb_smmu/src/backends/backend_tiered.c` | 2-tier swap backend (PSRAM fast tier, nominal 5.5/6.5 MiB = 1,400/1,656 usable 4 KB slots, + 1 GB microSD cold spill) |
+| `tlb_smmu/src/backends/backend_tiered.c` | 2-tier swap backend (PSRAM fast tier, nominal 5.5/6.5 MiB = 1,400/1,656 usable 4 KB slots with default `code_arena_kb = 0`, + 1 GB microSD cold spill) |
+| `tlb_smmu/code_vmem.c`, `tlb_smmu/include/tlb_smmu/code_vmem.h` | portable executable-code arena core for the opt-in code-VMEM slice (`code-vmem-smmu.md` §11) |
+| `tests/code-vmem/` | host test of the code-VMEM core (`make -C tests/code-vmem test`, 106 checks) |
+| `tlb_smmu/src/tlb_emulate_rv.c`, `tlb_smmu/src/ports/rp2350_uos_smp.cpp` | RISC-V / ARM fault hooks calling the opt-in code-VMEM manager (`CODE_ARENA_PAGES > 0`) |
+| `code-vmem-smmu.md` | code-VMEM-SMMU analysis/design and implementation status (§11); design-only dynamic process admission (§3.1.3.1) |
 | `tlb_smmu/src/backends/backend_sdcard.cpp`, `backend_sdio_pio.cpp` | microSD backends: `SPI1` (25–41.66 MHz) and native RP2350 `PIO0` 4-bit SDIO (25–41.66 MHz) |
 | µOS++ `src/rtos/os-core.cpp`, `os-thread.cpp`, `include/cmsis-plus/rtos/os-sched.h` (in `build/xpacks/@micro-os-plus/micro-os-plus-iii/`) | `cpu_online()` hot-plug and wake placement, from `patches/micro-os-plus-iii/` |
 | `mmu/docs/TLB-SMMU.md` (wider tree) | the MMU library in depth (§8.6 hetero, §8.7 two roots) |

@@ -24,6 +24,12 @@ test bookkeeping). Read `unixmixt-dyn-dev` first for build/config rules.
   files/store/libraries (see implemented §9 notes).
 - `PIC.md` — shared-code PIC constraints/two-version analysis; do not
   switch the loader to PIC/Scl static as a side effect.
+- `code-vmem-smmu.md` — root code-VMEM analysis/design + §11 implementation
+  status; opt-in `code_arena_kb` (default 0) has a portable core
+  `tlb_smmu/code_vmem.c` + `tlb_smmu/include/tlb_smmu/code_vmem.h` and host test
+  `tests/code-vmem`, but no app loader integration yet (§3.1.3.1 dynamic
+  process admission is design only; current code keeps compile-time
+  `max_procs = 6`).
 - `tests/rp2350-unix-mixt/host/README.md`, `host/unix_host.h` — Linux
   portability shim and gate.
 - Skill references in this directory:
@@ -125,6 +131,14 @@ Reference sources in the tree:
      PSRAM globals/heap are allowed (cached alias, slower, shares XIP
      cache). Keep local arrays/stacks modest and declare `.stack` /
      `.thread_stack` for deep paths; no automatic stack-overflow trap.
+   - `code_arena_kb` in `os_config.json` defaults to `0`, keeping the
+     baseline PSRAM layout, 5.5/6.5 MiB nominal swap and all current app
+     placement/addresses valid; when >0 it carves an executable arena +
+     metadata from the swap tier and enables the runtime `codetest` probe
+     (compiled only when `CODE_ARENA_PAGES > 0`), not an app-code loader.
+     Current process limit remains compile-time `max_procs = 6` (dynamic
+     OS-decided admission is design only, `code-vmem-smmu.md`
+     §3.1.3.1/§11).
    - Guest heap grows via `RV_RPC_HEAP_GROW` up to 4 extra regions, but
      guest stack is fixed per run; guest `malloc`/`new` may still fail if
      pool+PSRAM heap full.
@@ -200,7 +214,8 @@ Reference sources in the tree:
 
 1. **Host gate:** `make -C tests/rp2350-unix-mixt/host test` (must
    compile with warnings and pass markers; add new app/library to host
-   Makefile/run_host_tests.py if created).
+   Makefile/run_host_tests.py if created). For code-VMEM core changes also
+   run `make -C tests/code-vmem test` (106 checks).
 2. **Both target roots build:**
    ```sh
    cmake --preset arm && cmake --build --preset arm -j4
@@ -219,7 +234,8 @@ Reference sources in the tree:
 5. **Guest fallback:** no-thread fallback tested, progress lines present,
    `sys_should_stop()` polled, block VRAM copies, no raw huge stack.
 6. **Docs/counts:** if seeded set/counts/image end changes, use
-   `unixmixt-docs-and-tests` skill; update docs/figures/PDFs.
+   `unixmixt-docs-and-tests` skill; update docs/figures/PDFs
+   (`code-vmem-smmu.md` is in the root `docs/build-pdf.sh` loop).
 7. **Python host tools:** `python3 -m py_compile tests/rp2350-unix-mixt/*.py`
    for edited scripts; `git diff --check` on text files only.
 8. **Board (user-run unless explicitly authorized):** provide

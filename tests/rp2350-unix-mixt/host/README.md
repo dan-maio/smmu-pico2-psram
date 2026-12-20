@@ -29,6 +29,13 @@ portable C++ two-thread block solver built for ARM and RISC-V from the same
 source), all library fixtures and every library test app, plus the
 `huge` stream-reloc fixture (current gate: 42 passed, 0 failed).
 
+The portable code-VMEM arena core (`tlb_smmu/code_vmem.c`) has its own
+host test outside this gate:
+
+```sh
+make -C tests/code-vmem test   # 106 checks, 0 failed
+```
+
 `host/unix_host.h` maps libunix on Linux:
 
 - `mmap` ignores `MAP_FIXED` as a hint and adds `MAP_PRIVATE` when an app

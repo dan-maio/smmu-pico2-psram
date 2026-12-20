@@ -1,7 +1,7 @@
 ---
 title: "execution_steps"
 subtitle: "How an app and its libraries run: from Flash to exit"
-date: "18 December 2026"
+date: "20 December 2026"
 ---
 
 # Overview of the path
@@ -44,8 +44,9 @@ That is why the same source tree produces two firmware images:
 
 ## 1.2 The kernel itself runs from Flash
 
-On this `elf-opt` branch, **the OS kernel is executed in place from Flash
-(XIP)**. It is not copied wholesale into SRAM.
+On this branch (`micro-os-tlb-smmu-code-reloc-dyn`, a copy of
+`micro-os-tlb-smmu-elf-opt-dyn-share-stream_reloc`), **the OS kernel is
+executed in place from Flash (XIP)**. It is not copied wholesale into SRAM.
 
 Only a few very hot pieces are copied into SRAM so they run without Flash wait
 states:
@@ -124,6 +125,17 @@ will place it in one of these places depending on the situation:
   the top 1 MB named SHM) holds the per-process `__unix_sys` word at
   `0x6F000000` and private CoW data mappings for `.unix_share` libraries
   (`TLB_LIB_FIXED_BASE/SIZE`, `TLB_MAP_LIB`).
+- **Opt-in executable PSRAM code arena (not yet used by `exec`):** with
+  `code_arena_kb > 0` in `os_config.json` (default `0`, off),
+  `cmake/os-config.cmake` derives `CODE_ARENA_BASE`, `CODE_ARENA_PAGES`,
+  `CODE_ARENA_META_KB`, `CODE_ARENA_STAGING_BASE` and `CODE_ARENA_DESC_BASE`,
+  inserting the arena + 4 KB staging block + 16-byte/page descriptor
+  metadata after the heap/library area and shifting `TLB_PSRAM_SWAP_OFF` /
+  generated `PSRAM_SWAP_MB_STR` downward. The portable page manager is
+  `tlb_smmu/code_vmem.c`; runtime callbacks/hooks and `codetest` are gated by
+  `CODE_ARENA_PAGES > 0`. `exec` still chooses Flash XIP, the existing PSRAM
+  app area, or SRAM; SCL page-aware loading and dynamic OS admission are
+  design-only (`code-vmem-smmu.md` §11).
 
 ## 1.7 What is ready when the shell prompt appears
 
@@ -132,11 +144,14 @@ After boot and the built-in self-test, the OS has:
 - mounted FAT32 on SD Partition 1,
 - initialized the Flash app store directory,
 - set up the PSRAM partitioning (L2 page tables, app area, library windows,
-  swap tier),
+  optional code arena when `code_arena_kb > 0`, swap tier; default
+  `code_arena_kb = 0` keeps the 5.5 / 6.5 MB nominal swap tiers unchanged),
 - initialized the SRAM process pool and process table (up to 6 processes by
-  default),
+  current compile-time `max_procs` default; OS-decided dynamic admission is
+  design-only in `code-vmem-smmu.md` §3.1.3.1/§11),
 - installed the software-MMU trap window (`0x60000000`–`0x6FFFFFFF`),
-- started the shell:
+- started the shell (whose command list includes `codetest`; it requires
+  `code_arena_kb > 0` and reports disabled at the default 0):
   - `rp2350-arm:/# `
   - `rp2350-riscv:/# `
 
@@ -155,6 +170,10 @@ already copied in the Flash app store from an earlier run).
 - Libraries and store entries: `docs/libraries.md`.
 - Loader and ELF rules: `docs/elf_combinations.md`,
   `tests/rp2350-unix-lite/main.cpp`.
+- Code arena config/core/design: `os_config.json` (`code_arena_kb`),
+  `cmake/os-config.cmake`, `tlb_smmu/code_vmem.c`,
+  `tlb_smmu/include/tlb_smmu/code_vmem.h`, `code-vmem-smmu.md` (§11
+  implementation status; §3.1.3.1 dynamic admission design only).
 - Boot/flash/build workflow: `README.md` §§6–7.
 
 # Step 2 — `exec APP.elf`: read the file, validate it, and find its memory needs
@@ -173,7 +192,9 @@ rp2350-arm:/# exec hello-arm.elf arg1 arg2
 the shell:
 
 1. finds a free entry in the process table (`proc_find_free_slot()`);
-   there are up to `max_procs` entries (default 6);
+   there are up to `max_procs` entries (current compile-time default 6;
+   OS-decided dynamic admission is design-only in `code-vmem-smmu.md`
+   §3.1.3.1/§11, not implemented);
 2. if none is free, prints `exec: all N process slots busy` and stops;
 3. calls `proc_spawn(slot, filename, nargs, args)`.
 
@@ -374,7 +395,7 @@ At this point:
 - PSRAM app area and SRAM pool allocators:
   `tests/rp2350-unix-lite/main.cpp` (`app_area_ok`, `s_area`, `pool()`,
   `blk_take_largest`, `blk_alloc`), `os_config.json` (`app_area_kb`,
-  `max_procs`, default stack/heap sizes).
+  `max_procs`, `code_arena_kb`, default stack/heap sizes).
 
 # Step 3 — Find the app's libraries from its undefined symbols
 
@@ -712,6 +733,14 @@ exec APP.elf
 - **Library code:** Flash XIP with a cached app/unit (`FK_APP`/`FK_LIBUNIT`/
   `FK_LIBSHARE`), or PSRAM without the store.
 
+**Code arena is not yet part of this decision.** With `code_arena_kb > 0`
+(default 0) the PSRAM layout reserves the executable arena after the
+heap/library area, and the portable core (`tlb_smmu/code_vmem.c`), OS
+callbacks/hooks and `codetest` implement the first code-VMEM slice; however
+`proc_spawn`/SCL still select only the Flash XIP, PSRAM app-area or SRAM
+paths above. Page-aware SCL loading and dynamic process admission are
+design-only (`code-vmem-smmu.md` §3.1.3.1/§11).
+
 ## Who can influence it
 
 - Programmer: `UNIX_APP_NEEDS(.flags = UNIX_CODE_IN_SRAM)` and stack/heap
@@ -723,7 +752,8 @@ exec APP.elf
 Codebase / docs involved: `tests/rp2350-unix-lite/main.cpp` (`proc_spawn`,
 `cache_lookup`, `cache_build`, `cache_start`, `cache_setup`, `elf_load`),
 `docs/psram_flash_apps_design.md`, `docs/elf_combinations.md` §§3.2, 9.2,
-`os_config.json` (`app_area_kb`, `sram_pool_kb_*`, `max_procs`).
+`os_config.json` (`app_area_kb`, `sram_pool_kb_*`, `max_procs`,
+`code_arena_kb`), `tlb_smmu/code_vmem.c`, `code-vmem-smmu.md`.
 
 # Step 4 — Flash code cache: lookup, first-time build, or PSRAM fallback
 
@@ -1453,6 +1483,12 @@ still load the app via the non-cached path rather than corrupting Flash.
 - **Native app fault:** `libtlb_smmu` handler resolves or calls the fault
   hook/panic; an uncaught native exception ends the app thread (not the
   kernel) through the C++ runtime.
+- **Opt-in code-VMEM faults (`CODE_ARENA_PAGES > 0`, i.e. `code_arena_kb >
+  0`):** ARM UsageFault calls `tlb_usagefault_hook(frame)`, which runs
+  `code_vmem_fault()` on the faulting PC, retries the same PC after page-in
+  and clears UNDEFINSTR; RISC-V `tlb_code_fault_rv(pc, mcause)` is called
+  from `tlb_emulate_rv.c` before the data-SMMU emulator for mcause 2/3. At
+  the default `code_arena_kb = 0`, `codetest` prints disabled.
 - **`exit(code)` in app:** libc's `__unix_exit` → `app_unix_exit` runs
   destructors/libraries cleanup and sets `done`, same as returning from
   `main`.
@@ -1496,6 +1532,10 @@ If a process is truly stuck and SWD/board reset is required:
   `tests/rp2350-unix-mixt/shared/guest_bridge.h`.
 - Flash transaction/park behavior: `docs/psram_flash_apps_design.md` §6,
   `tlb_smmu/src/ports/flash_rp2350.cpp`.
+- Code-VMEM fault hooks/config: `tests/rp2350-unix-lite/main.cpp`
+  (`tlb_usagefault_hook`, `tlb_code_fault_rv`, `cmd_codetest`),
+  `tlb_smmu/src/tlb_emulate_rv.c`, `tlb_smmu/include/tlb_smmu/code_vmem.h`,
+  `tlb_smmu/code_vmem.c`, `code-vmem-smmu.md` §11.
 - App exit/cleanup and `kill` shell semantics: `README.md` §7.3,
   `docs/elf_combinations.md`, `docs/libraries.md` (“Running”, limits).
 

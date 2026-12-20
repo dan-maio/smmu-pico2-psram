@@ -1,10 +1,12 @@
 ---
 title: "RP2350 Software MMU, Soft-TLB & Dual-Root Heterogeneous Unix-Lite OS"
 subtitle: "Plain-English Technical Abstract: Virtual Memory, POSIX Shell, Multiplexed Terminals, OpenOCD Workflow, and Userland App Development"
-date: "16 December 2026"
+date: "20 December 2026"
 ---
 
-*This copy belongs to `micro-os-tlb-smmu-elf-opt-dyn-share-stream_reloc`: paths are relative to that folder, and the OS is built with CMake on µOS++ IIIe SMP, fetched by `scripts/clone-deps.sh` (Section 5.3).*
+*This copy belongs to `micro-os-tlb-smmu-code-reloc-dyn`: paths are relative to that folder, and the OS is built with CMake on µOS++ IIIe SMP, fetched by `scripts/clone-deps.sh` (Section 5.3).*
+
+*Branch purpose: `micro-os-tlb-smmu-code-reloc-dyn` is a copy of `micro-os-tlb-smmu-elf-opt-dyn-share-stream_reloc` starting the Code-VMEM-SMMU implementation slice (`code-vmem-smmu.md`, §11): the portable executable-code arena core (`tlb_smmu/code_vmem.c`, header `tlb_smmu/include/tlb_smmu/code_vmem.h`, host test `tests/code-vmem/`, 106 checks), opt-in `code_arena_kb` in `os_config.json` (default `0`, off), runtime code-manager/UsageFault/illegal-instruction hooks, and shell probe `codetest` (disabled message when `code_arena_kb = 0`). OS-decided dynamic process admission (`code-vmem-smmu.md` §3.1.3.1) is design only; `max_procs = 6` remains the compile-time default.*
 
 *Codebase involved:*
 
@@ -108,7 +110,7 @@ fixed-VA SMMU-aliased library per ISA (Section 6).
 |----------------------|--------------------------------------|----------------------------------------|
 | Virtual address window | 256 MB (`0x60000000`–`0x6FFFFFFF`), 4 KB pages | 255 MB private / ASID + 1 MB global SHM |
 | Page tables & Soft-TLB | 2-level demand `L1 → L2` (PSRAM) + per-core 32-entry 2-way ASID TLB | `~2.12 µs` TLB hit (`2.13×` vs 1-entry cache), `0 B` SRAM for L2 |
-| 3-tier memory backing | 64–388 KB SRAM cache (ARM; 64–344 KB RISC-V: the frames the process pool leaves) + **5.5 MiB (ARM) / 6.5 MiB (RISC-V) nominal PSRAM DMA (125 MHz; 1,400/1,656 usable 4 KB slots after top bitmap)** + **1 GB microSD** | PSRAM **56.3 / 44.9 MB/s** (ARM), **54.1 / 43.5 MB/s** (RV32); SD **3.44 MB/s** SPI1 (default) / **4.93 MB/s** opt-in PIO 4-bit SDIO |
+| 3-tier memory backing | 64–388 KB SRAM cache (ARM; 64–344 KB RISC-V: the frames the process pool leaves) + **5.5 MiB (ARM) / 6.5 MiB (RISC-V) nominal PSRAM DMA (125 MHz; 1,400/1,656 usable 4 KB slots after top bitmap; default `code_arena_kb = 0`)** + **1 GB microSD** | PSRAM **56.3 / 44.9 MB/s** (ARM), **54.1 / 43.5 MB/s** (RV32); SD **3.44 MB/s** SPI1 (default) / **4.93 MB/s** opt-in PIO 4-bit SDIO |
 | Dual-root SMP + cross-ISA | Unpinned µOS++ IIIe SMP; live `ARCHSEL` Core 1 switch | boot self-test with all 58 apps and 34 libraries: **327 checks** (`--all`, ARM root; 323 on the RISC-V root); `mux.py` and `test-shell.py` pass on both roots |
 | Real 1000×1000 float solvers | `mat-arm.elf` (6.4 MB, hw FPU) & `mat-riscv.elf` (4.0 MB, soft-float) | **23.6 s** (`mat-arm`) & **13.4 s** (`mat-riscv`), `max\|x-x_true\| < 5e-6 PASS`, `0` SD wear |
 
@@ -311,7 +313,7 @@ therefore keeps a **32-entry, 2-way set-associative Software TLB** (`16 sets ×
 - swap slot layout and fast-tier count in `tlb_core.c`/`uos_smp.h`
 - boot tuning in `tests/rp2350-unix-lite/main.cpp` and platform code
 
-*Explanation: The second tier is part of the external PSRAM used as swap space: nominal 5.5 MiB on the ARM root (1 MB more is the apps' heap area; 1,400 usable 4 KB slots after the top bitmap), 6.5 MiB on the RISC-V root (1,656 usable slots). The QSPI controller is tuned at boot to run PSRAM at 125 MHz, and DMA channel 0 moves 4 KB pages between SRAM and PSRAM without CPU copy loops.*
+*Explanation: The second tier is part of the external PSRAM used as swap space: nominal 5.5 MiB on the ARM root (1 MB more is the apps' heap area; 1,400 usable 4 KB slots after the top bitmap), 6.5 MiB on the RISC-V root (1,656 usable slots). These numbers assume default `code_arena_kb = 0`; a nonzero opt-in code arena plus its 4 KB staging/16 B-per-page metadata is inserted before swap and reduces it. The QSPI controller is tuned at boot to run PSRAM at 125 MHz, and DMA channel 0 moves 4 KB pages between SRAM and PSRAM without CPU copy loops.*
 
 *Codebase involved:*
 
@@ -324,7 +326,12 @@ therefore keeps a **32-entry, 2-way set-associative Software TLB** (`16 sets ×
 
 `swap_alloc_l()` always fills the PSRAM part of the bitmap first (`__builtin_ctz`) and
 spills to microSD only when it is full. Workloads that fit it (nominal 5.5/6.5 MiB regions; 1,400/1,656 usable 4 KB slots) run with **zero microSD
-wear**.
+wear**. These PSRAM sizes are the defaults with `code_arena_kb = 0`; when
+`code_arena_kb > 0`, the executable code arena plus a 4 KB staging block and
+16-byte-per-page `code_page_t` metadata (`CODE_ARENA_META_KB`) are inserted
+after the heap/library area, shifting `TLB_PSRAM_SWAP_OFF` and reducing
+nominal swap. `PSRAM_SWAP_MB_STR` is generated from `TLB_PSRAM_SWAP_OFF` by
+`cmake/os-config.cmake`.
 
 *Codebase involved:*
 
@@ -770,19 +777,23 @@ The shell provides full line editing (arrow keys, Home/End, Delete, 16-entry
 history, `Ctrl-C`, `Ctrl-L`) and non-blocking multitasking for up to **6
 concurrent processes** (`kMaxProcs`, `max_procs` in `os_config.json`):
 
+These six slots are the current compile-time default (`max_procs = 6`);
+OS-decided dynamic process admission is designed in `code-vmem-smmu.md`
+§3.1.3.1/§11 (not yet implemented).
+
 *Codebase involved:*
 
 - shell implementation in `tests/rp2350-unix-lite/main.cpp` (`kMaxProcs`, the process table and SRAM pool, line-editor/parser)
 - terminal scripts under `rp2350-unix-mixt/`
 
-*Explanation: The shell reads/edit commands interactively with history and control keys, and it can keep up to six processes active simultaneously without blocking the prompt on one app.*
+*Explanation: The shell reads/edit commands interactively with history and control keys, and it can keep up to six processes active simultaneously without blocking the prompt on one app. Six is the current compile-time default; OS-decided dynamic admission is design only (`code-vmem-smmu.md` §3.1.3.1/§11).*
 
 | Group | Commands | Purpose |
 |------------------|----------------------------------|------------------------------------------------|
 | Files (FAT32 Part 1) | `ls`, `cat <f>`, `write <f> <txt>`, `rm <f>` | Inspect and edit files on the SD card |
 | Host file transfer | `rx <f> <sz>`, `tx <f>` | CRC32-checked UART0 upload/download (`xfer.py`) |
 | Process control | `exec <app> [args]`, `spawn <a1..a6>`, `ps`, `kill <id\|name\|all>`, `wait` | Launch any mix of ARM + RV32 `.ELF` apps; prompt returns immediately |
-| Memory & IPC | `free`, `shm [rm\|clear]`, `vtest`, `sdbench`, `flash [ls\|test\|check\|put <f> [name]\|rm <name>\|clear\|evtest\|pctest]`, `lib [ls\|rm <name.lib>]`, `bench <app> [runs]` | Live SRAM/PSRAM/SD/TLB counters, SHM segments, 16 MiB `new[]` test, 256 KB SD + PSRAM DMA benchmark, the flash app store (code cache, data files) |
+| Memory & IPC | `free`, `shm [rm\|clear]`, `vtest`, `codetest` (code-arena probe when `code_arena_kb > 0`), `sdbench`, `flash [ls\|test\|check\|put <f> [name]\|rm <name>\|clear\|evtest\|pctest]`, `lib [ls\|rm <name.lib>]`, `bench <app> [runs]` | Live SRAM/PSRAM/SD/TLB counters, SHM segments, 16 MiB `new[]` test, 256 KB SD + PSRAM DMA benchmark, the flash app store (code cache, data files) |
 | System & terminals | `uname`, `arch`, `echo <txt>`, `mux [on\|off]`, `help`, `exit` | Root ISA/clocks, live `ARCHSEL_STATUS` & switch count, framed mux mode |
 
 *Codebase involved:*
@@ -813,7 +824,7 @@ concurrent processes** (`kMaxProcs`, `max_procs` in `os_config.json`):
 - SHM API `tlb_smmu/src/tlb_shm.c` and `posix.h`
 - backend benchmarks in `backend_memory.c`/`backend_sdcard.cpp`/`backend_sdio_pio.cpp`
 
-*Explanation: These show SRAM/PSRAM/SD/TLB usage, list or delete named shared-memory segments, run a 16 MiB virtual-memory stress test, and benchmark SD plus PSRAM DMA throughput.*
+*Explanation: These show SRAM/PSRAM/SD/TLB usage, list or delete named shared-memory segments, run a 16 MiB virtual-memory stress test, and benchmark SD plus PSRAM DMA throughput. When `code_arena_kb > 0`, `codetest` also exercises a code-arena page-in; otherwise it prints a disabled message.*
 
 *Codebase involved:*
 
@@ -974,7 +985,7 @@ All host tools (`mux.py`, `term.py`, `xfer.py`) automatically
 ## 5.1 Everyday Launcher (`shell.sh`)
 
 ```sh
-cd micro-os-tlb-smmu-elf-opt-dyn-share-stream_reloc
+cd micro-os-tlb-smmu-code-reloc-dyn
 xpm install                          # once: compilers + OpenOCD (Section 5.3)
 scripts/clone-deps.sh                # once: fetch µOS++ (Section 5.3)
 
@@ -1129,7 +1140,8 @@ folder, and CMake recompiles only what the change affects:
 | `SD_SPI_MHZ` | `42` (`41.66 MHz`) | microSD bus clock (`25`, `32`, or `42` MHz) |
 | `INTERACTIVE_SHELL` | `ON` (presets, `shell.sh`) | `ON` = run the boot self-test (327 checks on the ARM root, 323 on the RISC-V root, with all 58 apps and 34 libraries, `--all`) then open interactive board shell; `OFF` = automated exit via `run.sh` |
 | `frames_kb` (`os_config.json`, not `-D`) | `128` | TLB frames; with the pool, one SRAM arena the TLB uses except what the pool holds (`frames_min_kb`, 64: the TLB's floor) |
-| `UNIX_SWAP_KIND` | `TLB_SWAP_TIERED` | PSRAM fast swap (nominal 5.5/6.5 MiB, 1,400/1,656 usable 4 KB slots) + 1 GB microSD cold spill (override with `-DEXTRA_DEFS=UNIX_SWAP_KIND=TLB_SWAP_SDCARD` or `TLB_SWAP_PSRAM`) |
+| `code_arena_kb` (`os_config.json`, not `-D`) | `0` | opt-in executable code arena after the PSRAM heap/library area, taken from swap (multiple of 4 KB, 0–4096, ≤65535 pages); derives `CODE_ARENA_BASE`, `CODE_ARENA_PAGES`, `CODE_ARENA_META_KB` (4 KB staging + 16 B/page `code_page_t`), `CODE_ARENA_STAGING_BASE`, `CODE_ARENA_DESC_BASE`, validates `lib_area_kb + psram_heap_kb + code_arena_kb + CODE_ARENA_META_KB <= 4096`, and moves `TLB_PSRAM_SWAP_OFF` / generated `PSRAM_SWAP_MB_STR`; `codetest` enabled when > 0 |
+| `UNIX_SWAP_KIND` | `TLB_SWAP_TIERED` | PSRAM fast swap (nominal 5.5/6.5 MiB, 1,400/1,656 usable 4 KB slots; with default `code_arena_kb = 0`) + 1 GB microSD cold spill (override with `-DEXTRA_DEFS=UNIX_SWAP_KIND=TLB_SWAP_SDCARD` or `TLB_SWAP_PSRAM`) |
 
 *Codebase involved:*
 
@@ -1182,6 +1194,14 @@ folder, and CMake recompiles only what the change affects:
 
 *Explanation: Selects the swap backend configuration: tiered PSRAM+SD, SD-only, or PSRAM-only. The default uses PSRAM first and spills to SD only when the PSRAM tier is full.*
 
+*Codebase involved:*
+
+- `code_arena_kb` in `os_config.json`, `cmake/os-config.cmake`
+- derived `CODE_ARENA_BASE`, `CODE_ARENA_PAGES`, `CODE_ARENA_META_KB`, `CODE_ARENA_STAGING_BASE`, `CODE_ARENA_DESC_BASE`, `TLB_PSRAM_SWAP_OFF`, `PSRAM_SWAP_MB_STR`
+- `tlb_smmu/code_vmem.c`, `tlb_smmu/include/tlb_smmu/code_vmem.h`, `tests/code-vmem/`
+
+*Explanation: Opt-in executable code arena after the PSRAM heap/library area, default 0 (off). A nonzero value inserts the arena plus a 4 KB staging block and 16-byte-per-page `code_page_t` metadata block before the swap tier, shifting `TLB_PSRAM_SWAP_OFF` and reducing nominal swap; configure validates `lib_area_kb + psram_heap_kb + code_arena_kb + CODE_ARENA_META_KB <= 4096`, multiple of 4, 0–4096, at most 65535 pages. The portable code-VMEM core is host-tested with `make -C tests/code-vmem test` (106 checks); runtime code-manager callbacks/hooks and the `codetest` shell command are compiled only when `CODE_ARENA_PAGES > 0` (otherwise `codetest` prints a disabled message).*
+
 **What one root build compiles (µOS++-style INTERFACE libraries):**
 
 1. **µOS++ IIIe SMP:** `micro-os-plus::iii` (the kernel), plus
@@ -1205,15 +1225,28 @@ folder, and CMake recompiles only what the change affects:
    sources for the root's ISA (`tlb_mpu.c` + `tlb_fault_m33.S`, or
    `tlb_pmp_rv.c`), plus the SD backend chosen by `SD_PIO_SDIO`. They are
    compiled into the image; there is no `.a`. The linker script finds their
-   objects by path (`*/tlb_smmu/src/*`) and puts that code in SRAM.
+   objects by path (`*/tlb_smmu/src/*`) and puts that code in SRAM. The same
+   library carries the portable code-VMEM core `tlb_smmu/code_vmem.c` and
+   `tlb_smmu/include/tlb_smmu/code_vmem.h`; its host test is
+   `make -C tests/code-vmem test` (106 checks). When `CODE_ARENA_PAGES > 0`,
+   the OS build also compiles the code-VMEM manager, install/cache callbacks
+   and ARM UsageFault / RISC-V illegal-instruction hooks in
+   `tests/rp2350-unix-lite/main.cpp` (called from the ARM UsageFault handler
+   in `rp2350_uos_smp.cpp` and `tlb_emulate_rv.c`), plus the `codetest` shell
+   command; with `code_arena_kb = 0` `codetest` prints a disabled message.
+   Design/status: `code-vmem-smmu.md` §11.
 
 *Codebase involved:*
 
 - `tlb_smmu/CMakeLists.txt`
 - sources under `tlb_smmu/src/`
+- `tlb_smmu/code_vmem.c`, `tlb_smmu/include/tlb_smmu/code_vmem.h`
+- `tests/code-vmem/` (host test, 106 checks)
+- `tests/rp2350-unix-lite/main.cpp` (code-VMEM manager and `codetest`, only when `CODE_ARENA_PAGES > 0`)
+- `tlb_smmu/src/tlb_emulate_rv.c`, `tlb_smmu/src/ports/rp2350_uos_smp.cpp` (RISC-V / ARM trap hooks)
 - linker scripts `unix.ld` / `root-rv/unix_rv.ld`
 
-*Explanation: The software-MMU library is an INTERFACE library too. The SD mode only changes which backend file it lists, so CMake recompiles what that affects.*
+*Explanation: The software-MMU library is an INTERFACE library too. The SD mode only changes which backend file it lists, so CMake recompiles what that affects. The portable code-VMEM core (also host-tested) supports the opt-in executable code arena; the runtime manager, trap hooks and `codetest` probe are compiled only when `CODE_ARENA_PAGES > 0`, leaving default `code_arena_kb = 0` behavior unchanged.*
 
 3. **Opposite-ISA guest supervisor:** compiles `rv_sup.bin` (with
    `riscv-none-elf-gcc`, for ARM root) or `arm_sup.bin` (with
@@ -1602,7 +1635,7 @@ ISAs; CMake builds the built-in apps the same way. The main points:
 ```sh
 cd tests/rp2350-unix-mixt/oper     # an example: one C++ source, both ISAs
 make                               # oper-arm.elf (ARM) + oper-riscv.elf (RISC-V)
-cd ../../..                        # back to micro-os-tlb-smmu-elf-opt-dyn-share-stream_reloc
+cd ../../..                        # back to micro-os-tlb-smmu-code-reloc-dyn
 ./shell.sh --push tests/rp2350-unix-mixt/oper/oper-arm.elf
 ./shell.sh --push tests/rp2350-unix-mixt/oper/oper-riscv.elf
 # rp2350-arm:/# spawn oper-arm.elf oper-riscv.elf
@@ -1933,6 +1966,7 @@ optimized step by step:
 | `docs/cpp_apps_design.md` | The C++ runtime of apps on both roots and in the guest supervisors |
 | `docs/elf_combinations.md` | Every app/root combination (native, guest, C, C++) and what it needs |
 | `docs/psram_flash_apps_design.md` | Design record: apps in PSRAM, the flash code cache, the SRAM pool |
+| `code-vmem-smmu.md` | Analysis/design and implementation status (§11) for the opt-in code-VMEM arena: portable `tlb_smmu/code_vmem.c` core, host test `tests/code-vmem/`, `code_arena_kb`, `codetest`, and design-only dynamic process admission (§3.1.3.1) |
 
 *Codebase involved:*
 
@@ -1963,6 +1997,15 @@ optimized step by step:
 - see docs and tlb_smmu/
 
 *Explanation: This document covers preparing the two-partition SD card layout and the PiZero board wiring/pinout for SD and PSRAM. Codebase/scripts: `scripts/format-sdcard.sh`, `tlb_smmu/src/backends/backend_sdcard.cpp`/`backend_sdio_pio.cpp`, `tests/rp2350-unix-lite/fat32.cpp`; `mmu/docs/RP2350-PIZERO-SDSWAP.md`.*
+
+*Codebase involved:*
+
+- `code-vmem-smmu.md`
+- `tlb_smmu/code_vmem.c`, `tlb_smmu/include/tlb_smmu/code_vmem.h`
+- `tests/code-vmem/`
+- `tests/rp2350-unix-lite/main.cpp`, `tlb_smmu/src/tlb_emulate_rv.c`, `cmake/os-config.cmake`
+
+*Explanation: This analysis/design document explains what code paging can and cannot do on the RP2350, the recommended executable code arena with trap-stub demand paging, the opt-in `code_arena_kb` layout, the portable `code_vmem.c` core and host test, the runtime hooks and `codetest` probe, and the design-only dynamic process admission; §11 records implementation status.*
 
 # 9. Glossary
 
@@ -2145,7 +2188,7 @@ optimized step by step:
 
 *Explanation: The library exposes familiar memory-mapping and named shared-memory calls so processes get private isolated address spaces and a common coherent IPC region across both ISAs.*
 
-- **PSRAM & QMI:** External 8 MB Quad-SPI pseudo-static RAM (APS6404 on GP47) driven by RP2350's QMI controller (`M1`), auto-tuned at boot to 125 MHz for L2 page tables (512 KB), the app area, the library windows, the 1 MB app heap area (ARM) and the fast swap tier (5.5 MB ARM, 6.5 MB RISC-V).
+- **PSRAM & QMI:** External 8 MB Quad-SPI pseudo-static RAM (APS6404 on GP47) driven by RP2350's QMI controller (`M1`), auto-tuned at boot to 125 MHz for L2 page tables (512 KB), the app area, the library windows, the 1 MB app heap area (ARM) and the fast swap tier (5.5 MB ARM, 6.5 MB RISC-V, with default `code_arena_kb = 0`; an opt-in code arena + 4 KB staging/16 B-per-page metadata is inserted before swap and reduces it).
 
 *Codebase involved:*
 

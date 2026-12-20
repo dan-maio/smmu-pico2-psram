@@ -34,8 +34,8 @@ This document targets the **Waveshare RP2350-PiZero** tree in
   pool, 512 KB app area, 512 KB library windows, 1 MB ARM heap, then
   5.5 MiB ARM / 6.5 MiB RISC-V nominal fast-swap tier (minus the 32 KiB
   top swap bitmap; 1,400 / 1,656 usable 4 KB slots). Setting
-  `code_arena_kb > 0` inserts the executable arena and its descriptor
-  metadata before the swap tier;
+  `code_arena_kb > 0` inserts the executable arena, a 4 KB staging block
+  and its descriptor metadata before the swap tier;
 - the existing data-SMMU virtual window, page tables, Soft-TLB and POSIX
   VM/SHM APIs described in `scl-tlb-smmu-synt.md`.
 
@@ -483,26 +483,29 @@ lock) for page-ins from Flash, PSRAM or SD before writing the arena. The
 same staging buffer works for SD reads: the SPI/SD driver fills SRAM,
 then the manager copies SRAM → cached PSRAM.
 
-Changes to existing config/port code:
+Config/port changes (implemented in this branch; default `code_arena_kb = 0`):
 
-- `os_config.json` / `cmake/os-config.cmake`: add `code_arena_kb`
-  (multiple of 4, default 0 for compatibility), validate that
-  `lib_area_kb + psram_heap_kb + code_arena_kb <= 4096` (which keeps at
-  least 3 MB of PSRAM swap from the 1 MB PSRAM start of the lib/heap
-  area), derive `CODE_ARENA_BASE` and move `TLB_PSRAM_SWAP_OFF` /
-  `PSRAM_HEAP_BASE` / `PSRAM_SWAP_MB_STR` accordingly. The current
-  `main.cpp` has a `static_assert` tying the PSRAM heap end to
-  `TLB_PSRAM_SWAP_OFF`, and `PSRAM_SWAP_MB_STR` only accepts the 1.5 /
-  2.5 MB offsets, so both need updating for a new arena carve-out.
-- `tlb_smmu/src/ports/rp2350_uos_smp.cpp` and `_rv.cpp`: subtract code
-  arena physical bytes from PSRAM swap backend, keep swap bitmap at top
-  of PSRAM, update `kPsramSwapBytes` / `PSRAM_SWAP_MB_STR` and `free`
-  display.
-- Metadata: one `code_page_t` per arena page. For 1 MB (256 pages), a
-  24–32-byte descriptor is 6–8 KB; place in SRAM (e.g. `.bss` near
-  `tlb_g`) so fault handling is fast. For a 2 MB arena (512 pages),
-  12–16 KB SRAM; for larger arenas, put descriptors in cached PSRAM and
-  keep a small LRU/active cache in SRAM.
+- `os_config.json` / `cmake/os-config.cmake`: `code_arena_kb` (multiple
+  of 4, default 0), validated so that `lib_area_kb + psram_heap_kb +
+  code_arena_kb + CODE_ARENA_META_KB <= 4096` (at least 3 MB of PSRAM swap
+  remains from the 1 MB PSRAM start of the lib/heap area). Derived
+  defines: `CODE_ARENA_BASE`, `CODE_ARENA_PAGES`, `CODE_ARENA_META_KB`,
+  `CODE_ARENA_STAGING_BASE` and `CODE_ARENA_DESC_BASE`. The PSRAM swap
+  offset (`TLB_PSRAM_SWAP_OFF`) includes the arena and metadata, and
+  `PSRAM_SWAP_MB_STR` is generated from it (no longer restricted to the
+  old 1.5 / 2.5 MB cases in `main.cpp`). `main.cpp`'s static assertion now
+  includes `CODE_ARENA_KB + CODE_ARENA_META_KB`.
+- `tlb_smmu/src/ports/rp2350_uos_smp.cpp` and `_rv.cpp`: already use
+  `kPsramSwapOff = TLB_PSRAM_SWAP_OFF` and `kPsramSwapBytes = 8 MB -
+  kPsramSwapOff`, so the swap backend, bitmap and QMI are automatically
+  disjoint from the arena; no extra subtraction is needed.
+- Metadata: one 12-byte `code_page_t` per arena page, reserved as 16
+  bytes/page, plus a 4 KB staging block, in a 4 KB-rounded PSRAM metadata
+  block at `CODE_ARENA_DESC_BASE`, immediately after `CODE_ARENA_BASE` and
+  before the swap tier. The current probe uses this staging block for the
+  copy + cache-maintenance path; moving staging to SRAM (or a pool block)
+  is a later optimization and does not change the `code_vmem` callback
+  contract.
 
 ### 3.1.3.1 Dynamic app admission: do not make `max_procs = 6` the design
 
@@ -1585,37 +1588,48 @@ this document remains the architectural reference.
 Implemented so far:
 
 - **Portable code-arena core:** `tlb_smmu/include/tlb_smmu/code_vmem.h`
-  and `tlb_smmu/src/code_vmem.c`. It provides the fixed physical arena
-  model, dynamic contiguous per-app span allocation/free (so the OS can
-  admit or reject an app based on free pages), repeated trap-stub fill for
-  ARM (`0xDE00`) and RISC-V (`0x0000`), a per-page state machine
-  (`FREE` / `STUBBED` / `LOADING` / `RESIDENT` / `FAULTED`), fault PC →
-  page-in flow with read/install/verify callbacks and reentrant
-  `BUSY` handling, and per-arena statistics. The core is independent of
-  hardware registers, so it is host-tested.
+  and `tlb_smmu/code_vmem.c` (kept outside `tlb_smmu/src/` so it runs from
+  fixed Flash XIP instead of consuming the tight SRAM budget). It provides
+  the fixed physical arena model, dynamic contiguous per-app span
+  allocation/free (so the OS can admit or reject an app based on free
+  pages), repeated trap-stub fill for ARM (`0xDE00`) and RISC-V (`0x0000`),
+  a per-page state machine (`FREE` / `STUBBED` / `LOADING` / `RESIDENT` /
+  `FAULTED`), fault PC → page-in flow with read/install/verify callbacks
+  and reentrant `BUSY` handling, and per-arena statistics. The core is
+  independent of hardware registers, so it is host-tested.
 - **Host unit test:** `tests/code-vmem/test_code_vmem.c` and
   `tests/code-vmem/Makefile` (106 checks) cover initialisation,
   trap-stub fill, fault/page-in state transitions, duplicate faults,
   multi-app admission/fragmentation/reuse, read/install/verify failures,
   reentrant busy handling and both ISA trap patterns. Run with
   `make -C tests/code-vmem test`.
-- **PSRAM layout/config scaffolding:** `os_config.json` has
-  `code_arena_kb` (default `0`, opt-in). `cmake/os-config.cmake` derives
-  `CODE_ARENA_BASE`, `CODE_ARENA_PAGES`, `CODE_ARENA_META_KB`,
-  `CODE_ARENA_DESC_BASE` and the shifted `TLB_PSRAM_SWAP_OFF` /
-  `PSRAM_SWAP_MB_STR`, validating that the arena plus its 16-byte-per-page
-  metadata remain disjoint from the PSRAM swap tier. Both ARM and RISC-V
-  roots build with the default (arena off) and with a temporary 512 KB
-  arena configuration; the final default remains 0 to preserve existing
-  board behavior until the fault/loader path is ready.
+- **PSRAM layout/config:** `os_config.json` has `code_arena_kb` (default
+  `0`, opt-in). `cmake/os-config.cmake` derives `CODE_ARENA_BASE`,
+  `CODE_ARENA_PAGES`, `CODE_ARENA_META_KB`, `CODE_ARENA_STAGING_BASE` and
+  `CODE_ARENA_DESC_BASE`, validates that the arena plus its metadata (4 KB
+  staging + 16 bytes/page descriptors, rounded to 4 KB) remain disjoint
+  from the PSRAM swap tier (`lib_area_kb + psram_heap_kb + code_arena_kb +
+  CODE_ARENA_META_KB <= 4096`), and generates `PSRAM_SWAP_MB_STR` from the
+  shifted `TLB_PSRAM_SWAP_OFF`. Both ARM and RISC-V roots build with the
+  default (arena off) and with a temporary 512 KB arena configuration;
+  the default remains `0` until the loader/exec path is wired in.
+- **Runtime manager hooks and probe (compiled only when `CODE_ARENA_PAGES >
+  0`):** `tests/rp2350-unix-lite/main.cpp` now has the code-manager
+  instance, `code_vm_read_page`/`install_page`/`verify_page` callbacks
+  (XIP cache clean+invalidate with `dsb/isb` or `fence.i`), the ARM
+  `tlb_usagefault_hook` (UsageFault vector hook in
+  `rp2350_uos_smp.cpp`), the RISC-V `tlb_code_fault_rv` hook called from
+  `tlb_emulate_rv.c` before data-SMMU emulation, and the `codetest` shell
+  command. `codetest` installs a one-page native function (`return 42`)
+  into the PSRAM arena, forces the trap-stub page-in through the real
+  fault hook, verifies the result, and frees the span back to trap stubs.
+  With `code_arena_kb = 0` the command prints a disabled message.
 
 Not yet implemented (next slices):
 
-1. OS code-manager instance and port callbacks: PSRAM cached-alias
-   `install_page` with XIP cache clean+invalidate and `dsb/isb` or
-   `fence.i`; SRAM 4 KiB staging buffer; fault-vector hooks in ARM
-   UsageFault and RISC-V illegal-instruction/guest-supervisor traps;
-   locking and dual-core/shootdown policy.
+1. Real backing-store map and SRAM staging buffer; multi-core locking /
+   shootdown; guest-supervisor code-fault forwarding; dual-core paging
+   tests and board timing numbers.
 2. SCL three-way split and page-aware stream sink: RX text pages with
    page-boundary padding (ARM Thumb-2), fixed `.rodata`/unwind tables,
    existing writable data paths, backing-store page images and manifest;
@@ -1623,6 +1637,6 @@ Not yet implemented (next slices):
 3. Dynamic process admission as described in §3.1.3.1: decouple process
    descriptors, library windows and guest mailbox task IDs from a fixed
    `max_procs = 6`, add runtime resource checks and free-on-exit cleanup.
-4. Board Phase-0 probes from §6.2 (trap opcode/exception return on both
-   ISAs and guest supervisors, cache coherence, MPU/PMP priority, timing).
+4. Board Phase-0 probes from §6.2 (execute `codetest` on both roots,
+   cache coherence, MPU/PMP priority, page-boundary/rodata hazards, timing).
 

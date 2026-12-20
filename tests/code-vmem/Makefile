@@ -21,10 +21,10 @@ all: test
 test: $(TEST_BIN)
 	$(TEST_BIN)
 
-$(TEST_BIN): test_code_vmem.c $(ROOT)/tlb_smmu/src/code_vmem.c \
+$(TEST_BIN): test_code_vmem.c $(ROOT)/tlb_smmu/code_vmem.c \
              $(ROOT)/tlb_smmu/include/tlb_smmu/code_vmem.h
 	mkdir -p $(BUILD)
-	$(CC) $(CFLAGS) test_code_vmem.c $(ROOT)/tlb_smmu/src/code_vmem.c -o $@
+	$(CC) $(CFLAGS) test_code_vmem.c $(ROOT)/tlb_smmu/code_vmem.c -o $@
 
 clean:
 	rm -rf $(BUILD)

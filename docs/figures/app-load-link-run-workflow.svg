@@ -5,8 +5,8 @@
   </marker>
 </defs>
 <rect width="3000" height="2500" fill="#f8fafc"/>
-<text x="60.0" y="58.0" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="36" font-weight="bold" fill="#1f2937" text-anchor="start">RP2350-UnixMixt dyn-share — loading, linking shared libraries, and running an app</text>
-<text x="60.0" y="99.0" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="20" font-weight="normal" fill="#555555" text-anchor="start">One exec of APP.ELF on the stream-reloc tree: app/libraries come from FAT/flash byte sources; cached code streams into Flash XIP (SCL patch 0007), globals stay in PSRAM/SRAM; fixed-VA FK_LIBSHARE libraries map private VRAM data.</text>
+<text x="60.0" y="58.0" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="36" font-weight="bold" fill="#1f2937" text-anchor="start">RP2350-UnixMixt code-reloc-dyn — loading, linking shared libraries, and running an app</text>
+<text x="60.0" y="99.0" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="20" font-weight="normal" fill="#555555" text-anchor="start">One exec of APP.ELF on the code-reloc-dyn tree: app/libraries come from FAT/flash byte sources; cached code streams into Flash XIP (SCL patch 0007), globals stay in PSRAM/SRAM; fixed-VA FK_LIBSHARE libraries map private VRAM data.</text>
 <rect x="50.0" y="135.0" width="690.0" height="190.0" rx="12" fill="#dbe9f6" stroke="#4a78a8" stroke-width="2.5"/>
 <text x="70.0" y="167.0" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="22" font-weight="bold" fill="#1f2937" text-anchor="start">1 · exec APP.ELF</text>
 <text x="70.0" y="194.0" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="17.6" font-weight="normal" fill="#374151" text-anchor="start">Shell command or spawn: choose a free process slot (max 6), open</text>

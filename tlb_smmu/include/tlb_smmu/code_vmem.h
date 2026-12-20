@@ -166,8 +166,13 @@ void          code_vmem_stats_get (const code_vmem_t* vm,
                                    code_vmem_stats_t* out);
 
 /* The descriptor is kept compact for PSRAM metadata (+4 KB staging). */
+#if defined(__cplusplus)
+static_assert (sizeof (code_page_t) <= 16u,
+               "code_page_t must fit the 16-byte metadata budget");
+#else
 _Static_assert (sizeof (code_page_t) <= 16u,
                 "code_page_t must fit the 16-byte metadata budget");
+#endif
 
 #ifdef __cplusplus
 }

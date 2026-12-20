@@ -9,7 +9,7 @@
 <g id="graph0" class="graph" transform="scale(1 1) rotate(0) translate(8.64 365.04)">
 <title>tiers</title>
 <polygon fill="white" stroke="none" points="-8.64,8.64 -8.64,-365.04 397.19,-365.04 397.19,8.64 -8.64,8.64"/>
-<text xml:space="preserve" text-anchor="middle" x="194.28" y="-342.9" font-family="DejaVu Sans" font-size="10.00">Figure 9 &#45; Three&#45;tier VRAM backing in elf&#45;opt</text>
+<text xml:space="preserve" text-anchor="middle" x="194.28" y="-342.9" font-family="DejaVu Sans" font-size="10.00">Figure 9 &#45; Three&#45;tier VRAM backing in code&#45;reloc&#45;dyn</text>
 <!-- cpu -->
 <g id="node1" class="node">
 <title>cpu</title>

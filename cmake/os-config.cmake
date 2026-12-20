@@ -125,11 +125,12 @@ math (EXPR _ca "${CFG_CODE_ARENA_KB} % 4")
 math (EXPR CFG_CODE_ARENA_PAGES "${CFG_CODE_ARENA_KB} / 4")
 _cfg_check ("psram_heap_kb must be a multiple of 4" ${_ph} EQUAL 0)
 _cfg_check ("code_arena_kb must be a multiple of 4, 0 to 4096, at most 65535 pages" ${_ca} EQUAL 0 AND ${CFG_CODE_ARENA_KB} GREATER_EQUAL 0 AND ${CFG_CODE_ARENA_KB} LESS_EQUAL 4096 AND ${CFG_CODE_ARENA_PAGES} LESS_EQUAL 65535)
-# Code arena metadata: 16 bytes per page descriptor, rounded to a 4 KB
-# PSRAM block (the code manager's 4 KB SRAM staging buffer is supplied by
-# the OS, not counted here). 0 bytes when the arena is disabled.
+# Code arena metadata: a 4 KB staging block followed by 16 bytes per page
+# descriptor, rounded to a 4 KB PSRAM block. 0 bytes when the arena is
+# disabled. (The probe/OS integration uses this staging block; it can move
+# to SRAM later without changing the code_vmem core contract.)
 if (CFG_CODE_ARENA_PAGES GREATER 0)
-  math (EXPR _cm "(${CFG_CODE_ARENA_PAGES} * 16 + 4095) / 4096")
+  math (EXPR _cm "(${CFG_CODE_ARENA_PAGES} * 16 + 4096 + 4095) / 4096")
   math (EXPR CFG_CODE_ARENA_META_KB "${_cm} * 4")
 else ()
   set (CFG_CODE_ARENA_META_KB 0)
@@ -147,14 +148,18 @@ string (APPEND _defs "#define PSRAM_HEAP_ROOT_KB ${CFG_PSRAM_HEAP_ROOT_KB}u /* t
 # The executable code arena follows this root's heap area (library area on
 # RISC-V), then its descriptor metadata block. All are taken from swap.
 math (EXPR CFG_CODE_ARENA_BASE "${CFG_PSRAM_HEAP_BASE} + ${CFG_PSRAM_HEAP_ROOT_KB} * 1024" OUTPUT_FORMAT HEXADECIMAL)
-math (EXPR _cd "${CFG_CODE_ARENA_BASE} + ${CFG_CODE_ARENA_KB} * 1024" OUTPUT_FORMAT HEXADECIMAL)
 if (CFG_CODE_ARENA_PAGES GREATER 0)
+  math (EXPR _cs "${CFG_CODE_ARENA_BASE} + ${CFG_CODE_ARENA_KB} * 1024" OUTPUT_FORMAT HEXADECIMAL)
+  math (EXPR _cd "${CFG_CODE_ARENA_BASE} + ${CFG_CODE_ARENA_KB} * 1024 + 4096" OUTPUT_FORMAT HEXADECIMAL)
+  set (CFG_CODE_ARENA_STAGING_BASE "${_cs}")
   set (CFG_CODE_ARENA_DESC_BASE "${_cd}")
 else ()
+  set (CFG_CODE_ARENA_STAGING_BASE 0)
   set (CFG_CODE_ARENA_DESC_BASE 0)
 endif ()
 string (APPEND _defs "#define CODE_ARENA_BASE ${CFG_CODE_ARENA_BASE}u /* computed: executable code arena after the heap/library area */\n")
-string (APPEND _defs "#define CODE_ARENA_DESC_BASE ${CFG_CODE_ARENA_DESC_BASE}u /* computed: code_page_t metadata (0 when code_arena_kb is 0) */\n")
+string (APPEND _defs "#define CODE_ARENA_STAGING_BASE ${CFG_CODE_ARENA_STAGING_BASE}u /* computed: 4 KB staging block (0 when code_arena_kb is 0) */\n")
+string (APPEND _defs "#define CODE_ARENA_DESC_BASE ${CFG_CODE_ARENA_DESC_BASE}u /* computed: code_page_t metadata after staging (0 when code_arena_kb is 0) */\n")
 string (APPEND _defs "#define CODE_ARENA_PAGES ${CFG_CODE_ARENA_PAGES}u /* 4 KB executable code pages (code_arena_kb / 4) */\n")
 string (APPEND _defs "#define CODE_ARENA_META_KB ${CFG_CODE_ARENA_META_KB}u /* computed: descriptor metadata block, taken from swap */\n")
 # The PSRAM swap tier starts after the windows, heap area, code arena and

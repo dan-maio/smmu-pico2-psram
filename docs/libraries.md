@@ -344,7 +344,7 @@ no list of symbols, no list of libraries. The loader finds the links from
 the files' own symbols, in every direction: app → library, library →
 library and library → app.
 
-![Load, link and run workflow on the dyn-share tree](figures/app-load-link-run-workflow.svg)
+![Load, link and run workflow on the code-reloc-dyn tree](figures/app-load-link-run-workflow.svg)
 
 ![exec, from the app's undefined symbols to a running process](figures/shlib-flow.svg)
 
@@ -570,6 +570,7 @@ C++ exceptions cross libraries on both ISAs:
 | `lib_window_base` | `os_config.json` | `0x11100000` | the windows' start (fixed: the swap follows them) |
 | `lib_window_kb` | `os_config.json` | 64 | one slot's window: the 528-byte header, then the globals of the slot's units (all apps of the slot), or of one uncached app's shared libraries |
 | `lib_area_kb` | `os_config.json` | 512 | PSRAM for the windows: `max_procs × lib_window_kb` must fit |
+| `code_arena_kb` | `os_config.json` | 0 (off) | optional executable code arena after the library windows/heap, taken from swap (multiple of 4, 0–4096, at most 65535 pages); its metadata (`CODE_ARENA_META_KB`: 4 KB staging block + 16 bytes per page, rounded to 4 KB) also comes from swap. CMake derives `CODE_ARENA_BASE`, `CODE_ARENA_PAGES`, `CODE_ARENA_STAGING_BASE`, `CODE_ARENA_DESC_BASE`, shifts `TLB_PSRAM_SWAP_OFF` / generated `PSRAM_SWAP_MB_STR`, and checks `lib_area_kb + psram_heap_kb + code_arena_kb + CODE_ARENA_META_KB <= 4096`. See `code-vmem-smmu.md` |
 | `app_area_kb` | `os_config.json` | 512 | half for fallback RAM-loaded code and temporary streaming buffers (FAT cluster map, SCL sink/scratch, exidx scratch), half (`Cache Data`) for cached apps' globals |
 | `DL_EXIDX_MAX` | `cmake/os-config.cmake` | `4 × max_procs` (at least 16) | registered unwind tables: an app and its units per slot |
 | `kMaxLibs` | `main.cpp` | 16 | libraries in one group (SCL `MAX_SET`; 15 found per app) |
@@ -603,7 +604,9 @@ longer stages all code or whole files in the PSRAM app area.
   confirmed working with the final streaming fix (user report), with a slow
   boot self-test/test run.
 - Per-slot units: a legacy library used in 6 slots has up to 6 copies in
-  flash, one per slot, each with its own window range.
+  flash, one per slot, each with its own window range (the current
+  compile-time default is `max_procs = 6`; OS-decided dynamic process
+  admission is design only in `code-vmem-smmu.md` §3.1.3.1/§11).
 - Global fixed-VA libraries: one flash code copy and template for every
   slot; per process data pages live in VRAM (fixed VA), so every writable
   access traps (~2.1 µs native hit; guest trap + mailbox RPC) and touched
@@ -683,12 +686,20 @@ time, directories.
 | 512 KB – 1 MB | 512 KB | app area: first 256 KB for fallback RAM-loaded code and temporary streaming buffers, last 256 KB (`Cache Data`) for the globals of cached apps and their libraries |
 | 1 MB – 1.5 MB | 512 KB (`lib_area_kb`) | library windows, `lib_window_kb` (64 KB) per slot |
 | 1.5 MB – 2.5 MB | 1 MB (`psram_heap_kb`) | ARM root: the apps' heap area (heaps grow there when the SRAM pool is full); swap on the RISC-V root |
-| 2.5 MB – 8 MB | 5.5 MiB nominal | swap tier on the ARM root (1,400 usable slots of 4 KB after the top bitmap); the RISC-V root's starts at 1.5 MB (6.5 MiB nominal, 1,656 usable slots) |
+| 2.5 MB – 8 MB | 5.5 MiB nominal | swap tier on the ARM root (1,400 usable slots of 4 KB after the top bitmap; with default `code_arena_kb = 0`); the RISC-V root's starts at 1.5 MB (6.5 MiB nominal, 1,656 usable slots) |
 
-The swap tier starts where the windows end, after the ARM root's heap area
+The swap tier starts after the library windows and the ARM root's heap area
 (`TLB_PSRAM_SWAP_OFF`, computed by `cmake/os-config.cmake`), so
-`lib_area_kb` (and `psram_heap_kb` on ARM) is taken from the swap. It was
-7 MB before.
+`lib_area_kb` and `psram_heap_kb` (on ARM) are taken from the swap; it was
+7 MB before. These numbers are with default `code_arena_kb = 0`. When
+`code_arena_kb > 0`, the executable code arena, a 4 KB staging block and
+the 16-byte-per-page `code_page_t` metadata (`CODE_ARENA_META_KB`) are
+inserted after the heap/library area, shifting `TLB_PSRAM_SWAP_OFF` and
+reducing nominal swap; the derived size string `PSRAM_SWAP_MB_STR` follows
+`TLB_PSRAM_SWAP_OFF`. The window layout itself is still per process slot
+(`max_procs × lib_window_kb`); OS-decided dynamic process admission and
+per-process windows are design only in `code-vmem-smmu.md` §3.1.3.1/§11,
+and `max_procs = 6` remains the compile-time default.
 
 ## The fixtures (tests/rp2350-unix-mixt/libs)
 

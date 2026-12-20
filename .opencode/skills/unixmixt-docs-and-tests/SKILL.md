@@ -6,13 +6,16 @@ description: "Keep RP2350-UnixMixt dyn documentation, figures, PDFs, seed/app/li
 # UnixMixt Documentation and Test Maintenance
 
 Repository:
-`/home/dan/Downloads/cortex-m33/mmu/micro-os-tlb-smmu-elf-opt-dyn-share-stream_reloc`
-(branch `micro-os-tlb-smmu-elf-opt-dyn-share-stream_reloc`). For OS/app changes also load
+`/home/dan/Downloads/cortex-m33/mmu/micro-os-tlb-smmu-code-reloc-dyn`
+(branch `micro-os-tlb-smmu-code-reloc-dyn`; current work is the opt-in
+code-VMEM/code-relocation slice in `code-vmem-smmu.md` §11, default
+`code_arena_kb = 0`). For OS/app changes also load
 `unixmixt-dyn-dev` (and `unixmixt-portable-app` for apps/libraries).
 
 ## 1. Documentation map
 
-Current docs (all `.md` with generated `.pdf` except `PIC` is root):
+Current docs (root Markdown sources and `docs/*.md`, with generated `.pdf`
+via `docs/build-pdf.sh`):
 
 | Path | Contents / when to update |
 |---|---|
@@ -27,11 +30,12 @@ Current docs (all `.md` with generated `.pdf` except `PIC` is root):
 | `docs/libraries.md` | `.lib` build/rules, shared units, flash store, newlib, PSRAM, fixtures/tests |
 | `docs/dynamic_design.md` | Dynamic SRAM/PSRAM/count analysis; only paragraphs marked *Implemented* reflect current code; §10.5 has latest implemented sizes/learning/arena/guest growth |
 | `PIC.md` | Shared-library PIC/GOT/PLT/`scl::static` analysis and ARM/RISC-V two-version strategies |
+| `code-vmem-smmu.md` | Root analysis/design for code-VMEM demand-paged executable code; §11 implementation status (portable core `tlb_smmu/code_vmem.c` + `tlb_smmu/include/tlb_smmu/code_vmem.h`, host test `tests/code-vmem`, opt-in `code_arena_kb`/metadata/swap shift, runtime hooks + `codetest`; §3.1.3.1 dynamic process admission is design only) |
 | `example.md`, `execution_steps.md` | Worked examples, memory/address explanations, build/flash/setup steps |
 | `tests/rp2350-unix-mixt/host/README.md` | Host portability gate and shim rules |
 | `tests/rp2350-unix-mixt/shm_cpp/README.md` | C++ SHM pair example |
 | `docs/figures/*.svg`, `docs/figures/make-figures.py` | Generated figures/memory maps; regenerate when layout/addresses change. `diagrams/*.dot` and `execution_steps_figures/*.svg` also carry memory/flow labels; keep them in sync with streaming relocation (patch 0007). |
-| `docs/build-pdf.sh`, `docs/pdf-style.typ` | PDF generator (pandoc + Typst) and style; root loop includes `summary`, `example`, `execution_steps`, `PIC`, and regenerates figures/diagrams |
+| `docs/build-pdf.sh`, `docs/pdf-style.typ` | PDF generator (pandoc + Typst) and style; root loop includes `summary`, `example`, `execution_steps`, `PIC`, `scl-tlb-smmu-synt`, `code-vmem-smmu`, and regenerates figures/diagrams |
 
 Keep details in detail references:
 `../unixmixt-dyn-dev/references/configuration-and-build-reference.md` and
@@ -48,7 +52,8 @@ headers, `main.cpp`) before copying them.
 
 1. `os_config.json` + `cmake/os-config.cmake` → generated
    `build/<root>/gen/os_config.h` / `CFG_*` (pools, stacks, app area,
-   library windows, heap, flash/app store).
+   library windows, heap, code arena, flash/app store; `PSRAM_SWAP_MB_STR`
+   is generated from the swap offset).
 2. Build both roots, then read actual:
    - `__flash_image_end` from linker maps:
      `build/arm/rp2350-unix-lite.map`,
@@ -67,17 +72,22 @@ headers, `main.cpp`) before copying them.
      `rv_sup_xip` at `0x103F0000` size `0x8448` (33,864 B);
      `rv_sup.bin` 5,688 B; `arm_sup.bin` 19,008 B.
    - SRAM arena ARM 388 KB (97 frames) / RV 344 KB (86), floor 64 KB
-     (16), max pool 324/280 KB; max_procs 6; guest_max_tasks 6;
+     (16), max pool 324/280 KB; compile-time max_procs 6 (dynamic
+     OS-decided admission is design only, `code-vmem-smmu.md`
+     §3.1.3.1/§11); guest_max_tasks 6;
      app area 512 KB; lib windows 512 KB (6×64 KB); PSRAM heap 1 MB ARM;
      swap nominal 5.5/6.5 MiB (1,400/1,656 usable 4 KB slots after top
-     bitmap); app store 12 MB at `0x10400000`.
+     bitmap) with default `code_arena_kb = 0` (arena/meta + 4 KB staging
+     when >0 shifts swap; keep this caveat in references and docs);
+     app store 12 MB at `0x10400000`.
    - Boot self-test counts with `--all` are quoted in README/ABSTRACT
      (~327 ARM / ~323 RISC-V, with first-boot skips varying); always
      record actual board output rather than assuming a hard count.
    - Host gate currently 42 checks (verified 42 passed / 0 failed; includes
      the `huge` fixture); the standalone `tests/reloc-stream-test.cpp` in
      SCL compares streamed vs RAM relocation on ARM/RISC-V/exidx/huge.
-     Run and report actual summary lines.
+     The portable code-VMEM core host test is `make -C tests/code-vmem
+     test` (106 checks). Run and report actual summary lines.
    - `test-shell.py` default covers shell/FAT32, apps, `shm_cpp` pair,
      14 shared-library/multi-library app runs (including `shx`) plus the
      concurrent `cb` + `shx` pair for both ISAs, line editing; `--mat`
@@ -98,13 +108,15 @@ headers, `main.cpp`) before copying them.
    - new/changed shell command, API, app/library, menu/help, PSRAM/flash
      behavior: update README, `new_app.md`, `libraries.md`,
      `psram_flash_apps_design.md`/`dynamic_design.md` notes, `PIC.md` if
-     PIC; keep lists consistent.
+     PIC, `code-vmem-smmu.md` if code arena/config/hooks (`codetest`);
+     keep lists consistent.
 3. Regenerate figures:
    `python3 docs/figures/make-figures.py` (run from docs or as script
    expects; inspect `git diff` for SVGs).
 4. Regenerate PDFs with existing convention (`docs/build-pdf.sh`, pandoc
    + typst). The script generates all figures, Graphviz diagrams, and PDFs
-   (docs + README + root `summary`, `example`, `execution_steps`, `PIC`). For a single changed doc,
+   (docs + README + root `summary`, `example`, `execution_steps`, `PIC`,
+   `scl-tlb-smmu-synt`, `code-vmem-smmu`). For a single changed doc,
    use the same `pandoc_doc` options from `docs/build-pdf.sh` to avoid
    regenerating unrelated PDFs; if a full run changes unaffected PDFs only
    by metadata/timestamps, restore unaffected generated PDFs rather than
@@ -130,6 +142,7 @@ headers, `main.cpp`) before copying them.
 ```sh
 make -C tests/rp2350-unix-mixt/host          # build apps, .so fixtures, test apps
 make -C tests/rp2350-unix-mixt/host test     # run full gate
+make -C tests/code-vmem test                 # portable code-VMEM core, 106 checks
 ```
 - `host/unix_host.h` maps libunix: guard `#ifdef __linux__` →
   `host/unix_host.h`, `#else` → `unix.h`; host shim provides pthreads,
@@ -187,7 +200,7 @@ cmake --preset riscv && cmake --build --preset riscv -j4
 
 ## 5. Commit / release checks
 
-- Branch `micro-os-tlb-smmu-elf-opt-dyn-share-stream_reloc`, remote `origin`; commit/push
+- Branch `micro-os-tlb-smmu-code-reloc-dyn`, remote `origin`; commit/push
   when task changes repo (follow user scope; do not push unrelated work).
 - Preserve unrelated modified files; never delete stale backup dirs like
   `tests/.../solver (copy 1)`.

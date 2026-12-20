@@ -51,6 +51,7 @@
 #include <tlb_smmu/port.h>
 #include <tlb_smmu/uos_smp.h>
 #include <tlb_smmu/flash_rp2350.h>
+#include <tlb_smmu/code_vmem.h>
 
 #include "fat32.h"
 #include "rv_sup/rv_bridge.h" /* the same mailbox serves both guests */
@@ -3300,6 +3301,211 @@ xip_cache_clean_invalidate (uint32_t addr, uint32_t len)
     *reinterpret_cast<volatile uint8_t*> (0x18000000u + o + 2u) = 0u;
   cpu_mb ();
 }
+
+/* -------------------------------------------------------------------------
+ * Code-VMEM manager (code-vmem-smmu.md): runtime instance, cache/backing
+ * callbacks and a native `codetest` probe. Enabled only when
+ * code_arena_kb > 0; the default configuration (0) compiles none of this.
+ *
+ * The probe installs one page containing a tiny function (`return 42`) into
+ * the executable PSRAM arena. The page starts as repeated trap opcodes, so
+ * the first call traps; the ARM UsageFault/RISC-V illegal-instruction hook
+ * calls code_vmem_fault(), installs the page into the same address, cleans
+ * and invalidates the XIP cache lines, and returns to the same PC.
+ * ------------------------------------------------------------------------- */
+#if CODE_ARENA_PAGES > 0
+static code_vmem_t s_code_vm;
+static bool        s_code_vm_ready;
+
+/* Opaque probe backing reference; the real loader will provide a backing
+ * map (flash extent / PSRAM cache / SD archive). */
+static constexpr uint32_t kCodeProbeBackingRef = 0x43565047u; /* "CVPG" */
+static constexpr uint16_t kCodeProbeOwner      = 0x4356u;     /* "CV" */
+
+static int
+code_vm_read_page (void*, uint32_t backing_ref, void* dst)
+{
+  if (backing_ref != kCodeProbeBackingRef)
+    return -1;
+  uint8_t* p = static_cast<uint8_t*> (dst);
+  std::memset (p, 0, CODE_VMEM_PAGE_SIZE);
+#if ROOT_RV
+  /* addi a0, zero, 42; ret */
+  p[0] = 0x13u;
+  p[1] = 0x05u;
+  p[2] = 0xA0u;
+  p[3] = 0x02u;
+  p[4] = 0x67u;
+  p[5] = 0x80u;
+  p[6] = 0x00u;
+  p[7] = 0x00u;
+#else
+  /* movs r0, #42; bx lr (Thumb) */
+  p[0] = 0x2Au;
+  p[1] = 0x20u;
+  p[2] = 0x70u;
+  p[3] = 0x47u;
+#endif
+  return 0;
+}
+
+static int
+code_vm_install_page (void*, uintptr_t dst_addr, const void* src, uint32_t len)
+{
+  if (len != CODE_VMEM_PAGE_SIZE)
+    return -1;
+  void* const dst = reinterpret_cast<void*> (dst_addr);
+  std::memcpy (dst, src, len);
+  const uint32_t addr = static_cast<uint32_t> (dst_addr);
+  const uint32_t off  = (addr - 0x10000000u) & ~7u;
+  const uint32_t end  = addr - 0x10000000u + len;
+#if ROOT_RV
+  __asm__ volatile ("fence iorw, iorw" ::: "memory");
+#else
+  __asm__ volatile ("dmb sy" ::: "memory");
+#endif
+  for (uint32_t o = off; o < end; o += 8u)
+    *reinterpret_cast<volatile uint8_t*> (0x18000000u + o + 3u) = 0u;
+#if ROOT_RV
+  __asm__ volatile ("fence iorw, iorw" ::: "memory");
+#else
+  __asm__ volatile ("dsb sy" ::: "memory");
+#endif
+  for (uint32_t o = off; o < end; o += 8u)
+    *reinterpret_cast<volatile uint8_t*> (0x18000000u + o + 2u) = 0u;
+#if ROOT_RV
+  __asm__ volatile ("fence iorw, iorw" ::: "memory");
+#else
+  __asm__ volatile ("dsb sy" ::: "memory");
+#endif
+  cpu_sync_i ();
+  return 0;
+}
+
+static int
+code_vm_verify_page (void*, uintptr_t dst_addr, const void* src, uint32_t len)
+{
+  return std::memcmp (reinterpret_cast<const void*> (dst_addr), src, len) == 0
+             ? 0
+             : -1;
+}
+
+static bool
+code_vm_ensure (void)
+{
+  if (s_code_vm_ready)
+    return true;
+  if (!tlb_uos_psram_ok ())
+    return false;
+  const code_vmem_ops_t ops = { code_vm_read_page, code_vm_install_page,
+                                code_vm_verify_page };
+  return code_vmem_init (
+             &s_code_vm, CODE_ARENA_BASE, CODE_ARENA_PAGES,
+             reinterpret_cast<code_page_t*> (
+                 static_cast<uintptr_t> (CODE_ARENA_DESC_BASE)),
+#if ROOT_RV
+             CODE_VMEM_ISA_RISCV,
+#else
+             CODE_VMEM_ISA_ARM,
+#endif
+             reinterpret_cast<void*> (
+                 static_cast<uintptr_t> (CODE_ARENA_STAGING_BASE)),
+             &ops, nullptr)
+             == CODE_VMEM_OK
+         && (s_code_vm_ready = true);
+}
+
+#if ROOT_RV
+extern "C" int
+tlb_code_fault_rv (uintptr_t pc, uint64_t mcause)
+{
+  if (!s_code_vm_ready || (mcause != 2u && mcause != 3u))
+    return 0;
+  const code_fault_result_t r = code_vmem_fault (&s_code_vm, pc);
+  return r == CODE_FAULT_LOADED ? 1 : 0;
+}
+#else
+extern "C" int
+tlb_usagefault_hook (unsigned long* frame)
+{
+  if (!s_code_vm_ready || frame == nullptr)
+    return 0;
+  const code_fault_result_t r
+      = code_vmem_fault (&s_code_vm, static_cast<uintptr_t> (frame[6]));
+  if (r != CODE_FAULT_LOADED)
+    return 0;
+  /* Clear UsageFault UNDEFINSTR (CFSR bit 16, write one to clear). */
+  *reinterpret_cast<volatile uint32_t*> (0xE000ED28u) = 1u << 16;
+  __asm__ volatile ("dsb sy\n\tisb" ::: "memory");
+  return 1;
+}
+#endif
+
+static int
+cmd_codetest (void)
+{
+  if (!code_vm_ensure ())
+    {
+      shprintf ("  codetest: code arena unavailable (PSRAM off or bad layout)\n");
+      return -1;
+    }
+  (void)code_vmem_free_span (&s_code_vm, kCodeProbeOwner);
+  code_vmem_stats_t before;
+  code_vmem_stats_get (&s_code_vm, &before);
+  uintptr_t base = 0u;
+  int       rc   = code_vmem_alloc_span (&s_code_vm, kCodeProbeOwner, 1u,
+                                         kCodeProbeBackingRef, &base);
+  if (rc != CODE_VMEM_OK)
+    {
+      shprintf ("  codetest: alloc failed (%d)\n", rc);
+      return -1;
+    }
+#if !ROOT_RV
+  /* Make sure UsageFault is enabled (UNDEFINSTR is escalated otherwise). */
+  *reinterpret_cast<volatile uint32_t*> (0xE000ED24u) |= 1u << 16;
+  __asm__ volatile ("dsb sy\n\tisb" ::: "memory");
+  int (*fn) (void) = reinterpret_cast<int (*) (void)> (base | 1u);
+#else
+  int (*fn) (void) = reinterpret_cast<int (*) (void)> (base);
+#endif
+  const int value = fn ();
+  code_vmem_stats_t after;
+  code_vmem_stats_get (&s_code_vm, &after);
+  const bool loaded = (value == 42)
+                      && (after.loads == before.loads + 1u)
+                      && (after.faults == before.faults + 1u)
+                      && (after.resident_pages == 1u)
+                      && (code_vmem_page_state (&s_code_vm, base)
+                          == CODE_PAGE_RESIDENT);
+  const int frc = code_vmem_free_span (&s_code_vm, kCodeProbeOwner);
+  const uint16_t first
+      = *reinterpret_cast<const volatile uint16_t*> (base);
+  const bool freed = (frc == CODE_VMEM_OK)
+                     && (code_vmem_page_state (&s_code_vm, base)
+                         == CODE_PAGE_FREE)
+                     && (first
+                         == code_vmem_trap_halfword (
+#if ROOT_RV
+                             CODE_VMEM_ISA_RISCV
+#else
+                             CODE_VMEM_ISA_ARM
+#endif
+                             ));
+  shprintf ("  codetest: page-in=%s value=%d loads=%lu faults=%lu free=%s\n",
+            loaded ? "OK" : "FAIL", value,
+            static_cast<unsigned long> (after.loads - before.loads),
+            static_cast<unsigned long> (after.faults - before.faults),
+            freed ? "OK" : "FAIL");
+  return (loaded && freed) ? 0 : -1;
+}
+#else /* CODE_ARENA_PAGES == 0 */
+static int
+cmd_codetest (void)
+{
+  shprintf ("  codetest: code arena disabled (set code_arena_kb > 0 in os_config.json)\n");
+  return -1;
+}
+#endif /* CODE_ARENA_PAGES > 0 */
 
 /* -------------------------------------------------------------------------
  * The flash app store (docs/psram_flash_apps_design.md, steps 3 to 5):
@@ -10829,6 +11035,7 @@ run_shell_cmd (const char* line, bool echo_prompt)
       shprintf ("    wait\n");
       shprintf ("    mux [on|off]\n");
       shprintf ("    vtest\n");
+      shprintf ("    codetest\n");
       shprintf ("    sdbench\n");
       shprintf ("    exit\n");
       shprintf ("    flash [ls|test|check|put <f> [name]|rm <name>|clear|evtest|pctest]\n");
@@ -11146,6 +11353,10 @@ run_shell_cmd (const char* line, bool echo_prompt)
   if (std::strcmp (argv[0], "flash") == 0)
     {
       return cmd_flash (argc, argv);
+    }
+  if (std::strcmp (argv[0], "codetest") == 0)
+    {
+      return cmd_codetest ();
     }
   if (std::strcmp (argv[0], "vtest") == 0)
     {
@@ -12628,6 +12839,9 @@ os_main (int argc, char* argv[])
 
   check (run_shell_cmd ("vtest") == 0,
          "cmd: vtest (16 MiB C++ new[]/delete[] + 16 MiB .vram_bss)");
+#if CODE_ARENA_PAGES > 0
+  check (cmd_codetest () == 0, "code-VMEM: codetest native page-in probe");
+#endif
   check (run_shell_cmd ("free") == 0, "cmd: free");
 
   tlb_stats_t    st;

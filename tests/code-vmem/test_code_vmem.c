@@ -1,5 +1,5 @@
 /*
- * Host test for the executable-code arena core (tlb_smmu/src/code_vmem.c).
+ * Host test for the executable-code arena core (tlb_smmu/code_vmem.c).
  * Build and run with `make -C tests/code-vmem test`.
  */
 #include <tlb_smmu/code_vmem.h>

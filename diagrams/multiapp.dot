@@ -1,7 +1,7 @@
 digraph multiapp {
   graph [rankdir=TB, fontname="DejaVu Sans", fontsize=9, bgcolor="white",
          pad=0.10, nodesep=0.16, ranksep=0.24, compound=true,
-         labelloc="t", label="Figure 3 - Native + guest apps together (Arm root, elf-opt)"];
+         labelloc="t", label="Figure 3 - Native + guest apps together (Arm root, code-reloc-dyn)"];
   node [shape=box, style="rounded,filled", fontname="DejaVu Sans", fontsize=8.4,
         color="#475569", penwidth=1.0, margin="0.07,0.04"];
   edge [fontname="DejaVu Sans", fontsize=7.5, color="#4a5560", penwidth=1.0, arrowsize=0.55];

@@ -9,11 +9,15 @@ date: "20 December 2026"
 `micro-os-tlb-smmu-code-reloc-dyn` is the copy of
 `micro-os-tlb-smmu-elf-opt-dyn-share-stream_reloc` starting the
 **Code-VMEM-SMMU** implementation: the analysis/design is
-`code-vmem-smmu.md`, and the first implementation slice adds the portable
-executable-code arena core (`tlb_smmu/src/code_vmem.c`, host test
-`tests/code-vmem/`) plus the opt-in `code_arena_kb` PSRAM layout setting
-(default `0`, so existing board behaviour is unchanged until the loader and
-fault path are wired in). The parent tree was the copy of
+`code-vmem-smmu.md` (see its §11 for current status), and the implementation
+slice adds the portable executable-code arena core (`tlb_smmu/code_vmem.c`,
+host test `tests/code-vmem/`), the opt-in `code_arena_kb` PSRAM layout setting
+(default `0`), OS code-manager caches/hooks, and a `codetest` shell probe
+available when `code_arena_kb > 0`. Default `0` keeps existing board behaviour;
+the SCL page-aware loader/exec integration is still pending. The design also
+specifies OS-decided dynamic process admission (`code-vmem-smmu.md`
+§3.1.3.1), not yet implemented: `max_procs = 6` remains the current default.
+The parent tree was the copy of
 `micro-os-tlb-smmu-elf-opt-dyn-share` with **streamed SCL relocation**:
 the flash-cache miss path opens the app as a FAT byte source and streams
 relocated code directly into the flash extent
@@ -25,7 +29,7 @@ exidx scratch) and the cached apps' globals (last 256 KB, `Cache Data`).
 The design is `docs/psram_flash_apps_design.md`. **Step 1
 is implemented**: with PSRAM, `exec` runs cached apps from flash (or, as a
 fallback, reads the file into the PSRAM app area's 256 KB code part), and
-`free` shows the flash (kernel image, app store) and the app area. **Step 2 is implemented**: up to 6 apps at once,
+`free` shows the flash (kernel image, app store) and the app area. **Step 2 is implemented**: up to 6 apps at once (`max_procs`, the current default; OS-decided dynamic admission is design-only in `code-vmem-smmu.md` §3.1.3.1),
 each taking what it needs (globals, heap, stacks) from an **SRAM pool**
 (up to 324 KB on ARM, 280 KB on RISC-V: one SRAM arena it shares with the
 TLB frames, `docs/dynamic_design.md`) instead of a fixed slot; an app may
@@ -171,7 +175,7 @@ Each root needs **both** compilers: it also builds the apps of the other ISA.
 ## 3.2 Installing
 
 ```sh
-cd micro-os-tlb-smmu-elf-opt-dyn-share-stream_reloc
+cd micro-os-tlb-smmu-code-reloc-dyn
 xpm install
 ```
 
@@ -341,6 +345,8 @@ library test apps as Linux binaries/shared objects:
 
 ```sh
 make -C tests/rp2350-unix-mixt/host test
+# portable code-arena core test (106 checks):
+make -C tests/code-vmem test
 ```
 
 See `tests/rp2350-unix-mixt/host/README.md` and `docs/new_app.md` §2.1.
@@ -516,7 +522,7 @@ string; each key has a `doc` line.
 |---|---|---|
 | `frames_kb` | `128` | SRAM page frames of the TLB (4 KB each); with the pool, one SRAM arena |
 | `frames_min_kb` | `64` | the TLB's floor in the arena: what it keeps however much the pool takes |
-| `max_procs` | `6` | apps running at once: each has a process-table entry (900 B on ARM, 852 B on RISC-V: its VRAM tables are in PSRAM, taken when it maps something) and takes its memory from the SRAM pool |
+| `max_procs` | `6` | current default: apps running at once; each has a process-table entry (900 B on ARM, 852 B on RISC-V: its VRAM tables are in PSRAM, taken when it maps something) and takes its memory from the SRAM pool. OS-decided dynamic admission is designed in `code-vmem-smmu.md` §3.1.3.1 (not yet implemented) |
 | `default_stack_kb` | `16` | main-thread stack of an app that declares none (`UNIX_APP_NEEDS`, `docs/new_app.md`) |
 | `thread_stack_kb` | `4` | second-thread stack of an app that declares none; taken from the pool at `thread_create` |
 | `default_heap_kb` | `8` | heap of an app that declares none (both ISAs) |
@@ -526,13 +532,16 @@ string; each key has a `doc` line.
 | `app_area_base`, `app_area_kb` | `"0x11080000"`, `512` | the PSRAM app area (inside PSRAM's free gap `0x11080000`–`0x110FFFFF`): its last 256 KB hold the globals of the apps cached in flash (`Cache Data`); the first 256 KB hold fallback RAM-loaded code and temporary streaming buffers (FAT cluster map, SCL sink/scratch, exidx scratch) |
 | `app_area_align`, `app_area_blocks` | `32`, `96` | app-area block alignment, blocks in use at once |
 | `lib_window_base`, `lib_window_kb`, `lib_area_kb` | `"0x11100000"`, `64`, `512` | the libraries' globals: one window per slot ([docs/libraries.md](docs/libraries.md)); the PSRAM heap area follows them |
-| `psram_heap_kb` | `1024` | ARM root: the PSRAM where native/guest heaps grow when the SRAM pool is full, at `0x11180000`; the swap starts after it (5.5 MiB nominal, 1,400 usable 4 KB slots after the top 32 KiB bitmap). The RISC-V root keeps it as swap (6.5 MiB nominal, 1,656 usable slots) |
-| `code_arena_kb` | `0` | opt-in executable code arena after the PSRAM heap/library area, taken from the swap tier (multiple of 4 KB; `0` = off). Derived `CODE_ARENA_BASE`, `CODE_ARENA_PAGES`, `CODE_ARENA_META_KB` and `CODE_ARENA_DESC_BASE` point at the arena and its 16-byte/page descriptor block; see `code-vmem-smmu.md` |
+| `psram_heap_kb` | `1024` | ARM root: the PSRAM where native/guest heaps grow when the SRAM pool is full, at `0x11180000`; with default `code_arena_kb = 0` the swap starts after it (5.5 MiB nominal, 1,400 usable 4 KB slots after the top 32 KiB bitmap). The RISC-V root keeps it as swap (6.5 MiB nominal, 1,656 usable slots). A non-zero code arena and metadata are inserted before the swap tier and reduce it |
+| `code_arena_kb` | `0` | opt-in executable code arena after the PSRAM heap/library area, taken from the swap tier (multiple of 4 KB; `0` = off). Derived `CODE_ARENA_BASE`, `CODE_ARENA_PAGES`, `CODE_ARENA_META_KB`, `CODE_ARENA_STAGING_BASE` (4 KB staging block) and `CODE_ARENA_DESC_BASE` (16 bytes/page descriptor table) point at the region; `TLB_PSRAM_SWAP_OFF` and generated `PSRAM_SWAP_MB_STR` move accordingly. See `code-vmem-smmu.md` |
 | `flash_base`, `flash_mb` | `"0x10000000"`, `16` | the flash |
 | `app_store_base`, `app_store_mb` | `"0x10400000"`, `12` | the flash app store: the code cache and the data files (steps 3–5) |
 
-Only the values above have been tested on the board. Section 6.6.1 says
-what each change costs and what checks it.
+Only the values above have been tested on the board, except `code_arena_kb`:
+its default `0` leaves the board-tested layout unchanged; a temporary 512 KB
+arena configuration has been compile/link-tested on both roots but its board
+`codetest` probe is still pending. Section 6.6.1 says what each change costs
+and what checks it.
 
 ### 6.6.1 Changing a value: what is safe, what is not
 
@@ -541,7 +550,7 @@ run time that a value suits the apps:
 
 | When | What it refuses |
 |---|---|
-| configure (`cmake/os-config.cmake`) | a key missing or not a number; `frames_kb` not a multiple of 4 or above 2048 (`TLB_MAX_FRAMES` 512); `max_procs` 0; `max_procs × (2 + uos_threads_per_proc)` above 64 (libtlb_smmu's thread binds); `default_stack_kb` or `thread_stack_kb` 0 or above 64; a pool not a multiple of 4, or smaller than `default_stack_kb + default_heap_kb + thread_stack_kb`; `guest_max_tasks` below `max_procs` or above 11; `app_area_align` not a power of two, or below 8; `app_area_base` not aligned to it; an app area outside PSRAM's free gap `0x11080000`–`0x110FFFFF`, or under 320 KB (256 KB of it hold the cached apps' globals); `app_area_blocks` below 2; `lib_window_base` not `0x11100000`; `lib_window_kb` not a multiple of 4; `lib_area_kb` not a multiple of 4, above 4096 or below `max_procs × lib_window_kb`; `psram_heap_kb` not a multiple of 4; `code_arena_kb` not a multiple of 4, above 4096, or `lib_area_kb + psram_heap_kb + code_arena_kb + code-arena metadata` above 4096 (the metadata is 16 bytes per code page rounded to 4 KB); an app store not 4 KB aligned or outside the flash |
+| configure (`cmake/os-config.cmake`) | a key missing or not a number; `frames_kb` not a multiple of 4 or above 2048 (`TLB_MAX_FRAMES` 512); `max_procs` 0; `max_procs × (2 + uos_threads_per_proc)` above 64 (libtlb_smmu's thread binds); `default_stack_kb` or `thread_stack_kb` 0 or above 64; a pool not a multiple of 4, or smaller than `default_stack_kb + default_heap_kb + thread_stack_kb`; `guest_max_tasks` below `max_procs` or above 11; `app_area_align` not a power of two, or below 8; `app_area_base` not aligned to it; an app area outside PSRAM's free gap `0x11080000`–`0x110FFFFF`, or under 320 KB (256 KB of it hold the cached apps' globals); `app_area_blocks` below 2; `lib_window_base` not `0x11100000`; `lib_window_kb` not a multiple of 4; `lib_area_kb` not a multiple of 4, above 4096 or below `max_procs × lib_window_kb`; `psram_heap_kb` not a multiple of 4; `code_arena_kb` not a multiple of 4, above 4096, above 65535 pages, or `lib_area_kb + psram_heap_kb + code_arena_kb + code-arena metadata` above 4096 (the metadata is a 4 KB staging block plus 16 bytes per code page, rounded to 4 KB); an app store not 4 KB aligned or outside the flash |
 | compile | the mailbox above 1 KB; `guest_max_tasks` below `max_procs`; fewer thread binds than threads; an app area under 320 KB |
 | link | ARM root: SRAM overflow (`region 'RAM' overflowed`). RISC-V root: less than 16 KB of µOS++ heap left. Both: the kernel image running into the app store |
 
@@ -584,8 +593,8 @@ is tested with about 45 KB. Spend that margin with care.
 | `app_area_blocks` | yes | blocks in use at once: one per running app, one for a file while it loads, one for `sdbench`; keep at least `max_procs + 2`. When the table is full, `exec` loads into the SRAM pool instead |
 | `lib_window_base` | **no** | `0x11100000`, right above the app area's gap; configure refuses any other value |
 | `lib_window_kb` | yes, a multiple of 4 | the globals (`.data`, `.bss`) of all the libraries one app uses, after a 528-byte header (`lib_hdr_t`: their `__unix_sys`, constructor/destructor arrays and unwind ranges). Too small: `exec` fails with "loading its libraries: … too big for the slot …" (the library window of the app's process) |
-| `lib_area_kb` | yes, at most 4096 | must hold `max_procs × lib_window_kb`. Every KB comes off the PSRAM swap tier (8 MB − 1 MB − `lib_area_kb`). The nominal swap string (`PSRAM_SWAP_MB_STR`) is generated by `cmake/os-config.cmake` from `TLB_PSRAM_SWAP_OFF` |
-| `code_arena_kb` | yes, default 0 | opt-in executable code arena after the PSRAM heap/library area; each 4 KB of arena costs 4 KB of PSRAM swap plus its descriptor metadata block (16 bytes per page, rounded to 4 KB). Physical placement and live-app admission are described in `code-vmem-smmu.md` §3.1.3/§3.1.3.1; the portable allocator/page state machine is in `tlb_smmu/src/code_vmem.c`, host-tested by `tests/code-vmem` |
+| `lib_area_kb` | yes, at most 4096 | must hold `max_procs × lib_window_kb`. Every KB comes off the PSRAM swap tier (`8 MB − 1 MB (L2 + app area) − lib_area_kb − psram_heap_root_kb − code_arena_kb − CODE_ARENA_META_KB`). The nominal swap string (`PSRAM_SWAP_MB_STR`) is generated by `cmake/os-config.cmake` from `TLB_PSRAM_SWAP_OFF` |
+| `code_arena_kb` | yes, default 0 | opt-in executable code arena after the PSRAM heap/library area; each 4 KB of arena costs 4 KB of PSRAM swap plus its metadata block (4 KB staging block + 16 bytes per page, rounded to 4 KB). Derived addresses are `CODE_ARENA_BASE`, `CODE_ARENA_STAGING_BASE`, `CODE_ARENA_DESC_BASE`. Physical placement and live-app admission are described in `code-vmem-smmu.md` §3.1.3/§3.1.3.1; the portable allocator/page state machine is in `tlb_smmu/code_vmem.c`, host-tested by `tests/code-vmem`. When enabled, the `codetest` shell command exercises a native page-in |
 | `flash_base` | **no** | the hardware's XIP address |
 | `flash_mb` | only to match the chip | 16 MB on this board. `free` and the flash writer (steps 3–5) use it; a value bigger than the chip would write past it. The build does not know the chip |
 | `app_store_base`, `app_store_mb` | with care | must stay above the kernel image (the link checks it): the image ends at 2,165 KB (ARM, with the µOS++ export table) and 2,237 KB (RISC-V) with `--all` (58 apps and 34 libraries; `libc-riscv.lib` alone is 548 KB), and on the ARM root `rv_sup`'s flash part takes the 64 KB at `0x103F0000`, so the 4 MB base leaves room. The store is also the streaming target for code/exports and the source of library files; moving or shrinking it loses what is stored there: cached code is rebuilt at the next `exec`, data files are gone |
@@ -971,7 +980,9 @@ patches/SCL-shared-new/     the SCL patches (reloc: load_no_init, module::used, 
                             split code/data areas, module sets, ext_first,
                             streamed measure/load_split_set_stream_no_init)
 patches/elf32_read_parse-new/  the common-elf-reader patch (THM_JUMP24)
-tlb_smmu/                   libtlb_smmu (include/, src/, CMakeLists.txt)
+tlb_smmu/                   libtlb_smmu (include/, src/, CMakeLists.txt) plus
+                            code_vmem.c (portable executable-code arena core)
+tests/code-vmem/            host test of the code-arena core (make test, 106 checks)
 tests/rp2350-unix-lite/     main.cpp (the OS, both roots), fat32, unix_abi.h, unix.ld,
                             libunix/, apps/ (app_elf.ld), apps_rv/, rv_sup/
 tests/rp2350-unix-mixt/     elf-app.mk, arm_sup/, shared/, solver/, shm_cpp/, calc/, oper/, tpc/, tpc-split/, cppdemo/, cppeh/,
@@ -982,6 +993,7 @@ shell.sh                    build + flash + terminal / board tests
 README.md, README.pdf       this document
 summary.md, summary.pdf     TLB/SMMU/shared-app/build/run summary
 PIC.md, example.md, execution_steps.md  shared-code analysis and worked examples
+code-vmem-smmu.md, code-vmem-smmu.pdf   code-paging analysis/design + implementation status (§11)
 docs/                       ABSTRACT, ABSTRACT_explained, TLB-SMMU-MIXT, new_app,
                             cpp_apps_design, elf_combinations, psram_flash_apps_design,
                             libraries, dynamic_design, figures/

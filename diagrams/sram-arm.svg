@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="840" height="826" viewBox="0 0 840 826">
 <rect width="840" height="826" fill="white"/>
-<text x="420.0" y="34" text-anchor="middle" font-family="DejaVu Sans" font-size="18" font-weight="bold" fill="#0f172a">Figure 4 - How the 520 KB SRAM is used (ARM root, dyn-share)</text>
+<text x="420.0" y="34" text-anchor="middle" font-family="DejaVu Sans" font-size="18" font-weight="bold" fill="#0f172a">Figure 4 - How the 520 KB SRAM is used (ARM root, code-reloc-dyn)</text>
 <text x="420.0" y="56" text-anchor="middle" font-family="DejaVu Sans" font-size="12" fill="#475569">RP2350 SRAM: 520 KB total (0x20000000 - 0x20081FFF) - lower 512 KB used, top 8 KB untouched</text>
 <rect x="178" y="78" width="180" height="660" rx="4" fill="#f8fafc" stroke="#94a3b8" stroke-width="1.5"/>
 <rect x="178" y="78.00" width="180" height="35.75" fill="#ede9fe" stroke="#64748b" stroke-width="1"/>

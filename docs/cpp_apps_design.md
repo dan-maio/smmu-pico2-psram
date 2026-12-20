@@ -14,6 +14,13 @@ memory it costs. How to write and build an app step by step is in
 `new_app.md`; the four ARM / RISC-V cases side by side, and the limits, in
 `elf_combinations.md`.
 
+The current tree (`micro-os-tlb-smmu-code-reloc-dyn`) also starts the
+opt-in code-VMEM slice: portable `tlb_smmu/code_vmem.c` core, host test
+`tests/code-vmem/` (106 checks), `code_arena_kb` in `os_config.json`
+(default `0`, off), runtime hooks and shell probe `codetest` (when
+`CODE_ARENA_PAGES > 0`). With default `0` the placements below are
+unchanged; see `code-vmem-smmu.md` §11.
+
 **State (18 December 2026):**
 
 | | ARM root | RISC-V root |
@@ -345,7 +352,9 @@ unwinder (`libraries.md`, "RISC-V C++ and exceptions").
 
 - `s_procs` is bookkeeping only: 6 entries of 900 B on ARM, 852 B on
   RISC-V (an address space's L1 and VMA tables are in the PSRAM table
-  pool, `dynamic_design.md` §5.5). The placement depends on the path:
+  pool, `dynamic_design.md` §5.5). Six is still the compile-time default;
+  OS-decided dynamic process admission is design only
+  (`code-vmem-smmu.md` §3.1.3.1/§11). The placement depends on the path:
   - cached path: code in flash extents; globals in the PSRAM `Cache Data`
     block (or slot library window / fixed-VA VRAM for shared units); heap
     and main stack are two separate SRAM pool blocks;
@@ -355,7 +364,10 @@ unwinder (`libraries.md`, "RISC-V C++ and exceptions").
   A second thread's stack is another pool block while that thread exists.
 - The heap starts at 8 KB by default, or what the app declares with
   `UNIX_APP_NEEDS`. Native heaps grow by extra regions from the SRAM pool,
-  then (ARM root only) the 1 MB PSRAM heap area, up to 7 regions; guest
+  then (ARM root only) the 1 MB PSRAM heap area, up to 7 regions (the
+  PSRAM heap area and swap sizes assume default `code_arena_kb = 0`; a
+  nonzero code arena plus its 4 KB staging block and 16-byte-per-page
+  metadata is inserted before swap, `code-vmem-smmu.md` §11); guest
   heaps grow via `RV_RPC_HEAP_GROW` up to 4 extra regions. `operator new`
   finds the process from the calling thread (`current_proc()`, native) or
   the running task (`g_cur_slot`, `arm_sup` and `rv_sup`).
@@ -538,3 +550,6 @@ Guest heap growth is implemented (up to 4 extra regions via
   not need it.
 - Section 9 of `elf_combinations.md` lists every limit with its cause and
   how it could be lifted.
+- **Code-VMEM / dynamic admission:** the opt-in code-arena core and
+  `code_arena_kb` layout slice are in `code-vmem-smmu.md` §11; dynamic
+  admission beyond the compile-time `max_procs = 6` is design only (§3.1.3.1).

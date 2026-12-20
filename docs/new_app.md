@@ -1,7 +1,7 @@
 ---
 title: "Writing a new app for RP2350-UnixMixt"
 subtitle: "Step by step: oper-arm (add/prod templates, C++), tpc-arm (producer/consumer between two threads), TPC-SPLIT (sender/receiver between two apps), calc-arm, and C++ with new and exceptions; each a normal C/C++ program with main (argc, argv), built on its own as an .ELF file for ARM and RISC-V and put on the SD card"
-date: "16 December 2026"
+date: "20 December 2026"
 ---
 
 # 1. What we build
@@ -70,8 +70,18 @@ The 20 built-in apps (`tests/rp2350-unix-lite/apps/`, `apps_rv/`,
 `tests/rp2350-unix-mixt/solver/` and `shm_cpp/`, built by CMake) are `.ELF`
 apps the same way: every app is an `.ELF`.
 
-All commands below run from the project folder `micro-os-tlb-smmu-elf-opt-dyn-share-stream_reloc/`,
+All commands below run from the project folder `micro-os-tlb-smmu-code-reloc-dyn/`,
 unless a step says otherwise.
+
+This tree (`micro-os-tlb-smmu-code-reloc-dyn`) also carries the opt-in
+code-VMEM arena slice: the portable `tlb_smmu/code_vmem.c` core, host test
+`tests/code-vmem/` (106 checks), `code_arena_kb` in `os_config.json`
+(default `0`, off), runtime code-manager hooks, and shell probe `codetest`
+(available only when `CODE_ARENA_PAGES > 0`; otherwise it prints a disabled
+message). With default `0` the layouts and limits in this guide are
+unchanged; see `code-vmem-smmu.md` §11 and `dynamic_design.md` §5.3.
+OS-decided dynamic process admission is design only (`code-vmem-smmu.md`
+§3.1.3.1); `max_procs = 6` remains the compile-time default.
 
 # 2. The rules every app follows
 
@@ -785,7 +795,8 @@ Limits: **2 threads per process** (`kMaxThreadsPerProc = 2`): while the
 worker is active, a second `thread_create` returns `-1`; so does one when
 the SRAM pool has no block for its stack (`p->tstack`, taken at
 `thread_create`, freed at `thread_join`). **6 processes at once**
-(`max_procs`).
+(`max_procs`; the current compile-time default, with OS-decided dynamic
+process admission design only in `code-vmem-smmu.md` §3.1.3.1/§11).
 
 ## 8.6 As a guest: no µOS++ threads
 
@@ -1143,7 +1154,12 @@ and it cannot use libraries. Example: `tests/rp2350-unix-mixt/insram/`.
   `RV_RPC_HEAP_GROW`): when `malloc` or `new` finds no room, the OS adds a
   block from the SRAM pool, else on the ARM root from the 1 MB PSRAM heap
   area (`PSRAM Heap` in `free`), up to 7 more blocks, and takes each back
-  once it is entirely free. Native RISC-V heaps grow from the SRAM pool
+  once it is entirely free. The 1 MB PSRAM heap area and the swap sizes are
+  for default `code_arena_kb = 0`; when `code_arena_kb > 0`, an executable
+  code arena plus a 4 KB staging block and 16-byte-per-page metadata are
+  inserted after the heap/library area, shifting the swap base
+  (`TLB_PSRAM_SWAP_OFF`) and reducing nominal swap (`code-vmem-smmu.md`
+  §11). Native RISC-V heaps grow from the SRAM pool
   only; guest heaps grow up to 4 extra regions via Core 0. So `.heap` is
   only the starting size: worth raising only to keep a known amount in the
   app's own block. After a first run (a killed one too, with a bigger margin), the OS gives

@@ -3,8 +3,14 @@
 This page explains, in plain words, what is special about an `.ELF` app in
 each of the four cases: an app of one ISA (ARM or RISC-V) on a root of
 the same or the other ISA. It describes the current tree (branch
-`micro-os-tlb-smmu-elf-opt-dyn-share-stream_reloc`). For a step-by-step guide to writing an app, see
+`micro-os-tlb-smmu-code-reloc-dyn`). For a step-by-step guide to writing an app, see
 `new_app.md`. For the C++ design, see `cpp_apps_design.md`.
+
+The tree also starts the code-VMEM implementation slice: the portable
+`tlb_smmu/code_vmem.c` core, host test `tests/code-vmem/` (106 checks), the
+opt-in `code_arena_kb` PSRAM setting (default `0`, off), runtime hooks and
+the `codetest` shell probe when `CODE_ARENA_PAGES > 0` (`code-vmem-smmu.md`
+§11). With default `0` the app layouts and limits below are unchanged.
 
 ## 1. The words used here
 
@@ -27,7 +33,9 @@ the same or the other ISA. It describes the current tree (branch
   and main stack are separate pool blocks; on the PSRAM fallback globals +
   heap share one pool block and main stack another; without PSRAM code +
   globals + heap + stack share one block. Sizes come from its
-  `UNIX_APP_NEEDS` record or the defaults (16 KB stack, 8 KB heap).
+  `UNIX_APP_NEEDS` record or the defaults (16 KB stack, 8 KB heap). The six
+  is still the compile-time default; OS-decided dynamic process admission
+  is design only (`code-vmem-smmu.md` §3.1.3.1/§11).
 
 ## 2. The four combinations at a glance
 
@@ -457,7 +465,12 @@ the cost.
 ### 9.1 Six processes
 
 - **What:** at most 6 apps at a time by default (`max_procs` and
-  `guest_max_tasks` in `os_config.json`: `kMaxProcs`, `RV_MAX_TASKS`).
+  `guest_max_tasks` in `os_config.json`: `kMaxProcs`, `RV_MAX_TASKS`). This
+  remains the current compile-time default; OS-decided dynamic process
+  admission is design only in `code-vmem-smmu.md` §3.1.3.1/§11. The PSRAM
+  swap sizes noted below assume default `code_arena_kb = 0`; a nonzero code
+  arena plus its 4 KB staging block and 16-byte-per-page metadata is
+  inserted before swap and reduces it (`code-vmem-smmu.md` §11).
 - **Why:** each process has a fixed table entry (900 B on ARM, 852 B on
   RISC-V: its thread objects, TLB space, input ring; the VRAM tables are
   in PSRAM), and the mailbox holds at most 11 guest tasks. Its memory comes

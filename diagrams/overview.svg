@@ -9,7 +9,7 @@
 <g id="graph0" class="graph" transform="scale(1 1) rotate(0) translate(7.2 429.2)">
 <title>overview</title>
 <polygon fill="white" stroke="none" points="-7.2,7.2 -7.2,-429.2 696.2,-429.2 696.2,7.2 -7.2,7.2"/>
-<text xml:space="preserve" text-anchor="middle" x="344.5" y="-409.45" font-family="DejaVu Sans" font-size="9.00">Figure 2 &#45; Each medium&#39;s role (elf&#45;opt)</text>
+<text xml:space="preserve" text-anchor="middle" x="344.5" y="-409.45" font-family="DejaVu Sans" font-size="9.00">Figure 2 &#45; Each medium&#39;s role (code&#45;reloc&#45;dyn)</text>
 <g id="clust1" class="cluster">
 <title>cluster_flash</title>
 <path fill="#f3e8ff" stroke="#8b5cf6" d="M113,-124.25C113,-124.25 301,-124.25 301,-124.25 307,-124.25 313,-130.25 313,-136.25 313,-136.25 313,-202.75 313,-202.75 313,-208.75 307,-214.75 301,-214.75 301,-214.75 113,-214.75 113,-214.75 107,-214.75 101,-208.75 101,-202.75 101,-202.75 101,-136.25 101,-136.25 101,-130.25 107,-124.25 113,-124.25"/>

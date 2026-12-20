@@ -1,15 +1,24 @@
 ---
-title: "RP2350-UnixMixt dyn-share stream-reloc: TLB, SMMU, shared apps, build and run"
-subtitle: "Summary of the fixed-VA shared-library tree with streamed SCL relocation (micro-os-tlb-smmu-elf-opt-dyn-share-stream_reloc)"
-date: "19 December 2026"
+title: "RP2350-UnixMixt code-reloc-dyn: TLB, SMMU, shared apps, code-VMEM arena, build and run"
+subtitle: "Summary of the fixed-VA shared-library tree with streamed SCL relocation (micro-os-tlb-smmu-code-reloc-dyn)"
+date: "20 December 2026"
 ---
 
 # 1. What this tree is
 
-`micro-os-tlb-smmu-elf-opt-dyn-share-stream_reloc` (branch
-`micro-os-tlb-smmu-elf-opt-dyn-share-stream_reloc`) is the copy of the
-RP2350-UnixMixt dyn-share tree with **SMMU-aliased, fixed-virtual-address
-shared libraries** plus **streamed SCL relocation**: apps and libraries
+`micro-os-tlb-smmu-code-reloc-dyn` (branch
+`micro-os-tlb-smmu-code-reloc-dyn`) is the copy of
+`micro-os-tlb-smmu-elf-opt-dyn-share-stream_reloc`, the RP2350-UnixMixt
+dyn-share tree with **SMMU-aliased, fixed-virtual-address shared libraries**
+plus **streamed SCL relocation**, starting the **Code-VMEM-SMMU**
+implementation. The analysis/design is `code-vmem-smmu.md` (implementation
+status in §11); this branch adds the portable executable-code arena core
+(`tlb_smmu/code_vmem.c`), host test `tests/code-vmem`, opt-in
+`code_arena_kb` PSRAM layout (default `0`), code-manager cache hooks, and
+the `codetest` shell probe (when `code_arena_kb > 0`). OS-decided dynamic
+process admission is designed in `code-vmem-smmu.md` §3.1.3.1 but not yet
+implemented; `max_procs = 6` remains the current default. The parent tree
+adds **streamed SCL relocation**: apps and libraries
 are measured and relocated from a `byte_source` (the FAT file or flash
 XIP), one chunk at a time, directly into the final flash extent (SCL
 patch 0007: `measure_split_set_no_init` / `load_split_set_stream_no_init`).
@@ -34,12 +43,13 @@ undefined symbols.
 | Item | Current value |
 |---|---|
 | Board / clocks | Waveshare RP2350-PiZero, 250 MHz, 16 MB flash, 8 MB PSRAM, 1 GB SD swap |
-| Parallel processes | `max_procs = 6`, `guest_max_tasks = 6` |
+| Parallel processes | `max_procs = 6`, `guest_max_tasks = 6` (current defaults; OS-decided dynamic admission is design-only in `code-vmem-smmu.md` §3.1.3.1) |
 | VRAM window | 256 MB at `0x60000000`–`0x6FFFFFFF` |
 | Named global SHM | 1 MB at `0x6FF00000`–`0x6FFFFFFF`, ASID 0 |
 | Fixed shared-library VA window | 15 MB at `0x6F000000`–`0x6FEFFFFF` |
 | SRAM arena | ARM 388 KB (97 × 4 KB), RISC-V 344 KB (86 × 4 KB); shared by TLB frames and process pool |
-| PSRAM layout | L2 tables 512 KB; app area 512 KB; library windows 512 KB; ARM heap area 1 MB; swap regions 5.5 / 6.5 MiB nominal (top 32 KiB bitmap, leaving 1,400 / 1,656 usable 4 KB slots) |
+| PSRAM layout | L2 tables 512 KB; app area 512 KB; library windows 512 KB; ARM heap area 1 MB; with default `code_arena_kb = 0`: swap regions 5.5 / 6.5 MiB nominal (top 32 KiB bitmap, leaving 1,400 / 1,656 usable 4 KB slots). A non-zero code arena + 4 KB staging/16 B-per-page metadata is inserted before swap and reduces it |
+| Code-VMEM core | portable `tlb_smmu/code_vmem.c` + header; host test `tests/code-vmem` (106 checks); opt-in `code_arena_kb = 0` derived `CODE_ARENA_BASE/PAGES/META_KB/STAGING_BASE/DESC_BASE` |
 | Flash app store | 12 MB at `0x10400000`–`0x10FFFFFF` |
 | Seeded files (`--all`) | 92 files: 58 `.elf` + 34 `.lib` (20 built-in apps, 18 standalone examples, 20 library test apps; 17 libraries per ISA) |
 | ARM kernel image end | `0x1021d470` (~2.11 MB; 2,165 KB) |
@@ -47,6 +57,7 @@ undefined symbols.
 | `rv_sup` | 5,688 B SRAM at `0x2007C000`; 33,864 B `rv_sup_xip` at `0x103F0000` |
 | `arm_sup` | 19,008 B SRAM at `0x2007A000` (20 KB slot) |
 | Host portability gate | 42 passed, 0 failed (includes the `huge` fixture) |
+| Code-VMEM host test | `make -C tests/code-vmem test`: 106 checks, 0 failed |
 | Host stream-reloc test | byte-for-byte match with the RAM split loader on ARM/RISC-V, exidx, libraries and `huge` fixtures |
 | SCL stream patch | `patches/SCL-shared-new/0007-reloc-streamed-split-set.patch`; `MAX_SECTIONS` is now 64 |
 | Large-app fixture | `tests/rp2350-unix-mixt/huge/`: 8,000 functions, >300 KB loaded code, >500 KB `.elf`; not in `--all` (optional `--app`) |
@@ -96,7 +107,7 @@ A Soft-TLB hit costs about **2.1 µs**; a full PSRAM page walk costs about
 | Tier | Backing | Current size/role |
 |---|---|---|
 | 1 | SRAM frames | Share the SRAM arena with the process pool; TLB keeps at least 64 KB (16 frames), up to 388 KB ARM / 344 KB RISC-V when the pool is empty |
-| 2 | PSRAM fast swap | 5.5 / 6.5 MiB nominal regions at uncached `0x15280000` / `0x15180000`; 1,400 / 1,656 usable 4 KB slots after the 32 KiB top bitmap; 32-bit DMA ~71–89 µs per page |
+| 2 | PSRAM fast swap | 5.5 / 6.5 MiB nominal regions at uncached `0x15280000` / `0x15180000` (default `code_arena_kb = 0`; a non-zero arena + metadata shifts the base and shrinks them); 1,400 / 1,656 usable 4 KB slots after the 32 KiB top bitmap; 32-bit DMA ~71–89 µs per page |
 | 3 | microSD raw swap | Partition 2, 1 GB (~1.16 ms read / ~2 ms write per 4 KB page) |
 
 Clock-LRU eviction picks victims; dirty pages go to PSRAM swap, then SD.
@@ -410,7 +421,7 @@ slots per copy, slot 0 a superblock, 255 usable entries; per-sector CRC32;
   with a 64 KB TLB floor, 64 KB library window per slot, and the first
   256 KB of the PSRAM app area shared between fallback code and temporary
   stream workspace.
-- **Current caps:** `max_procs = 6`, guest tasks 6 (mailbox max 11),
+- **Current caps:** `max_procs = 6` (current default; OS-decided dynamic admission is designed in `code-vmem-smmu.md` §3.1.3.1, not yet implemented), guest tasks 6 (mailbox max 11),
   8 app terminals, closure at most 15 libraries, seeded `.lib` at most
   1 MB (`LIB_MAX`), seeded app at most the 12 MB app store (the kernel
   image must stay below the store), and `xfer.py --push` at most 216 KB
@@ -477,7 +488,7 @@ slots per copy, slot 0 a superblock, 255 usable entries; per-sector CRC32;
 Prerequisites (once):
 
 ```sh
-cd /home/dan/Downloads/cortex-m33/mmu/micro-os-tlb-smmu-elf-opt-dyn-share-stream_reloc
+cd /home/dan/Downloads/cortex-m33/mmu/micro-os-tlb-smmu-code-reloc-dyn
 xpm install                # pinned ARM GCC, RISC-V GCC, OpenOCD in xpacks/.bin
 scripts/clone-deps.sh      # fetch µOS++ IIIe SMP and SCL clones into build/xpacks
 ```
@@ -503,6 +514,9 @@ Run the host-Linux portability/logic gate (apps, libraries, shims):
 ```sh
 make -C tests/rp2350-unix-mixt/host test
 # expected: Host tests: 42 passed, 0 failed
+
+make -C tests/code-vmem test
+# expected: code-vmem host test: 106 checks, 0 failed
 ```
 
 Regenerate docs figures/PDFs if docs change:
@@ -517,7 +531,10 @@ values: `frames_kb = 128`, `frames_min_kb = 64`, `max_procs = 6`,
 `guest_max_tasks = 6`, `sram_pool_kb_arm = 260`, `sram_pool_kb_riscv = 216`,
 app area 512 KB at `0x11080000`, library windows 512 KB at `0x11100000`
 (6 × 64 KB), ARM PSRAM heap 1 MB at `0x11180000`, app store 12 MB at
-`0x10400000`.
+`0x10400000`, and `code_arena_kb = 0` (opt-in executable arena; derived
+`CODE_ARENA_BASE`, `CODE_ARENA_PAGES`, `CODE_ARENA_META_KB`,
+`CODE_ARENA_STAGING_BASE`, `CODE_ARENA_DESC_BASE`; swap base and generated
+`PSRAM_SWAP_MB_STR` shift when non-zero).
 
 # 6. How to run and test
 
@@ -599,12 +616,16 @@ rp2350-arm:/# wait
 The next `exec` prints the fixed-VA link line and creates a new global
 `FK_LIBSHARE` entry.
 
-## Current verification status (19 December 2026)
+## Current verification status (20 December 2026)
 
-- Local builds: both `arm` and `riscv` presets pass; host portability gate
-  `42 passed / 0 failed`; host stream test compares the streamed loader
+- Local builds: both `arm` and `riscv` presets pass with default
+  `code_arena_kb = 0` and also compile/link with a temporary 512 KB arena;
+  host portability gate `42 passed / 0 failed`; code-VMEM host test
+  `106 checks / 0 failed`; host stream test compares the streamed loader
   byte-for-byte with the RAM split loader on ARM/RISC-V, ARM exidx, data
-  and `huge` fixtures (scratch 64, 512 and 4120 bytes).
+  and `huge` fixtures (scratch 64, 512 and 4120 bytes). No new board flash
+  run was made for the code-VMEM slice; the board status below is from
+  19 December 2026.
 - ARM root: `./shell.sh --root arm --all --test` passed both suites (`44
   pass / 0 fail`; `46 pass / 0 fail` when `huge-arm.elf`/`huge-riscv.elf`
   were seeded); log `/tmp/stream-arm-test-huge.log`.

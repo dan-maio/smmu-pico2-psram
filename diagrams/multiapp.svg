@@ -9,7 +9,7 @@
 <g id="graph0" class="graph" transform="scale(1 1) rotate(0) translate(7.2 495.2)">
 <title>multiapp</title>
 <polygon fill="white" stroke="none" points="-7.2,7.2 -7.2,-495.2 826.49,-495.2 826.49,7.2 -7.2,7.2"/>
-<text xml:space="preserve" text-anchor="middle" x="409.64" y="-475.45" font-family="DejaVu Sans" font-size="9.00">Figure 3 &#45; Native + guest apps together (Arm root, elf&#45;opt)</text>
+<text xml:space="preserve" text-anchor="middle" x="409.64" y="-475.45" font-family="DejaVu Sans" font-size="9.00">Figure 3 &#45; Native + guest apps together (Arm root, code&#45;reloc&#45;dyn)</text>
 <g id="clust1" class="cluster">
 <title>cluster_c0</title>
 <path fill="#eff6ff" stroke="#3b82f6" d="M201,-306.5C201,-306.5 367,-306.5 367,-306.5 373,-306.5 379,-312.5 379,-318.5 379,-318.5 379,-448.75 379,-448.75 379,-454.75 373,-460.75 367,-460.75 367,-460.75 201,-460.75 201,-460.75 195,-460.75 189,-454.75 189,-448.75 189,-448.75 189,-318.5 189,-318.5 189,-312.5 195,-306.5 201,-306.5"/>

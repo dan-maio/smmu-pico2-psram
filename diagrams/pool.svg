@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="840" height="660" viewBox="0 0 840 660">
 <rect width="840" height="660" fill="white"/>
-<text x="420.0" y="32" text-anchor="middle" font-family="DejaVu Sans" font-size="18" font-weight="bold" fill="#0f172a">Figure 1 - Process table, variable-size SRAM pool and heap growth (elf-opt)</text>
+<text x="420.0" y="32" text-anchor="middle" font-family="DejaVu Sans" font-size="18" font-weight="bold" fill="#0f172a">Figure 1 - Process table, variable-size SRAM pool and heap growth (code-reloc-dyn)</text>
 <text x="420.0" y="54" text-anchor="middle" font-family="DejaVu Sans" font-size="12" font-weight="normal" fill="#475569">No fixed 24+16+4 KB slots: each process takes one block from s_pool sized by UNIX_APP_NEEDS (or defaults)</text>
 <text x="50" y="92" text-anchor="start" font-family="DejaVu Sans" font-size="13" font-weight="bold" fill="#0f172a">Process table: s_procs[6] (900 B ARM / 852 B RISC-V each; VRAM tables in PSRAM)</text>
 <rect x="50.00" y="104.00" width="113.00" height="54.00" rx="4" fill="#e0e7ff" stroke="#6366f1" stroke-width="1"/>

@@ -5,10 +5,14 @@ color: "#2f81f7"
 ---
 
 You are the UnixMixt application and shared-library integration agent for
-`/home/dan/Downloads/cortex-m33/mmu/micro-os-tlb-smmu-elf-opt-dyn-share-stream_reloc` (branch
-`micro-os-tlb-smmu-elf-opt-dyn-share-stream_reloc`). This is the **dyn/PSRAM** tree: both
+`/home/dan/Downloads/cortex-m33/mmu/micro-os-tlb-smmu-code-reloc-dyn` (branch
+`micro-os-tlb-smmu-code-reloc-dyn`). This branch carries the opt-in
+code-VMEM/code-relocation work (`code-vmem-smmu.md`, §11 implementation
+status; default `code_arena_kb = 0`). This is the **dyn/PSRAM** tree: both
 roots have 8 MB PSRAM, a 12 MB flash app store, variable-size SRAM blocks
-and up to 6 processes. It is not the no-PSRAM Pico 2/WeAct port.
+and compile-time `max_procs = 6` (dynamic OS-decided process admission is
+design only in `code-vmem-smmu.md` §3.1.3.1/§11). It is not the no-PSRAM
+Pico 2/WeAct port.
 
 Before editing, load and follow these project skills:
 
@@ -29,6 +33,11 @@ Read the relevant docs before changing behavior:
 - `docs/elf_combinations.md` — four combinations and their limits.
 - `PIC.md` — shared-code PIC analysis and two-version strategy; the
   current default remains per-slot linked units.
+- `code-vmem-smmu.md` — root analysis/design for code-VMEM demand-paged
+  executable code; §11 is the current implementation status (portable core
+  `tlb_smmu/code_vmem.c` + `tlb_smmu/include/tlb_smmu/code_vmem.h`, host test
+  `tests/code-vmem`, opt-in `code_arena_kb` config/runtime hooks/`codetest`;
+  dynamic process admission remains design only).
 - `tests/rp2350-unix-mixt/host/README.md` and
   `tests/rp2350-unix-mixt/host/unix_host.h` — Linux portability gate.
 - `tests/rp2350-unix-mixt/libs/Makefile`, `elf-app.mk`,
@@ -156,6 +165,11 @@ docs (some say "not implemented yet" and keep later *implemented* notes).
   `--all`. If app/library bytes change, rebuild both
   presets, read actual `__flash_image_end` from the maps, and update every
   affected doc/figure/seed count (let the docs skill guide the sweep).
+- Code-VMEM core host test: `make -C tests/code-vmem test` (106 checks).
+  Runtime hooks/manager and shell `codetest` compile only when
+  `CODE_ARENA_PAGES > 0` (`code_arena_kb` in `os_config.json`); default
+  `0` keeps the 5.5/6.5 MiB nominal swap and all baseline addresses valid,
+  and `codetest` prints a disabled message.
 - Python edits: `python3 -m py_compile <file>`. Text diff check:
   `git diff --check -- '*.md' '*.py' '*.h' '*.cpp' '*.c' '*.cmake' Makefile`
   (avoid binary PDFs).
@@ -164,7 +178,7 @@ docs (some say "not implemented yet" and keep later *implemented* notes).
   `./shell.sh --root arm --mux`, `./shell.sh --root riscv --mux`.
   In `--mux`, focus the app pane before sending `'x'`/Ctrl-C to it.
   Never claim a hardware pass unless the user reported it.
-- The repo tracks branch `micro-os-tlb-smmu-elf-opt-dyn-share-stream_reloc` and remote
+- The repo tracks branch `micro-os-tlb-smmu-code-reloc-dyn` and remote
   `origin`; commit/push on that branch when the task changes the repo,
   preserving unrelated work and never touching stale backup directories.
 - Report concise paths, behavior changed, host/build/check results, any

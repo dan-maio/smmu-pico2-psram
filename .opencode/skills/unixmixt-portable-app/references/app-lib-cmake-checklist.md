@@ -2,7 +2,9 @@
 
 ## Current build categories
 
-This tree (`micro-os-tlb-smmu-elf-opt-dyn-share-stream_reloc`) does **not** have the old
+This tree (`micro-os-tlb-smmu-code-reloc-dyn`, branch
+`micro-os-tlb-smmu-code-reloc-dyn`; opt-in code-VMEM slice `code-vmem-smmu.md`
+§11, default `code_arena_kb=0`) does **not** have the old
 `app_lib`/`lib_*_fiytures`/`math_lib` CMake rules. Current split:
 
 | Category | Built by | Output / use |
@@ -12,6 +14,7 @@ This tree (`micro-os-tlb-smmu-elf-opt-dyn-share-stream_reloc`) does **not** have
 | Libraries + library test apps | `tests/rp2350-unix-mixt/libs/Makefile` | local `*-arm.lib`, `*-riscv.lib`, test `*.elf`; added by `shell.sh --all` via `EXTRA_APPS` |
 | Guest supervisors | `cmake/guest-apps.cmake` `sup_bin()` | `rv_sup.bin`/`rv_sup_xip.bin` (ARM root), `arm_sup.bin` (RV root) |
 | Host-Linux gate | `tests/rp2350-unix-mixt/host/Makefile` | `build/host/{bin,lib,obj,run}`; Linux binaries + `.so` fixtures |
+| Code-VMEM core host test | `tests/code-vmem/Makefile` | `build/code-vmem-host/test_code_vmem`; `make -C tests/code-vmem test` (106 checks); core is `tlb_smmu/code_vmem.c` + `tlb_smmu/include/tlb_smmu/code_vmem.h` |
 
 ## 1. Adding a built-in app
 
@@ -110,8 +113,9 @@ This tree (`micro-os-tlb-smmu-elf-opt-dyn-share-stream_reloc`) does **not** have
 ## 5. Verification snippets
 
 ```sh
-# host gate
+# host gate + code-VMEM core host test
 make -C tests/rp2350-unix-mixt/host test
+make -C tests/code-vmem test
 
 # both target roots
 cmake --preset arm   && cmake --build --preset arm -j4
@@ -145,7 +149,12 @@ grep -n 'SEED_NAPPS' build/arm/gen/seed_apps.h build/riscv/gen/seed_apps_rv.h
 - `--all` current baseline: 20 built-in apps + standalone/library files
   = 58 `.elf` + 34 `.lib` = 92 seeded (`SEED_NAPPS 92u`); image ends
   currently ARM `0x1021d470`, RISC-V `0x1022f700`; always update from
-  actual builds after changes and sweep docs/figures/PDFs.
+  actual builds after changes and sweep docs/figures/PDFs. These baseline
+  offsets/swaps assume default `code_arena_kb=0`; runtime code-VMEM
+  integration/hooks and `codetest` compile only when `CODE_ARENA_PAGES > 0`
+  (arena >0 shifts PSRAM swap; default 0 prints `codetest` disabled).
+  `code-vmem-smmu.md` is included in the root `docs/build-pdf.sh` workflow
+  (see `unixmixt-docs-and-tests`).
 - `--app` optional `huge` fixture is built by `make -C
   tests/rp2350-unix-mixt/huge` (8,000 functions / 32,768-word table;
   306,944 B ARM / 363,616 B RISC-V loaded code; ~574 / ~671 KB `.elf`);
