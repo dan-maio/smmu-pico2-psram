@@ -16,12 +16,13 @@ memory it costs. How to write and build an app step by step is in
 
 The current tree (`micro-os-tlb-smmu-code-reloc-dyn`) also carries the
 opt-in code-VMEM slice: portable `tlb_smmu/code_vmem.c` core, host test
-`tests/code-vmem/` (117 checks), `code_arena_kb` in `os_config.json`
+`tests/code-vmem/` (127 checks), `code_arena_kb` in `os_config.json`
 (default `0`, off), runtime hooks, shell probe `codetest` (when
-`CODE_ARENA_PAGES > 0`) and the first `UNIX_CODE_PAGED` paged-native
-fixture (`tests/rp2350-unix-mixt/paged/`, PSRAM backing, page-separated
-layout). With default `0` the placements below are unchanged; see
-`code-vmem-smmu.md` §11.
+`CODE_ARENA_PAGES > 0`) and the Flash-backed persistent `UNIX_CODE_PAGED`
+paged-native path (`tests/rp2350-unix-mixt/paged/`: page-separated `paged.c`
+and normal libunix `paged_main.c`, persistent `FK_APP` Flash extent, SRAM
+staging, cached `code_base` reuse and PSRAM `Cache Data` globals). With
+default `0` the placements below are unchanged; see `code-vmem-smmu.md` §11.
 
 **State (18 December 2026):**
 
@@ -367,14 +368,16 @@ unwinder (`libraries.md`, "RISC-V C++ and exceptions").
     page-separated layout when `code_arena_kb > 0`): code in a dynamic
     executable PSRAM arena span backed by the app-area gap, fixed RO pages
     resident, RX pages trap-stubbed until first fetch; globals/heap/stack as
-    above. The general SCL page-aware loader and guest/Flash backing remain
+    above. General SCL page-aware/arbitrary-layout loading, PSRAM/SD code
+    stores and guest/multi-core paging remain
     pending (`code-vmem-smmu.md` §11).
   A second thread's stack is another pool block while that thread exists.
 - The heap starts at 8 KB by default, or what the app declares with
   `UNIX_APP_NEEDS`. Native heaps grow by extra regions from the SRAM pool,
   then (ARM root only) the 1 MB PSRAM heap area, up to 7 regions (the
   PSRAM heap area and swap sizes assume default `code_arena_kb = 0`; a
-  nonzero code arena plus its 4 KB staging block and 16-byte-per-page
+  nonzero code arena plus its reserved 4 KB PSRAM staging slot (active
+  page-in staging is 4 KB SRAM) and 16-byte-per-page
   metadata is inserted before swap, `code-vmem-smmu.md` §11); guest
   heaps grow via `RV_RPC_HEAP_GROW` up to 4 extra regions. `operator new`
   finds the process from the calling thread (`current_proc()`, native) or
@@ -559,7 +562,9 @@ Guest heap growth is implemented (up to 4 extra regions via
 - Section 9 of `elf_combinations.md` lists every limit with its cause and
   how it could be lifted.
 - **Code-VMEM / dynamic admission:** the opt-in code-arena core,
-  `code_arena_kb` layout and `UNIX_CODE_PAGED` paged-native fixture with
-  PSRAM backing are in `code-vmem-smmu.md` §11; general page-aware SCL
-  loading, Flash backing, guest/multi-core paging and dynamic admission
-  beyond the compile-time `max_procs = 6` are still pending (§3.1.3.1).
+  `code_arena_kb` layout and Flash-backed persistent `UNIX_CODE_PAGED`
+  paged-native path (`paged.c` and normal libunix `paged_main.c`, SRAM
+  staging, cached `code_base` reuse) are in `code-vmem-smmu.md` §11; general
+  page-aware/arbitrary-layout SCL loading, PSRAM/SD code stores,
+  eviction/shootdown, guest/multi-core paging and dynamic admission beyond
+  the compile-time `max_procs = 6` are still pending (§3.1.3.1).

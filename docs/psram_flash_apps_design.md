@@ -19,7 +19,7 @@ The choices (decided):
    writes it there; every later `exec` runs it straight from flash, with no
    loading, across reboots. Flash is written only when an app is new or
    changed: a rare event.
-2. **PSRAM stays the swap tier** (with default `code_arena_kb = 0`: 6.5 MiB nominal since the libraries, option A: 1–1.5 MB holds their data windows, 1,656 usable slots after the top bitmap; 5.5 MiB nominal on the ARM root since the apps' heap area, Section 9, 1,400 usable slots; a nonzero `code_arena_kb` inserts an executable arena, 4 KB staging block and 16-byte-per-page metadata before swap and reduces it). Only the free 512 KB
+2. **PSRAM stays the swap tier** (with default `code_arena_kb = 0`: 6.5 MiB nominal since the libraries, option A: 1–1.5 MB holds their data windows, 1,656 usable slots after the top bitmap; 5.5 MiB nominal on the ARM root since the apps' heap area, Section 9, 1,400 usable slots; a nonzero `code_arena_kb` inserts an executable arena, reserved 4 KB PSRAM staging slot and 16-byte-per-page metadata before swap and reduces it; active page-in staging is a 4 KB SRAM buffer). Only the free 512 KB
    below it is used: a small code area for an app while it is not (yet) in
    flash, and the globals of the apps whose code is in flash.
 3. **Flash in the VRAM machinery:** a data file kept in flash can be mapped
@@ -38,8 +38,8 @@ itself (no probe needed), and Section 12 the questions that were open.
 | Fact | Where |
 |---|---|
 | Both roots run the kernel from flash (XIP): `main` and `proc_spawn` are at `0x1000xxxx`; hot `libtlb_smmu` code, `.psram_ram` and the SRAM flash writer are copied to SRAM. (Earlier revisions said the ARM root runs from SRAM: only true of that hot code.) | `unix.ld`, `unix_rv.ld`; `nm` of both builds |
-| The kernel image takes about 2.11 MB of flash on the ARM root (`0x10000000`–`0x1021d488`, `--all`: 58 apps and 34 libraries built in, with the µOS++ export table; 2.18 MB on the RISC-V root, ending at `0x1022fa10`). OpenOCD's `program` erases only the sectors it writes, so flash above the image survives a reflash. | `objdump -h`; `shell.sh` (`program $ELF verify`) |
-| PSRAM (8 MB, QMI chip select 1) is mapped at `0x11000000` (cached) and `0x15000000` (uncached). Used today: 0–512 KB the L2 page tables (cached alias), 1–1.5 MB the library data windows (`docs/libraries.md`), on the ARM root 1.5–2.5 MB the apps' heap area, then the swap tier to 8 MB (nominal 5.5 MiB on ARM / 6.5 MiB on RISC-V; 1,400 / 1,656 usable 4 KB slots after the top 32 KiB bitmap, uncached alias, DMA; it was 1–8 MB, 7 MB, before the libraries). These sizes are with default `code_arena_kb = 0`; a nonzero `code_arena_kb` inserts the executable arena plus a 4 KB staging block and 16 B/page `code_page_t` metadata after the heap/library area, shifting `TLB_PSRAM_SWAP_OFF` and reducing nominal swap. 512 KB–1 MB is the app area, which `sdbench` borrows a 64 KB block of. | `tlb_smmu/src/ports/rp2350_uos_smp.cpp`, `cmake/os-config.cmake` |
+| The kernel image takes about 2.11 MB of flash on the ARM root (`0x10000000`–`0x1021d558`, `--all`: 58 apps and 34 libraries built in, with the µOS++ export table; 2.18 MB on the RISC-V root, ending at `0x1022fb20`). OpenOCD's `program` erases only the sectors it writes, so flash above the image survives a reflash. | `objdump -h`; `shell.sh` (`program $ELF verify`) |
+| PSRAM (8 MB, QMI chip select 1) is mapped at `0x11000000` (cached) and `0x15000000` (uncached). Used today: 0–512 KB the L2 page tables (cached alias), 1–1.5 MB the library data windows (`docs/libraries.md`), on the ARM root 1.5–2.5 MB the apps' heap area, then the swap tier to 8 MB (nominal 5.5 MiB on ARM / 6.5 MiB on RISC-V; 1,400 / 1,656 usable 4 KB slots after the top 32 KiB bitmap, uncached alias, DMA; it was 1–8 MB, 7 MB, before the libraries). These sizes are with default `code_arena_kb = 0`; a nonzero `code_arena_kb` inserts the executable arena plus a reserved 4 KB PSRAM staging slot and 16 B/page `code_page_t` metadata after the heap/library area, shifting `TLB_PSRAM_SWAP_OFF` and reducing nominal swap (active page-in staging is a 4 KB SRAM buffer). 512 KB–1 MB is the app area, which `sdbench` borrows a 64 KB block of. | `tlb_smmu/src/ports/rp2350_uos_smp.cpp`, `cmake/os-config.cmake` |
 | Apps run privileged (ARM: MPU with `PRIVDEFENA`; RISC-V: M-mode, PMP entry 1 is RWX for all memory). Code may run from PSRAM or flash without protection changes. | `tlb_mpu.c`, `tlb_pmp_rv.c` |
 | VRAM (`0x60000000`) is emulated: every load / store traps (about 2 µs). It can hold data but never code. | `tlb_emulate.c`, `tlb_emulate_rv.c` |
 | `libtlb_smmu` already maps a direct ROM / flash pointer into VRAM (`TLB_MAP_DIRECT`, `TLB_SRC_DIRECT`): a fault copies the 4 KB page from the source into a frame; a clean page is dropped on eviction (only dirty pages are written back); a write to a private mapping is copy-on-write. | `posix.h`, `tlb_vma.c`, `tlb_core.c` (fill, `evict`) |
@@ -511,7 +511,7 @@ after step 2; board, `--all`: ARM 148 pass, RISC-V 141 pass):
 - Regions come from the SRAM pool first; when it has no room, from the
   **PSRAM heap area**: 1 MB (`psram_heap_kb`) at `0x11180000`, right after
   the library windows, taken from the swap tier, which now starts at
-  2.5 MB on the ARM root (5.5 MiB nominal, 1,400 usable 4 KB slots after the top bitmap). These sizes are with default `code_arena_kb = 0`; a nonzero `code_arena_kb` inserts the executable arena, a 4 KB staging block and 16-byte-per-page `code_page_t` metadata after the heap/library area (`CODE_ARENA_META_KB`), shifting `TLB_PSRAM_SWAP_OFF` and reducing nominal swap. PSRAM is slower than SRAM
+  2.5 MB on the ARM root (5.5 MiB nominal, 1,400 usable 4 KB slots after the top bitmap). These sizes are with default `code_arena_kb = 0`; a nonzero `code_arena_kb` inserts the executable arena, a reserved 4 KB PSRAM staging slot and 16-byte-per-page `code_page_t` metadata after the heap/library area (`CODE_ARENA_META_KB`), shifting `TLB_PSRAM_SWAP_OFF` and reducing nominal swap (active page-in staging is a 4 KB SRAM buffer). PSRAM is slower than SRAM
   (it shares the 16 KB XIP cache with code) but much faster than VRAM.
 - The 1 MB PSRAM heap area exists on the ARM root only; the RISC-V root
   keeps that MB as swap (6.5 MiB nominal, 1,656 usable slots). Initially
@@ -698,7 +698,7 @@ image. Everything `flash_op` needs, the OS reads on the board itself:
 |---|---|
 | How code gets into flash | **decided:** automatic code cache at `exec` |
 | Flash in the VRAM machinery | **done:** VRAM views of data files in flash: read-only (`sys_flash_mmap`) and copy-on-write (`sys_flash_mmap_rw`) |
-| PSRAM | **decided:** swap tier kept at 7 MB, then 6.5 MB for the library windows (option A, done), then 5.5 MB on the ARM root for the apps' 1 MB heap area (done). With default `code_arena_kb = 0` these remain the current sizes (1,400 / 1,656 usable 4 KB slots after the top 32 KiB bitmap); a nonzero code arena + 4 KB staging/16 B-per-page metadata is inserted before swap and reduces it |
+| PSRAM | **decided:** swap tier kept at 7 MB, then 6.5 MB for the library windows (option A, done), then 5.5 MB on the ARM root for the apps' 1 MB heap area (done). With default `code_arena_kb = 0` these remain the current sizes (1,400 / 1,656 usable 4 KB slots after the top 32 KiB bitmap); a nonzero code arena + reserved 4 KB PSRAM staging slot/16 B-per-page metadata is inserted before swap and reduces it (active page-in staging is a 4 KB SRAM buffer) |
 | App store location and size | **done:** `0x10400000`, 12 MB, shared by all apps |
 | Directory | **decided:** 256 × 64 B slots per 16 KB copy including the superblock (255 usable entries for apps and data files) |
 | Default needs of an app | **decided:** main stack 16 KB, heap 8 KB, second-thread stack 4 KB |
@@ -971,7 +971,7 @@ PSRAM). The nominal size string `PSRAM_SWAP_MB_STR` is generated from
 moved the swap to 1.5 MB / 6.5 MB, and the apps' heap area to 2.5 MB /
 5.5 MB on the ARM root. With default `code_arena_kb = 0`, the swap starts
 after `lib_area_kb + psram_heap_kb` on the ARM root (after `lib_area_kb` on
-RISC-V). If `code_arena_kb > 0`, the executable code arena, a 4 KB staging
+RISC-V). If `code_arena_kb > 0`, the executable code arena, a reserved 4 KB PSRAM staging
 block and the 16-byte-per-page `code_page_t` metadata block
 (`CODE_ARENA_META_KB`) are inserted after the heap/library area, shifting
 `TLB_PSRAM_SWAP_OFF` and reducing nominal swap. CMake derives
@@ -1000,10 +1000,12 @@ Code never runs from VRAM.
   `CODE_ARENA_META_KB`; `TLB_PSRAM_SWAP_OFF` and `PSRAM_SWAP_MB_STR` are
   generated by `cmake/os-config.cmake`).
 - Code-VMEM-SMMU: optional executable code arena, runtime hooks and the
-  `UNIX_CODE_PAGED` paged-native fixture (`tests/rp2350-unix-mixt/paged/`,
-  page-separated layout, PSRAM-backed pages) are described in
-  `code-vmem-smmu.md` (status §11); general SCL page-aware loading, Flash
-  backing, guest/multi-core paging and OS-decided dynamic process admission
-  (§3.1.3.1) remain pending.
+  `UNIX_CODE_PAGED` paged-native path (`tests/rp2350-unix-mixt/paged/`:
+  page-separated `paged.c` and normal libunix `paged_main.c`, persistent
+  Flash-backed pages with SRAM staging and PSRAM `Cache Data` globals, cached
+  `code_base` reuse) are described in `code-vmem-smmu.md` (status §11);
+  general SCL page-aware/arbitrary-layout loading, PSRAM/SD code stores,
+  eviction/shootdown, guest/multi-core paging and OS-decided dynamic process
+  admission (§3.1.3.1) remain pending.
 - Order: libraries (and the µOS++ API, newlib) before step 2; step 2 must
   keep a fixed window per slot index.

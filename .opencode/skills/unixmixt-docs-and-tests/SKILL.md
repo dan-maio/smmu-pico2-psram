@@ -68,7 +68,7 @@ headers, `main.cpp`) before copying them.
    - 20 built-in apps; 18 standalone examples; 20 library test apps;
      34 libraries (17 per ISA); `--all` seeds **58 `.elf` + 34 `.lib` =
      92 files** (`SEED_NAPPS 92u`).
-   - ARM image end `0x1021d488`; RISC-V `0x1022fa10`;
+   - ARM image end `0x1021d558`; RISC-V `0x1022fb20`;
      `rv_sup_xip` at `0x103F0000` size `0x8448` (33,864 B);
      `rv_sup.bin` 5,688 B; `arm_sup.bin` 19,008 B.
    - SRAM arena ARM 388 KB (97 frames) / RV 344 KB (86), floor 64 KB
@@ -77,8 +77,10 @@ headers, `main.cpp`) before copying them.
      §3.1.3.1/§11); guest_max_tasks 6;
      app area 512 KB; lib windows 512 KB (6×64 KB); PSRAM heap 1 MB ARM;
      swap nominal 5.5/6.5 MiB (1,400/1,656 usable 4 KB slots after top
-     bitmap) with default `code_arena_kb = 0` (arena/meta + 4 KB staging
-     when >0 shifts swap; keep this caveat in references and docs);
+     bitmap) with default `code_arena_kb = 0` (arena/meta + reserved 4 KB PSRAM staging slot
+     when >0 shifts swap; active page-in staging is 4 KB SRAM `s_code_stage`,
+     which shrinks the shared SRAM arena by 4 KB; keep this caveat in
+     references and docs);
      app store 12 MB at `0x10400000`.
    - Boot self-test counts with `--all` are quoted in README/ABSTRACT
      (~327 ARM / ~323 RISC-V, with first-boot skips varying); always
@@ -87,7 +89,7 @@ headers, `main.cpp`) before copying them.
      the `huge` fixture); the standalone `tests/reloc-stream-test.cpp` in
      SCL compares streamed vs RAM relocation on ARM/RISC-V/exidx/huge.
      The portable code-VMEM core host test is `make -C tests/code-vmem
-     test` (117 checks). Run and report actual summary lines.
+     test` (127 checks). Run and report actual summary lines.
    - `test-shell.py` default covers shell/FAT32, apps, `shm_cpp` pair,
      14 shared-library/multi-library app runs (including `shx`) plus the
      concurrent `cb` + `shx` pair for both ISAs, line editing; `--mat`
@@ -142,7 +144,7 @@ headers, `main.cpp`) before copying them.
 ```sh
 make -C tests/rp2350-unix-mixt/host          # build apps, .so fixtures, test apps
 make -C tests/rp2350-unix-mixt/host test     # run full gate
-make -C tests/code-vmem test                 # portable code-VMEM core, 117 checks
+make -C tests/code-vmem test                 # portable code-VMEM core, 127 checks
 ```
 - `host/unix_host.h` maps libunix: guard `#ifdef __linux__` →
   `host/unix_host.h`, `#else` → `unix.h`; host shim provides pthreads,

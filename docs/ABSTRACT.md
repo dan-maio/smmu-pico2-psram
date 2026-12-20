@@ -6,7 +6,7 @@ date: "20 December 2026"
 
 *This copy belongs to `micro-os-tlb-smmu-code-reloc-dyn`: paths are relative to that folder, and the OS is built with CMake on µOS++ IIIe SMP, fetched by `scripts/clone-deps.sh` (Section 5.3).*
 
-*Branch purpose: `micro-os-tlb-smmu-code-reloc-dyn` is a copy of `micro-os-tlb-smmu-elf-opt-dyn-share-stream_reloc` starting the Code-VMEM-SMMU implementation slice (`code-vmem-smmu.md`, §11): the portable executable-code arena core (`tlb_smmu/code_vmem.c`, header `tlb_smmu/include/tlb_smmu/code_vmem.h`, host test `tests/code-vmem/`, 117 checks), opt-in `code_arena_kb` in `os_config.json` (default `0`, off), runtime code-manager/UsageFault/illegal-instruction hooks, shell probe `codetest` (disabled message when `code_arena_kb = 0`), and the first real paged-native-app path: `UNIX_CODE_PAGED` plus fixture `tests/rp2350-unix-mixt/paged/` (PSRAM backing pages, RX trap-stub page-in, fixed RO pages resident, arena span/backing freed on exit). The general page-aware SCL loader, Flash-backed paging, guest/multi-core shootdown and OS-decided dynamic process admission (`code-vmem-smmu.md` §3.1.3.1) remain pending; `max_procs = 6` remains the compile-time default.*
+*Branch purpose: `micro-os-tlb-smmu-code-reloc-dyn` is a copy of `micro-os-tlb-smmu-elf-opt-dyn-share-stream_reloc` starting the Code-VMEM-SMMU implementation slice (`code-vmem-smmu.md`, §11): the portable executable-code arena core (`tlb_smmu/code_vmem.c`, header `tlb_smmu/include/tlb_smmu/code_vmem.h`, host test `tests/code-vmem/`, 127 checks), opt-in `code_arena_kb` in `os_config.json` (default `0`, off), runtime code-manager/UsageFault/illegal-instruction hooks, shell probe `codetest` (disabled message when `code_arena_kb = 0`), and the Flash-backed persistent `UNIX_CODE_PAGED` paged-native path plus fixtures `tests/rp2350-unix-mixt/paged/` (`paged.c` direct entry and `paged_main.c` normal libunix `main()`/crt0): first `exec` stream-links directly into an `FK_APP` Flash extent, later runs reuse the cached arena `code_base` span (`code_vmem_alloc_span_at`), fixed RO pages stay resident, RX page-ins stage Flash → 4 KB SRAM `s_code_stage` → cached PSRAM arena, and globals use a persistent PSRAM `Cache Data` block. General SCL page-aware loading/arbitrary layouts, PSRAM/SD code backings, eviction/shootdown, guest/multi-core paging and OS-decided dynamic process admission (`code-vmem-smmu.md` §3.1.3.1) remain pending; `max_procs = 6` remains the compile-time default.*
 
 # 1. Executive Summary
 
@@ -99,10 +99,11 @@ therefore keeps a **32-entry, 2-way set-associative Software TLB** (`16 sets ×
 `swap_alloc_l()` always fills the PSRAM part of the bitmap first (`__builtin_ctz`) and
 spills to microSD only when it is full. Workloads that fit it (nominal 5.5/6.5 MiB regions; 1,400/1,656 usable 4 KB slots) run with **zero microSD
 wear**. These PSRAM sizes are the defaults with `code_arena_kb = 0`; when
-`code_arena_kb > 0`, the executable code arena plus a 4 KB staging block and
-16-byte-per-page `code_page_t` metadata (`CODE_ARENA_META_KB`) are inserted
-after the heap/library area, shifting `TLB_PSRAM_SWAP_OFF` and reducing
-nominal swap. `PSRAM_SWAP_MB_STR` is generated from `TLB_PSRAM_SWAP_OFF` by
+`code_arena_kb > 0`, the executable code arena plus a reserved 4 KB PSRAM
+staging slot and 16-byte-per-page `code_page_t` metadata (`CODE_ARENA_META_KB`)
+are inserted after the heap/library area, shifting `TLB_PSRAM_SWAP_OFF` and
+reducing nominal swap (active page-in staging is a 4 KB SRAM buffer; enabling
+the arena also shrinks the shared SRAM arena by 4 KB). `PSRAM_SWAP_MB_STR` is generated from `TLB_PSRAM_SWAP_OFF` by
 `cmake/os-config.cmake`.
 
 ## 2.5 Kernel C++ Virtual Memory & POSIX Virtual-Memory API
@@ -387,7 +388,7 @@ folder, and CMake recompiles only what the change affects:
 | `SD_SPI_MHZ` | `42` (`41.66 MHz`) | microSD bus clock (`25`, `32`, or `42` MHz) |
 | `INTERACTIVE_SHELL` | `ON` (presets, `shell.sh`) | `ON` = run the boot self-test (327 checks on the ARM root, 323 on the RISC-V root, with all 58 apps and 34 libraries, `--all`) then open interactive board shell; `OFF` = automated exit via `run.sh` |
 | `frames_kb` (`os_config.json`, not `-D`) | `128` | TLB frames; with the pool, one SRAM arena the TLB uses except what the pool holds (`frames_min_kb`, 64: the TLB's floor) |
-| `code_arena_kb` (`os_config.json`, not `-D`) | `0` | opt-in executable code arena after the PSRAM heap/library area, taken from swap (multiple of 4 KB, 0–4096, ≤65535 pages); CMake derives `CODE_ARENA_BASE`, `CODE_ARENA_PAGES`, `CODE_ARENA_META_KB` (4 KB staging + 16 B/page `code_page_t`), `CODE_ARENA_STAGING_BASE`, `CODE_ARENA_DESC_BASE`, validates `lib_area_kb + psram_heap_kb + code_arena_kb + CODE_ARENA_META_KB <= 4096`, and moves `TLB_PSRAM_SWAP_OFF` / generated `PSRAM_SWAP_MB_STR`; `codetest` enabled when > 0 |
+| `code_arena_kb` (`os_config.json`, not `-D`) | `0` | opt-in executable code arena after the PSRAM heap/library area, taken from swap (multiple of 4 KB, 0–4096, ≤65535 pages); CMake derives `CODE_ARENA_BASE`, `CODE_ARENA_PAGES`, `CODE_ARENA_META_KB` (reserved 4 KB PSRAM staging slot + 16 B/page `code_page_t`; active page-in staging is 4 KB SRAM), `CODE_ARENA_STAGING_BASE`, `CODE_ARENA_DESC_BASE`, validates `lib_area_kb + psram_heap_kb + code_arena_kb + CODE_ARENA_META_KB <= 4096`, and moves `TLB_PSRAM_SWAP_OFF` / generated `PSRAM_SWAP_MB_STR`; `codetest` enabled when > 0 |
 | `UNIX_SWAP_KIND` | `TLB_SWAP_TIERED` | PSRAM fast swap (nominal 5.5/6.5 MiB, 1,400/1,656 usable 4 KB slots; with default `code_arena_kb = 0`) + 1 GB microSD cold spill (override with `-DEXTRA_DEFS=UNIX_SWAP_KIND=TLB_SWAP_SDCARD` or `TLB_SWAP_PSRAM`) |
 
 **What one root build compiles (µOS++-style INTERFACE libraries):**
@@ -407,19 +408,25 @@ folder, and CMake recompiles only what the change affects:
    objects by path (`*/tlb_smmu/src/*`) and puts that code in SRAM. The same
    library carries the portable code-VMEM core `tlb_smmu/code_vmem.c` and
    `tlb_smmu/include/tlb_smmu/code_vmem.h`; its host test is
-   `make -C tests/code-vmem test` (117 checks). When `CODE_ARENA_PAGES > 0`,
+   `make -C tests/code-vmem test` (127 checks). When `CODE_ARENA_PAGES > 0`,
    the OS build also compiles the code-VMEM manager, install/cache callbacks
    and ARM UsageFault / RISC-V illegal-instruction hooks in
    `tests/rp2350-unix-lite/main.cpp` (called from the ARM UsageFault handler
    in `rp2350_uos_smp.cpp` and `tlb_emulate_rv.c`), plus the `codetest` shell
    command; with `code_arena_kb = 0` `codetest` prints a disabled message.
    With `code_arena_kb > 0`, `UNIX_CODE_PAGED` native apps (single-module,
-   page-separated `.text`/`.rodata`; fixture `tests/rp2350-unix-mixt/paged/`)
-   link code for an arena span with PSRAM-backed page images, install fixed
-   RO pages resident and demand-page RX pages through the same hooks; exit
-   frees the span and backing. The general SCL three-way split/stream sink,
-   Flash-backed page store, guest code-fault forwarding and multi-core
-   shootdown remain pending. Design/status: `code-vmem-smmu.md` §11.
+   page-separated `.text`/`.rodata`; fixtures `tests/rp2350-unix-mixt/paged/`,
+   `paged.c` and normal libunix `paged_main.c`) stream-link on first `exec`
+   directly into an `FK_APP` Flash extent, persist the initial globals in a
+   PSRAM `Cache Data` block, reuse the cached arena `code_base` span on later
+   runs (`code_vmem_alloc_span_at`), install fixed RO pages resident and
+   demand-page RX pages through the same hooks (Flash XIP → 4 KB SRAM
+   `s_code_stage` → cached PSRAM arena); exit frees the live span/backing map
+   and keeps the persistent Flash entry. The older PSRAM-backed `paged_load`
+   remains as the no-Flash fallback. General SCL page-aware loading/arbitrary
+   layouts, PSRAM/SD code stores, eviction/shootdown, guest code-fault
+   forwarding and multi-core policy remain pending. Design/status:
+   `code-vmem-smmu.md` §11.
 
 3. **Opposite-ISA guest supervisor:** compiles `rv_sup.bin` (with
    `riscv-none-elf-gcc`, for ARM root) or `arm_sup.bin` (with
@@ -707,7 +714,7 @@ optimized step by step:
 | `docs/cpp_apps_design.md` | The C++ runtime of apps on both roots and in the guest supervisors |
 | `docs/elf_combinations.md` | Every app/root combination (native, guest, C, C++) and what it needs |
 | `docs/psram_flash_apps_design.md` | Design record: apps in PSRAM, the flash code cache, the SRAM pool |
-| `code-vmem-smmu.md` | Analysis/design and implementation status (§11) for the opt-in code-VMEM arena: portable `tlb_smmu/code_vmem.c` core, host test `tests/code-vmem/`, `code_arena_kb`, `codetest`, the `UNIX_CODE_PAGED` paged-native fixture (`tests/rp2350-unix-mixt/paged/`), and design-only dynamic process admission (§3.1.3.1) |
+| `code-vmem-smmu.md` | Analysis/design and implementation status (§11) for the opt-in code-VMEM arena: portable `tlb_smmu/code_vmem.c` core, host test `tests/code-vmem/`, `code_arena_kb`, `codetest`, the Flash-backed persistent `UNIX_CODE_PAGED` path/fixtures (`tests/rp2350-unix-mixt/paged/`: `paged.c`, normal libunix `paged_main.c`), and design-only dynamic process admission (§3.1.3.1) |
 
 # 9. Glossary
 
@@ -728,7 +735,7 @@ optimized step by step:
 - **ET_REL (relocatable ELF object):** What `gcc -r` produces: sections, symbols and relocations, not yet at a fixed address. Every app is one; the OS places it (PSRAM app area or flash code cache, SRAM pool) and fixes its addresses at `exec`.
 - **PIO 4-bit SDIO:** Opt-in RP2350 `PIO0` (`GPIOBASE=16`) driver (`--sdio`) driving all 4 microSD data lines (`DAT0..3`) in parallel at up to 41.66 MHz (`4.93 MB/s` read); requires one board power cycle when switching from SPI mode.
 - **POSIX `mmap` / `shm`:** Unix-style virtual-memory API (`tlb_mmap`, `tlb_vmalloc`, `tlb_shm_open`) giving processes isolated 255 MB mappings plus a 1 MB named shared-memory region at `0x6FF00000` coherent across Arm and RISC-V.
-- **PSRAM & QMI:** External 8 MB Quad-SPI pseudo-static RAM (APS6404 on GP47) driven by RP2350's QMI controller (`M1`), auto-tuned at boot to 125 MHz for L2 page tables (512 KB), the app area, the library windows, the 1 MB app heap area (ARM) and the fast swap tier (5.5 MB ARM, 6.5 MB RISC-V, with default `code_arena_kb = 0`; an opt-in code arena + 4 KB staging/16 B-per-page metadata is inserted before swap and reduces it).
+- **PSRAM & QMI:** External 8 MB Quad-SPI pseudo-static RAM (APS6404 on GP47) driven by RP2350's QMI controller (`M1`), auto-tuned at boot to 125 MHz for L2 page tables (512 KB), the app area, the library windows, the 1 MB app heap area (ARM) and the fast swap tier (5.5 MB ARM, 6.5 MB RISC-V, with default `code_arena_kb = 0`; an opt-in code arena + reserved 4 KB PSRAM staging slot/16 B-per-page metadata is inserted before swap and reduces it (active page-in staging is a 4 KB SRAM buffer)).
 - **PTE (Page Table Entry):** An 8-byte record inside an L2 page table storing a 4 KB page's permissions, state (unmapped, resident in SRAM frame, or paged out to a swap slot), and backing location.
 - **PTY (Pseudo-Terminal):** A virtual Linux terminal device (`/tmp/rp2350-root`, `/tmp/rp2350-tty1..N`) created by `mux.py --pty` so standard Linux terminal programs (`screen`, `tio`, `cat`) can attach to individual RP2350 apps.
 - **`SET_LINE_CODING`:** USB CDC-ACM control request sent when serial baud/framing changes. Bouncing `9600 → 115200` on open forces Linux `cdc_acm` to send it, resetting XV-Link's internal 1 KB UART-RX ring buffer to 0-byte lag.

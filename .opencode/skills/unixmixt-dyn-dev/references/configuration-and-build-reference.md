@@ -69,7 +69,7 @@ editing the JSON triggers reconfigure. Missing/non-numeric values fail.
 | `psram.lib_window_kb` | `64` | one slot's library data window; header 528 B + globals |
 | `psram.lib_area_kb` | `512` | total library-window PSRAM; must fit `max_procs×lib_window_kb`, ≤4096 |
 | `psram.psram_heap_kb` | `1024` | ARM root PSRAM heap area (`PSRAM_HEAP_ROOT_KB`; 0 on RISC-V); taken from swap |
-| `psram.code_arena_kb` | `0` | opt-in executable code arena size (multiple of 4, 0..4096, ≤65535 pages); 0 = off (default) keeps existing layout/swap; >0 inserts arena + 4 KB staging + 16 B/page metadata after heap/library area, shifting `TLB_PSRAM_SWAP_OFF`/swap |
+| `psram.code_arena_kb` | `0` | opt-in executable code arena size (multiple of 4, 0..4096, ≤65535 pages); 0 = off (default) keeps existing layout/swap; >0 inserts arena + reserved 4 KB PSRAM staging slot (active staging is 4 KB SRAM) + 16 B/page metadata after heap/library area, shifting `TLB_PSRAM_SWAP_OFF`/swap |
 | `flash.flash_base` | `"0x10000000"` | XIP flash base |
 | `flash.flash_mb` | `16` | flash size (hardware match) |
 | `flash.app_store_base` | `"0x10400000"` | flash app store base, 4 KB aligned, above kernel |
@@ -94,11 +94,14 @@ editing the JSON triggers reconfigure. Missing/non-numeric values fail.
 - Code-arena derived macros: `CODE_ARENA_PAGES = code_arena_kb / 4`;
   `CODE_ARENA_BASE = PSRAM_HEAP_BASE + PSRAM_HEAP_ROOT_KB*1024`;
   `CODE_ARENA_META_KB = 0` when `CODE_ARENA_PAGES == 0`, else
-  `ceil((4096 + 16*CODE_ARENA_PAGES) / 4096) * 4 KB` (4 KB staging +
-  16 B/page `code_page_t`, rounded to 4 KB). When enabled,
+  `ceil((4096 + 16*CODE_ARENA_PAGES) / 4096) * 4 KB` (reserved 4 KB PSRAM
+  staging slot + 16 B/page `code_page_t`, rounded to 4 KB). When enabled,
   `CODE_ARENA_STAGING_BASE = CODE_ARENA_BASE + code_arena_kb*1024` and
   `CODE_ARENA_DESC_BASE = CODE_ARENA_STAGING_BASE + 4096`; both are `0` when
-  disabled.
+  disabled. Active page-in staging is a 4 KB SRAM `s_code_stage` buffer,
+  which reduces `kArenaBytes` by 4 KB when `CODE_ARENA_PAGES > 0` (ARM
+  384 KB/96 frames and RISC-V 340 KB/85 frames at `code_arena_kb=512`;
+  default 0 keeps 388/344 KB and 97/86 frames).
 - Validation checks include: `max_procs ≥1`; `guest_max_tasks 1..11` and
   `≥max_procs`; `frames_kb` multiple 4, 4..2048 (`TLB_MAX_FRAMES 512`);
   `frames_min_kb` multiple 4, 32..frames_kb; stacks 1..64 KB; thread-bind
@@ -125,13 +128,13 @@ editing the JSON triggers reconfigure. Missing/non-numeric values fail.
     heap `.heap` `0x200717D8` +`0x8000` (32 KB), boot stack `0x200797D8`
     +`0x2000` to `0x2007B7D8` (2,088 B spare to `0x2007C000`); `rv_sup`
     8 KB at `0x2007C000`; mailbox `0x2007F000`; stack top `0x20080000`;
-    `__flash_image_end = 0x1021d488`; `.rv_sup_xip` at `0x103F0000`
+    `__flash_image_end = 0x1021d558`; `.rv_sup_xip` at `0x103F0000`
     size `0x8448` (33,864 B), `rv_sup.bin` 5,688 B,
     `rv_sup_xip.bin` 33,864 B.
   - RISC-V root: RAM ends `0x2007A000`; `arm_sup` 20 KB at
     `0x2007A000` (`arm_sup.bin` 19,008 B); µOS++ heap from
     `0x2006D8D0` to limit `0x2007A000` (50,992 B); `__flash_image_end =
-    0x1022fa10`.
+    0x1022fb20`.
   - Seeded files `--all`: `SEED_NAPPS = 92` = 58 `.elf` (20 built-in +
     18 standalone examples + 20 library test apps) + 34 `.lib` (17 per
     ISA).
@@ -214,9 +217,9 @@ ELF/toolchain flags:
 | `cmake/gen-lib-loc.py` | localize-symbol lists for library builds (used by standalone/CMake? check when editing) |
 | `tlb_smmu/CMakeLists.txt` | `tlb-smmu::tlb-smmu` INTERFACE: `code_vmem.c`, core/vma/shm/backends/flash/ports + ARM/RV specific files |
 | `tlb_smmu/code_vmem.c`, `tlb_smmu/include/tlb_smmu/code_vmem.h` | portable code-VMEM core (arena/spans, trap stubs, page-fault state machine); note `code_vmem.c` is at `tlb_smmu/`, not `tlb_smmu/src/` |
-| `tests/rp2350-unix-lite/main.cpp` | OS: boot/seeds, shell/PTY/mux, process/arena/pool, loader/flash store, guest switch/proxy, syscalls, self-test; when `CODE_ARENA_PAGES > 0` also code-VMEM manager/callbacks, `UNIX_CODE_PAGED` paged-native path (PSRAM backing, resident fixed RO, RX page-in, free on exit), `tlb_usagefault_hook` (ARM), `tlb_code_fault_rv` (RISC-V), `codetest` |
-| `tests/rp2350-unix-mixt/paged/` | `UNIX_CODE_PAGED` native fixture (`paged.c`, `app_elf_paged.ld`, `Makefile`) for page-separated apps |
-| `tests/code-vmem/` | portable code-VMEM host unit test (`make -C tests/code-vmem test`, 117 checks) |
+| `tests/rp2350-unix-lite/main.cpp` | OS: boot/seeds, shell/PTY/mux, process/arena/pool, loader/flash store, guest switch/proxy, syscalls, self-test; when `CODE_ARENA_PAGES > 0` also code-VMEM manager/callbacks, Flash-backed persistent `UNIX_CODE_PAGED` path (stream-link into `FK_APP` extent, cached `code_base` reuse via `code_vmem_alloc_span_at`, globals in PSRAM `Cache Data`, fixed RO resident, RX page-in through 4 KB SRAM `s_code_stage`, live span/backing free on exit, PSRAM `paged_load` fallback), `tlb_usagefault_hook` (ARM), `tlb_code_fault_rv` (RISC-V), `codetest` |
+| `tests/rp2350-unix-mixt/paged/` | `UNIX_CODE_PAGED` native fixtures (`paged.c` direct entry and `paged_main.c` normal libunix `main()`/crt0; `app_elf_paged.ld`, `Makefile`; builds `paged-{arm,riscv}.elf` and `paged-main-{arm,riscv}.elf`) for page-separated apps |
+| `tests/code-vmem/` | portable code-VMEM host unit test (`make -C tests/code-vmem test`, 127 checks incl. `code_vmem_alloc_span_at`) |
 | `tlb_smmu/src/tlb_emulate_rv.c` | RISC-V trap emulation; calls `tlb_code_fault_rv` before handling an illegal-instruction/guest trap |
 | `tests/rp2350-unix-lite/fat32.cpp/.h` | FAT32 partition 1 driver (LFN ≤63 chars) |
 | `tests/rp2350-unix-lite/unix.ld`, `root-rv/unix_rv.ld` | memory maps/asserts |

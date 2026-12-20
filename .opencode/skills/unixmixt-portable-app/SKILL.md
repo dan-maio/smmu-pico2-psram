@@ -28,10 +28,13 @@ test bookkeeping). Read `unixmixt-dyn-dev` first for build/config rules.
   status; opt-in `code_arena_kb` (default 0) has a portable core
   `tlb_smmu/code_vmem.c` + `tlb_smmu/include/tlb_smmu/code_vmem.h`, host test
   `tests/code-vmem`, runtime hooks/`codetest`, and the `UNIX_CODE_PAGED`
-  native fixture path (`tests/rp2350-unix-mixt/paged/`, PSRAM backing,
-  page-separated layout); general page-aware SCL loading, Flash backing,
-  guest/multi-core paging and §3.1.3.1 dynamic process admission remain
-  pending (current code keeps compile-time `max_procs = 6`).
+  native path/fixtures (`tests/rp2350-unix-mixt/paged/`: page-separated
+  `paged.c` and normal libunix `paged_main.c`, persistent Flash-backed page
+  images, cached `code_base` reuse, SRAM staging, PSRAM `Cache Data`
+  globals); general page-aware/arbitrary-layout SCL loading, PSRAM/SD code
+  stores, eviction/shootdown, guest/multi-core paging and §3.1.3.1 dynamic
+  process admission remain pending (current code keeps compile-time
+  `max_procs = 6`).
 - `tests/rp2350-unix-mixt/host/README.md`, `host/unix_host.h` — Linux
   portability shim and gate.
 - Skill references in this directory:
@@ -217,7 +220,7 @@ Reference sources in the tree:
 1. **Host gate:** `make -C tests/rp2350-unix-mixt/host test` (must
    compile with warnings and pass markers; add new app/library to host
    Makefile/run_host_tests.py if created). For code-VMEM core changes also
-   run `make -C tests/code-vmem test` (117 checks).
+   run `make -C tests/code-vmem test` (127 checks).
 2. **Both target roots build:**
    ```sh
    cmake --preset arm && cmake --build --preset arm -j4

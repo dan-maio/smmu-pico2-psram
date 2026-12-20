@@ -46,11 +46,14 @@ historical design notes:
   flavor on top of legacy per-slot `-fno-pic` units.
 - `code-vmem-smmu.md` — root analysis/design for code-VMEM demand-paged
   executable code; §11 records the implemented slice (portable core, host
-  test, opt-in `code_arena_kb`, runtime hooks/`codetest`, and the
-  `UNIX_CODE_PAGED` native fixture with PSRAM backing) and the remaining
-  slices (general SCL page-aware loading, Flash backing, guest/multi-core
-  paging, eviction); §3.1.3.1 dynamic OS-decided process admission is design
-  only.
+  test (127 checks), opt-in `code_arena_kb`, runtime hooks/`codetest`, and
+  the Flash-backed persistent `UNIX_CODE_PAGED` native path/fixtures
+  (`paged.c` and normal libunix `paged_main.c`, SRAM staging, cached
+  `code_base` reuse, PSRAM `Cache Data` globals; old `paged_load` is the
+  no-Flash fallback) and the remaining slices (general page-aware/arbitrary-
+  layout SCL loading, PSRAM/SD code stores, guest/multi-core paging,
+  eviction/shootdown); §3.1.3.1 dynamic OS-decided process admission is
+  design only.
 - Source-of-truth when docs and code disagree: `os_config.json`,
   `cmake/os-config.cmake`, `CMakeLists.txt`, `cmake/guest-apps.cmake`,
   `tests/rp2350-unix-lite/main.cpp`, `tests/rp2350-unix-lite/unix_abi.h`,
@@ -88,7 +91,7 @@ historical design notes:
   code/temp streaming buffers; cached code streams to flash), library
   windows `0x11100000` 512 KB (`max_procs` slots × 64 KB), PSRAM heap
   `0x11180000` 1 MB on ARM only (`0` root size on RISC-V); then optional
-  `code_arena_kb` (default `0`) executable code arena + 4 KB staging +
+  `code_arena_kb` (default `0`) executable code arena + reserved 4 KB PSRAM staging slot (active staging is 4 KB SRAM) +
   16 B/page `code_page_t` metadata (`CODE_ARENA_META_KB`, 4 KB-rounded)
   when >0, shifting `TLB_PSRAM_SWAP_OFF`/swap; then swap tier to 8 MB:
   `0x15280000` uncached (5.5 MiB nominal, 1,400 usable 4 KB slots) ARM,
@@ -134,12 +137,18 @@ historical design notes:
   annotations in `docs/dynamic_design.md` §5/§10.5.
 - **Code-VMEM (opt-in slice):** portable core `tlb_smmu/code_vmem.c`
   (not under `tlb_smmu/src`) + `tlb_smmu/include/tlb_smmu/code_vmem.h`;
-  host test `tests/code-vmem` (`make -C tests/code-vmem test`, 117 checks).
-  Runtime manager/callbacks, ARM UsageFault hook `tlb_usagefault_hook`,
-  RISC-V hook `tlb_code_fault_rv` (called from
-  `tlb_smmu/src/tlb_emulate_rv.c`) and shell `codetest` compile only when
-  `CODE_ARENA_PAGES > 0`; `code_arena_kb = 0` default compiles none of
-  this and `codetest` prints a disabled message.
+  host test `tests/code-vmem` (`make -C tests/code-vmem test`, 127 checks;
+  includes fixed-base `code_vmem_alloc_span_at`). Runtime manager/callbacks,
+  ARM UsageFault hook `tlb_usagefault_hook`, RISC-V hook
+  `tlb_code_fault_rv` (called from `tlb_smmu/src/tlb_emulate_rv.c`) and
+  shell `codetest` compile only when `CODE_ARENA_PAGES > 0`;
+  `code_arena_kb = 0` default compiles none of this and `codetest` prints a
+  disabled message. When enabled, active page-in staging is 4 KB SRAM
+  (`s_code_stage`), the shared SRAM arena shrinks by 4 KB (384 KB/96 frames
+  ARM, 340 KB/85 RISC-V at 512 KB arena; default 0 stays 388/344), and
+  `UNIX_CODE_PAGED` apps persist page images in Flash `FK_APP` extents
+  (`paged=1`, store format `dyn-share-objhdr-v3`) with PSRAM `Cache Data`
+  globals and cached `code_base` reuse via `code_vmem_alloc_span_at`.
 - **Flash app store:** 12 MB, two 16 KB directory copies of 256 × 64 B
   slots including slot-0 superblock (255 usable entries per copy), extents
   4 KB; kinds `FK_APP`, `FK_DATA`, `FK_LIBUNIT`,
@@ -196,7 +205,7 @@ historical design notes:
   numbers; remember `lib_window_base` fixed `0x11100000`, `app_area_base`
   range, `lib_area_kb + psram_heap_kb + code_arena_kb + CODE_ARENA_META_KB
   ≤ 4096`, `code_arena_kb` multiple of 4, 0..4096, ≤65535 pages (metadata
-  = 4 KB staging + 16 B/page rounded to 4 KB), mailbox task max 11,
+  = reserved 4 KB PSRAM staging slot + 16 B/page rounded to 4 KB; active page-in staging is 4 KB SRAM), mailbox task max 11,
   RISC-V µOS++ heap ≥46 KB link assert, ARM RAM end.
 - **Shell/help changes:** split `shprintf` lines; verify command output
   markers in `test-shell.py`/`mux.py`; check `help` end marker.
@@ -205,7 +214,7 @@ historical design notes:
   counts from maps/generated headers, then update all affected docs/figures
   (see `unixmixt-docs-and-tests` skill). Current baseline `--all`: 20
   built-in apps, 58 `.elf` + 34 `.lib` = 92 seeded files; ARM image end
-  `0x1021d488`, RISC-V `0x1022fa10`; confirm after any rebuild.
+  `0x1021d558`, RISC-V `0x1022fb20`; confirm after any rebuild.
 - **Python host tools:** `python3 -m py_compile` any edited `.py` files.
 - **Verification:** build both presets:
   `cmake --preset arm && cmake --build --preset arm -j4` and the same for

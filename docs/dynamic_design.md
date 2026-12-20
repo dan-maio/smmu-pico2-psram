@@ -87,7 +87,8 @@ fallback RAM code + temporary stream buffers, last 256 KB cached globals,
 constant in `os_config.json`.
 
 With the new opt-in `code_arena_kb` (default `0`, off in the numbers above
-and in §3), an executable code arena plus a 4 KB staging block and
+and in §3), an executable code arena plus a reserved 4 KB PSRAM staging slot
+(active page-in staging is a 4 KB SRAM buffer) and
 16-byte-per-page `code_page_t` metadata block (`CODE_ARENA_META_KB`) are
 inserted after the heap/library area, shifting `TLB_PSRAM_SWAP_OFF` and
 reducing the nominal swap tier. CMake derives `CODE_ARENA_BASE`,
@@ -106,7 +107,7 @@ hardware or protocol.
 |---|---|---|---|---|
 | SRAM arena (`frames_kb` + pool) / OS heap | 388 KB = 128 + 260 KB (ARM), 344 KB = 128 + 216 KB (RISC-V); OS heap 32 KB ARM / ~50 KB RISC-V | P | `os_config.json`, `unix.ld` | yes (§5.1) |
 | PSRAM: L2 / app area (fallback code/temp + Cache Data) / lib windows / heap / swap | 512 K / 512 K (256 K + 256 K) / 6×64 K / 1 M / rest | P | `os_config.json` | yes (§5.2) |
-| PSRAM code arena (opt-in) | `code_arena_kb` default 0 (off) + 4 KB staging block + 16 B/page `code_page_t` metadata (`CODE_ARENA_META_KB`), between heap/library area and swap | P | `os_config.json`, `cmake/os-config.cmake` | yes (§5.2); `code-vmem-smmu.md` §11 |
+| PSRAM code arena (opt-in) | `code_arena_kb` default 0 (off) + reserved 4 KB PSRAM staging slot + 16 B/page `code_page_t` metadata (`CODE_ARENA_META_KB`), between heap/library area and swap; active page-in staging is a 4 KB SRAM buffer | P | `os_config.json`, `cmake/os-config.cmake` | yes (§5.2); `code-vmem-smmu.md` §11 |
 | processes | 6 (`max_procs`) | C | `s_procs[kMaxProcs]` | yes (§5.3) |
 | guest tasks (mailbox) | 6, at most 11 (1 KB mailbox) | C, X | `guest_bridge.h` | yes, with a mailbox in pool memory (§5.7) |
 | address spaces | 16 (`TLB_MAX_SPACES`) | C | `tlb_smmu.h` | yes: software ASIDs (§5.3) |
@@ -208,12 +209,14 @@ windows, heaps that grow, and the swap tier.
 *Status (20 December 2026):* this dynamic admission is still design only.
 The `micro-os-tlb-smmu-code-reloc-dyn` slice adds the portable code-VMEM
 core (`tlb_smmu/code_vmem.c`, header
-`tlb_smmu/include/tlb_smmu/code_vmem.h`, host test `tests/code-vmem/`, 117
+`tlb_smmu/include/tlb_smmu/code_vmem.h`, host test `tests/code-vmem/`, 127
 checks), the opt-in `code_arena_kb` PSRAM layout (default `0`) and the
-`UNIX_CODE_PAGED` native fixture path (`tests/rp2350-unix-mixt/paged/`) with
-PSRAM-backed arena spans; dynamic process/window/guest-task allocation and
-the admission check remain unimplemented in `code-vmem-smmu.md`
-§3.1.3.1/§11, and `max_procs = 6` is still the compile-time default.
+Flash-backed persistent `UNIX_CODE_PAGED` native path (`tests/rp2350-unix-mixt/paged/`,
+`paged.c` and normal libunix `paged_main.c`) with SRAM staging, cached
+`code_base` reuse and PSRAM `Cache Data` globals; dynamic
+process/window/guest-task allocation and the admission check remain
+unimplemented in `code-vmem-smmu.md` §3.1.3.1/§11, and `max_procs = 6` is
+still the compile-time default.
 
 ## 5.4 No fixed per-process arrays
 

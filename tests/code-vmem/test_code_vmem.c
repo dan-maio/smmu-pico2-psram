@@ -452,6 +452,43 @@ test_reentrant_busy (void)
 }
 
 static void
+test_fixed_span (void)
+{
+  code_vmem_t vm;
+  mock_t      m;
+  CHECK (mock_init (&vm, &m, 16u, CODE_VMEM_ISA_ARM, 0) == CODE_VMEM_OK,
+         "init for fixed-span test");
+  const uintptr_t base = (uintptr_t)g_arena + 4u * CODE_VMEM_PAGE_SIZE;
+  uintptr_t       got  = 0u;
+  CHECK (code_vmem_alloc_span_at (&vm, 71u, base, 4u, 50u, &got)
+             == CODE_VMEM_OK
+             && got == base,
+         "alloc at fixed arena address");
+  CHECK (code_vmem_page_state (&vm, base) == CODE_PAGE_STUBBED,
+         "fixed span is stubbed");
+  CHECK (code_vmem_alloc_span_at (&vm, 72u, base, 1u, 60u, &got)
+             == CODE_VMEM_E_NOSPACE,
+         "fixed span occupied returns NOSPACE");
+  CHECK (code_vmem_alloc_span_at (&vm, 72u, base + 1u, 1u, 60u, &got)
+             == CODE_VMEM_E_INVAL,
+         "fixed span rejects unaligned base");
+  CHECK (code_vmem_alloc_span_at (&vm, 72u, (uintptr_t)g_arena
+                                               + 20u * CODE_VMEM_PAGE_SIZE,
+                                  1u, 60u, &got)
+             == CODE_VMEM_E_INVAL,
+         "fixed span rejects outside base");
+  CHECK (code_vmem_free_span (&vm, 71u) == CODE_VMEM_OK,
+         "free fixed span");
+  CHECK (code_vmem_alloc_span_at (&vm, 73u, base, 4u, 70u, &got)
+             == CODE_VMEM_OK
+             && got == base,
+         "freed fixed span is reusable");
+  CHECK (code_vmem_free_span (&vm, 73u) == CODE_VMEM_OK,
+         "free fixed span again");
+  check_invariant (&vm, "fixed span end");
+}
+
+static void
 test_mark_resident (void)
 {
   code_vmem_t vm;
@@ -532,6 +569,7 @@ main (void)
   test_multi_app_admission ();
   test_failure_paths ();
   test_reentrant_busy ();
+  test_fixed_span ();
   test_mark_resident ();
   test_riscv ();
 

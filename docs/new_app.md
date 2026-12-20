@@ -75,10 +75,10 @@ unless a step says otherwise.
 
 This tree (`micro-os-tlb-smmu-code-reloc-dyn`) also carries the opt-in
 code-VMEM arena slice: the portable `tlb_smmu/code_vmem.c` core, host test
-`tests/code-vmem/` (117 checks), `code_arena_kb` in `os_config.json`
+`tests/code-vmem/` (127 checks), `code_arena_kb` in `os_config.json`
 (default `0`, off), runtime code-manager hooks, shell probe `codetest`
 (available only when `CODE_ARENA_PAGES > 0`; otherwise it prints a disabled
-message), and the first `UNIX_CODE_PAGED` native fixture
+message), and the `UNIX_CODE_PAGED` native path/fixtures
 (`tests/rp2350-unix-mixt/paged/`). With default `0` the layouts and limits
 in this guide are unchanged; see `code-vmem-smmu.md` §11 and
 `dynamic_design.md` §5.3. OS-decided dynamic process admission is design
@@ -799,8 +799,8 @@ the SRAM pool has no block for its stack (`p->tstack`, taken at
 `thread_create`, freed at `thread_join`). **6 processes at once**
 (`max_procs`; the current compile-time default, with OS-decided dynamic
 process admission design only in `code-vmem-smmu.md` §3.1.3.1/§11).
-The `UNIX_CODE_PAGED` code-VMEM path (native single-module paged fixture) is
-separate from these limits and described in §13 / `code-vmem-smmu.md` §11.
+The `UNIX_CODE_PAGED` code-VMEM path (native single-module page-separated
+fixtures) is separate from these limits and described in §13 / `code-vmem-smmu.md` §11.
 
 ## 8.6 As a guest: no µOS++ threads
 
@@ -1150,14 +1150,23 @@ and it cannot use libraries. Example: `tests/rp2350-unix-mixt/insram/`.
 executable code arena when `code_arena_kb > 0` (with arena off it falls
 back to the normal cache/PSRAM path). For this prototype the app must use a
 page-separated layout: executable sections before fixed non-writable
-sections, `.rodata`/unwind on 4 KB boundaries, and page-aligned functions
-(`-falign-functions=4096`). RX `.text` pages are trap-stubbed and loaded on
-first fetch from a PSRAM backing block; fixed `.rodata` pages stay resident;
-exit frees the span and backing. It cannot use libraries or guests yet, and
-the general SCL page-aware loader/Flash backing are pending. Example:
-`tests/rp2350-unix-mixt/paged/` (`paged.c`, `app_elf_paged.ld`,
-`Makefile`), run with `./shell.sh --root arm|riscv --app ...` as shown in
-README §7.5.1 and `code-vmem-smmu.md` §11.
+sections, `.rodata`/unwind on 4 KB boundaries, and every function starting
+on a 4 KB boundary (`-O2 -falign-functions=4096`, since GCC ignores the flag
+at `-Os`; `tests/rp2350-unix-mixt/paged/app_elf_paged.ld` uses
+`SUBALIGN(4096)` and a kept `.rodata.paged_align` section). The first `exec`
+stream-links the linked page images directly into a persistent `FK_APP`
+Flash extent and stores the initial globals in a persistent PSRAM `Cache
+Data` block; later runs reuse the cached arena `code_base` span. RX `.text`
+pages are trap-stubbed and page in on first fetch from Flash XIP → 4 KB
+SRAM staging → cached PSRAM arena; fixed `.rodata` pages stay resident;
+exit frees the live arena span/backing map while the Flash entry stays
+cached (the older PSRAM-backed `paged_load` remains the no-Flash fallback).
+It cannot use libraries or guests yet; general SCL page-aware/arbitrary
+layouts and PSRAM/SD code stores are pending. Examples:
+`tests/rp2350-unix-mixt/paged/` (`paged.c` direct entry, `paged_main.c`
+normal libunix `main()`/crt0, `app_elf_paged.ld`, `Makefile`), run with
+`./shell.sh --root arm|riscv --app ...` as shown in README §7.5.1 and
+`code-vmem-smmu.md` §11.
 
 - It writes a 24-byte record `unix_needs_t` (`unix_abi.h`: a magic, a
   version, `stack`, `heap`, `thread_stack`, `flags`) in the section
@@ -1173,7 +1182,8 @@ README §7.5.1 and `code-vmem-smmu.md` §11.
   area (`PSRAM Heap` in `free`), up to 7 more blocks, and takes each back
   once it is entirely free. The 1 MB PSRAM heap area and the swap sizes are
   for default `code_arena_kb = 0`; when `code_arena_kb > 0`, an executable
-  code arena plus a 4 KB staging block and 16-byte-per-page metadata are
+  code arena plus a reserved 4 KB PSRAM staging slot and 16-byte-per-page
+  metadata (active page-in staging uses a 4 KB SRAM buffer) are
   inserted after the heap/library area, shifting the swap base
   (`TLB_PSRAM_SWAP_OFF`) and reducing nominal swap (`code-vmem-smmu.md`
   §11). Native RISC-V heaps grow from the SRAM pool

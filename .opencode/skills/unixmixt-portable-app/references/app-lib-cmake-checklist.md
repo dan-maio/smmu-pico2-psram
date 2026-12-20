@@ -14,7 +14,7 @@ This tree (`micro-os-tlb-smmu-code-reloc-dyn`, branch
 | Libraries + library test apps | `tests/rp2350-unix-mixt/libs/Makefile` | local `*-arm.lib`, `*-riscv.lib`, test `*.elf`; added by `shell.sh --all` via `EXTRA_APPS` |
 | Guest supervisors | `cmake/guest-apps.cmake` `sup_bin()` | `rv_sup.bin`/`rv_sup_xip.bin` (ARM root), `arm_sup.bin` (RV root) |
 | Host-Linux gate | `tests/rp2350-unix-mixt/host/Makefile` | `build/host/{bin,lib,obj,run}`; Linux binaries + `.so` fixtures |
-| Code-VMEM core host test | `tests/code-vmem/Makefile` | `build/code-vmem-host/test_code_vmem`; `make -C tests/code-vmem test` (117 checks); core is `tlb_smmu/code_vmem.c` + `tlb_smmu/include/tlb_smmu/code_vmem.h` |
+| Code-VMEM core host test | `tests/code-vmem/Makefile` | `build/code-vmem-host/test_code_vmem`; `make -C tests/code-vmem test` (127 checks); core is `tlb_smmu/code_vmem.c` + `tlb_smmu/include/tlb_smmu/code_vmem.h` |
 
 ## 1. Adding a built-in app
 
@@ -148,7 +148,7 @@ grep -n 'SEED_NAPPS' build/arm/gen/seed_apps.h build/riscv/gen/seed_apps_rv.h
   `make -C tests/rp2350-unix-mixt/huge`, add with `--app` (not `--all`).
 - `--all` current baseline: 20 built-in apps + standalone/library files
   = 58 `.elf` + 34 `.lib` = 92 seeded (`SEED_NAPPS 92u`); image ends
-  currently ARM `0x1021d488`, RISC-V `0x1022fa10`; always update from
+  currently ARM `0x1021d558`, RISC-V `0x1022fb20`; always update from
   actual builds after changes and sweep docs/figures/PDFs. These baseline
   offsets/swaps assume default `code_arena_kb=0`; runtime code-VMEM
   integration/hooks and `codetest` compile only when `CODE_ARENA_PAGES > 0`

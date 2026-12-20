@@ -129,18 +129,25 @@ will place it in one of these places depending on the situation:
   `code_arena_kb > 0` in `os_config.json` (default `0`, off),
   `cmake/os-config.cmake` derives `CODE_ARENA_BASE`, `CODE_ARENA_PAGES`,
   `CODE_ARENA_META_KB`, `CODE_ARENA_STAGING_BASE` and `CODE_ARENA_DESC_BASE`,
-  inserting the arena + 4 KB staging block + 16-byte/page descriptor
-  metadata after the heap/library area and shifting `TLB_PSRAM_SWAP_OFF` /
+  inserting the arena + reserved 4 KB PSRAM staging slot (active page-in
+  staging is 4 KB SRAM) + 16-byte/page descriptor metadata after the
+  heap/library area and shifting `TLB_PSRAM_SWAP_OFF` /
   generated `PSRAM_SWAP_MB_STR` downward. The portable page manager is
   `tlb_smmu/code_vmem.c`; runtime callbacks/hooks and `codetest` are gated by
   `CODE_ARENA_PAGES > 0`. A native single-module app with
-  `UNIX_CODE_PAGED` and a page-separated layout (fixture
-  `tests/rp2350-unix-mixt/paged/`) links `.text` for an arena span with
-  PSRAM-backed page images, installs fixed RO pages resident and demand-pages
-  RX pages through the fault hooks; the span and backing are freed on exit.
+  `UNIX_CODE_PAGED` and a page-separated layout (fixtures
+  `tests/rp2350-unix-mixt/paged/`: `paged.c` and normal libunix
+  `paged_main.c`) stream-links on first `exec` into a persistent `FK_APP`
+  Flash extent, reuses the cached arena `code_base` span on later runs
+  (`code_vmem_alloc_span_at`), keeps globals in a PSRAM `Cache Data` block,
+  installs fixed RO pages resident and demand-pages RX pages through the
+  fault hooks (Flash XIP → 4 KB SRAM `s_code_stage` → cached PSRAM arena);
+  the live span and backing map are freed on exit while the Flash entry stays
+  cached (older PSRAM-backed `paged_load` remains the no-Flash fallback).
   Other apps still choose Flash XIP, the existing PSRAM app area, or SRAM;
-  general SCL page-aware loading, Flash backing, guest/multi-core paging and
-  dynamic OS admission remain pending (`code-vmem-smmu.md` §11).
+  general SCL page-aware/arbitrary-layout loading, PSRAM/SD code stores,
+  eviction/shootdown, guest/multi-core paging and dynamic OS admission remain
+  pending (`code-vmem-smmu.md` §11).
 
 ## 1.7 What is ready when the shell prompt appears
 
@@ -741,13 +748,17 @@ exec APP.elf
 **Code arena is an opt-in paged-native path.** With `code_arena_kb > 0`
 (default 0) the PSRAM layout reserves the executable arena after the
 heap/library area. A native single-module app declaring `UNIX_CODE_PAGED`
-and using a page-separated layout (fixture `tests/rp2350-unix-mixt/paged/`)
-goes through `proc_spawn`'s code-arena branch: PSRAM-backed page images,
-resident fixed RO pages, RX pages demand-paged on first fetch, and span +
-backing freed on exit. Other apps still use the Flash XIP, PSRAM app-area or
-SRAM paths above; general page-aware SCL loading, Flash backing,
-guest/multi-core paging and dynamic process admission remain pending
-(`code-vmem-smmu.md` §3.1.3.1/§11).
+and using a page-separated layout (fixtures `tests/rp2350-unix-mixt/paged/`: `paged.c`, normal libunix `paged_main.c`)
+goes through `proc_spawn`'s code-arena branch: first `exec` stream-links
+directly into a persistent `FK_APP` Flash extent, later runs reuse the cached
+arena `code_base` span (`code_vmem_alloc_span_at`), globals persist in PSRAM
+`Cache Data`, fixed RO pages stay resident, RX pages are demand-paged from
+Flash through 4 KB SRAM `s_code_stage`, and the live span/backing map is
+freed on exit (older PSRAM-backed `paged_load` remains the no-Flash
+fallback). Other apps still use the Flash XIP, PSRAM app-area or SRAM paths
+above; general page-aware/arbitrary-layout SCL loading, PSRAM/SD code stores,
+eviction/shootdown, guest/multi-core paging and dynamic process admission
+remain pending (`code-vmem-smmu.md` §3.1.3.1/§11).
 
 ## Who can influence it
 
@@ -1498,8 +1509,9 @@ still load the app via the non-cached path rather than corrupting Flash.
   from `tlb_emulate_rv.c` before the data-SMMU emulator for mcause 2/3.
   `tlb_mpu_install` enables `SHCSR.USGFAULTENA` on every ARM core so an app
   migrated to Core 1 is caught too. The same hooks page in `UNIX_CODE_PAGED`
-  apps' RX pages from their PSRAM backing, while `codetest` probes the path
-  directly; at default `code_arena_kb = 0`, `codetest` prints disabled.
+  apps' RX pages from Flash through 4 KB SRAM staging (PSRAM fallback), while
+  `codetest` probes the path directly; at default `code_arena_kb = 0`,
+  `codetest` prints disabled.
 - **`exit(code)` in app:** libc's `__unix_exit` → `app_unix_exit` runs
   destructors/libraries cleanup and sets `done`, same as returning from
   `main`.

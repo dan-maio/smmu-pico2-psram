@@ -149,6 +149,14 @@ int code_vmem_alloc_span (code_vmem_t* vm, uint16_t owner,
                           uint32_t page_count, uint32_t backing_base,
                           uintptr_t* out_base);
 
+/* Admit a span at a fixed arena address (4 KB aligned, inside the arena).
+ * Used when persistent page images were linked once for that code run
+ * address (for example a cached Flash-backed paged app). Returns
+ * CODE_VMEM_E_NOSPACE if any page in the range is not FREE. */
+int code_vmem_alloc_span_at (code_vmem_t* vm, uint16_t owner, uintptr_t base,
+                             uint32_t page_count, uint32_t backing_base,
+                             uintptr_t* out_base);
+
 /* Mark an already-installed fixed page (for example .rodata copied into the
  * arena by the caller with install_page) as RESIDENT without a fault/load.
  * The page must be STUBBED in owner's span and is not read from backing. */

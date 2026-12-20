@@ -109,7 +109,7 @@ def column(svg, x, y, w, title, regions, end_addr, addr_w=88):
 
 # ---------------------------------------------------------------- memory maps
 def mem_sram():
-    s = Svg(820, 700)
+    s = Svg(820, 720)
     s.text(410, 24, "SRAM (520 KB at 0x20000000; lower 512 KB used, top 8 KB untouched): OS data, supervisors, arena", 13, weight="bold")
     arm = [
         ("0x20000000", 30, "os", [".data + hot MMU + flash writer + pad: 28 KB"]),
@@ -138,14 +138,16 @@ def mem_sram():
     ]
     column(s, 120, 70, 270, "ARM root", arm, "0x20080000")
     column(s, 530, 70, 270, "RISC-V root", rv, "0x20080000")
-    s.text(410, 655, "The OS's code runs from flash (only libtlb_smmu's hot code is in SRAM). "
-           "TLB frames and the process pool share one arena dynamically; up to 6 processes.", 11, fill="#555")
-    legend(s, 150, 684, ["os", "app", "vm", "guest", "free"])
+    s.text(410, 655, "The OS's code runs from flash; TLB frames and the process pool share one SRAM arena "
+           "(up to 6 processes).", 11, fill="#555")
+    s.text(410, 672, "With code_arena_kb > 0, 4 KB of the arena is the SRAM s_code_stage buffer "
+           "(384/340 KB at 512 KB; default 0 keeps 388/344 KB).", 11, fill="#555")
+    legend(s, 150, 704, ["os", "app", "vm", "guest", "free"])
     s.save("mem-sram")
 
 
 def mem_psram():
-    s = Svg(820, 580)
+    s = Svg(820, 600)
     s.text(410, 24, "PSRAM (8 MB): 0x11000000 cached, 0x15000000 uncached (offsets below)", 14, weight="bold")
     arm = [
         ("0 KB", 50, "vm", ["L2 page tables 512 KB", "256 x 2 KB: the 256 MB window"]),
@@ -166,7 +168,9 @@ def mem_psram():
     column(s, 520, 70, 270, "RISC-V root", rv, "8 MB")
     s.text(410, 530, "os_config.json: lib_area_kb and psram_heap_kb; the swap starts after them "
            "(libtlb_smmu: TLB_PSRAM_SWAP_OFF).", 11, fill="#555")
-    legend(s, 250, 562, ["app", "vm"])
+    s.text(410, 547, "A non-zero code_arena_kb inserts the executable arena plus its metadata here and "
+           "reduces swap (active staging is SRAM s_code_stage).", 11, fill="#555")
+    legend(s, 250, 580, ["app", "vm"])
     s.save("mem-psram")
 
 

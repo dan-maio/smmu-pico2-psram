@@ -570,7 +570,7 @@ C++ exceptions cross libraries on both ISAs:
 | `lib_window_base` | `os_config.json` | `0x11100000` | the windows' start (fixed: the swap follows them) |
 | `lib_window_kb` | `os_config.json` | 64 | one slot's window: the 528-byte header, then the globals of the slot's units (all apps of the slot), or of one uncached app's shared libraries |
 | `lib_area_kb` | `os_config.json` | 512 | PSRAM for the windows: `max_procs × lib_window_kb` must fit |
-| `code_arena_kb` | `os_config.json` | 0 (off) | optional executable code arena after the library windows/heap, taken from swap (multiple of 4, 0–4096, at most 65535 pages); its metadata (`CODE_ARENA_META_KB`: 4 KB staging block + 16 bytes per page, rounded to 4 KB) also comes from swap. CMake derives `CODE_ARENA_BASE`, `CODE_ARENA_PAGES`, `CODE_ARENA_STAGING_BASE`, `CODE_ARENA_DESC_BASE`, shifts `TLB_PSRAM_SWAP_OFF` / generated `PSRAM_SWAP_MB_STR`, and checks `lib_area_kb + psram_heap_kb + code_arena_kb + CODE_ARENA_META_KB <= 4096`. When enabled, native `UNIX_CODE_PAGED` single-module apps (`tests/rp2350-unix-mixt/paged/`) use the arena (they cannot use libraries yet); `codetest` probes it too. See `code-vmem-smmu.md` §11 |
+| `code_arena_kb` | `os_config.json` | 0 (off) | optional executable code arena after the library windows/heap, taken from swap (multiple of 4, 0–4096, at most 65535 pages); its metadata (`CODE_ARENA_META_KB`: reserved 4 KB PSRAM staging slot + 16 bytes per page, rounded to 4 KB; active page-in staging is a 4 KB SRAM buffer) also comes from swap. CMake derives `CODE_ARENA_BASE`, `CODE_ARENA_PAGES`, `CODE_ARENA_STAGING_BASE`, `CODE_ARENA_DESC_BASE`, shifts `TLB_PSRAM_SWAP_OFF` / generated `PSRAM_SWAP_MB_STR`, and checks `lib_area_kb + psram_heap_kb + code_arena_kb + CODE_ARENA_META_KB <= 4096`. When enabled, native `UNIX_CODE_PAGED` single-module apps (`tests/rp2350-unix-mixt/paged/`: `paged.c` and normal libunix `paged_main.c`, Flash-backed persistent pages with SRAM staging) use the arena (they cannot use libraries yet); the older PSRAM-backed `paged_load` remains the no-Flash fallback; `codetest` probes it too. See `code-vmem-smmu.md` §11 |
 | `app_area_kb` | `os_config.json` | 512 | half for fallback RAM-loaded code and temporary streaming buffers (FAT cluster map, SCL sink/scratch, exidx scratch), half (`Cache Data`) for cached apps' globals |
 | `DL_EXIDX_MAX` | `cmake/os-config.cmake` | `4 × max_procs` (at least 16) | registered unwind tables: an app and its units per slot |
 | `kMaxLibs` | `main.cpp` | 16 | libraries in one group (SCL `MAX_SET`; 15 found per app) |
@@ -692,7 +692,7 @@ The swap tier starts after the library windows and the ARM root's heap area
 (`TLB_PSRAM_SWAP_OFF`, computed by `cmake/os-config.cmake`), so
 `lib_area_kb` and `psram_heap_kb` (on ARM) are taken from the swap; it was
 7 MB before. These numbers are with default `code_arena_kb = 0`. When
-`code_arena_kb > 0`, the executable code arena, a 4 KB staging block and
+`code_arena_kb > 0`, the executable code arena, a reserved 4 KB PSRAM staging slot (active staging is 4 KB SRAM) and
 the 16-byte-per-page `code_page_t` metadata (`CODE_ARENA_META_KB`) are
 inserted after the heap/library area, shifting `TLB_PSRAM_SWAP_OFF` and
 reducing nominal swap; the derived size string `PSRAM_SWAP_MB_STR` follows

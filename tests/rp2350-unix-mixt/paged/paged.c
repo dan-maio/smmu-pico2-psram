@@ -17,7 +17,7 @@ static volatile uint32_t g_result;
 
 /* Force the output .rodata section alignment to 4 KB in the ET_REL layout,
  * so SCL places it on a fresh page after .text. */
-__attribute__ ((used, aligned (4096), section (".rodata")))
+__attribute__ ((used, aligned (4096), section (".rodata.paged_align")))
 static const char g_ro_align[1] = { 0 };
 
 #define PAGE_FN(n, k)                                                         \

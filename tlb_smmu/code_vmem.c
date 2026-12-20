@@ -180,6 +180,39 @@ code_vmem_init (code_vmem_t* vm, uintptr_t base, uint32_t page_count,
   return CODE_VMEM_OK;
 }
 
+static int
+alloc_span_at (code_vmem_t* vm, uint16_t owner, uint32_t start,
+               uint32_t page_count, uint32_t backing_base,
+               uintptr_t* out_base)
+{
+  for (uint32_t j = 0u; j < page_count; ++j)
+    if (vm->pages[start + j].state != CODE_PAGE_FREE)
+      return CODE_VMEM_E_NOSPACE;
+
+  /* Fill the complete span with trap markers before exposing its base. */
+  for (uint32_t j = 0u; j < page_count; ++j)
+    {
+      const int rc = write_stub_page (vm, start + j);
+      if (rc != CODE_VMEM_OK)
+        return rc;
+    }
+
+  for (uint32_t j = 0u; j < page_count; ++j)
+    {
+      code_page_t* p = &vm->pages[start + j];
+      p->backing_ref = backing_base + j;
+      p->owner       = owner;
+      p->span_page   = (uint16_t)j;
+      p->flags       = 0u;
+      p->reserved    = 0u;
+      set_state (vm, p, CODE_PAGE_STUBBED);
+    }
+  vm->alloc_spans++;
+  *out_base = vm->base
+              + (uintptr_t)start * (uintptr_t) CODE_VMEM_PAGE_SIZE;
+  return CODE_VMEM_OK;
+}
+
 int
 code_vmem_alloc_span (code_vmem_t* vm, uint16_t owner, uint32_t page_count,
                       uint32_t backing_base, uintptr_t* out_base)
@@ -214,28 +247,30 @@ code_vmem_alloc_span (code_vmem_t* vm, uint16_t owner, uint32_t page_count,
   if (!found)
     return CODE_VMEM_E_NOSPACE;
 
-  /* Fill the complete span with trap markers before exposing its base. */
-  for (uint32_t j = 0u; j < page_count; ++j)
-    {
-      const int rc = write_stub_page (vm, start + j);
-      if (rc != CODE_VMEM_OK)
-        return rc;
-    }
+  return alloc_span_at (vm, owner, start, page_count, backing_base, out_base);
+}
 
-  for (uint32_t j = 0u; j < page_count; ++j)
-    {
-      code_page_t* p = &vm->pages[start + j];
-      p->backing_ref = backing_base + j;
-      p->owner       = owner;
-      p->span_page   = (uint16_t)j;
-      p->flags       = 0u;
-      p->reserved    = 0u;
-      set_state (vm, p, CODE_PAGE_STUBBED);
-    }
-  vm->alloc_spans++;
-  *out_base = vm->base
-              + (uintptr_t)start * (uintptr_t) CODE_VMEM_PAGE_SIZE;
-  return CODE_VMEM_OK;
+int
+code_vmem_alloc_span_at (code_vmem_t* vm, uint16_t owner, uintptr_t base,
+                         uint32_t page_count, uint32_t backing_base,
+                         uintptr_t* out_base)
+{
+  if (!vm_ok (vm) || owner == 0u || page_count == 0u || out_base == NULL
+      || page_count > vm->page_count || base < vm->base
+      || (base & (CODE_VMEM_PAGE_SIZE - 1u)) != 0u)
+    return CODE_VMEM_E_INVAL;
+  const uintptr_t offset = base - vm->base;
+  if (offset / CODE_VMEM_PAGE_SIZE >= vm->page_count
+      || page_count > vm->page_count - (uint32_t) (offset / CODE_VMEM_PAGE_SIZE))
+    return CODE_VMEM_E_INVAL;
+
+  for (uint32_t i = 0u; i < vm->page_count; ++i)
+    if (vm->pages[i].state != CODE_PAGE_FREE && vm->pages[i].owner == owner)
+      return CODE_VMEM_E_EXISTS;
+
+  return alloc_span_at (vm, owner,
+                        (uint32_t) (offset / CODE_VMEM_PAGE_SIZE), page_count,
+                        backing_base, out_base);
 }
 
 int
