@@ -961,6 +961,20 @@ make -C tests/rp2350-unix-mixt/paged all
   --app "$(pwd)/tests/rp2350-unix-mixt/paged/paged-riscv.elf"
 ```
 
+These `--apps ... --app ...` images are intentionally minimal (just the
+hello app and the paged fixture), so their boot self-test prints many
+`[SKIP] ... not in the image` lines for the other built-in/library apps.
+That is expected and is not a failure (RISC-V also has 4 permanent skips in
+a full `--all` build). For a full board test with no missing-app skips and
+the paged fixture installed, use `--all`/`--test` with the extra `--app`:
+
+```sh
+./shell.sh --root arm --test \
+  --app "$(pwd)/tests/rp2350-unix-mixt/paged/paged-arm.elf"
+./shell.sh --root riscv --test \
+  --app "$(pwd)/tests/rp2350-unix-mixt/paged/paged-riscv.elf"
+```
+
 Each command builds/flashes and opens the terminal; if it disconnects after
 `==> Disconnected.`, attach with `./shell.sh --mux`. At the shell prompt:
 
