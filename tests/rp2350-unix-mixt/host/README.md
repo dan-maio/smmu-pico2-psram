@@ -33,7 +33,7 @@ The portable code-VMEM arena core (`tlb_smmu/code_vmem.c`) has its own
 host test outside this gate:
 
 ```sh
-make -C tests/code-vmem test   # 106 checks, 0 failed
+make -C tests/code-vmem test   # 117 checks, 0 failed
 ```
 
 `host/unix_host.h` maps libunix on Linux:

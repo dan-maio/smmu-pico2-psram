@@ -14,10 +14,14 @@ plus **streamed SCL relocation**, starting the **Code-VMEM-SMMU**
 implementation. The analysis/design is `code-vmem-smmu.md` (implementation
 status in §11); this branch adds the portable executable-code arena core
 (`tlb_smmu/code_vmem.c`), host test `tests/code-vmem`, opt-in
-`code_arena_kb` PSRAM layout (default `0`), code-manager cache hooks, and
-the `codetest` shell probe (when `code_arena_kb > 0`). OS-decided dynamic
-process admission is designed in `code-vmem-smmu.md` §3.1.3.1 but not yet
-implemented; `max_procs = 6` remains the current default. The parent tree
+`code_arena_kb` PSRAM layout (default `0`), code-manager cache hooks, the
+`codetest` shell probe (when `code_arena_kb > 0`), and the first
+`UNIX_CODE_PAGED` native fixture path (`tests/rp2350-unix-mixt/paged/`:
+PSRAM-backed page images, resident fixed RO pages, RX trap-stub page-in,
+span/backing freed on exit). General SCL page-aware loading, Flash backing,
+guest/multi-core paging and OS-decided dynamic process admission
+(`code-vmem-smmu.md` §3.1.3.1) remain pending; `max_procs = 6` remains the
+current default. The parent tree
 adds **streamed SCL relocation**: apps and libraries
 are measured and relocated from a `byte_source` (the FAT file or flash
 XIP), one chunk at a time, directly into the final flash extent (SCL
@@ -49,7 +53,7 @@ undefined symbols.
 | Fixed shared-library VA window | 15 MB at `0x6F000000`–`0x6FEFFFFF` |
 | SRAM arena | ARM 388 KB (97 × 4 KB), RISC-V 344 KB (86 × 4 KB); shared by TLB frames and process pool |
 | PSRAM layout | L2 tables 512 KB; app area 512 KB; library windows 512 KB; ARM heap area 1 MB; with default `code_arena_kb = 0`: swap regions 5.5 / 6.5 MiB nominal (top 32 KiB bitmap, leaving 1,400 / 1,656 usable 4 KB slots). A non-zero code arena + 4 KB staging/16 B-per-page metadata is inserted before swap and reduces it |
-| Code-VMEM core | portable `tlb_smmu/code_vmem.c` + header; host test `tests/code-vmem` (106 checks); opt-in `code_arena_kb = 0` derived `CODE_ARENA_BASE/PAGES/META_KB/STAGING_BASE/DESC_BASE` |
+| Code-VMEM core | portable `tlb_smmu/code_vmem.c` + header; host test `tests/code-vmem` (117 checks); opt-in `code_arena_kb = 0` derived `CODE_ARENA_BASE/PAGES/META_KB/STAGING_BASE/DESC_BASE` |
 | Flash app store | 12 MB at `0x10400000`–`0x10FFFFFF` |
 | Seeded files (`--all`) | 92 files: 58 `.elf` + 34 `.lib` (20 built-in apps, 18 standalone examples, 20 library test apps; 17 libraries per ISA) |
 | ARM kernel image end | `0x1021d470` (~2.11 MB; 2,165 KB) |
@@ -57,7 +61,7 @@ undefined symbols.
 | `rv_sup` | 5,688 B SRAM at `0x2007C000`; 33,864 B `rv_sup_xip` at `0x103F0000` |
 | `arm_sup` | 19,008 B SRAM at `0x2007A000` (20 KB slot) |
 | Host portability gate | 42 passed, 0 failed (includes the `huge` fixture) |
-| Code-VMEM host test | `make -C tests/code-vmem test`: 106 checks, 0 failed |
+| Code-VMEM host test | `make -C tests/code-vmem test`: 117 checks, 0 failed |
 | Host stream-reloc test | byte-for-byte match with the RAM split loader on ARM/RISC-V, exidx, libraries and `huge` fixtures |
 | SCL stream patch | `patches/SCL-shared-new/0007-reloc-streamed-split-set.patch`; `MAX_SECTIONS` is now 64 |
 | Large-app fixture | `tests/rp2350-unix-mixt/huge/`: 8,000 functions, >300 KB loaded code, >500 KB `.elf`; not in `--all` (optional `--app`) |
@@ -516,7 +520,7 @@ make -C tests/rp2350-unix-mixt/host test
 # expected: Host tests: 42 passed, 0 failed
 
 make -C tests/code-vmem test
-# expected: code-vmem host test: 106 checks, 0 failed
+# expected: code-vmem host test: 117 checks, 0 failed
 ```
 
 Regenerate docs figures/PDFs if docs change:
@@ -620,7 +624,7 @@ The next `exec` prints the fixed-VA link line and creates a new global
 
 - Local builds: both `arm` and `riscv` presets pass with default
   `code_arena_kb = 0` and with a temporary 512 KB arena; host portability
-  gate `42 passed / 0 failed`; code-VMEM host test `106 checks / 0 failed`;
+  gate `42 passed / 0 failed`; code-VMEM host test `117 checks / 0 failed`;
   host stream test compares the streamed loader byte-for-byte with the RAM
   split loader on ARM/RISC-V, ARM exidx, data and `huge` fixtures (scratch
   64, 512 and 4120 bytes).
@@ -628,8 +632,12 @@ The next `exec` prints the fixed-VA link line and creates a new global
   both ARM and RISC-V roots built, flashed and passed the full
   `./shell.sh --root arm|riscv --test` suites; `codetest` printed
   `page-in=OK value=42 loads=1 faults=1 free=OK` on both roots. The first
-  ARM attempt exposed the missing SHCSR.USGFAULTENA bit (fixed to bit 18);
-  the retested ARM and RISC-V runs passed.
+  ARM attempt exposed the missing per-core SHCSR.USGFAULTENA bit (bit 18;
+  now set on every core in `tlb_mpu_install`); retested and passed. The
+  `UNIX_CODE_PAGED` fixture (`paged-arm.elf` / `paged-riscv.elf`) then ran
+  `PAGED OK` on repeated `exec`/`wait` cycles on both roots: 9 RX-page
+  faults/loads per run, fixed RO pages resident, and `free` showed the arena
+  back at 0 KB with `resident=0 stubbed=0` after each exit.
 - ARM root: `./shell.sh --root arm --all --test` passed both suites (`44
   pass / 0 fail`; `46 pass / 0 fail` when `huge-arm.elf`/`huge-riscv.elf`
   were seeded); log `/tmp/stream-arm-test-huge.log`.

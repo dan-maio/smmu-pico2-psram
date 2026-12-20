@@ -41,7 +41,9 @@ tlb_mpu_install (void)
     }
 
   ((volatile uint8_t*)SCB_SHPR1)[0] = 0u; /* MemManage priority 0 */
-  REG32 (SCB_SHCSR) |= 1u << 16;          /* MEMFAULTENA */
+  /* MEMFAULTENA for the TLB window; USGFAULTENA on every core so the
+   * code-VMEM ARM trap hook can catch UDF stubs wherever an app runs. */
+  REG32 (SCB_SHCSR) |= (1u << 16) | (1u << 18);
   REG32 (MPU_CTRL)   = ctrl | (1u << 2) | 1u; /* PRIVDEFENA | ENABLE */
   __asm__ volatile ("dsb\n\tisb\n\tmsr primask, %0" ::"r"(pm) : "memory");
   return TLB_OK;

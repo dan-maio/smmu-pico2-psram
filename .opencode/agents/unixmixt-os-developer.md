@@ -46,8 +46,11 @@ historical design notes:
   flavor on top of legacy per-slot `-fno-pic` units.
 - `code-vmem-smmu.md` — root analysis/design for code-VMEM demand-paged
   executable code; §11 records the implemented slice (portable core, host
-  test, opt-in `code_arena_kb`, runtime hooks/`codetest`) and the remaining
-  slices; §3.1.3.1 dynamic OS-decided process admission is design only.
+  test, opt-in `code_arena_kb`, runtime hooks/`codetest`, and the
+  `UNIX_CODE_PAGED` native fixture with PSRAM backing) and the remaining
+  slices (general SCL page-aware loading, Flash backing, guest/multi-core
+  paging, eviction); §3.1.3.1 dynamic OS-decided process admission is design
+  only.
 - Source-of-truth when docs and code disagree: `os_config.json`,
   `cmake/os-config.cmake`, `CMakeLists.txt`, `cmake/guest-apps.cmake`,
   `tests/rp2350-unix-lite/main.cpp`, `tests/rp2350-unix-lite/unix_abi.h`,
@@ -131,7 +134,7 @@ historical design notes:
   annotations in `docs/dynamic_design.md` §5/§10.5.
 - **Code-VMEM (opt-in slice):** portable core `tlb_smmu/code_vmem.c`
   (not under `tlb_smmu/src`) + `tlb_smmu/include/tlb_smmu/code_vmem.h`;
-  host test `tests/code-vmem` (`make -C tests/code-vmem test`, 106 checks).
+  host test `tests/code-vmem` (`make -C tests/code-vmem test`, 117 checks).
   Runtime manager/callbacks, ARM UsageFault hook `tlb_usagefault_hook`,
   RISC-V hook `tlb_code_fault_rv` (called from
   `tlb_smmu/src/tlb_emulate_rv.c`) and shell `codetest` compile only when

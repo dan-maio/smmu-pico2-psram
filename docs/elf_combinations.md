@@ -6,11 +6,13 @@ the same or the other ISA. It describes the current tree (branch
 `micro-os-tlb-smmu-code-reloc-dyn`). For a step-by-step guide to writing an app, see
 `new_app.md`. For the C++ design, see `cpp_apps_design.md`.
 
-The tree also starts the code-VMEM implementation slice: the portable
-`tlb_smmu/code_vmem.c` core, host test `tests/code-vmem/` (106 checks), the
-opt-in `code_arena_kb` PSRAM setting (default `0`, off), runtime hooks and
-the `codetest` shell probe when `CODE_ARENA_PAGES > 0` (`code-vmem-smmu.md`
-§11). With default `0` the app layouts and limits below are unchanged.
+The tree also carries the code-VMEM implementation slice: the portable
+`tlb_smmu/code_vmem.c` core, host test `tests/code-vmem/` (117 checks), the
+opt-in `code_arena_kb` PSRAM setting (default `0`, off), runtime hooks, the
+`codetest` shell probe when `CODE_ARENA_PAGES > 0`, and the first
+`UNIX_CODE_PAGED` native fixture (`tests/rp2350-unix-mixt/paged/`, page-separated
+layout, PSRAM backing) (`code-vmem-smmu.md` §11). With default `0` the app
+layouts and limits below are unchanged.
 
 ## 1. The words used here
 
@@ -470,7 +472,11 @@ the cost.
   admission is design only in `code-vmem-smmu.md` §3.1.3.1/§11. The PSRAM
   swap sizes noted below assume default `code_arena_kb = 0`; a nonzero code
   arena plus its 4 KB staging block and 16-byte-per-page metadata is
-  inserted before swap and reduces it (`code-vmem-smmu.md` §11).
+  inserted before swap and reduces it (`code-vmem-smmu.md` §11). A native
+  single-module app with `UNIX_CODE_PAGED` and a page-separated layout runs
+  from an arena span with PSRAM-backed page images; guests, libraries and
+  arbitrary layouts still use the non-paged paths (general SCL page-aware
+  loading and Flash backing are pending).
 - **Why:** each process has a fixed table entry (900 B on ARM, 852 B on
   RISC-V: its thread objects, TLB space, input ring; the VRAM tables are
   in PSRAM), and the mailbox holds at most 11 guest tasks. Its memory comes

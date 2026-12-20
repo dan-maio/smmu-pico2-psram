@@ -452,6 +452,39 @@ test_reentrant_busy (void)
 }
 
 static void
+test_mark_resident (void)
+{
+  code_vmem_t vm;
+  mock_t      m;
+  CHECK (mock_init (&vm, &m, ARENA_PAGES, CODE_VMEM_ISA_ARM, 1)
+             == CODE_VMEM_OK,
+         "init for mark_resident test");
+  uintptr_t base = 0u;
+  CHECK (code_vmem_alloc_span (&vm, 61u, 3u, 700u, &base) == CODE_VMEM_OK,
+         "alloc app 61");
+  CHECK (code_vmem_mark_resident (&vm, 99u, 0u) == CODE_VMEM_E_NOTFOUND,
+         "mark_resident rejects unknown owner");
+  CHECK (code_vmem_mark_resident (&vm, 61u, 3u) == CODE_VMEM_E_INVAL,
+         "mark_resident rejects page past span");
+  CHECK (code_vmem_mark_resident (&vm, 61u, 1u) == CODE_VMEM_OK,
+         "mark_resident marks fixed page");
+  CHECK (code_vmem_page_state (&vm, base + CODE_VMEM_PAGE_SIZE)
+             == CODE_PAGE_RESIDENT,
+         "marked page is RESIDENT");
+  CHECK (code_vmem_mark_resident (&vm, 61u, 1u) == CODE_VMEM_E_INVAL,
+         "mark_resident rejects already resident page");
+  code_vmem_stats_t s;
+  code_vmem_stats_get (&vm, &s);
+  CHECK (s.resident_pages == 1u && s.stubbed_pages == 2u && s.loads == 0u
+             && s.faults == 0u,
+         "mark_resident does not count a fault or load");
+  check_invariant (&vm, "after mark_resident");
+  CHECK (code_vmem_free_span (&vm, 61u) == CODE_VMEM_OK,
+         "free app 61 after mark");
+  check_arm_stubs (base, 3u, "free resets fixed page to stubs");
+}
+
+static void
 test_riscv (void)
 {
   code_vmem_t vm;
@@ -499,6 +532,7 @@ main (void)
   test_multi_app_admission ();
   test_failure_paths ();
   test_reentrant_busy ();
+  test_mark_resident ();
   test_riscv ();
 
   free (g_backing);

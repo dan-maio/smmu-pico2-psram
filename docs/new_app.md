@@ -75,13 +75,15 @@ unless a step says otherwise.
 
 This tree (`micro-os-tlb-smmu-code-reloc-dyn`) also carries the opt-in
 code-VMEM arena slice: the portable `tlb_smmu/code_vmem.c` core, host test
-`tests/code-vmem/` (106 checks), `code_arena_kb` in `os_config.json`
-(default `0`, off), runtime code-manager hooks, and shell probe `codetest`
+`tests/code-vmem/` (117 checks), `code_arena_kb` in `os_config.json`
+(default `0`, off), runtime code-manager hooks, shell probe `codetest`
 (available only when `CODE_ARENA_PAGES > 0`; otherwise it prints a disabled
-message). With default `0` the layouts and limits in this guide are
-unchanged; see `code-vmem-smmu.md` §11 and `dynamic_design.md` §5.3.
-OS-decided dynamic process admission is design only (`code-vmem-smmu.md`
-§3.1.3.1); `max_procs = 6` remains the compile-time default.
+message), and the first `UNIX_CODE_PAGED` native fixture
+(`tests/rp2350-unix-mixt/paged/`). With default `0` the layouts and limits
+in this guide are unchanged; see `code-vmem-smmu.md` §11 and
+`dynamic_design.md` §5.3. OS-decided dynamic process admission is design
+only (`code-vmem-smmu.md` §3.1.3.1); `max_procs = 6` remains the
+compile-time default.
 
 # 2. The rules every app follows
 
@@ -797,6 +799,8 @@ the SRAM pool has no block for its stack (`p->tstack`, taken at
 `thread_create`, freed at `thread_join`). **6 processes at once**
 (`max_procs`; the current compile-time default, with OS-decided dynamic
 process admission design only in `code-vmem-smmu.md` §3.1.3.1/§11).
+The `UNIX_CODE_PAGED` code-VMEM path (native single-module paged fixture) is
+separate from these limits and described in §13 / `code-vmem-smmu.md` §11.
 
 ## 8.6 As a guest: no µOS++ threads
 
@@ -1141,6 +1145,19 @@ loads the whole app (code, globals, heap, main stack) into one block of
 the SRAM pool, as without PSRAM, and never caches it in flash. Its code
 runs at SRAM speed, but the pool must hold the whole file while it loads,
 and it cannot use libraries. Example: `tests/rp2350-unix-mixt/insram/`.
+
+`.flags = UNIX_CODE_PAGED` opts a **native single-module** app into the
+executable code arena when `code_arena_kb > 0` (with arena off it falls
+back to the normal cache/PSRAM path). For this prototype the app must use a
+page-separated layout: executable sections before fixed non-writable
+sections, `.rodata`/unwind on 4 KB boundaries, and page-aligned functions
+(`-falign-functions=4096`). RX `.text` pages are trap-stubbed and loaded on
+first fetch from a PSRAM backing block; fixed `.rodata` pages stay resident;
+exit frees the span and backing. It cannot use libraries or guests yet, and
+the general SCL page-aware loader/Flash backing are pending. Example:
+`tests/rp2350-unix-mixt/paged/` (`paged.c`, `app_elf_paged.ld`,
+`Makefile`), run with `./shell.sh --root arm|riscv --app ...` as shown in
+README §7.5.1 and `code-vmem-smmu.md` §11.
 
 - It writes a 24-byte record `unix_needs_t` (`unix_abi.h`: a magic, a
   version, `stack`, `heap`, `thread_stack`, `flags`) in the section

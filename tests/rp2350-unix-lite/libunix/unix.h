@@ -20,7 +20,10 @@
  * (in C++, the fields in this order). A field left out takes the OS's
  * default (16 KB stack, 8 KB heap, 4 KB second-thread stack). Without it,
  * the app gets the defaults. `.flags = UNIX_CODE_IN_SRAM` asks for its
- * code in SRAM (its pool block), never in PSRAM or the flash cache. */
+ * code in SRAM (its pool block), never in PSRAM or the flash cache;
+ * `.flags = UNIX_CODE_PAGED` opts into the code-VMEM arena when
+ * `code_arena_kb > 0` (native roots only, page-separated layout; see
+ * `tests/rp2350-unix-mixt/paged/`). */
 #define UNIX_APP_NEEDS(...)                                                    \
   _Pragma ("GCC diagnostic push")                                              \
   _Pragma ("GCC diagnostic ignored \"-Wmissing-field-initializers\"")          \

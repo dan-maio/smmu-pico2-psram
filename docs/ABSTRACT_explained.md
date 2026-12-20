@@ -6,7 +6,7 @@ date: "20 December 2026"
 
 *This copy belongs to `micro-os-tlb-smmu-code-reloc-dyn`: paths are relative to that folder, and the OS is built with CMake on µOS++ IIIe SMP, fetched by `scripts/clone-deps.sh` (Section 5.3).*
 
-*Branch purpose: `micro-os-tlb-smmu-code-reloc-dyn` is a copy of `micro-os-tlb-smmu-elf-opt-dyn-share-stream_reloc` starting the Code-VMEM-SMMU implementation slice (`code-vmem-smmu.md`, §11): the portable executable-code arena core (`tlb_smmu/code_vmem.c`, header `tlb_smmu/include/tlb_smmu/code_vmem.h`, host test `tests/code-vmem/`, 106 checks), opt-in `code_arena_kb` in `os_config.json` (default `0`, off), runtime code-manager/UsageFault/illegal-instruction hooks, and shell probe `codetest` (disabled message when `code_arena_kb = 0`). OS-decided dynamic process admission (`code-vmem-smmu.md` §3.1.3.1) is design only; `max_procs = 6` remains the compile-time default.*
+*Branch purpose: `micro-os-tlb-smmu-code-reloc-dyn` is a copy of `micro-os-tlb-smmu-elf-opt-dyn-share-stream_reloc` starting the Code-VMEM-SMMU implementation slice (`code-vmem-smmu.md`, §11): the portable executable-code arena core (`tlb_smmu/code_vmem.c`, header `tlb_smmu/include/tlb_smmu/code_vmem.h`, host test `tests/code-vmem/`, 117 checks), opt-in `code_arena_kb` in `os_config.json` (default `0`, off), runtime code-manager/UsageFault/illegal-instruction hooks, shell probe `codetest` (disabled message when `code_arena_kb = 0`), and the first real paged-native-app path: `UNIX_CODE_PAGED` plus fixture `tests/rp2350-unix-mixt/paged/` (PSRAM backing pages, RX trap-stub page-in, fixed RO pages resident, arena span/backing freed on exit). The general page-aware SCL loader, Flash-backed paging, guest/multi-core shootdown and OS-decided dynamic process admission (`code-vmem-smmu.md` §3.1.3.1) remain pending; `max_procs = 6` remains the compile-time default.*
 
 *Codebase involved:*
 
@@ -1200,7 +1200,7 @@ folder, and CMake recompiles only what the change affects:
 - derived `CODE_ARENA_BASE`, `CODE_ARENA_PAGES`, `CODE_ARENA_META_KB`, `CODE_ARENA_STAGING_BASE`, `CODE_ARENA_DESC_BASE`, `TLB_PSRAM_SWAP_OFF`, `PSRAM_SWAP_MB_STR`
 - `tlb_smmu/code_vmem.c`, `tlb_smmu/include/tlb_smmu/code_vmem.h`, `tests/code-vmem/`
 
-*Explanation: Opt-in executable code arena after the PSRAM heap/library area, default 0 (off). A nonzero value inserts the arena plus a 4 KB staging block and 16-byte-per-page `code_page_t` metadata block before the swap tier, shifting `TLB_PSRAM_SWAP_OFF` and reducing nominal swap; configure validates `lib_area_kb + psram_heap_kb + code_arena_kb + CODE_ARENA_META_KB <= 4096`, multiple of 4, 0–4096, at most 65535 pages. The portable code-VMEM core is host-tested with `make -C tests/code-vmem test` (106 checks); runtime code-manager callbacks/hooks and the `codetest` shell command are compiled only when `CODE_ARENA_PAGES > 0` (otherwise `codetest` prints a disabled message).*
+*Explanation: Opt-in executable code arena after the PSRAM heap/library area, default 0 (off). A nonzero value inserts the arena plus a 4 KB staging block and 16-byte-per-page `code_page_t` metadata block before the swap tier, shifting `TLB_PSRAM_SWAP_OFF` and reducing nominal swap; configure validates `lib_area_kb + psram_heap_kb + code_arena_kb + CODE_ARENA_META_KB <= 4096`, multiple of 4, 0–4096, at most 65535 pages. The portable code-VMEM core is host-tested with `make -C tests/code-vmem test` (117 checks); runtime code-manager callbacks/hooks and the `codetest` shell command are compiled only when `CODE_ARENA_PAGES > 0` (otherwise `codetest` prints a disabled message). When enabled, `UNIX_CODE_PAGED` native apps (page-separated layout; fixture `tests/rp2350-unix-mixt/paged/`) run from an executable arena span with PSRAM-backed page images; the general SCL page sink, Flash backing, guest/multi-core forwarding and dynamic admission are still pending.*
 
 **What one root build compiles (µOS++-style INTERFACE libraries):**
 
@@ -1228,12 +1228,17 @@ folder, and CMake recompiles only what the change affects:
    objects by path (`*/tlb_smmu/src/*`) and puts that code in SRAM. The same
    library carries the portable code-VMEM core `tlb_smmu/code_vmem.c` and
    `tlb_smmu/include/tlb_smmu/code_vmem.h`; its host test is
-   `make -C tests/code-vmem test` (106 checks). When `CODE_ARENA_PAGES > 0`,
+   `make -C tests/code-vmem test` (117 checks). When `CODE_ARENA_PAGES > 0`,
    the OS build also compiles the code-VMEM manager, install/cache callbacks
    and ARM UsageFault / RISC-V illegal-instruction hooks in
    `tests/rp2350-unix-lite/main.cpp` (called from the ARM UsageFault handler
    in `rp2350_uos_smp.cpp` and `tlb_emulate_rv.c`), plus the `codetest` shell
    command; with `code_arena_kb = 0` `codetest` prints a disabled message.
+   With `code_arena_kb > 0`, `UNIX_CODE_PAGED` native apps (fixture
+   `tests/rp2350-unix-mixt/paged/`) link for an arena span with PSRAM-backed
+   page images, copy fixed RO pages resident and demand-page RX pages via the
+   same hooks; span/backing are freed on exit. General page-aware SCL loading,
+   Flash backing, guest/multi-core forwarding and eviction remain pending.
    Design/status: `code-vmem-smmu.md` §11.
 
 *Codebase involved:*
@@ -1241,7 +1246,8 @@ folder, and CMake recompiles only what the change affects:
 - `tlb_smmu/CMakeLists.txt`
 - sources under `tlb_smmu/src/`
 - `tlb_smmu/code_vmem.c`, `tlb_smmu/include/tlb_smmu/code_vmem.h`
-- `tests/code-vmem/` (host test, 106 checks)
+- `tests/code-vmem/` (host test, 117 checks)
+- `tests/rp2350-unix-mixt/paged/` (`UNIX_CODE_PAGED` native fixture)
 - `tests/rp2350-unix-lite/main.cpp` (code-VMEM manager and `codetest`, only when `CODE_ARENA_PAGES > 0`)
 - `tlb_smmu/src/tlb_emulate_rv.c`, `tlb_smmu/src/ports/rp2350_uos_smp.cpp` (RISC-V / ARM trap hooks)
 - linker scripts `unix.ld` / `root-rv/unix_rv.ld`
@@ -1966,7 +1972,7 @@ optimized step by step:
 | `docs/cpp_apps_design.md` | The C++ runtime of apps on both roots and in the guest supervisors |
 | `docs/elf_combinations.md` | Every app/root combination (native, guest, C, C++) and what it needs |
 | `docs/psram_flash_apps_design.md` | Design record: apps in PSRAM, the flash code cache, the SRAM pool |
-| `code-vmem-smmu.md` | Analysis/design and implementation status (§11) for the opt-in code-VMEM arena: portable `tlb_smmu/code_vmem.c` core, host test `tests/code-vmem/`, `code_arena_kb`, `codetest`, and design-only dynamic process admission (§3.1.3.1) |
+| `code-vmem-smmu.md` | Analysis/design and implementation status (§11) for the opt-in code-VMEM arena: portable `tlb_smmu/code_vmem.c` core, host test `tests/code-vmem/`, `code_arena_kb`, `codetest`, the `UNIX_CODE_PAGED` paged-native fixture (`tests/rp2350-unix-mixt/paged/`), and design-only dynamic process admission (§3.1.3.1) |
 
 *Codebase involved:*
 
@@ -2003,9 +2009,9 @@ optimized step by step:
 - `code-vmem-smmu.md`
 - `tlb_smmu/code_vmem.c`, `tlb_smmu/include/tlb_smmu/code_vmem.h`
 - `tests/code-vmem/`
-- `tests/rp2350-unix-lite/main.cpp`, `tlb_smmu/src/tlb_emulate_rv.c`, `cmake/os-config.cmake`
+- `tests/rp2350-unix-lite/main.cpp`, `tlb_smmu/src/tlb_emulate_rv.c`, `tlb_smmu/src/tlb_mpu.c`, `cmake/os-config.cmake`, `tests/rp2350-unix-mixt/paged/`
 
-*Explanation: This analysis/design document explains what code paging can and cannot do on the RP2350, the recommended executable code arena with trap-stub demand paging, the opt-in `code_arena_kb` layout, the portable `code_vmem.c` core and host test, the runtime hooks and `codetest` probe, and the design-only dynamic process admission; §11 records implementation status.*
+*Explanation: This analysis/design document explains what code paging can and cannot do on the RP2350, the recommended executable code arena with trap-stub demand paging, the opt-in `code_arena_kb` layout, the portable `code_vmem.c` core and host test, the runtime hooks and `codetest` probe, the first real `UNIX_CODE_PAGED` native fixture with PSRAM backing, and the design-only dynamic process admission; §11 records implementation status.*
 
 # 9. Glossary
 

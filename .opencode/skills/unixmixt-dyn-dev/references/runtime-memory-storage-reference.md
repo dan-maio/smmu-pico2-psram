@@ -188,13 +188,18 @@ From `docs/dynamic_design.md` and code annotations:
   via `RV_RPC_HEAP_GROW`.
 - **Code-VMEM (opt-in slice):** portable core `tlb_smmu/code_vmem.c` (not
   `tlb_smmu/src/code_vmem.c`) + `tlb_smmu/include/tlb_smmu/code_vmem.h`;
-  host test `tests/code-vmem` (`make -C tests/code-vmem test`, 106 checks).
+  host test `tests/code-vmem` (`make -C tests/code-vmem test`, 117 checks).
   Compiled into the kernel only when `CODE_ARENA_PAGES > 0`: code-VMEM
-  manager/callbacks, ARM UsageFault hook `tlb_usagefault_hook`, RISC-V hook
-  `tlb_code_fault_rv` called from `tlb_smmu/src/tlb_emulate_rv.c`, and shell
-  `codetest` (prints disabled message when arena 0); `PSRAM_SWAP_MB_STR`
-  generated. Default `code_arena_kb = 0` compiles none of the runtime
-  integration. SCL code-page loader/backing map is still unimplemented.
+  manager/callbacks, ARM UsageFault hook `tlb_usagefault_hook` (per-core
+  `USGFAULTENA` enabled in `tlb_mpu_install`), RISC-V hook
+  `tlb_code_fault_rv` called from `tlb_smmu/src/tlb_emulate_rv.c`, shell
+  `codetest` (prints disabled message when arena 0), and the
+  `UNIX_CODE_PAGED` native fixture path (`tests/rp2350-unix-mixt/paged/`:
+  page-separated layout, PSRAM-backed page images, resident fixed RO pages,
+  RX demand-paging, free on exit); `PSRAM_SWAP_MB_STR` generated. Default
+  `code_arena_kb = 0` compiles none of the runtime integration. General SCL
+  page-aware loading, Flash backing, guest/multi-core paging and eviction
+  are still unimplemented.
 - **Still analysis / not implemented:** single unified SRAM manager with
   OS heap + dynamic process table + no fixed process count (dynamic
   OS-decided process admission is design only in `code-vmem-smmu.md`
@@ -296,10 +301,11 @@ From `help` in `main.cpp`:
   app/library/host-shim change.
 - **Code-VMEM core host test:** `make -C tests/code-vmem test` builds/runs
   `tests/code-vmem/test_code_vmem.c` against `tlb_smmu/code_vmem.c`
-  (106 checks: init, trap stubs, fault/page-in transitions, multi-app
-  spans/fragmentation, failures, busy/reentrancy, both ISA patterns). Does
-  not cover RP2350 cache-maintenance callbacks (the board `codetest` probe
-  with `code_arena_kb = 512` passed on both roots on 20 December 2026; see
+  (117 checks: init, trap stubs, fault/page-in transitions, multi-app
+  spans/fragmentation, failures, busy/reentrancy, resident marking, both
+  ISA patterns). Does not cover RP2350 cache-maintenance callbacks (the
+  board `codetest` probe and the `paged-*.elf` fixture with
+  `code_arena_kb = 512` passed on both roots on 20 December 2026; see
   `code-vmem-smmu.md` §11).
 - **Boot self-test:** runs at boot unless `INTERACTIVE_SHELL=OFF` semantics
   (presets ON runs self-test then shell); prints `[PASS]`/`[SKIP]`/summary

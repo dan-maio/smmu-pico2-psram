@@ -964,7 +964,7 @@ code cannot run from VRAM; up to 85 VMAs per space; 1 MB global SHM at
 | Topic | File |
 |---|---|
 | Core MMU, soft-TLB, 2-level walk, Clock-LRU, swap allocator | `tlb_smmu/src/tlb_core.c` |
-| Portable code-VMEM arena core (span alloc/trap stubs/page-in state) | `tlb_smmu/code_vmem.c`, `tlb_smmu/include/tlb_smmu/code_vmem.h`; test `tests/code-vmem/`; runtime hooks and `codetest` in `tests/rp2350-unix-lite/main.cpp` |
+| Portable code-VMEM arena core (span alloc/trap stubs/page-in state) | `tlb_smmu/code_vmem.c`, `tlb_smmu/include/tlb_smmu/code_vmem.h`; test `tests/code-vmem/`; runtime hooks, `UNIX_CODE_PAGED` path and `codetest` in `tests/rp2350-unix-lite/main.cpp`; fixture `tests/rp2350-unix-mixt/paged/` |
 | Fault decode/emulation (Arm/RISC-V) | `tlb_smmu/src/tlb_emulate.c`, `tlb_emulate_rv.c`, `tlb_fault_m33.S`, `tlb_pmp_rv.c` |
 | VMA API (`mmap`, `munmap`, `mprotect`, `madvise`, `vmalloc`) | `tlb_smmu/src/tlb_vma.c`, `include/tlb_smmu/posix.h` |
 | Shared memory | `tlb_smmu/src/tlb_shm.c` |

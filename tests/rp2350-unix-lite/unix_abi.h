@@ -49,12 +49,21 @@ typedef struct unix_needs
   uint32_t stack;        /* main-thread stack (at most 64 KB) */
   uint32_t heap;         /* malloc / new (ARM apps; RISC-V apps have no heap) */
   uint32_t thread_stack; /* second-thread stack, taken at thread_create (at most 64 KB) */
-  uint32_t flags;        /* UNIX_CODE_IN_SRAM, or 0 */
+  uint32_t flags;        /* UNIX_CODE_IN_SRAM / UNIX_CODE_PAGED, or 0 */
 } unix_needs_t;
 /* flags: load the whole app (code too) into its SRAM pool block, never
  * into the PSRAM app area or the flash code cache (SRAM speed; no
  * libraries, which need the app area). */
 #define UNIX_CODE_IN_SRAM (1u << 0)
+
+/* Opt-in demand-paged native app code: when code_arena_kb > 0 the app's
+ * executable .text pages are linked for an arena span, kept in a PSRAM
+ * backing block, and loaded on first instruction fetch via the trap-stub
+ * page path. Read-only sections stay resident in their arena pages for
+ * this prototype; the app must have no .lib imports and be native to the
+ * running root. Requires a linker layout with .text page-separated from
+ * .rodata (see tests/rp2350-unix-mixt/paged/). */
+#define UNIX_CODE_PAGED (1u << 1)
 
 struct unix_api;
 typedef int (*upic_thread_fn) (const struct unix_api* sys, uint32_t arg);

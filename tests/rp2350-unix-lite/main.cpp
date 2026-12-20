@@ -430,6 +430,15 @@ struct proc_slot_t
   uint32_t       entry_off;   /* app_entry, from code_base */
   uint32_t       code_base;   /* where the app's code is: the PSRAM app area, or its pool block */
   uint8_t*       code_blk;    /* its block in the PSRAM app area (freed at exit), or null */
+  /* Opt-in code-VMEM paged native app: code lives in an executable arena
+   * span from s_code_vm; its page images are backed by code_blk (first
+   * span_pages * 4 KB). code_owner and code_backing_token are released in
+   * elf_release(). */
+  bool           code_paged;
+  uint16_t       code_owner;
+  uint16_t       code_span_pages;
+  uint16_t       code_rx_pages;
+  uint32_t       code_backing_token;
   /* A code-cache hit: the code runs from flash; its globals (and its
    * libraries') are in this fixed PSRAM app-area block, reserved for the
    * cache entry. */
@@ -3317,36 +3326,86 @@ xip_cache_clean_invalidate (uint32_t addr, uint32_t len)
 static code_vmem_t s_code_vm;
 static bool        s_code_vm_ready;
 
-/* Opaque probe backing reference; the real loader will provide a backing
- * map (flash extent / PSRAM cache / SD archive). */
+/* Opaque probe backing reference; real paged apps register a backing map
+ * below (one contiguous PSRAM block per live paged app for this slice). */
 static constexpr uint32_t kCodeProbeBackingRef = 0x43565047u; /* "CVPG" */
 static constexpr uint16_t kCodeProbeOwner      = 0x4356u;     /* "CV" */
+
+struct code_backing_map_t
+{
+  uint32_t       token;
+  uint32_t       pages;
+  const uint8_t* base;
+  bool           used;
+};
+static code_backing_map_t s_code_backings[kMaxProcs + 2u];
+static unsigned           s_code_backing_seq;
+
+static uint32_t
+code_backing_add (const uint8_t* base, uint32_t pages)
+{
+  for (auto& m : s_code_backings)
+    if (!m.used)
+      {
+        m.token = 0x80000000u + (++s_code_backing_seq << 16);
+        m.pages = pages;
+        m.base  = base;
+        m.used  = true;
+        return m.token;
+      }
+  return 0u;
+}
+
+static void
+code_backing_remove (uint32_t token)
+{
+  if (token == 0u)
+    return;
+  for (auto& m : s_code_backings)
+    if (m.used && m.token == token)
+      {
+        m.used = false;
+        m.token = 0u;
+        m.base  = nullptr;
+        m.pages = 0u;
+        return;
+      }
+}
 
 static int
 code_vm_read_page (void*, uint32_t backing_ref, void* dst)
 {
-  if (backing_ref != kCodeProbeBackingRef)
-    return -1;
-  uint8_t* p = static_cast<uint8_t*> (dst);
-  std::memset (p, 0, CODE_VMEM_PAGE_SIZE);
+  if (backing_ref == kCodeProbeBackingRef)
+    {
+      uint8_t* p = static_cast<uint8_t*> (dst);
+      std::memset (p, 0, CODE_VMEM_PAGE_SIZE);
 #if ROOT_RV
-  /* addi a0, zero, 42; ret */
-  p[0] = 0x13u;
-  p[1] = 0x05u;
-  p[2] = 0xA0u;
-  p[3] = 0x02u;
-  p[4] = 0x67u;
-  p[5] = 0x80u;
-  p[6] = 0x00u;
-  p[7] = 0x00u;
+      /* addi a0, zero, 42; ret */
+      p[0] = 0x13u;
+      p[1] = 0x05u;
+      p[2] = 0xA0u;
+      p[3] = 0x02u;
+      p[4] = 0x67u;
+      p[5] = 0x80u;
+      p[6] = 0x00u;
+      p[7] = 0x00u;
 #else
-  /* movs r0, #42; bx lr (Thumb) */
-  p[0] = 0x2Au;
-  p[1] = 0x20u;
-  p[2] = 0x70u;
-  p[3] = 0x47u;
+      /* movs r0, #42; bx lr (Thumb) */
+      p[0] = 0x2Au;
+      p[1] = 0x20u;
+      p[2] = 0x70u;
+      p[3] = 0x47u;
 #endif
-  return 0;
+      return 0;
+    }
+  for (const auto& m : s_code_backings)
+    if (m.used && backing_ref >= m.token && backing_ref < m.token + m.pages)
+      {
+        const uint32_t idx = backing_ref - m.token;
+        std::memcpy (dst, m.base + idx * CODE_VMEM_PAGE_SIZE, CODE_VMEM_PAGE_SIZE);
+        return 0;
+      }
+  return -1;
 }
 
 static int
@@ -3415,13 +3474,21 @@ code_vm_ensure (void)
          && (s_code_vm_ready = true);
 }
 
+static bool
+code_arena_usable (void)
+{
+  return tlb_uos_psram_ok () && code_vm_ensure ();
+}
+
 #if ROOT_RV
 extern "C" int
 tlb_code_fault_rv (uintptr_t pc, uint64_t mcause)
 {
   if (!s_code_vm_ready || (mcause != 2u && mcause != 3u))
     return 0;
+  const uint32_t   s = tlb_port_lock ();
   const code_fault_result_t r = code_vmem_fault (&s_code_vm, pc);
+  tlb_port_unlock (s);
   return r == CODE_FAULT_LOADED ? 1 : 0;
 }
 #else
@@ -3430,8 +3497,10 @@ tlb_usagefault_hook (unsigned long* frame)
 {
   if (!s_code_vm_ready || frame == nullptr)
     return 0;
+  const uint32_t   s = tlb_port_lock ();
   const code_fault_result_t r
       = code_vmem_fault (&s_code_vm, static_cast<uintptr_t> (frame[6]));
+  tlb_port_unlock (s);
   if (r != CODE_FAULT_LOADED)
     return 0;
   /* Clear UsageFault UNDEFINSTR (CFSR bit 16, write one to clear). */
@@ -3499,6 +3568,11 @@ cmd_codetest (void)
   return (loaded && freed) ? 0 : -1;
 }
 #else /* CODE_ARENA_PAGES == 0 */
+static bool
+code_arena_usable (void)
+{
+  return false;
+}
 static int
 cmd_codetest (void)
 {
@@ -4856,6 +4930,90 @@ elf_split_bytes (const elf_view& f, uint32_t* code, uint32_t* data)
   *data = d;
 }
 
+/* Paged-code layout of a single-module app: SCL packs all non-writable
+ * sections in section order, then appends the sorted .ARM.exidx table at
+ * the end. For pageable code we require:
+ *   - executable sections come before every fixed (non-exec,
+ *     non-writable) section, and
+ *   - every fixed section (and the sorted exidx table) starts at or after
+ *     the end of the executable pages rounded up to 4 KB.
+ * The paged app linker script (app_elf_paged.ld) aligns .rodata to 4 KB and
+ * the paged build aligns functions to 4 KB (-falign-functions=4096), so the
+ * whole .text range consists of complete page-sized instruction pages. */
+struct paged_layout_t
+{
+  uint32_t code_bytes;
+  uint32_t data_bytes;
+  uint32_t rx_pages;
+  uint32_t span_pages;
+};
+
+static int
+paged_elf_layout (const elf_view& f, paged_layout_t* out)
+{
+  if (f.size () < 52u || f.rd8 (0u) != 0x7Fu || f.rd8 (1u) != 'E'
+      || f.rd8 (2u) != 'L' || f.rd8 (3u) != 'F')
+    return -1;
+  const uint32_t shoff = f.rd32 (32u), shentsize = f.rd16 (46u),
+                 shnum = f.rd16 (48u);
+  if (shentsize < 40u || shoff == 0u || shnum == 0u || shnum > 64u)
+    return -1;
+  uint32_t cu = 0u, du = 0u, exidx = 0u;
+  uint32_t rx_end = 0u, fixed_min = 0xFFFFFFFFu;
+  bool     have_rx = false, have_fixed = false;
+  for (uint32_t i = 0u; i < shnum; ++i)
+    {
+      const uint32_t sh    = shoff + i * shentsize;
+      const uint32_t flags = f.rd32 (sh + 8u);
+      if ((flags & 2u) == 0u) /* SHF_ALLOC */
+        continue;
+      uint32_t al = f.rd32 (sh + 32u);
+      al          = al ? al : 4u;
+      const uint32_t sz = f.rd32 (sh + 20u);
+      if (flags & 1u) /* SHF_WRITE: data area */
+        {
+          du = ((du + al - 1u) & ~(al - 1u)) + sz;
+          continue;
+        }
+      cu = (cu + al - 1u) & ~(al - 1u);
+      const uint32_t base = cu;
+      if (flags & 4u) /* SHF_EXECINSTR */
+        {
+          if (have_fixed)
+            return -1; /* executable after fixed data is not pageable */
+          have_rx = true;
+          if (base + sz > rx_end)
+            rx_end = base + sz;
+        }
+      else
+        {
+          have_fixed = true;
+          if (base < fixed_min)
+            fixed_min = base;
+          if (f.rd32 (sh + 4u) == 0x70000001u) /* SHT_ARM_EXIDX */
+            exidx += sz / 8u;
+        }
+      cu = base + sz;
+    }
+  if (!have_rx || rx_end == 0u)
+    return -1;
+  const uint32_t rx_bytes = (rx_end + TLB_PAGE_MASK) & ~TLB_PAGE_MASK;
+  const uint32_t exoff    = (cu + 7u) & ~7u;
+  if (have_fixed && fixed_min < rx_bytes)
+    return -1;
+  if (exidx != 0u && exoff < rx_bytes)
+    return -1;
+  const uint32_t code_bytes = exoff + exidx * 8u;
+  const uint32_t span_bytes = (code_bytes + TLB_PAGE_MASK) & ~TLB_PAGE_MASK;
+  if (span_bytes == 0u || (span_bytes >> TLB_PAGE_SHIFT) > CODE_ARENA_PAGES)
+    return -1;
+  out->code_bytes = code_bytes;
+  out->data_bytes = du;
+  out->rx_pages   = rx_bytes >> TLB_PAGE_SHIFT;
+  out->span_pages = span_bytes >> TLB_PAGE_SHIFT;
+  return 0;
+}
+
 /* What an app needs from the SRAM pool: its UNIX_APP_NEEDS record (the
  * section .unix_needs of its file), a field left 0 taking the default of
  * os_config.json; each rounded up to the pool's 32 bytes, a stack capped at
@@ -4865,13 +5023,14 @@ struct app_needs_t
   uint32_t stack, heap, thread_stack;
   bool     declared;     /* the file has a valid record */
   bool     code_in_sram; /* UNIX_CODE_IN_SRAM */
+  bool     code_paged;   /* UNIX_CODE_PAGED */
 };
 
 static app_needs_t
 elf_needs (const elf_view& f)
 {
   app_needs_t n{ DEFAULT_STACK_KB * 1024u, DEFAULT_HEAP_KB * 1024u, THREAD_STACK_KB * 1024u, false,
-                 false };
+                 false, false };
   const uint32_t shoff = f.rd32 (32u), shentsize = f.rd16 (46u), shnum = f.rd16 (48u),
                  shstrndx = f.rd16 (50u);
   const uint32_t strtab = (shstrndx < shnum) ? f.rd32 (shoff + shstrndx * shentsize + 16u) : 0u;
@@ -4901,6 +5060,7 @@ elf_needs (const elf_view& f)
       if (r.thread_stack)
         n.thread_stack = r.thread_stack;
       n.code_in_sram = (r.flags & UNIX_CODE_IN_SRAM) != 0u;
+      n.code_paged   = (r.flags & UNIX_CODE_PAGED) != 0u;
       break;
     }
   auto round = [] (uint32_t v) { return (v + kPoolAlign - 1u) & ~(kPoolAlign - 1u); };
@@ -6328,6 +6488,11 @@ cache_setup (unsigned slot, const flash_dir_ent& e, const flash_obj_hdr& h, uint
   p->globals_len   = h.data_bytes_mem;
   p->code_base     = kAppStoreBase + e.extent + h.code_off;
   p->code_blk      = nullptr;
+  p->code_paged    = false;
+  p->code_owner    = 0u;
+  p->code_span_pages = 0u;
+  p->code_backing_token = 0u;
+  p->code_rx_pages = 0u;
   p->lib_code_base = 0u;
   p->entry_off     = h.entry_off;
   p->code_len      = h.file_size;
@@ -6811,6 +6976,26 @@ elf_release (proc_slot_t* p)
   p->lib_code_base = 0u;
   p->nlibs         = 0u;
   p->lib_hdr       = nullptr;
+  if (p->code_paged)
+    {
+#if CODE_ARENA_PAGES > 0
+      if (p->code_backing_token != 0u)
+        {
+          code_backing_remove (p->code_backing_token);
+          p->code_backing_token = 0u;
+        }
+      if (s_code_vm_ready && p->code_owner != 0u)
+        {
+          const uint32_t lock = tlb_port_lock ();
+          (void)code_vmem_free_span (&s_code_vm, p->code_owner);
+          tlb_port_unlock (lock);
+        }
+      p->code_owner = 0u;
+#endif
+      p->code_paged    = false;
+      p->code_span_pages = 0u;
+      p->code_rx_pages = 0u;
+    }
   blk_free (s_area, p->code_blk);
   p->code_blk = nullptr;
   /* A cached app's globals block is its entry's: it stays reserved. */
@@ -8129,6 +8314,11 @@ proc_spawn (unsigned slot, const char* filename, int nargs, char* const* args)
    * loaded. fat32_read_file() stops at the buffer size, so a full buffer
    * means the file may be longer: the limit is the area - 1. */
   p->code_blk      = nullptr;
+  p->code_paged    = false;
+  p->code_owner    = 0u;
+  p->code_span_pages = 0u;
+  p->code_backing_token = 0u;
+  p->code_rx_pages = 0u;
   p->lib_code_base = 0u;
   p->nux           = 0u;
   p->nlibs         = 0u;
@@ -8217,7 +8407,8 @@ proc_spawn (unsigned slot, const char* filename, int nargs, char* const* args)
                   const bool is_guest_app = (machine == 243u) != (ROOT_RV != 0);
                   app_needs_t nd = elf_needs (app);
                   memstat_size (filename, is_guest_app, nd);
-                  if (!(nd.code_in_sram || s_force_place == 2u))
+                  const bool paged_path = nd.code_paged && !is_guest_app && code_arena_usable ();
+                  if (!(nd.code_in_sram || s_force_place == 2u || paged_path))
                     {
                       uint32_t fcr = 0u;
                       if (crc32_view (app, &fcr))
@@ -8333,6 +8524,143 @@ proc_spawn (unsigned slot, const char* filename, int nargs, char* const* args)
   std::memmove (area + file_at, area, flen);
   app_needs_t nd = elf_needs (elf_view (area + file_at, flen));
   memstat_size (filename, is_guest_app, nd); /* sizes learned from earlier runs */
+  auto round = [] (uint32_t v) { return (v + kPoolAlign - 1u) & ~(kPoolAlign - 1u); };
+#if CODE_ARENA_PAGES > 0
+  if (gap != nullptr && nd.code_paged && !is_guest_app && code_arena_usable ())
+    {
+      paged_layout_t pl{};
+      if (paged_elf_layout (elf_view (area + file_at, flen), &pl) != 0)
+        {
+          shprintf ("exec: '%s': UNIX_CODE_PAGED needs page-separated .text/.rodata "
+                    "and no libraries\n",
+                    filename);
+          return fail (-3);
+        }
+      const uint32_t need_bytes = pl.span_pages * CODE_VMEM_PAGE_SIZE;
+      if (need_bytes == 0u || need_bytes > file_at)
+        {
+          shprintf ("exec: '%s': paged code needs %u bytes (%u fit below its %u-byte file)\n",
+                    filename, static_cast<unsigned> (need_bytes), static_cast<unsigned> (file_at),
+                    static_cast<unsigned> (flen));
+          return fail (-3);
+        }
+      const uint32_t place_sz = round (pl.data_bytes) + nd.heap;
+      const uint32_t total    = place_sz + nd.stack;
+      if (!proc_take_sram (p, place_sz, nd.stack))
+        {
+          shprintf ("exec: '%s' needs %u bytes of SRAM (globals %u, heap %u, stack %u)\n",
+                    filename, static_cast<unsigned> (total),
+                    static_cast<unsigned> (pl.data_bytes),
+                    static_cast<unsigned> (nd.heap), static_cast<unsigned> (nd.stack));
+          return fail (-3);
+        }
+      uint8_t* const place = p->blk;
+      const uint32_t token = code_backing_add (area, pl.span_pages);
+      if (token == 0u)
+        {
+          shprintf ("exec: '%s': no free code-backing map entry\n", filename);
+          return fail (-2);
+        }
+      const uint16_t owner = static_cast<uint16_t> (slot + 1u);
+      uintptr_t      arena_base = 0u;
+      uint32_t       lock       = tlb_port_lock ();
+      const int      arc        = code_vmem_alloc_span (&s_code_vm, owner, pl.span_pages,
+                                                        token, &arena_base);
+      tlb_port_unlock (lock);
+      if (arc != CODE_VMEM_OK)
+        {
+          code_backing_remove (token);
+          shprintf ("exec: '%s': code arena has no %u-page span (%d)\n", filename,
+                    static_cast<unsigned> (pl.span_pages), arc);
+          return fail (-2);
+        }
+      /* Link RX .text for the arena span, globals/data into the process block,
+       * and keep the linked page images in `area` as the backing store.
+       * Zero the page-image range first so alignment gaps do not retain stale
+       * app-file bytes (the source file lives safely above `need_bytes`). */
+      std::memset (area, 0, need_bytes);
+      app_link_out_t a;
+      lib_link_t     link{ false, 0u, nullptr, nullptr, 0u };
+      if (app_link (filename, area + file_at, flen, nullptr, area, file_at,
+                    static_cast<uint32_t> (arena_base), place, place_sz, 0u, link, &a)
+          != 0)
+        {
+          lock = tlb_port_lock ();
+          (void)code_vmem_free_span (&s_code_vm, owner);
+          tlb_port_unlock (lock);
+          code_backing_remove (token);
+          return fail (-3);
+        }
+      /* Fixed (non-RX) code-area pages (rodata/exidx) stay resident in the
+       * arena; RX pages remain the trap stubs installed by alloc_span. */
+      bool fixed_ok = true;
+      for (uint32_t pg = pl.rx_pages; pg < pl.span_pages; ++pg)
+        if (code_vm_install_page (nullptr,
+                                  arena_base + static_cast<uintptr_t> (pg) * CODE_VMEM_PAGE_SIZE,
+                                  area + pg * CODE_VMEM_PAGE_SIZE, CODE_VMEM_PAGE_SIZE)
+                != 0
+            || code_vmem_mark_resident (&s_code_vm, owner, pg) != CODE_VMEM_OK)
+          {
+            fixed_ok = false;
+            break;
+          }
+      if (!fixed_ok)
+        {
+          lock = tlb_port_lock ();
+          (void)code_vmem_free_span (&s_code_vm, owner);
+          tlb_port_unlock (lock);
+          code_backing_remove (token);
+          return fail (-3);
+        }
+      /* Flush/invalidate the backing page images so a code fault on either
+       * core sees the linked bytes, then keep only them (the file is dead). */
+      xip_cache_clean_invalidate (static_cast<uint32_t> (reinterpret_cast<uintptr_t> (area)),
+                                  need_bytes);
+      cpu_sync_i ();
+      blk_shrink (s_area, gap, need_bytes);
+      p->code_blk           = gap;
+      p->code_base          = static_cast<uint32_t> (arena_base);
+      p->code_paged         = true;
+      p->code_owner         = owner;
+      p->code_span_pages    = static_cast<uint16_t> (pl.span_pages);
+      p->code_backing_token = token;
+      p->code_rx_pages      = static_cast<uint16_t> (pl.rx_pages);
+      p->entry_off          = a.entry_off;
+      p->code_len           = flen;
+      p->init_base          = a.init_base;
+      p->init_count         = a.init_count;
+      p->fini_base          = a.fini_base;
+      p->fini_count         = a.fini_count;
+      p->globals_blk        = nullptr;
+      p->globals_len        = 0u;
+      p->from_flash         = false;
+      p->flash_extent       = 0u;
+      p->lib_code_base      = 0u;
+      p->lib_hdr            = nullptr;
+      p->nlibs              = 0u;
+      p->nux                = 0u;
+      p->stack_sz           = nd.stack;
+      p->stack_lo           = p->stack_blk ? p->stack_blk : p->blk + total - nd.stack;
+      p->tstack_sz          = nd.thread_stack;
+      p->is_elf             = true;
+      uint8_t* const heap_lo = place + a.data_used;
+      uint8_t* const heap_hi
+          = p->stack_blk ? place + place_sz : p->blk + total - nd.stack;
+#if ELF_NATIVE_RT
+      app_heap_init (p, heap_lo, heap_hi);
+#else
+      p->heap_lo = heap_lo;
+      p->heap_hi = heap_hi;
+#endif
+      if (a.unix_sys != 0u)
+        *reinterpret_cast<const unix_api_t**> (static_cast<uintptr_t> (a.unix_sys))
+            = &g_unix_api;
+      if (a.exidx_count != 0u && a.exidx_base != 0u)
+        dl_exidx_register (static_cast<uint32_t> (arena_base), a.code_used, a.exidx_base,
+                           static_cast<int> (a.exidx_count));
+      return proc_launch (slot, filename, nargs, args, false, flen);
+    }
+#endif
   /* UNIX_CODE_IN_SRAM: the whole app in its pool block, as without PSRAM.
    * The file moves from the app-area gap into the pool's largest block,
    * and the gap is given back: no cache, no libraries. */
@@ -8359,7 +8687,6 @@ proc_spawn (unsigned slot, const char* filename, int nargs, char* const* args)
       file_at = at;
     }
 
-  auto round = [] (uint32_t v) { return (v + kPoolAlign - 1u) & ~(kPoolAlign - 1u); };
   uint32_t code_sz  = 0u;
   uint8_t* place    = nullptr; /* where the loader places (globals, or everything) */
   uint32_t place_sz = 0u;
@@ -8906,7 +9233,7 @@ memstat_print (void)
       else
         std::snprintf (ts, sizeof ts, "-");
       app_needs_t nd{ DEFAULT_STACK_KB * 1024u, DEFAULT_HEAP_KB * 1024u, THREAD_STACK_KB * 1024u,
-                      false, false };
+                      false, false, false };
       if (e.learned)
         {
           nd.stack = memstat_stack_for (e.learn_stack, e.guest);
@@ -9503,6 +9830,23 @@ cmd_free (void)
                 static_cast<unsigned long> (kAppAreaBase + kCodeAreaBytes),
                 static_cast<unsigned long> (clg >> 10));
     }
+#if CODE_ARENA_PAGES > 0
+  {
+    code_vmem_stats_t cs;
+    code_vmem_stats_get (&s_code_vm, &cs);
+    const uint32_t used_kb = s_code_vm_ready ? ((cs.total_pages - cs.free_pages) * 4u) : 0u;
+    const uint32_t free_kb = s_code_vm_ready ? (cs.free_pages * 4u) : CODE_ARENA_KB;
+    shprintf ("  Code Arena : %4lu KB   %4lu KB    %4lu KB  (PSRAM 0x%08lx: executable pages; resident=%lu stubbed=%lu faults=%lu loads=%lu)\n",
+              static_cast<unsigned long> (CODE_ARENA_KB),
+              static_cast<unsigned long> (used_kb),
+              static_cast<unsigned long> (free_kb),
+              static_cast<unsigned long> (CODE_ARENA_BASE),
+              static_cast<unsigned long> (cs.resident_pages),
+              static_cast<unsigned long> (cs.stubbed_pages),
+              static_cast<unsigned long> (cs.faults),
+              static_cast<unsigned long> (cs.loads));
+  }
+#endif
   tlb_tiered_stats_t ts;
   if (tlb_uos_tiered_stats (&ts))
     {

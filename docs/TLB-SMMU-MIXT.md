@@ -6,7 +6,7 @@ date: "20 December 2026"
 
 *This copy belongs to `micro-os-tlb-smmu-code-reloc-dyn`: paths are relative to that folder, and the OS is built with CMake on µOS++ IIIe SMP, fetched by `scripts/clone-deps.sh` (Section 6.1).*
 
-*Branch purpose: `micro-os-tlb-smmu-code-reloc-dyn` is a copy of `micro-os-tlb-smmu-elf-opt-dyn-share-stream_reloc` starting the Code-VMEM-SMMU implementation slice (`code-vmem-smmu.md`, §11): the portable executable-code arena core (`tlb_smmu/code_vmem.c`, header `tlb_smmu/include/tlb_smmu/code_vmem.h`, host test `tests/code-vmem/`, 106 checks), opt-in `code_arena_kb` in `os_config.json` (default `0`, off), runtime code-manager/UsageFault/illegal-instruction hooks, and shell probe `codetest` (disabled message when `code_arena_kb = 0`). OS-decided dynamic process admission (`code-vmem-smmu.md` §3.1.3.1) is design only; `max_procs = 6` remains the compile-time default.*
+*Branch purpose: `micro-os-tlb-smmu-code-reloc-dyn` is a copy of `micro-os-tlb-smmu-elf-opt-dyn-share-stream_reloc` starting the Code-VMEM-SMMU implementation slice (`code-vmem-smmu.md`, §11): the portable executable-code arena core (`tlb_smmu/code_vmem.c`, header `tlb_smmu/include/tlb_smmu/code_vmem.h`, host test `tests/code-vmem/`, 117 checks), opt-in `code_arena_kb` in `os_config.json` (default `0`, off), runtime code-manager/UsageFault/illegal-instruction hooks, shell probe `codetest` (disabled message when `code_arena_kb = 0`), and the first real paged-native-app path: `UNIX_CODE_PAGED` plus fixture `tests/rp2350-unix-mixt/paged/` (PSRAM backing pages, RX trap-stub page-in, fixed RO pages resident, arena span/backing freed on exit). The general page-aware SCL loader, Flash-backed paging, guest/multi-core shootdown and OS-decided dynamic process admission (`code-vmem-smmu.md` §3.1.3.1) remain pending; `max_procs = 6` remains the compile-time default.*
 
 # 1. What This Is, in One Page
 
@@ -358,12 +358,17 @@ place it in SRAM as before.
 
 The library also carries the portable code-VMEM core `tlb_smmu/code_vmem.c`
 and `tlb_smmu/include/tlb_smmu/code_vmem.h` (host test
-`make -C tests/code-vmem test`, 106 checks). Runtime code-VMEM manager,
+`make -C tests/code-vmem test`, 117 checks). Runtime code-VMEM manager,
 install/cache callbacks and ARM UsageFault / RISC-V illegal-instruction hooks
 in `tests/rp2350-unix-lite/main.cpp` (called from `rp2350_uos_smp.cpp` and
 `tlb_emulate_rv.c`), plus the `codetest` shell command, compile only when
 `CODE_ARENA_PAGES > 0`; with `code_arena_kb = 0` `codetest` prints a disabled
-message. Design/status: `code-vmem-smmu.md` §11.
+message. With `code_arena_kb > 0`, `UNIX_CODE_PAGED` native apps (fixture
+`tests/rp2350-unix-mixt/paged/`: page-separated `.text`/`.rodata`, PSRAM
+backing, resident fixed RO pages, demand-paged RX pages) run from an arena
+span; exit frees the span and backing. General SCL page-aware loading, Flash
+backing, guest/multi-core forwarding and eviction are still pending.
+Design/status: `code-vmem-smmu.md` §11.
 
 ## 6.2 The everyday way: `shell.sh`
 
@@ -551,7 +556,7 @@ Prompt `rp2350-arm:/# ` (ARM root) or `rp2350-riscv:/# ` (RISC-V root), full lin
 | `memstat` | per app: the most of its main stack, second thread's stack and heap it used over its runs, and what its next run gets (used + 50%, at least 1 KB more; a killed run: used + at least 2 KB first; learned in RAM, lost at reboot; `dynamic_design.md` §10) |
 | `sdbench` | live 256 KB (`64 × 4 KB`) microSD write/read + word-verify + 4 KB PSRAM benchmark (Section 6.6) |
 | `vtest` | 16 MiB `new[]`/`delete[]` + 16 MiB `.vram_bss` test of the kernel's own virtual memory |
-| `codetest` | code-arena page-in probe when `code_arena_kb > 0`; otherwise prints that the code arena is disabled (`code-vmem-smmu.md` §11) |
+| `codetest` | code-arena page-in probe when `code_arena_kb > 0`; otherwise prints that the code arena is disabled (`code-vmem-smmu.md` §11). `UNIX_CODE_PAGED` apps (fixture `tests/rp2350-unix-mixt/paged/`) use the arena when enabled and fall back to the normal cache/PSRAM path when it is off |
 | `mux on`, `mux off` | framed multi-terminal mode (used by `mux.py`) |
 | `exit` | leave the shell (the board keeps running; `--attach` again later) |
 
@@ -1401,7 +1406,7 @@ prebuilt with `--app FILE.ELF`, or simply copied to a running board with
 
 | Path | What |
 |---|---|
-| `tests/rp2350-unix-lite/main.cpp` | **the OS** (both roots); includes the opt-in code-VMEM manager and `codetest` when `CODE_ARENA_PAGES > 0` |
+| `tests/rp2350-unix-lite/main.cpp` | **the OS** (both roots); includes the opt-in code-VMEM manager, `UNIX_CODE_PAGED` paged-app path and `codetest` when `CODE_ARENA_PAGES > 0` |
 | `tests/rp2350-unix-lite/unix_abi.h` | the app ABI |
 | `tests/rp2350-unix-lite/apps/`, `apps_rv/` | Arm and RISC-V apps + linker scripts |
 | `tests/rp2350-unix-mixt/solver/` | the two 1000x1000 float solver apps (`mat-arm.elf`, `mat-riscv.elf`) and the portable C++ block solver shared source `smp_mat_cpp.cpp` (`smp_mat_cpp_arm.elf`, `smp_mat_cpp_rv.elf`) |
@@ -1421,9 +1426,10 @@ prebuilt with `--app FILE.ELF`, or simply copied to a running board with
 | `tlb_smmu/src/ports/rp2350_uos_smp.cpp`, `rp2350_uos_smp_rv.cpp` | `libtlb_smmu` ports for the two roots (`TLB_SWAP_TIERED`, `TLB_SWAP_SDCARD`, `TLB_SWAP_PSRAM`) |
 | `tlb_smmu/src/backends/backend_tiered.c` | 2-tier swap backend (PSRAM fast tier, nominal 5.5/6.5 MiB = 1,400/1,656 usable 4 KB slots with default `code_arena_kb = 0`, + 1 GB microSD cold spill) |
 | `tlb_smmu/code_vmem.c`, `tlb_smmu/include/tlb_smmu/code_vmem.h` | portable executable-code arena core for the opt-in code-VMEM slice (`code-vmem-smmu.md` §11) |
-| `tests/code-vmem/` | host test of the code-VMEM core (`make -C tests/code-vmem test`, 106 checks) |
+| `tests/code-vmem/` | host test of the code-VMEM core (`make -C tests/code-vmem test`, 117 checks) |
+| `tests/rp2350-unix-mixt/paged/` | `UNIX_CODE_PAGED` native fixture (`paged.c`, `app_elf_paged.ld`, `Makefile`; builds `paged-arm.elf` / `paged-riscv.elf`) |
 | `tlb_smmu/src/tlb_emulate_rv.c`, `tlb_smmu/src/ports/rp2350_uos_smp.cpp` | RISC-V / ARM fault hooks calling the opt-in code-VMEM manager (`CODE_ARENA_PAGES > 0`) |
-| `code-vmem-smmu.md` | code-VMEM-SMMU analysis/design and implementation status (§11); design-only dynamic process admission (§3.1.3.1) |
+| `code-vmem-smmu.md` | code-VMEM-SMMU analysis/design and implementation status (§11); `UNIX_CODE_PAGED` native fixture path; design-only dynamic process admission (§3.1.3.1) |
 | `tlb_smmu/src/backends/backend_sdcard.cpp`, `backend_sdio_pio.cpp` | microSD backends: `SPI1` (25–41.66 MHz) and native RP2350 `PIO0` 4-bit SDIO (25–41.66 MHz) |
 | µOS++ `src/rtos/os-core.cpp`, `os-thread.cpp`, `include/cmsis-plus/rtos/os-sched.h` (in `build/xpacks/@micro-os-plus/micro-os-plus-iii/`) | `cpu_online()` hot-plug and wake placement, from `patches/micro-os-plus-iii/` |
 | `mmu/docs/TLB-SMMU.md` (wider tree) | the MMU library in depth (§8.6 hetero, §8.7 two roots) |

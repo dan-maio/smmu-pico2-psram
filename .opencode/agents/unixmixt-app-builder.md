@@ -36,8 +36,10 @@ Read the relevant docs before changing behavior:
 - `code-vmem-smmu.md` — root analysis/design for code-VMEM demand-paged
   executable code; §11 is the current implementation status (portable core
   `tlb_smmu/code_vmem.c` + `tlb_smmu/include/tlb_smmu/code_vmem.h`, host test
-  `tests/code-vmem`, opt-in `code_arena_kb` config/runtime hooks/`codetest`;
-  dynamic process admission remains design only).
+  `tests/code-vmem`, opt-in `code_arena_kb` config/runtime hooks/`codetest`,
+  and the `UNIX_CODE_PAGED` native fixture `tests/rp2350-unix-mixt/paged/`;
+  general page-aware SCL loading, Flash backing, guest/multi-core paging and
+  dynamic process admission remain pending).
 - `tests/rp2350-unix-mixt/host/README.md` and
   `tests/rp2350-unix-mixt/host/unix_host.h` — Linux portability gate.
 - `tests/rp2350-unix-mixt/libs/Makefile`, `elf-app.mk`,
@@ -103,6 +105,10 @@ docs (some say "not implemented yet" and keep later *implemented* notes).
      Guard `UNIX_APP_NEEDS` with `#ifndef __linux__`.
    - `UNIX_CODE_IN_SRAM` forces the whole app into one SRAM block (no
      flash cache, no libraries); use only when SRAM speed is required.
+   - `UNIX_CODE_PAGED` opts a native single-module app into the code-VMEM
+     arena when `code_arena_kb > 0`; it needs the page-separated layout
+     (`-falign-functions=4096`, page-aligned fixed `.rodata`; see
+     `tests/rp2350-unix-mixt/paged/`) and currently no libraries/guests.
    - Large working sets belong in VRAM (`mmap`, `sys_vmalloc`,
      `.vram_bss`) and are copied in blocks with `sys_vread`/`sys_vwrite`.
      Direct PSRAM (cached alias) can hold big globals/heap, but is slower
@@ -165,7 +171,7 @@ docs (some say "not implemented yet" and keep later *implemented* notes).
   `--all`. If app/library bytes change, rebuild both
   presets, read actual `__flash_image_end` from the maps, and update every
   affected doc/figure/seed count (let the docs skill guide the sweep).
-- Code-VMEM core host test: `make -C tests/code-vmem test` (106 checks).
+- Code-VMEM core host test: `make -C tests/code-vmem test` (117 checks).
   Runtime hooks/manager and shell `codetest` compile only when
   `CODE_ARENA_PAGES > 0` (`code_arena_kb` in `os_config.json`); default
   `0` keeps the 5.5/6.5 MiB nominal swap and all baseline addresses valid,

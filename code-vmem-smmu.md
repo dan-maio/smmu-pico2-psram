@@ -864,7 +864,8 @@ is almost unchanged:
 - page-boundary padding/literal-pool layout is a linker/pager change;
 - SCL needs a page-sink mode and manifest/metadata, and `main.cpp` needs
   a `UNIX_CODE_PAGED` or automatic selection path; fallback remains
-  Flash XIP / one SRAM block;
+  Flash XIP / one SRAM block (the MVP `UNIX_CODE_PAGED` path for a
+  page-separated native fixture is implemented; see §11);
 - the fault handler is added to the kernel (ARM UsageFault vector; RISC-V
   illegal-instruction/breakpoint case in the trap entry), but app source
   code is unchanged.
@@ -1431,7 +1432,8 @@ orders of magnitude for the fault/page-in budget.
   - app exit frees span/restores arena.
 - Integrate optional `UNIX_CODE_PAGED` / selection with `exec`; fallback
   to existing Flash XIP/fallback if arena unavailable; expose
-  `code` stats in `free`/shell.
+  `code` stats in `free`/shell. (MVP done for the page-separated native
+  fixture in §11; arbitrary layouts/general selection remain.)
 
 ## Phase 2 — Real backing store + guest + protection
 - Add clean code backing on **flash app-store extent** (persistent, CRC,
@@ -1594,15 +1596,16 @@ Implemented so far:
   allocation/free (so the OS can admit or reject an app based on free
   pages), repeated trap-stub fill for ARM (`0xDE00`) and RISC-V (`0x0000`),
   a per-page state machine (`FREE` / `STUBBED` / `LOADING` / `RESIDENT` /
-  `FAULTED`), fault PC → page-in flow with read/install/verify callbacks
-  and reentrant `BUSY` handling, and per-arena statistics. The core is
-  independent of hardware registers, so it is host-tested.
+  `FAULTED`), fault PC → page-in flow with read/install/verify callbacks,
+  `code_vmem_mark_resident()` for fixed pages the loader installed
+  directly, reentrant `BUSY` handling, and per-arena statistics. The core
+  is independent of hardware registers, so it is host-tested.
 - **Host unit test:** `tests/code-vmem/test_code_vmem.c` and
-  `tests/code-vmem/Makefile` (106 checks) cover initialisation,
+  `tests/code-vmem/Makefile` (117 checks) cover initialisation,
   trap-stub fill, fault/page-in state transitions, duplicate faults,
   multi-app admission/fragmentation/reuse, read/install/verify failures,
-  reentrant busy handling and both ISA trap patterns. Run with
-  `make -C tests/code-vmem test`.
+  reentrant busy handling, direct resident-page marking and both ISA trap
+  patterns. Run with `make -C tests/code-vmem test`.
 - **PSRAM layout/config:** `os_config.json` has `code_arena_kb` (default
   `0`, opt-in). `cmake/os-config.cmake` derives `CODE_ARENA_BASE`,
   `CODE_ARENA_PAGES`, `CODE_ARENA_META_KB`, `CODE_ARENA_STAGING_BASE` and
@@ -1617,7 +1620,8 @@ Implemented so far:
   passed, and `codetest` reported
   `page-in=OK value=42 loads=1 faults=1 free=OK` on both roots. That run
   also caught and fixed the ARM UsageFault enable bit (SHCSR bit 18, not
-  bit 16). The default remains `0` until the loader/exec path is wired in.
+  bit 16; now set on every core by `tlb_mpu_install`). The default remains
+  `0`.
 - **Runtime manager hooks and probe (compiled only when `CODE_ARENA_PAGES >
   0`):** `tests/rp2350-unix-lite/main.cpp` now has the code-manager
   instance, `code_vm_read_page`/`install_page`/`verify_page` callbacks
@@ -1629,20 +1633,49 @@ Implemented so far:
   into the PSRAM arena, forces the trap-stub page-in through the real
   fault hook, verifies the result, and frees the span back to trap stubs.
   With `code_arena_kb = 0` the command prints a disabled message.
+- **Real paged native app path (MVP, `UNIX_CODE_PAGED`):**
+  `tests/rp2350-unix-lite/unix_abi.h` adds `UNIX_CODE_PAGED` (`1u << 1`)
+  and `proc_spawn` routes a matching native single-module app through the
+  code arena when `code_arena_kb > 0` and PSRAM is available. The app must
+  link with a page-separated layout (its executable sections before fixed
+  non-writable sections, with fixed sections/exidx on page boundaries; the
+  fixture uses `-falign-functions=4096` and `app_elf_paged.ld`). The
+  existing SCL split loader (`app_link` / `load_split_no_init`) links the
+  code image for the allocated arena span while keeping the linked page
+  images in the app-area gap as a PSRAM backing block. Fixed `.rodata` /
+  `.unix_needs` pages are copied into the arena and marked resident with
+  `code_vmem_mark_resident`; RX text pages stay trap stubs and page in on
+  first fetch through the normal ARM/RISC-V hooks. `elf_release` frees the
+  span and backing map; `free` reports arena pages/faults/loads.
+  Fixture: `tests/rp2350-unix-mixt/paged/` (`paged.c`,
+  `app_elf_paged.ld`, `Makefile`, building `paged-arm.elf` and
+  `paged-riscv.elf`; nine RX pages: `page0`..`page7` plus `app_entry`).
+  On the board with temporary `code_arena_kb = 512`, both roots ran
+  `exec paged-*.elf` + `wait` to `PAGED OK` on repeated fresh ASIDs
+  (RISC-V observed on `cpu=0` and `cpu=1`): each run added exactly 9
+  faults/loads (fixed RO pages stayed resident without faulting), and
+  `free` after each exit showed 0 KB used with `resident=0 stubbed=0`.
+  The first ARM two-core run exposed that only Core 0 had
+  `SHCSR.USGFAULTENA` (the boot `codetest` ran there); `tlb_mpu_install`
+  now enables bit 18 on every core and the repeated runs passed.
 
 Not yet implemented (next slices):
 
-1. Real backing-store map and SRAM staging buffer; multi-core locking /
-   shootdown; guest-supervisor code-fault forwarding; dual-core paging
-   tests and board timing numbers.
-2. SCL three-way split and page-aware stream sink: RX text pages with
-   page-boundary padding (ARM Thumb-2), fixed `.rodata`/unwind tables,
-   existing writable data paths, backing-store page images and manifest;
-   `exec` integration behind `UNIX_CODE_PAGED` or equivalent.
-3. Dynamic process admission as described in §3.1.3.1: decouple process
+1. General SCL three-way split and page-aware stream sink: arbitrary app
+   layouts (including page-boundary padding for ARM Thumb-2 and literal
+   pools), RX/fixed/RW sections, backing-store page images and manifest.
+   The current MVP requires the page-separated layout above and rejects
+   apps/layouts it cannot classify; it also still links from a whole-file
+   RAM copy. Flash app-store backing (instead of the transient PSRAM
+   app-area block), SRAM staging for Flash/SD sources, eviction/reclaim,
+   multi-core shootdown/locking around concurrent same-page fills,
+   guest-supervisor code-fault forwarding, and board timing numbers
+   remain open.
+2. Dynamic process admission as described in §3.1.3.1: decouple process
    descriptors, library windows and guest mailbox task IDs from a fixed
    `max_procs = 6`, add runtime resource checks and free-on-exit cleanup.
-4. Remaining board Phase-0 probes from §6.2 (multi-core coherence/shootdown,
+3. Remaining board Phase-0 probes from §6.2 (multi-core coherence/shootdown,
    MPU/PMP priority, page-boundary/rodata hazards, timing; the native
-   `codetest` page-in probe has passed on both roots).
+   `codetest` probe and the paged fixture page-in path have passed on both
+   roots).
 

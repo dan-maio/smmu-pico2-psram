@@ -14,12 +14,14 @@ memory it costs. How to write and build an app step by step is in
 `new_app.md`; the four ARM / RISC-V cases side by side, and the limits, in
 `elf_combinations.md`.
 
-The current tree (`micro-os-tlb-smmu-code-reloc-dyn`) also starts the
+The current tree (`micro-os-tlb-smmu-code-reloc-dyn`) also carries the
 opt-in code-VMEM slice: portable `tlb_smmu/code_vmem.c` core, host test
-`tests/code-vmem/` (106 checks), `code_arena_kb` in `os_config.json`
-(default `0`, off), runtime hooks and shell probe `codetest` (when
-`CODE_ARENA_PAGES > 0`). With default `0` the placements below are
-unchanged; see `code-vmem-smmu.md` §11.
+`tests/code-vmem/` (117 checks), `code_arena_kb` in `os_config.json`
+(default `0`, off), runtime hooks, shell probe `codetest` (when
+`CODE_ARENA_PAGES > 0`) and the first `UNIX_CODE_PAGED` paged-native
+fixture (`tests/rp2350-unix-mixt/paged/`, PSRAM backing, page-separated
+layout). With default `0` the placements below are unchanged; see
+`code-vmem-smmu.md` §11.
 
 **State (18 December 2026):**
 
@@ -360,7 +362,13 @@ unwinder (`libraries.md`, "RISC-V C++ and exceptions").
     and main stack are two separate SRAM pool blocks;
   - fallback with PSRAM: code in the PSRAM app-area gap; globals + first
     heap in one SRAM pool block and main stack in a second block;
-  - without PSRAM: code + globals + heap + main stack in one SRAM pool block.
+  - without PSRAM: code + globals + heap + main stack in one SRAM pool block;
+  - opt-in paged path (`UNIX_CODE_PAGED`, native single-module apps with a
+    page-separated layout when `code_arena_kb > 0`): code in a dynamic
+    executable PSRAM arena span backed by the app-area gap, fixed RO pages
+    resident, RX pages trap-stubbed until first fetch; globals/heap/stack as
+    above. The general SCL page-aware loader and guest/Flash backing remain
+    pending (`code-vmem-smmu.md` §11).
   A second thread's stack is another pool block while that thread exists.
 - The heap starts at 8 KB by default, or what the app declares with
   `UNIX_APP_NEEDS`. Native heaps grow by extra regions from the SRAM pool,
@@ -550,6 +558,8 @@ Guest heap growth is implemented (up to 4 extra regions via
   not need it.
 - Section 9 of `elf_combinations.md` lists every limit with its cause and
   how it could be lifted.
-- **Code-VMEM / dynamic admission:** the opt-in code-arena core and
-  `code_arena_kb` layout slice are in `code-vmem-smmu.md` §11; dynamic
-  admission beyond the compile-time `max_procs = 6` is design only (§3.1.3.1).
+- **Code-VMEM / dynamic admission:** the opt-in code-arena core,
+  `code_arena_kb` layout and `UNIX_CODE_PAGED` paged-native fixture with
+  PSRAM backing are in `code-vmem-smmu.md` §11; general page-aware SCL
+  loading, Flash backing, guest/multi-core paging and dynamic admission
+  beyond the compile-time `max_procs = 6` are still pending (§3.1.3.1).

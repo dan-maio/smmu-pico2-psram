@@ -173,11 +173,17 @@ maps and `main.cpp` before updating docs.
   - opt-in code-VMEM slice (`CODE_ARENA_PAGES > 0`): portable core
     `tlb_smmu/code_vmem.c` (not under `src`) + header
     `tlb_smmu/include/tlb_smmu/code_vmem.h`, host test `tests/code-vmem`
-    (`make -C tests/code-vmem test`, 106 checks), runtime manager/callbacks,
-    ARM UsageFault hook `tlb_usagefault_hook` and RISC-V hook
-    `tlb_code_fault_rv` called from `tlb_smmu/src/tlb_emulate_rv.c`, shell
-    `codetest` (disabled message when arena 0). Default `code_arena_kb = 0`
-    compiles none of the runtime integration.
+    (`make -C tests/code-vmem test`, 117 checks), runtime manager/callbacks
+    (XIP cache clean/invalidate), ARM UsageFault hook `tlb_usagefault_hook`
+    (`SHCSR.USGFAULTENA` bit 18 enabled per core in `tlb_mpu_install`) and
+    RISC-V hook `tlb_code_fault_rv` called from
+    `tlb_smmu/src/tlb_emulate_rv.c`, shell `codetest` (disabled message when
+    arena 0), and the `UNIX_CODE_PAGED` native fixture path
+    (`tests/rp2350-unix-mixt/paged/`: page-separated layout, PSRAM backing
+    pages, resident fixed RO pages, RX trap-stub page-in, span/backing freed
+    on exit). Default `code_arena_kb = 0` compiles none of the runtime
+    integration. General SCL page-aware loading, Flash backing, guest/
+    multi-core paging and eviction are still pending.
   - Not implemented: full unified SRAM manager with OS heap, unified
     PSRAM manager/elastic swap, dynamic process table/count removal
     (dynamic OS-decided process admission is design only in
@@ -288,7 +294,7 @@ cmake --preset riscv && cmake --build --preset riscv -j4
 # host-Linux portability gate (apps, libraries, fixtures, solvers, shm_cpp)
 make -C tests/rp2350-unix-mixt/host test
 
-# portable code-VMEM core host test (106 checks)
+# portable code-VMEM core host test (117 checks)
 make -C tests/code-vmem test
 
 # build+flash+run everything on board (user runs hardware unless authorized)
@@ -325,5 +331,6 @@ readers.
 | `codetest: code arena disabled` | set `code_arena_kb > 0` in `os_config.json` and reconfigure; default 0 keeps arena/runtime integration out |
 | RISC-V guest solver looks stalled | single-task cooperative guest + soft float + Core0 RPC; check progress lines/`ps`; expected slower |
 | app runs from SRAM by accident | check `UNIX_CODE_IN_SRAM` in `.unix_needs`; `UNIX_APP_NEEDS` guarded on host |
+| `exec: '...': UNIX_CODE_PAGED needs page-separated .text/.rodata and no libraries` | build the paged app with `-falign-functions=4096` and the page-aligned `.rodata` layout (`tests/rp2350-unix-mixt/paged/`); general arbitrary-layout SCL paging is still pending |
 | Host test fails only on Linux | guard `unix.h`/`unix_abi.h`/`UNIX_APP_NEEDS`; include `host/unix_host.h` under `__linux__`; check POSIX semantics |
 | image address/count mismatch docs | rebuild both roots, read actual map addresses and seed counts, sweep docs/figures/PDFs |

@@ -208,11 +208,12 @@ windows, heaps that grow, and the swap tier.
 *Status (20 December 2026):* this dynamic admission is still design only.
 The `micro-os-tlb-smmu-code-reloc-dyn` slice adds the portable code-VMEM
 core (`tlb_smmu/code_vmem.c`, header
-`tlb_smmu/include/tlb_smmu/code_vmem.h`, host test `tests/code-vmem/`, 106
-checks) and the opt-in `code_arena_kb` PSRAM layout (default `0`); runtime
-process/window/guest-task allocation and the admission check remain
-unimplemented in `code-vmem-smmu.md` §3.1.3.1/§11, and `max_procs = 6` is
-still the compile-time default.
+`tlb_smmu/include/tlb_smmu/code_vmem.h`, host test `tests/code-vmem/`, 117
+checks), the opt-in `code_arena_kb` PSRAM layout (default `0`) and the
+`UNIX_CODE_PAGED` native fixture path (`tests/rp2350-unix-mixt/paged/`) with
+PSRAM-backed arena spans; dynamic process/window/guest-task allocation and
+the admission check remain unimplemented in `code-vmem-smmu.md`
+§3.1.3.1/§11, and `max_procs = 6` is still the compile-time default.
 
 ## 5.4 No fixed per-process arrays
 

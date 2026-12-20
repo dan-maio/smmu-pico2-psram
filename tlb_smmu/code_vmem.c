@@ -239,6 +239,26 @@ code_vmem_alloc_span (code_vmem_t* vm, uint16_t owner, uint32_t page_count,
 }
 
 int
+code_vmem_mark_resident (code_vmem_t* vm, uint16_t owner,
+                         uint32_t span_page)
+{
+  if (!vm_ok (vm) || owner == 0u)
+    return CODE_VMEM_E_INVAL;
+  uint32_t first = 0u;
+  uint32_t count = 0u;
+  const int rc   = span_lookup (vm, owner, &first, &count);
+  if (rc != CODE_VMEM_OK)
+    return rc;
+  if (span_page >= count)
+    return CODE_VMEM_E_INVAL;
+  code_page_t* p = &vm->pages[first + span_page];
+  if (p->state != CODE_PAGE_STUBBED)
+    return CODE_VMEM_E_INVAL;
+  set_state (vm, p, CODE_PAGE_RESIDENT);
+  return CODE_VMEM_OK;
+}
+
+int
 code_vmem_free_span (code_vmem_t* vm, uint16_t owner)
 {
   if (!vm_ok (vm) || owner == 0u)

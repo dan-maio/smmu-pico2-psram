@@ -87,7 +87,7 @@ headers, `main.cpp`) before copying them.
      the `huge` fixture); the standalone `tests/reloc-stream-test.cpp` in
      SCL compares streamed vs RAM relocation on ARM/RISC-V/exidx/huge.
      The portable code-VMEM core host test is `make -C tests/code-vmem
-     test` (106 checks). Run and report actual summary lines.
+     test` (117 checks). Run and report actual summary lines.
    - `test-shell.py` default covers shell/FAT32, apps, `shm_cpp` pair,
      14 shared-library/multi-library app runs (including `shx`) plus the
      concurrent `cb` + `shx` pair for both ISAs, line editing; `--mat`
@@ -142,7 +142,7 @@ headers, `main.cpp`) before copying them.
 ```sh
 make -C tests/rp2350-unix-mixt/host          # build apps, .so fixtures, test apps
 make -C tests/rp2350-unix-mixt/host test     # run full gate
-make -C tests/code-vmem test                 # portable code-VMEM core, 106 checks
+make -C tests/code-vmem test                 # portable code-VMEM core, 117 checks
 ```
 - `host/unix_host.h` maps libunix: guard `#ifdef __linux__` →
   `host/unix_host.h`, `#else` → `unix.h`; host shim provides pthreads,

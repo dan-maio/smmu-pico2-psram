@@ -149,6 +149,12 @@ int code_vmem_alloc_span (code_vmem_t* vm, uint16_t owner,
                           uint32_t page_count, uint32_t backing_base,
                           uintptr_t* out_base);
 
+/* Mark an already-installed fixed page (for example .rodata copied into the
+ * arena by the caller with install_page) as RESIDENT without a fault/load.
+ * The page must be STUBBED in owner's span and is not read from backing. */
+int code_vmem_mark_resident (code_vmem_t* vm, uint16_t owner,
+                             uint32_t span_page);
+
 /* Free an owner's complete span, refill it with trap stubs, and return the
  * pages to the free pool. Returns CODE_VMEM_E_NOTFOUND if owner is absent. */
 int code_vmem_free_span (code_vmem_t* vm, uint16_t owner);

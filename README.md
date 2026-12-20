@@ -12,11 +12,15 @@ date: "20 December 2026"
 `code-vmem-smmu.md` (see its §11 for current status), and the implementation
 slice adds the portable executable-code arena core (`tlb_smmu/code_vmem.c`,
 host test `tests/code-vmem/`), the opt-in `code_arena_kb` PSRAM layout setting
-(default `0`), OS code-manager caches/hooks, and a `codetest` shell probe
-available when `code_arena_kb > 0`. Default `0` keeps existing board behaviour;
-the SCL page-aware loader/exec integration is still pending. The design also
-specifies OS-decided dynamic process admission (`code-vmem-smmu.md`
-§3.1.3.1), not yet implemented: `max_procs = 6` remains the current default.
+(default `0`), OS code-manager caches/hooks, a `codetest` shell probe
+available when `code_arena_kb > 0`, and the first real paged-native-app path:
+`UNIX_CODE_PAGED` (fixture `tests/rp2350-unix-mixt/paged/`), which links a
+page-separated native app for an arena span with PSRAM backing pages, keeps
+RX pages as trap stubs, installs fixed RO pages resident, and frees the span
+and backing on exit. Default `0` keeps existing board behaviour. The general
+page-aware SCL loader, Flash-backed paging, guest/multi-core forwarding and
+eviction remain pending, as does OS-decided dynamic process admission
+(`code-vmem-smmu.md` §3.1.3.1): `max_procs = 6` remains the current default.
 The parent tree was the copy of
 `micro-os-tlb-smmu-elf-opt-dyn-share` with **streamed SCL relocation**:
 the flash-cache miss path opens the app as a FAT byte source and streams
@@ -345,7 +349,7 @@ library test apps as Linux binaries/shared objects:
 
 ```sh
 make -C tests/rp2350-unix-mixt/host test
-# portable code-arena core test (106 checks):
+# portable code-arena core test (117 checks):
 make -C tests/code-vmem test
 ```
 
@@ -533,16 +537,18 @@ string; each key has a `doc` line.
 | `app_area_align`, `app_area_blocks` | `32`, `96` | app-area block alignment, blocks in use at once |
 | `lib_window_base`, `lib_window_kb`, `lib_area_kb` | `"0x11100000"`, `64`, `512` | the libraries' globals: one window per slot ([docs/libraries.md](docs/libraries.md)); the PSRAM heap area follows them |
 | `psram_heap_kb` | `1024` | ARM root: the PSRAM where native/guest heaps grow when the SRAM pool is full, at `0x11180000`; with default `code_arena_kb = 0` the swap starts after it (5.5 MiB nominal, 1,400 usable 4 KB slots after the top 32 KiB bitmap). The RISC-V root keeps it as swap (6.5 MiB nominal, 1,656 usable slots). A non-zero code arena and metadata are inserted before the swap tier and reduce it |
-| `code_arena_kb` | `0` | opt-in executable code arena after the PSRAM heap/library area, taken from the swap tier (multiple of 4 KB; `0` = off). Derived `CODE_ARENA_BASE`, `CODE_ARENA_PAGES`, `CODE_ARENA_META_KB`, `CODE_ARENA_STAGING_BASE` (4 KB staging block) and `CODE_ARENA_DESC_BASE` (16 bytes/page descriptor table) point at the region; `TLB_PSRAM_SWAP_OFF` and generated `PSRAM_SWAP_MB_STR` move accordingly. See `code-vmem-smmu.md` |
+| `code_arena_kb` | `0` | opt-in executable code arena after the PSRAM heap/library area, taken from the swap tier (multiple of 4 KB; `0` = off). Derived `CODE_ARENA_BASE`, `CODE_ARENA_PAGES`, `CODE_ARENA_META_KB`, `CODE_ARENA_STAGING_BASE` (4 KB staging block) and `CODE_ARENA_DESC_BASE` (16 bytes/page descriptor table) point at the region; `TLB_PSRAM_SWAP_OFF` and generated `PSRAM_SWAP_MB_STR` move accordingly. When enabled, `UNIX_CODE_PAGED` native apps (fixture `tests/rp2350-unix-mixt/paged/`) use the arena; `codetest` probes it too. See `code-vmem-smmu.md` §11 |
 | `flash_base`, `flash_mb` | `"0x10000000"`, `16` | the flash |
 | `app_store_base`, `app_store_mb` | `"0x10400000"`, `12` | the flash app store: the code cache and the data files (steps 3–5) |
 
 Only the values above have been tested on the board, except `code_arena_kb`:
 its default `0` leaves the board-tested layout unchanged; a temporary 512 KB
 arena configuration was also built, flashed and tested on both roots on
-20 December 2026 (`--test` passed on both and `codetest` reported
-`page-in=OK value=42 loads=1 faults=1 free=OK`). Section 6.6.1 says what each
-change costs and what checks it.
+20 December 2026 (`--test` passed on both, `codetest` reported
+`page-in=OK value=42 loads=1 faults=1 free=OK`, and the `paged-*.elf`
+fixture ran `PAGED OK` on repeated `exec`/`wait` cycles with 9 RX-page
+faults/loads per run and a clean arena after exit). Section 6.6.1 says what
+each change costs and what checks it.
 
 ### 6.6.1 Changing a value: what is safe, what is not
 
@@ -595,7 +601,7 @@ is tested with about 45 KB. Spend that margin with care.
 | `lib_window_base` | **no** | `0x11100000`, right above the app area's gap; configure refuses any other value |
 | `lib_window_kb` | yes, a multiple of 4 | the globals (`.data`, `.bss`) of all the libraries one app uses, after a 528-byte header (`lib_hdr_t`: their `__unix_sys`, constructor/destructor arrays and unwind ranges). Too small: `exec` fails with "loading its libraries: … too big for the slot …" (the library window of the app's process) |
 | `lib_area_kb` | yes, at most 4096 | must hold `max_procs × lib_window_kb`. Every KB comes off the PSRAM swap tier (`8 MB − 1 MB (L2 + app area) − lib_area_kb − psram_heap_root_kb − code_arena_kb − CODE_ARENA_META_KB`). The nominal swap string (`PSRAM_SWAP_MB_STR`) is generated by `cmake/os-config.cmake` from `TLB_PSRAM_SWAP_OFF` |
-| `code_arena_kb` | yes, default 0 | opt-in executable code arena after the PSRAM heap/library area; each 4 KB of arena costs 4 KB of PSRAM swap plus its metadata block (4 KB staging block + 16 bytes per page, rounded to 4 KB). Derived addresses are `CODE_ARENA_BASE`, `CODE_ARENA_STAGING_BASE`, `CODE_ARENA_DESC_BASE`. Physical placement and live-app admission are described in `code-vmem-smmu.md` §3.1.3/§3.1.3.1; the portable allocator/page state machine is in `tlb_smmu/code_vmem.c`, host-tested by `tests/code-vmem`. When enabled, the `codetest` shell command exercises a native page-in |
+| `code_arena_kb` | yes, default 0 | opt-in executable code arena after the PSRAM heap/library area; each 4 KB of arena costs 4 KB of PSRAM swap plus its metadata block (4 KB staging block + 16 bytes per page, rounded to 4 KB). Derived addresses are `CODE_ARENA_BASE`, `CODE_ARENA_STAGING_BASE`, `CODE_ARENA_DESC_BASE`. Physical placement and live-app admission are described in `code-vmem-smmu.md` §3.1.3/§3.1.3.1; the portable allocator/page state machine is in `tlb_smmu/code_vmem.c`, host-tested by `tests/code-vmem`. When enabled, the `codetest` shell command exercises a native page-in, and `UNIX_CODE_PAGED` native apps (page-separated layout, e.g. `tests/rp2350-unix-mixt/paged/`) execute from an arena span with PSRAM-backed page images. The general SCL three-way page sink, Flash backing, guest/multi-core forwarding and eviction are still pending |
 | `flash_base` | **no** | the hardware's XIP address |
 | `flash_mb` | only to match the chip | 16 MB on this board. `free` and the flash writer (steps 3–5) use it; a value bigger than the chip would write past it. The build does not know the chip |
 | `app_store_base`, `app_store_mb` | with care | must stay above the kernel image (the link checks it): the image ends at 2,165 KB (ARM, with the µOS++ export table) and 2,237 KB (RISC-V) with `--all` (58 apps and 34 libraries; `libc-riscv.lib` alone is 548 KB), and on the ARM root `rv_sup`'s flash part takes the 64 KB at `0x103F0000`, so the 4 MB base leaves room. The store is also the streaming target for code/exports and the source of library files; moving or shrinking it loses what is stored there: cached code is rebuilt at the next `exec`, data files are gone |
@@ -897,6 +903,28 @@ card:
 ./shell.sh --root arm --all --mux
 ```
 
+**Real paged native app fixture:** build the page-separated fixture and
+run it on each root (with `code_arena_kb = 512`):
+
+```sh
+make -C tests/rp2350-unix-mixt/paged all
+./shell.sh --root arm --apps "hello-arm" \
+  --app "$(pwd)/tests/rp2350-unix-mixt/paged/paged-arm.elf"
+./shell.sh --root riscv --apps "hello-riscv" \
+  --app "$(pwd)/tests/rp2350-unix-mixt/paged/paged-riscv.elf"
+```
+
+At the shell prompt, `exec paged-arm.elf` (or `paged-riscv.elf`), `wait`,
+and `free`. Expected: `PAGED OK`, then a `done [...] paged... (exit 0x0)`
+line; `free` shows the `Code Arena` line back at 0 KB used with
+`resident=0 stubbed=0` and its cumulative `faults`/`loads` increased by 9
+for that run (the eight `pageN` functions plus `app_entry`; the fixed
+`.rodata` pages stay resident). Repeating `exec`/`wait` reuses a fresh ASID,
+frees and reallocates the span each time, and works on either CPU core on
+ARM (UsageFault is enabled per core in `tlb_mpu_install`). Wait for
+`Interactive shell ready` before typing (or use `--test` first); the boot
+self-test drives the same UART.
+
 **Check the disabled default too:**
 
 ```sh
@@ -910,7 +938,7 @@ git checkout -- os_config.json   # restore code_arena_kb = 0
 
 ```sh
 make -C tests/code-vmem test
-# code-vmem host test: 106 checks, 0 failed
+# code-vmem host test: 117 checks, 0 failed
 
 make -C tests/rp2350-unix-mixt/host test
 # Host tests: 42 passed, 0 failed
@@ -1085,11 +1113,11 @@ patches/SCL-shared-new/     the SCL patches (reloc: load_no_init, module::used, 
 patches/elf32_read_parse-new/  the common-elf-reader patch (THM_JUMP24)
 tlb_smmu/                   libtlb_smmu (include/, src/, CMakeLists.txt) plus
                             code_vmem.c (portable executable-code arena core)
-tests/code-vmem/            host test of the code-arena core (make test, 106 checks)
+tests/code-vmem/            host test of the code-arena core (make test, 117 checks)
 tests/rp2350-unix-lite/     main.cpp (the OS, both roots), fat32, unix_abi.h, unix.ld,
                             libunix/, apps/ (app_elf.ld), apps_rv/, rv_sup/
 tests/rp2350-unix-mixt/     elf-app.mk, arm_sup/, shared/, solver/, shm_cpp/, calc/, oper/, tpc/, tpc-split/, cppdemo/, cppeh/,
-                            uosapi/, fmap/, insram/, big/, huge/, libs/,
+                            uosapi/, fmap/, insram/, big/, huge/, paged/ (UNIX_CODE_PAGED fixture), libs/,
                             root-rv/ (unix_rv.ld, include/),
                             mux.py, xfer.py, term.py, test-shell.py
 shell.sh                    build + flash + terminal / board tests
