@@ -544,11 +544,15 @@ string; each key has a `doc` line.
 Only the values above have been tested on the board, except `code_arena_kb`:
 its default `0` leaves the board-tested layout unchanged; a temporary 512 KB
 arena configuration was also built, flashed and tested on both roots on
-20 December 2026 (`--test` passed on both, `codetest` reported
+20 December 2026. Both roots passed the full `--test` suites (19/19 dynamic
+PTY/SHM and 46/46 shell tests); `codetest` reported
 `page-in=OK value=42 loads=1 faults=1 free=OK`, and the `paged-*.elf`
 fixture ran `PAGED OK` on repeated `exec`/`wait` cycles with 9 RX-page
-faults/loads per run and a clean arena after exit). Section 6.6.1 says what
-each change costs and what checks it.
+faults/loads per run and a clean arena after exit. RISC-V cold `--all` boot
+with the arena reported `320 pass / 0 fail / 4 skipped` (default 0:
+`319 pass / 0 fail / 4 skipped`); the first boot after a fresh image is slow
+while the flash cache fills. Section 6.6.1 says what each change costs and
+what checks it; exact commands and expected output are in §7.5.1.
 
 ### 6.6.1 Changing a value: what is safe, what is not
 
@@ -820,12 +824,12 @@ tests/rp2350-unix-mixt/mux.py --test /dev/ttyACM0
 tests/rp2350-unix-mixt/test-shell.py /dev/ttyACM0
 ```
 
-### 7.5.1 Testing the opt-in code-VMEM arena (`code_arena_kb`)
+### 7.5.1 Testing the opt-in code-VMEM arena and paged apps (`code_arena_kb`)
 
 The committed default is `code_arena_kb = 0` (off). To test the executable
-code arena on the board, temporarily set it to `512` (KB) in
-`os_config.json`, then build/flash/test both roots. Close any other program
-using the serial port first.
+code arena and the `UNIX_CODE_PAGED` paged-app path on the board, temporarily
+set it to `512` (KB) in `os_config.json`, then build/flash/test both roots.
+Close any other program using the serial port first.
 
 From the project folder:
 
@@ -842,11 +846,27 @@ open(p, "w").write(json.dumps(d, indent=2) + "\n")
 PY
 ```
 
+Check the value if unsure:
+
+```sh
+grep -A2 '"code_arena_kb"' os_config.json
+```
+
 This reserves the 512 KB arena plus its 4 KB staging block and descriptor
 metadata, so the PSRAM swap tier becomes **5.0 MB on ARM** and **6.0 MB on
 RISC-V** (instead of 5.5 / 6.5 MB at the default 0).
 
-**ARM root:**
+**Host tests (no board needed):**
+
+```sh
+make -C tests/code-vmem test
+# code-vmem host test: 117 checks, 0 failed
+
+make -C tests/rp2350-unix-mixt/host test
+# Host tests: 42 passed, 0 failed
+```
+
+**ARM root full board test:**
 
 ```sh
 ./shell.sh --root arm --test
@@ -855,38 +875,63 @@ RISC-V** (instead of 5.5 / 6.5 MB at the default 0).
 Expected at the end:
 
 ```text
+=== Dynamic PTY + Kill + SHM Test Summary: 19 pass / 0 fail ===
+RESULT: PASS
+...
 === Shell Test Summary: 46 pass / 0 fail ===
 RESULT: PASS
 ==> --test: both tests PASS
 ```
 
-With `code_arena_kb > 0`, the boot self-test also runs `codetest` as an
-extra check. Run the probe explicitly and check its output:
-
-```sh
-./shell.sh --cmd "codetest"
-# codetest: page-in=OK value=42 loads=1 faults=1 free=OK
-
-./shell.sh --cmd "free"
-# the Tiered Swap line should show: PSRAM 5.0 MB:
-```
-
-**RISC-V root:**
+**RISC-V root full board test:**
 
 ```sh
 ./shell.sh --root riscv --test
 ```
 
-Expected likewise `Shell Test Summary: 46 pass / 0 fail`,
-`RESULT: PASS`, `--test: both tests PASS`, then:
+Expected likewise `19 pass / 0 fail`, `46 pass / 0 fail`,
+`--test: both tests PASS`. With `code_arena_kb = 512`, the cold `--all`
+boot self-test on RISC-V reported:
+
+```text
+Totals: checks 320 pass / 0 fail / 4 skipped | SD 0 rd / 0 wr (0 err) | frames 86/86 free
+RESULT: PASS
+```
+
+(The committed default 0 reports `319 pass / 0 fail / 4 skipped`; the extra
+check at 512 is `codetest`. On ARM the `--all` self-test also passes; its
+512 KB build adds the same extra `codetest` check.)
+
+The RISC-V first boot after a fresh image is slow (about 1–2.5 minutes)
+because it fills the flash apps/libraries cache; later boots with the same
+build are fast. If `mux.py`/`test-shell.py` time out before the prompt
+appears, wait until the serial log shows:
+
+```text
+Interactive shell ready on UART0 (115200 8N1). Type 'help'.
+```
+
+Then attach and run the tests without reflashing:
+
+```sh
+./shell.sh --test        # no --root: attaches to the running board
+```
+
+Run a single probe or memory report:
 
 ```sh
 ./shell.sh --cmd "codetest"
 # codetest: page-in=OK value=42 loads=1 faults=1 free=OK
 
 ./shell.sh --cmd "free"
-# the Tiered Swap line should show: PSRAM 6.0 MB:
+# Code Arena : 512 KB ... (PSRAM ...: executable pages; resident=... stubbed=... faults=... loads=...)
+# Tiered Swap : ... (PSRAM 5.0 MB on ARM / 6.0 MB on RISC-V ...)
 ```
+
+`free` should show the arena at 512 KB with `faults`/`loads` increasing by
+one for the boot `codetest` probe. `codetest` allocates one arena page,
+installs a `return 42` function on first fetch through the real UsageFault /
+RISC-V illegal-instruction hook, and frees the span again.
 
 **Interactive check** (after a `--test` run the board is already at the
 shell prompt):
@@ -895,9 +940,9 @@ shell prompt):
 ./shell.sh --mux      # attach without rebuilding/flashing
 ```
 
-Then type `help` (lists `codetest`), `codetest`, and `free`. When
-reflashing directly with `--mux`, add `--all` so the test apps stay on the
-card:
+Then type `help` (lists `codetest`), `codetest`, and `free`. Type `exit`
+or `Ctrl-]` to leave the terminal. When reflashing directly with `--mux`,
+add `--all` so the test apps stay on the card:
 
 ```sh
 ./shell.sh --root arm --all --mux
@@ -908,41 +953,72 @@ run it on each root (with `code_arena_kb = 512`):
 
 ```sh
 make -C tests/rp2350-unix-mixt/paged all
+
 ./shell.sh --root arm --apps "hello-arm" \
   --app "$(pwd)/tests/rp2350-unix-mixt/paged/paged-arm.elf"
+
 ./shell.sh --root riscv --apps "hello-riscv" \
   --app "$(pwd)/tests/rp2350-unix-mixt/paged/paged-riscv.elf"
 ```
 
-At the shell prompt, `exec paged-arm.elf` (or `paged-riscv.elf`), `wait`,
-and `free`. Expected: `PAGED OK`, then a `done [...] paged... (exit 0x0)`
-line; `free` shows the `Code Arena` line back at 0 KB used with
-`resident=0 stubbed=0` and its cumulative `faults`/`loads` increased by 9
-for that run (the eight `pageN` functions plus `app_entry`; the fixed
-`.rodata` pages stay resident). Repeating `exec`/`wait` reuses a fresh ASID,
-frees and reallocates the span each time, and works on either CPU core on
-ARM (UsageFault is enabled per core in `tlb_mpu_install`). Wait for
-`Interactive shell ready` before typing (or use `--test` first); the boot
-self-test drives the same UART.
+Each command builds/flashes and opens the terminal; if it disconnects after
+`==> Disconnected.`, attach with `./shell.sh --mux`. At the shell prompt:
+
+```text
+rp2350-arm:/# exec paged-arm.elf
+rp2350-arm:/# wait
+PAGED OK
+  done   [pid=2 cpus=0   asid=5] 'paged-arm.elf'  (exit 0x0)
+rp2350-arm:/# free
+  Code Arena :  512 KB      0 KB     512 KB  (PSRAM 0x11280000: executable pages; resident=0 stubbed=0 faults=11 loads=11)
+```
+
+(Use `paged-riscv.elf` on the RISC-V root; its arena is at
+`0x11180000`.) Expected for each fresh run:
+
+- `PAGED OK` and `exit 0x0`;
+- `Code Arena` used `0 KB`, `resident=0 stubbed=0` after exit;
+- cumulative `faults` and `loads` each increase by **9** for that run — the
+  eight `pageN` functions plus `app_entry`; the fixed `.rodata` pages stay
+  resident and do not fault;
+- repeating `exec`/`wait` works with a fresh ASID, freeing and reallocating
+  the span each time. Runs may report `cpus=0` or `cpus=0+1` (the app can
+  migrate between cores; ARM UsageFault is enabled per core in
+  `tlb_mpu_install`).
+
+`paged-arm.elf`/`paged-riscv.elf` are single-module native fixtures with
+page-aligned functions and `.rodata` (nine RX pages: `page0`..`page7` plus
+`app_entry`). The paged loader in `main.cpp` links them for a code-arena
+span backed by the PSRAM app-area gap, installs fixed RO pages resident,
+keeps RX pages trap-stubbed, and frees the span/backing on exit. To keep the
+RISC-V 8 KB main/shell stack safe with `CODE_ARENA_PAGES > 0`, the paged
+path is a separate `noinline paged_load()` helper and `cache_build()` is
+`noinline` too. Other apps (libraries, guests and arbitrary layouts) still
+use the normal Flash/PSRAM/SRAM paths; general SCL page-aware loading,
+Flash backing and eviction remain pending (`code-vmem-smmu.md` §11).
 
 **Check the disabled default too:**
 
 ```sh
 git checkout -- os_config.json   # restore code_arena_kb = 0
-# rebuild/flash as desired, then:
+# rebuild/flash as desired (e.g. ./shell.sh --root arm --test), then:
 ./shell.sh --cmd "codetest"
 # codetest: code arena disabled (set code_arena_kb > 0 in os_config.json)
 ```
 
-**Host tests** (no board needed):
+To go back to the temporary 512 KB setting afterwards, rerun the Python
+snippet near the top of this section.
 
-```sh
-make -C tests/code-vmem test
-# code-vmem host test: 117 checks, 0 failed
-
-make -C tests/rp2350-unix-mixt/host test
-# Host tests: 42 passed, 0 failed
-```
+**What the 20 December 2026 board run covered** (temporary
+`code_arena_kb = 512`): both ARM and RISC-V full `--test` suites passed;
+both roots ran `codetest` and repeated `paged-*.elf` cycles (`PAGED OK`,
+9 faults/loads per run, clean arena after exit); the RISC-V `--all` cold
+boot self-test passed (`320 pass / 0 fail / 4 skipped`); two issues found
+during the run were fixed and retested — per-core ARM
+`SHCSR.USGFAULTENA` (bit 18) in `tlb_mpu_install`, and the RISC-V shell
+stack overflow from the compiled-in paged loader (now off `proc_spawn` and
+`cache_build` kept out of line). Both presets also build cleanly with the
+committed default `code_arena_kb = 0`.
 
 ## 7.6 Files without reflashing
 

@@ -36,6 +36,12 @@ host test outside this gate:
 make -C tests/code-vmem test   # 117 checks, 0 failed
 ```
 
+The `UNIX_CODE_PAGED` fixture (`tests/rp2350-unix-mixt/paged/`) is a
+target/board-only loader test (like `insram` for SRAM code); build it with
+`make -C tests/rp2350-unix-mixt/paged all` and run it on the board with the
+`code_arena_kb > 0` configuration as described in the top-level `README.md`
+§7.5.1. It is not part of this host portability gate.
+
 `host/unix_host.h` maps libunix on Linux:
 
 - `mmap` ignores `MAP_FIXED` as a hint and adds `MAP_PRIVATE` when an app
