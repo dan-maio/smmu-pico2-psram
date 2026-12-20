@@ -27,7 +27,7 @@ planning paragraphs:
 | PSRAM app area, flash writer, code cache, data files, store, libraries, µOS++ API | `docs/psram_flash_apps_design.md` (read *as implemented* notes in §9; intro is historical) |
 | Dynamic memory/counts analysis and what is actually implemented | `docs/dynamic_design.md` (only `*Implemented...*` paragraphs apply; most of §5 is still design) |
 | Shared-code/PIC feasibility and two-version strategy | `PIC.md` |
-| Code-VMEM analysis/design + implementation status | `code-vmem-smmu.md` (root analysis/design; §11 current status: portable core + 164-check host test, `code_arena_kb`, `codetest`/`code`, Flash-backed persistent native/guest paged apps with CRC manifests, LRU eviction/refill, `RV_RPC_CODE_FAULT`; §3.1.3.1 dynamic process admission implemented up to `MAX_PROC_SLOTS = 16`) |
+| Code-VMEM analysis/design + implementation status | `code-vmem-smmu.md` (root analysis/design; §11 current status: portable core + 191-check host test, `code_arena_kb`, `codetest`/`code`, Flash-backed persistent native/guest paged apps with CRC manifests, LRU eviction/refill, `RV_RPC_CODE_FAULT`; §3.1.3.1 dynamic process admission implemented up to `MAX_PROC_SLOTS = 16`) |
 | Full OS shell, SMMU, guest switch, OpenOCD, app-writing handbook | `docs/TLB-SMMU-MIXT.md` |
 | High-level overview/memory/performance/counts | `docs/ABSTRACT.md`, `docs/ABSTRACT_explained.md`, `example.md`, `execution_steps.md` |
 | Host Linux gate | `tests/rp2350-unix-mixt/host/README.md`, `host/unix_host.h` |
@@ -183,7 +183,7 @@ maps and `main.cpp` before updating docs.
   - code-VMEM slices 1–6 (`CODE_ARENA_PAGES > 0`): portable core
     `tlb_smmu/code_vmem.c` (not under `src`) + header
     `tlb_smmu/include/tlb_smmu/code_vmem.h`, host test `tests/code-vmem`
-    (`make -C tests/code-vmem test`, 164 checks incl. fixed-base spans,
+    (`make -C tests/code-vmem test`, 191 checks incl. fixed-base spans,
     LRU/pin/can_evict/BUSY, mixed ISA and CRC), runtime manager/callbacks
     (Flash XIP → SRAM `s_code_stage` → cached PSRAM arena + cache
     maintenance), ARM `tlb_usagefault_hook` (`USGFAULTENA` enabled per core
@@ -191,7 +191,7 @@ maps and `main.cpp` before updating docs.
     `codetest`/`code [info|stats|limit|evict|reset]`, BUSY retry/timing/
     failure diagnostics, and Flash-backed persistent `UNIX_CODE_PAGED`
     native/guest path/fixtures (`tests/rp2350-unix-mixt/paged/`: `paged.c`
-    and normal libunix `paged_main.c`; `dyn-share-objhdr-v4`, per-page
+    and normal libunix `paged_main.c`; `dyn-share-objhdr-v5`, per-page
     CRC-32 manifests verified on page-in and `flash check`, fixed/exec
     sections in any order via `fixed_map`, cached `code_base`, fixed RO
     pinned, RX page-in through SRAM staging, LRU eviction/refill,
@@ -307,7 +307,7 @@ cmake --preset riscv && cmake --build --preset riscv -j4
 # host-Linux portability gate (apps, libraries, fixtures, solvers, shm_cpp)
 make -C tests/rp2350-unix-mixt/host test
 
-# portable code-VMEM core host test (164 checks)
+# portable code-VMEM core host test (191 checks)
 make -C tests/code-vmem test
 
 # build+flash+run everything on board (user runs hardware unless authorized)

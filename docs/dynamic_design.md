@@ -226,7 +226,7 @@ runtime resources (descriptor, SRAM pool blocks, TLB space/thread bind,
 library window, guest task, code-arena span) and releases partial
 allocations on failure; `--all` self-tests now spawn 12 concurrent `case`
 apps on both roots. The same branch adds the complete code-VMEM slices
-(164-check host core, Flash-backed persistent `UNIX_CODE_PAGED` native and
+(191-check host core, Flash-backed persistent `UNIX_CODE_PAGED` native and
 guest path with CRC manifests, LRU eviction/refill, `RV_RPC_CODE_FAULT`,
 diagnostics; see `code-vmem-smmu.md` §11). The remaining dynamic items
 (unified elastic SRAM/PSRAM managers, PTY/ASID counts, persisted learned

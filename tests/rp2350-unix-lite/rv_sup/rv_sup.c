@@ -57,7 +57,21 @@ rv_rpc (uint32_t op, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3,
    * Failing the call here would fail the trapped access and kill the app.
    * (When Core 0 takes Core 1 back for good, it resets it.) */
   while (b->rpc_ack_seq != seq)
-    ;
+    {
+      /* A flash write on Core 0 parks Core 1 while XIP is off. If the RPC
+       * itself needs that write (overlay_load, flash put), this task is
+       * waiting inside the supervisor's SRAM loop, not in rv_sup_main: park
+       * here until Core 0 clears the request, then resume waiting for ack. */
+      if (b->sup_halt_req)
+        {
+          __asm__ volatile ("fence w,w" ::: "memory");
+          b->sup_halted = 1u;
+          while (b->sup_halt_req)
+            __asm__ volatile ("fence w,w" ::: "memory");
+          b->sup_halted = 0u;
+          __asm__ volatile ("fence w,w" ::: "memory");
+        }
+    }
   __asm__ volatile ("fence r,r" ::: "memory");
   if (out_val)
     *out_val = b->rpc_out;
@@ -579,6 +593,17 @@ rv_sys_flash_mmap_rw (const char* name, uint32_t* size)
   return rv_sys_flash_mmap_w (name, size, 1u);
 }
 
+static void*
+rv_sys_overlay_load (const char* name)
+{
+  uint32_t out = 0u;
+  if (name == 0 || rv_rpc (RV_RPC_OVERLAY_LOAD, (uint32_t)(uintptr_t)name,
+                           0u, 0u, 0u, &out)
+                       != 0)
+    return 0;
+  return (void*)(uintptr_t)out;
+}
+
 const unix_api_t g_rv_api = {
   rv_sys_puts,          rv_sys_put_hex,       rv_sys_put_dec,
   rv_sys_mmap,          rv_sys_munmap,        rv_sys_mprotect,
@@ -589,7 +614,8 @@ const unix_api_t g_rv_api = {
   rv_sys_should_stop,   rv_sys_shm_open,      rv_sys_shm_close,
   rv_sys_shm_unlink,    rv_sys_getc,          rv_sys_getc_nonblock,
   rv_sys_atomic_add,    rv_sys_vread,         rv_sys_vwrite,
-  rv_sys_flash_map,   rv_sys_flash_mmap, rv_sys_flash_mmap_rw
+  rv_sys_flash_map,     rv_sys_flash_mmap,    rv_sys_flash_mmap_rw,
+  rv_sys_overlay_load
 };
 
 /* Called from rv_task_trampoline when a RISC-V PIC app returns! */

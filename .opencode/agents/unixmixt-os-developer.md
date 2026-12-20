@@ -47,9 +47,9 @@ historical design notes:
   flavor on top of legacy per-slot `-fno-pic` units.
 - `code-vmem-smmu.md` — root analysis/design for code-VMEM demand-paged
   executable code; §3.1.3.1 and §11 record the implemented slices (portable
-  core, host test 164 checks, opt-in `code_arena_kb`, runtime
+  core, host test 191 checks, opt-in `code_arena_kb`, runtime
   hooks/`codetest`/`code`, Flash-backed persistent `UNIX_CODE_PAGED`
-  native/guest path/fixtures with `dyn-share-objhdr-v4` per-page CRC
+  native/guest path/fixtures with `dyn-share-objhdr-v5` per-page CRC
   manifests, SRAM staging, cached `code_base` reuse, LRU eviction/refill,
   `RV_RPC_CODE_FAULT`, PSRAM `Cache Data` globals, old `paged_load` fallback;
   dynamic OS-decided process admission). Remaining future work: general
@@ -146,7 +146,7 @@ historical design notes:
 - **Code-VMEM (slices 1–6 implemented):** portable core
   `tlb_smmu/code_vmem.c` (not under `tlb_smmu/src`) +
   `tlb_smmu/include/tlb_smmu/code_vmem.h`; host test `tests/code-vmem`
-  (`make -C tests/code-vmem test`, 164 checks; allocation, trap stubs,
+  (`make -C tests/code-vmem test`, 191 checks; allocation, trap stubs,
   fault state machine, BUSY, LRU eviction/pin/can_evict, mixed ISA, CRC).
   Runtime manager/callbacks, ARM UsageFault hook `tlb_usagefault_hook`,
   RISC-V hook `tlb_code_fault_rv` (called from
@@ -157,7 +157,7 @@ historical design notes:
   4 KB SRAM (`s_code_stage`), the shared SRAM arena shrinks by 4 KB
   (384 KB/96 frames ARM, 340 KB/85 RISC-V at 512 KB arena; default 0 stays
   388/344), and `UNIX_CODE_PAGED` native/guest apps persist page images in
-  Flash `FK_APP` extents (`paged=1`, store format `dyn-share-objhdr-v4`,
+  Flash `FK_APP` extents (`paged=1`, store format `dyn-share-objhdr-v5`,
   per-page CRC-32 manifest verified on each page-in and `flash check`) with
   PSRAM `Cache Data` globals, cached `code_base` reuse via
   `code_vmem_alloc_span_at`, fixed RO pages resident/pinned, RX pages

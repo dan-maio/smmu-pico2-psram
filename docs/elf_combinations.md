@@ -7,7 +7,7 @@ the same or the other ISA. It describes the current tree (branch
 `new_app.md`. For the C++ design, see `cpp_apps_design.md`.
 
 The tree also carries the full code-VMEM implementation slices: the portable
-`tlb_smmu/code_vmem.c` core, host test `tests/code-vmem/` (164 checks), the
+`tlb_smmu/code_vmem.c` core, host test `tests/code-vmem/` (191 checks), the
 opt-in `code_arena_kb` PSRAM setting (default `0`, off), runtime hooks,
 `codetest` and `code [info|stats|limit|evict|reset]` when
 `CODE_ARENA_PAGES > 0`, and the Flash-backed persistent `UNIX_CODE_PAGED`

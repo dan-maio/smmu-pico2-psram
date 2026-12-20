@@ -30,7 +30,7 @@ via `docs/build-pdf.sh`):
 | `docs/libraries.md` | `.lib` build/rules, shared units, flash store, newlib, PSRAM, fixtures/tests |
 | `docs/dynamic_design.md` | Dynamic SRAM/PSRAM/count analysis; paragraphs marked *Implemented/implemented* reflect current code (including dynamic process admission §5.3, descriptors/windows/guest tasks); §10.5 has latest implemented sizes/learning/arena/guest growth |
 | `PIC.md` | Shared-library PIC/GOT/PLT/`scl::static` analysis and ARM/RISC-V two-version strategies |
-| `code-vmem-smmu.md` | Root analysis/design for code-VMEM demand-paged executable code; §11 implementation status (portable core, 164-check host test, opt-in `code_arena_kb`/metadata/swap shift, runtime hooks + `codetest`/`code`, Flash-backed native/guest `UNIX_CODE_PAGED` with CRC manifests, LRU eviction/refill, `RV_RPC_CODE_FAULT`; §3.1.3.1 dynamic process admission implemented up to `MAX_PROC_SLOTS = 16`) |
+| `code-vmem-smmu.md` | Root analysis/design for code-VMEM demand-paged executable code; §11 implementation status (portable core, 191-check host test, opt-in `code_arena_kb`/metadata/swap shift, runtime hooks + `codetest`/`code`, Flash-backed native/guest `UNIX_CODE_PAGED` with CRC manifests, LRU eviction/refill, `RV_RPC_CODE_FAULT`; §3.1.3.1 dynamic process admission implemented up to `MAX_PROC_SLOTS = 16`) |
 | `example.md`, `execution_steps.md` | Worked examples, memory/address explanations, build/flash/setup steps |
 | `tests/rp2350-unix-mixt/host/README.md` | Host portability gate and shim rules |
 | `tests/rp2350-unix-mixt/shm_cpp/README.md` | C++ SHM pair example |
@@ -101,7 +101,7 @@ headers, `main.cpp`) before copying them.
      Always record actual board output.
    - Host gate currently 42 checks (includes the `huge` fixture); the
      portable code-VMEM core host test is `make -C tests/code-vmem test`
-     (164 checks). Run and report actual summary lines.
+     (191 checks). Run and report actual summary lines.
    - `test-shell.py` covers shell/FAT32, apps, `shm_cpp` pair, shared
      libraries, paged fixtures + LRU limit + paged-kill checks (52/52 with
      paged fixtures); `--mat` adds 3 long solvers; exact count printed in
@@ -155,7 +155,7 @@ headers, `main.cpp`) before copying them.
 ```sh
 make -C tests/rp2350-unix-mixt/host          # build apps, .so fixtures, test apps
 make -C tests/rp2350-unix-mixt/host test     # run full gate
-make -C tests/code-vmem test                 # portable code-VMEM core, 164 checks
+make -C tests/code-vmem test                 # portable code-VMEM core, 191 checks
 ```
 - `host/unix_host.h` maps libunix: guard `#ifdef __linux__` →
   `host/unix_host.h`, `#else` → `unix.h`; host shim provides pthreads,

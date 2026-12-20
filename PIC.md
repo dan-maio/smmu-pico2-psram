@@ -144,7 +144,7 @@ as a file, about 122 KB of code and about 5 KB of globals.)
 | `max_procs` | 0 (optional cap) | OS-decided dynamic process admission up to `MAX_PROC_SLOTS = 16`; descriptors allocated from the SRAM pool, optional `max_procs` cap accepted 0..16 (`code-vmem-smmu.md` §3.1.3.1/§11, implemented) |
 | `lib_window_kb` | 64 KB per process | Process GOT and data must fit after the 528-byte header |
 | `lib_area_kb` | 512 KB | 8 × 64 KB runtime window pool by default; additional PSRAM after the windows/heap (opt-in `code_arena_kb > 0` plus reserved 4 KB PSRAM staging slot and 16-byte/page descriptor metadata; active staging is 4 KB SRAM) shifts `TLB_PSRAM_SWAP_OFF` down, while default `code_arena_kb = 0` leaves the 5.5/6.5 MB nominal swap tier unchanged |
-| `code_arena_kb` | 0 | Opt-in executable code arena after the heap/library area; default off. `cmake/os-config.cmake` validates multiple of 4, 0–4096 KB, ≤65535 pages, and `lib_area_kb + psram_heap_kb + code_arena_kb + CODE_ARENA_META_KB ≤ 4096`; portable core is `tlb_smmu/code_vmem.c`, host-tested by `tests/code-vmem` (164 checks) |
+| `code_arena_kb` | 0 | Opt-in executable code arena after the heap/library area; default off. `cmake/os-config.cmake` validates multiple of 4, 0–4096 KB, ≤65535 pages, and `lib_area_kb + psram_heap_kb + code_arena_kb + CODE_ARENA_META_KB ≤ 4096`; portable core is `tlb_smmu/code_vmem.c`, host-tested by `tests/code-vmem` (191 checks) |
 | library files looked at | dynamic per ISA | Root `*-arm.lib`/`*-riscv.lib` files are listed into the workspace; no fixed 24-file cap |
 | libraries merged per app | 15 (`kMaxLibs` 16 incl. app) | One `scl::reloc` module set |
 | `kMaxLibs` / `MAX_SET` | 16 | A single app links at most this many library modules |
@@ -213,7 +213,7 @@ library windows or PIC.
   and the `UNIX_CODE_PAGED` native/guest path/fixtures in
   `tests/rp2350-unix-mixt/paged/`: `paged.c` and normal libunix
   `paged_main.c`, first `exec` stream-links into an `FK_APP` Flash extent
-  (`dyn-share-objhdr-v4`, per-page CRC manifests verified on page-in and
+  (`dyn-share-objhdr-v5`, per-page CRC manifests verified on page-in and
   `flash check`), later runs reuse the cached arena `code_base` span, globals
   in PSRAM `Cache Data`, SRAM-staged Flash page-ins, fixed RO pages
   resident/pinned, LRU eviction/refill with `can_evict`, BUSY retry, guest
@@ -1808,7 +1808,7 @@ The technique above is implemented in this copy
 **Also in this branch (separate from shared-library PIC):** the code-VMEM
 slices 1–6 provide the portable executable-arena core
 (`tlb_smmu/code_vmem.c`, header `tlb_smmu/include/tlb_smmu/code_vmem.h`,
-host test `tests/code-vmem` with 164 checks covering allocator, fault state
+host test `tests/code-vmem` with 191 checks covering allocator, fault state
 machine, BUSY, LRU eviction/pin/can_evict, mixed ISA and CRC),
 `code_arena_kb` layout (default `0`), OS callbacks/hooks, `codetest` and
 `code [info|stats|limit|evict|reset]`, and the Flash-backed persistent

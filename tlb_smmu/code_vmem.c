@@ -325,6 +325,47 @@ code_vmem_mark_resident (code_vmem_t* vm, uint16_t owner,
 }
 
 int
+code_vmem_remap_pages (code_vmem_t* vm, uint16_t owner,
+                       uint32_t first_span_page, uint32_t slot_pages,
+                       uint32_t used_pages, uint32_t backing_base, uint8_t isa)
+{
+  if (!vm_ok (vm) || owner == 0u || slot_pages == 0u
+      || used_pages > slot_pages
+      || (isa != CODE_VMEM_ISA_ARM && isa != CODE_VMEM_ISA_RISCV))
+    return CODE_VMEM_E_INVAL;
+  uint32_t first = 0u;
+  uint32_t count = 0u;
+  const int rc   = span_lookup (vm, owner, &first, &count);
+  if (rc != CODE_VMEM_OK)
+    return rc;
+  if (first_span_page >= count || slot_pages > count - first_span_page)
+    return CODE_VMEM_E_INVAL;
+  for (uint32_t j = 0u; j < slot_pages; ++j)
+    if (vm->pages[first + first_span_page + j].state == CODE_PAGE_LOADING)
+      return CODE_VMEM_E_BUSY;
+
+  /* Stub the old image before changing descriptors, so a failure cannot
+   * leave executable bytes where the page table now says STUBBED. */
+  for (uint32_t j = 0u; j < slot_pages; ++j)
+    {
+      const int wr = write_stub_page (vm, first + first_span_page + j, isa);
+      if (wr != CODE_VMEM_OK)
+        return wr;
+    }
+  for (uint32_t j = 0u; j < slot_pages; ++j)
+    {
+      code_page_t* p = &vm->pages[first + first_span_page + j];
+      p->backing_ref = (j < used_pages) ? backing_base + j : 0u;
+      p->flags       = 0u;
+      p->last_used   = 0u;
+      p->isa         = isa;
+      p->reserved    = 0u;
+      set_state (vm, p, CODE_PAGE_STUBBED);
+    }
+  return CODE_VMEM_OK;
+}
+
+int
 code_vmem_set_pinned (code_vmem_t* vm, uint16_t owner, uint32_t span_page,
                       int pinned)
 {

@@ -17,8 +17,10 @@
  *     (install_page).  verify_page is optional (e.g. read-back/CRC check).
  *
  * This matches the upstream psram-exec recipe (SRAM staging -> cached PSRAM
- * -> XIP cache clean + invalidate -> dsb/isb or fence.i).  The actual cache
- * maintenance lives in the port/OS callbacks so this core is host-testable.
+ * -> XIP cache clean + invalidate -> dsb/isb or fence.i).  On the no-PSRAM
+ * Pico 2/WeAct port the executable arena is carved from SRAM, so install_page
+ * only copies and synchronises instruction fetch. The actual cache/maintenance
+ * lives in the port/OS callbacks so this core is host-testable.
  */
 #ifndef TLB_SMMU_CODE_VMEM_H
 #define TLB_SMMU_CODE_VMEM_H
@@ -50,6 +52,7 @@ extern "C"
 #define CODE_VMEM_E_NOTFOUND (-4)
 #define CODE_VMEM_E_IO      (-5)
 #define CODE_VMEM_E_VERIFY  (-6)
+#define CODE_VMEM_E_BUSY    (-7)
 
 typedef enum
 {
@@ -72,8 +75,9 @@ typedef enum
   CODE_FAULT_INVAL          /* invalid arguments/state */
 } code_fault_result_t;
 
-/* One 12-byte descriptor per arena page (keep <= 16 bytes: the layout
- * generator reserves 16 bytes per page in the PSRAM metadata region). */
+/* One 12-byte descriptor per arena page (keep <= 16 bytes: metadata is
+ * 16 bytes/page when reserved in PSRAM, or a static descriptor array in the
+ * no-PSRAM SRAM-arena port). */
 typedef struct
 {
   uint32_t backing_ref; /* opaque page reference passed to read_page() */
@@ -192,6 +196,22 @@ int code_vmem_alloc_span_at_isa (code_vmem_t* vm, uint16_t owner,
  * The page must be STUBBED in owner's span and is not read from backing. */
 int code_vmem_mark_resident (code_vmem_t* vm, uint16_t owner,
                              uint32_t span_page);
+
+/* Explicit overlay / multi-image support (Level 2A): remap a fixed page
+ * window inside an existing owner's span to a new backing image. Pages
+ * [first_span_page, first_span_page + slot_pages) are overwritten with
+ * trap stubs (discarding the previous image, including any RESIDENT or
+ * PINNED fixed pages), their descriptors keep owner/span_page and are
+ * rewritten as STUBBED with isa and backing_ref = backing_base + local page
+ * for the first used_pages pages. The remaining slot pages stay stubbed
+ * with backing_ref = 0. The caller installs the new image's fixed pages and
+ * calls code_vmem_mark_resident() for them; executable pages fault in from
+ * the new backing on first fetch. The app must not execute from the window
+ * while this runs. */
+int code_vmem_remap_pages (code_vmem_t* vm, uint16_t owner,
+                           uint32_t first_span_page, uint32_t slot_pages,
+                           uint32_t used_pages, uint32_t backing_base,
+                           uint8_t isa);
 
 /* Pin/unpin a page against LRU eviction (mark_resident pins by default). */
 int code_vmem_set_pinned (code_vmem_t* vm, uint16_t owner, uint32_t span_page,

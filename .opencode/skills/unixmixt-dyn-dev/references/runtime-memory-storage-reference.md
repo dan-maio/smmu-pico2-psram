@@ -148,7 +148,7 @@ default `code_arena_kb = 0` keeps the baseline map below unchanged.
     instance loads from PSRAM app area; cached app globals single block
     in PSRAM `Cache Data`;
   - paged `FK_APP` entries (`flash_obj_hdr.paged = 1`, store format
-    `dyn-share-objhdr-v4`) keep linked page images at `code_off`, the
+    `dyn-share-objhdr-v5`) keep linked page images at `code_off`, the
     initial globals image at `data_off`, and a per-page CRC-32 manifest at
     `page_crc_off`/`page_crc_count`; `code_base`/`rx_pages`/`span_pages`
     describe the arena span; later runs reuse that span via
@@ -208,7 +208,7 @@ From `docs/dynamic_design.md` and code annotations:
   via `RV_RPC_HEAP_GROW`.
 - **Code-VMEM (opt-in slice):** portable core `tlb_smmu/code_vmem.c` (not
   `tlb_smmu/src/code_vmem.c`) + `tlb_smmu/include/tlb_smmu/code_vmem.h`;
-  host test `tests/code-vmem` (`make -C tests/code-vmem test`, 164 checks).
+  host test `tests/code-vmem` (`make -C tests/code-vmem test`, 191 checks).
   Compiled into the kernel only when `CODE_ARENA_PAGES > 0`: code-VMEM
   manager/callbacks, ARM UsageFault hook `tlb_usagefault_hook` (per-core
   `USGFAULTENA` enabled in `tlb_mpu_install`), RISC-V hook
@@ -217,7 +217,7 @@ From `docs/dynamic_design.md` and code annotations:
   Flash-backed persistent `UNIX_CODE_PAGED` native/guest path and fixtures
   (`tests/rp2350-unix-mixt/paged/`: page-separated `paged.c` and normal
   libunix `paged_main.c`; first `exec` stream-links directly into an `FK_APP`
-  Flash extent with `paged=1`, store format `dyn-share-objhdr-v4` and a
+  Flash extent with `paged=1`, store format `dyn-share-objhdr-v5` and a
   per-page CRC-32 manifest verified on every page-in and `flash check`;
   later runs reuse cached `code_base` via `code_vmem_alloc_span_at`; fixed
   RO pages resident/pinned, RX pages trap-stub and page in from Flash
@@ -339,7 +339,7 @@ From `help` in `main.cpp`:
   app/library/host-shim change.
 - **Code-VMEM core host test:** `make -C tests/code-vmem test` builds/runs
   `tests/code-vmem/test_code_vmem.c` against `tlb_smmu/code_vmem.c`
-  (164 checks: init, trap stubs, fault/page-in transitions, multi-app
+  (191 checks: init, trap stubs, fault/page-in transitions, multi-app
   spans/fragmentation, fixed-base `code_vmem_alloc_span_at`, failures,
   busy/reentrancy, resident marking, LRU eviction/pin/can_evict,
   mixed-ISA spans and CRC-32 vectors). Does not cover

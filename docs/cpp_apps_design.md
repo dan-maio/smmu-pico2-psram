@@ -16,7 +16,7 @@ memory it costs. How to write and build an app step by step is in
 
 The current tree (`micro-os-tlb-smmu-code-reloc-dyn`) also carries the
 code-VMEM implementation: portable `tlb_smmu/code_vmem.c` core, host test
-`tests/code-vmem/` (164 checks), `code_arena_kb` in `os_config.json`
+`tests/code-vmem/` (191 checks), `code_arena_kb` in `os_config.json`
 (default `0`, off), runtime hooks, `codetest` and `code` (when
 `CODE_ARENA_PAGES > 0`) and the Flash-backed persistent `UNIX_CODE_PAGED`
 path for native and guest apps (`tests/rp2350-unix-mixt/paged/`:

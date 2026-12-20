@@ -14,7 +14,7 @@ This tree (`micro-os-tlb-smmu-code-reloc-dyn`, branch
 | Libraries + library test apps | `tests/rp2350-unix-mixt/libs/Makefile` | local `*-arm.lib`, `*-riscv.lib`, test `*.elf`; added by `shell.sh --all` via `EXTRA_APPS` |
 | Guest supervisors | `cmake/guest-apps.cmake` `sup_bin()` | `rv_sup.bin`/`rv_sup_xip.bin` (ARM root), `arm_sup.bin` (RV root) |
 | Host-Linux gate | `tests/rp2350-unix-mixt/host/Makefile` | `build/host/{bin,lib,obj,run}`; Linux binaries + `.so` fixtures |
-| Code-VMEM core host test | `tests/code-vmem/Makefile` | `build/code-vmem-host/test_code_vmem`; `make -C tests/code-vmem test` (164 checks incl. fixed spans, LRU/pin/can_evict, mixed ISA, CRC); core is `tlb_smmu/code_vmem.c` + `tlb_smmu/include/tlb_smmu/code_vmem.h` |
+| Code-VMEM core host test | `tests/code-vmem/Makefile` | `build/code-vmem-host/test_code_vmem`; `make -C tests/code-vmem test` (191 checks incl. fixed spans, LRU/pin/can_evict, mixed ISA, CRC); core is `tlb_smmu/code_vmem.c` + `tlb_smmu/include/tlb_smmu/code_vmem.h` |
 
 ## 1. Adding a built-in app
 

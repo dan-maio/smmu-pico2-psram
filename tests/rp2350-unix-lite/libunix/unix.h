@@ -117,6 +117,11 @@ int      sys_vwrite (void* va, const void* src, uint32_t len);
 const void* sys_flash_map (const char* name, uint32_t* size);
 void*       sys_flash_mmap (const char* name, uint32_t* size);
 void*       sys_flash_mmap_rw (const char* name, uint32_t* size); /* copy-on-write */
+/* Code-VMEM overlay (UNIX_CODE_PAGED app with .overlay_pages): replace the
+ * app's overlay window with overlay ELF NAME and return its entry point, or
+ * NULL on error. The returned entry has the overlay_entry/app_entry ABI
+ * (const unix_api_t*, uint32_t); old overlay pointers become invalid. */
+void*       sys_overlay_load (const char* name);
 
 #ifdef __cplusplus
 }

@@ -75,7 +75,7 @@ unless a step says otherwise.
 
 This tree (`micro-os-tlb-smmu-code-reloc-dyn`) also implements the
 code-VMEM arena: the portable `tlb_smmu/code_vmem.c` core, host test
-`tests/code-vmem/` (164 checks), `code_arena_kb` in `os_config.json`
+`tests/code-vmem/` (191 checks), `code_arena_kb` in `os_config.json`
 (default `0`, off), runtime code-manager hooks, `codetest` and `code`
 (available only when `CODE_ARENA_PAGES > 0`; otherwise they print disabled
 messages), and the `UNIX_CODE_PAGED` native/guest path/fixtures
@@ -1160,7 +1160,7 @@ executable and fixed non-writable sections in any order; fixed pages stay
 resident/pinned, a page shared by executable and fixed bytes stays
 resident, and every retained function still must not cross a page. The
 first `exec` stream-links the linked page images directly into a persistent
-`FK_APP` Flash extent (`dyn-share-objhdr-v4`) with a per-page CRC-32
+`FK_APP` Flash extent (`dyn-share-objhdr-v5`) with a per-page CRC-32
 manifest (verified on every page-in and by `flash check`) and stores the
 initial globals in a persistent PSRAM `Cache Data` block; later runs reuse
 the cached arena `code_base` span. RX `.text` pages are trap-stubbed and

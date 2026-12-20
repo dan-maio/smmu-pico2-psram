@@ -957,7 +957,7 @@ and generates `build/<root>/gen/os_config.h`:
 | `app_area_base` / `app_area_kb` | `0x11080000` / 512 | PSRAM app area: 256 KB fallback RAM code/temp workspace + 256 KB Cache Data; min 320 KB. Cached code streams to flash. |
 | `lib_window_base` / `lib_window_kb` / `lib_area_kb` | `0x11100000` / 64 / 512 | PSRAM library-window pool: runtime bitmap of `lib_area_kb / lib_window_kb` = 8 windows of 64 KB by default, allocated only for `.lib`-using processes and freed at exit. |
 | `psram_heap_kb` | 1024 | ARM PSRAM heap area (RISC-V keeps it as swap); default swap numbers assume `code_arena_kb = 0`. |
-| `code_arena_kb` | 0 | opt-in executable code arena after heap/library area; derived `CODE_ARENA_BASE/PAGES/META_KB/STAGING_BASE/DESC_BASE`; non-zero arena + metadata reduces PSRAM swap and shifts generated `PSRAM_SWAP_MB_STR`, and the 4 KB SRAM `s_code_stage` shrinks the SRAM arena. Enables `UNIX_CODE_PAGED` native/guest apps (`dyn-share-objhdr-v4` per-page CRC manifests, LRU eviction/refill, `RV_RPC_CODE_FAULT`) and `codetest`/`code [info|stats|limit|evict|reset]`. |
+| `code_arena_kb` | 0 | opt-in executable code arena after heap/library area; derived `CODE_ARENA_BASE/PAGES/META_KB/STAGING_BASE/DESC_BASE`; non-zero arena + metadata reduces PSRAM swap and shifts generated `PSRAM_SWAP_MB_STR`, and the 4 KB SRAM `s_code_stage` shrinks the SRAM arena. Enables `UNIX_CODE_PAGED` native/guest apps (`dyn-share-objhdr-v5` per-page CRC manifests, LRU eviction/refill, `RV_RPC_CODE_FAULT`) and `codetest`/`code [info|stats|limit|evict|reset]`. |
 | `flash_base` / `flash_mb` | `0x10000000` / 16 | flash geometry. |
 | `app_store_base` / `app_store_mb` | `0x10400000` / 12 | flash app store (directory + extents + scratch). |
 
@@ -993,7 +993,7 @@ tasks (default 6, max 11) and 64 TLB thread binds.
 | Topic | File |
 |---|---|
 | Core MMU, soft-TLB, 2-level walk, Clock-LRU, swap allocator | `tlb_smmu/src/tlb_core.c` |
-| Portable code-VMEM arena core (span alloc/trap stubs/page-in state/BUSY/LRU eviction/pinning/CRC-32) | `tlb_smmu/code_vmem.c`, `tlb_smmu/include/tlb_smmu/code_vmem.h`; test `tests/code-vmem/` (164 checks); runtime hooks, `UNIX_CODE_PAGED` path, `codetest`/`code` and dynamic admission in `tests/rp2350-unix-lite/main.cpp`; fixtures `tests/rp2350-unix-mixt/paged/` (`paged.c`, normal libunix `paged_main.c`, native and guest) |
+| Portable code-VMEM arena core (span alloc/trap stubs/page-in state/BUSY/LRU eviction/pinning/CRC-32) | `tlb_smmu/code_vmem.c`, `tlb_smmu/include/tlb_smmu/code_vmem.h`; test `tests/code-vmem/` (191 checks); runtime hooks, `UNIX_CODE_PAGED` path, `codetest`/`code` and dynamic admission in `tests/rp2350-unix-lite/main.cpp`; fixtures `tests/rp2350-unix-mixt/paged/` (`paged.c`, normal libunix `paged_main.c`, native and guest) |
 | Fault decode/emulation (Arm/RISC-V) | `tlb_smmu/src/tlb_emulate.c`, `tlb_emulate_rv.c`, `tlb_fault_m33.S`, `tlb_pmp_rv.c` |
 | VMA API (`mmap`, `munmap`, `mprotect`, `madvise`, `vmalloc`) | `tlb_smmu/src/tlb_vma.c`, `include/tlb_smmu/posix.h` |
 | Shared memory | `tlb_smmu/src/tlb_shm.c` |

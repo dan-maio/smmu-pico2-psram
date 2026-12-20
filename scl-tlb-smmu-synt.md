@@ -736,8 +736,8 @@ syscall ABI and no privilege isolation in SRAM.
 | Shared mailbox definition | `tests/rp2350-unix-mixt/shared/guest_bridge.h` | 1 KB mailbox layout at `0x2007F000`, 80 B per task slot, `lib_hdr_t` 528 B |
 | Build configuration | `CMakeLists.txt`, `CMakePresets.json`, `cmake/*.cmake`, `os_config.json` | Profiles, validated compile-time constants (including opt-in `code_arena_kb`), seed-app embedding, board/toolchain setup |
 | Host tools/scripts | `shell.sh`, `scripts/clone-deps.sh`, `scripts/format-sdcard.sh`, `tests/rp2350-unix-mixt/{mux.py,term.py,xfer.py,test-shell.py}` | Build/flash/attach, dependency cloning, SD formatting, serial mux/transfer/test automation |
-| Tests | `tests/rp2350-unix-mixt/host/`, `tests/rp2350-unix-mixt/{test-shell.py,mux.py}`, `tests/code-vmem/`, built-in boot self-test | Host portability gate, code-VMEM host test (164 checks) + board tests |
-| Code-VMEM core and host test | `tlb_smmu/code_vmem.c`, `tlb_smmu/include/tlb_smmu/code_vmem.h`; `tests/code-vmem/` (`make -C tests/code-vmem test`, 164 checks); `tests/rp2350-unix-mixt/paged/` fixtures (`paged.c`, normal libunix `paged_main.c`); design/status `code-vmem-smmu.md` (§3.1.3.1/§11) | Portable executable-code arena allocator/state machine (allocation, trap stubs, fault state machine, BUSY, LRU eviction/pin/can_evict, mixed ISA, CRC-32); current OS integration in `tests/rp2350-unix-lite/main.cpp` (`#if CODE_ARENA_PAGES > 0`) supplies code-VMEM manager/cache callbacks, ARM UsageFault hook `tlb_usagefault_hook` (per-core `USGFAULTENA` enabled by `tlb_mpu_install`), RISC-V `tlb_code_fault_rv` hook called from `tlb_emulate_rv.c` before the data SMMU, `codetest`/`code [info|stats|limit|evict|reset]`, and the Flash-backed persistent `UNIX_CODE_PAGED` native/guest path (first `exec` stream-links into an `FK_APP` extent with `dyn-share-objhdr-v4` per-page CRC manifests, cached `code_base` reuse via `code_vmem_alloc_span_at`, globals in PSRAM `Cache Data`, resident/pinned fixed RO pages, RX page-ins through 4 KB SRAM staging, LRU eviction/refill, guest `RV_RPC_CODE_FAULT`, live span/backing/descriptor freed on exit/kill; PSRAM `paged_load` fallback); OS-decided dynamic process admission up to `MAX_PROC_SLOTS = 16` is implemented (§3.1.3.1/§11) |
+| Tests | `tests/rp2350-unix-mixt/host/`, `tests/rp2350-unix-mixt/{test-shell.py,mux.py}`, `tests/code-vmem/`, built-in boot self-test | Host portability gate, code-VMEM host test (191 checks) + board tests |
+| Code-VMEM core and host test | `tlb_smmu/code_vmem.c`, `tlb_smmu/include/tlb_smmu/code_vmem.h`; `tests/code-vmem/` (`make -C tests/code-vmem test`, 191 checks); `tests/rp2350-unix-mixt/paged/` fixtures (`paged.c`, normal libunix `paged_main.c`); design/status `code-vmem-smmu.md` (§3.1.3.1/§11) | Portable executable-code arena allocator/state machine (allocation, trap stubs, fault state machine, BUSY, LRU eviction/pin/can_evict, mixed ISA, CRC-32); current OS integration in `tests/rp2350-unix-lite/main.cpp` (`#if CODE_ARENA_PAGES > 0`) supplies code-VMEM manager/cache callbacks, ARM UsageFault hook `tlb_usagefault_hook` (per-core `USGFAULTENA` enabled by `tlb_mpu_install`), RISC-V `tlb_code_fault_rv` hook called from `tlb_emulate_rv.c` before the data SMMU, `codetest`/`code [info|stats|limit|evict|reset]`, and the Flash-backed persistent `UNIX_CODE_PAGED` native/guest path (first `exec` stream-links into an `FK_APP` extent with `dyn-share-objhdr-v5` per-page CRC manifests, cached `code_base` reuse via `code_vmem_alloc_span_at`, globals in PSRAM `Cache Data`, resident/pinned fixed RO pages, RX page-ins through 4 KB SRAM staging, LRU eviction/refill, guest `RV_RPC_CODE_FAULT`, live span/backing/descriptor freed on exit/kill; PSRAM `paged_load` fallback); OS-decided dynamic process admission up to `MAX_PROC_SLOTS = 16` is implemented (§3.1.3.1/§11) |
 
 ## 4.3 How it works
 
@@ -861,13 +861,13 @@ mailbox round trip (use `sys_vread`/`sys_vwrite` for bulk data).
   - **Large buffers:** VRAM via `mmap`, `sys_vmalloc`, `.vram_bss`, or
     C++ `new[]` ≥ 8 KB (hybrid allocator routes to global VRAM).
 - **Opt-in code arena:** `code_arena_kb > 0` reserves an executable PSRAM
-  arena with the portable page manager (`tlb_smmu/code_vmem.c`, 164-check
+  arena with the portable page manager (`tlb_smmu/code_vmem.c`, 191-check
   host test), OS callbacks/hooks, `codetest` and
   `code [info|stats|limit|evict|reset]`, and the Flash-backed persistent
   `UNIX_CODE_PAGED` native/guest path/fixtures
   (`tests/rp2350-unix-mixt/paged/`: page-separated `paged.c` and normal
   libunix `paged_main.c`; first `exec` stream-links into an `FK_APP` Flash
-  extent with `dyn-share-objhdr-v4` per-page CRC manifests verified on
+  extent with `dyn-share-objhdr-v5` per-page CRC manifests verified on
   page-in and `flash check`, cached `code_base` reuse via
   `code_vmem_alloc_span_at`, globals in PSRAM `Cache Data`, resident/pinned
   fixed RO pages, RX page-ins through 4 KB SRAM `s_code_stage`, LRU
@@ -966,7 +966,7 @@ mailbox round trip (use `sys_vread`/`sys_vwrite` for bulk data).
 | UART | 115200 8N1; one line; 8 app windows; 64 B input ring per app |
 | Boot self-test `--all` (512 KB arena + paged fixtures) | ARM: **348 pass / 0 fail / 1 skipped**; RISC-V: **341–342 pass / 0 fail / 3–4 skipped** (default-0 RISC-V: 321 / 0 / 4) |
 | Host portability gate | **42 passed / 0 failed**, including stream-reloc and `huge` fixture |
-| Code-VMEM host test | `make -C tests/code-vmem test`: **164 checks, 0 failed** |
+| Code-VMEM host test | `make -C tests/code-vmem test`: **191 checks, 0 failed** |
 | Code arena config (`code_arena_kb`) | Default `0` (off); opt-in arena + reserved 4 KB PSRAM staging slot + 16-byte/page descriptors taken from PSRAM swap; active page-in staging is 4 KB SRAM `s_code_stage` |
 | Board tests reported | ARM/RISC-V full `--all --test` with paged fixtures: `mux.py` 19/19, `test-shell.py` 52/52, `codetest` + paged fixtures PASS; default-0 RISC-V self-test 321/0/4 |
 
@@ -1105,14 +1105,14 @@ for global sharing.
 **Code-arena status (implemented slices 1–6):** the branch includes the
 portable code-VMEM core (`tlb_smmu/code_vmem.c`, header
 `tlb_smmu/include/tlb_smmu/code_vmem.h`, host test `tests/code-vmem` with
-164 checks covering allocator, fault state machine, BUSY, LRU
+191 checks covering allocator, fault state machine, BUSY, LRU
 eviction/pinning/can_evict, mixed ISA and CRC-32), the opt-in PSRAM layout
 (`code_arena_kb`, default 0), OS callbacks/hooks, `codetest` and
 `code [info|stats|limit|evict|reset]` when `CODE_ARENA_PAGES > 0`, and the
 Flash-backed persistent `UNIX_CODE_PAGED` native/guest path/fixtures
 (`tests/rp2350-unix-mixt/paged/`: `paged.c` and normal libunix
 `paged_main.c`; first `exec` stream-links into an `FK_APP` Flash extent with
-`dyn-share-objhdr-v4` per-page CRC-32 manifests verified on page-in and by
+`dyn-share-objhdr-v5` per-page CRC-32 manifests verified on page-in and by
 `flash check`, later runs reuse the cached arena `code_base` span, fixed RO
 pages stay resident/pinned, RX pages demand-page from Flash through a 4 KB
 SRAM `s_code_stage` buffer with LRU eviction/refill, BUSY retry, guest
@@ -1230,7 +1230,7 @@ inside paged apps remain future work; see `code-vmem-smmu.md` §11.
 | Max libraries cached per app group | 16 entries (15 libraries + app); dynamic library files on card (no fixed 24-file cap) |
 | `huge` fixture | Optional, not in `--all`: 8,000 functions + 32,768-word table; loaded ~306,944 B ARM / ~363,614 B RISC-V; files **587,388 B / 687,192 B**; can be added with `--app`; not default-seeded |
 | Small app size examples | `oper` 4,808/20,976 B file, 3,068/7,940 B placed; `tpc` 6,888/24,048, 3,336/8,912; `mat` 9,060/29,740, 5,464/10,880; `cppdemo` 6,268/3,000; `cppeh` 7,608/3,592 |
-| Validation | Host gate **42 passed/0 failed** (includes host `huge` and stream-reloc byte-for-byte tests); separate code-VMEM host test **164 checks / 0 failed**; board `--test` with `code_arena_kb = 512` and paged fixtures: ARM and RISC-V both **19/19** dynamic PTY/kill/SHM and **52/52** shell tests PASS; `codetest`, native/guest paged fixtures, LRU eviction/refill, kill/arena-full cleanup and `flash check` CRC PASS (cached entries reused after reboot; clean arena) |
+| Validation | Host gate **42 passed/0 failed** (includes host `huge` and stream-reloc byte-for-byte tests); separate code-VMEM host test **191 checks / 0 failed**; board `--test` with `code_arena_kb = 512` and paged fixtures: ARM and RISC-V both **19/19** dynamic PTY/kill/SHM and **52/52** shell tests PASS; `codetest`, native/guest paged fixtures, LRU eviction/refill, kill/arena-full cleanup and `flash check` CRC PASS (cached entries reused after reboot; clean arena) |
 
 # 6. How the four modules cooperate during one `exec`
 
@@ -1287,7 +1287,7 @@ inside paged apps remain future work; see `code-vmem-smmu.md` §11.
 | SHM | 1 MB global region, 16 named segments, name < 24 chars | `posix.h`, `tlb_shm.c` | Each segment has 4 KB guard; segment + guard ≤ 1 MB |
 | Swap | PSRAM fast 5.5/6.5 MB nominal at default `code_arena_kb = 0` (1,400/1,656 exact slots); SD partition 1 GB; total bitmap max 262,144 slots (1 GB) | `os_config`, `tlb_core`, `TLB_MAX_SWAP_SLOTS` | Excess spills to SD; SD is ~20–40× slower than PSRAM per page; enabling code arena shifts `TLB_PSRAM_SWAP_OFF` and reduces PSRAM swap |
 | Code arena | Off at default `code_arena_kb = 0`; opt-in multiple of 4 KB, 0–4096 KB, ≤65535 pages; `lib_area_kb + psram_heap_kb + code_arena_kb + CODE_ARENA_META_KB ≤ 4096`; metadata = reserved 4 KB PSRAM staging slot + 16 B/page descriptors, total rounded to 4 KB; active page-in staging is 4 KB SRAM `s_code_stage` | `os_config.json`, `cmake/os-config.cmake` | >0 inserts arena + metadata after heap/library area and reduces swap (`PSRAM_SWAP_MB_STR` generated by CMake from `TLB_PSRAM_SWAP_OFF`); runtime has core/hooks/`codetest`/`code` and the Flash-backed persistent `UNIX_CODE_PAGED` native/guest path/fixtures (`paged.c` and normal libunix `paged_main.c`, per-page CRC manifests, cached `code_base` reuse, PSRAM `Cache Data` globals, SRAM-staged Flash page-ins, LRU eviction/refill, `RV_RPC_CODE_FAULT`; old `paged_load` PSRAM fallback); general arbitrary-layout loader and PSRAM/SD code stores are future work |
-| Flash app store | 12 MB; 256 directory slots incl. superblock; 4 KB extents; last 4 KB scratch; max 48 cached apps; one running instance per cached app | `main.cpp`, `os_config`, `kMaxCachedApps` | Full store evicts oldest unused; changed file misses; data files consume entries/extents; paged entries store per-page CRC manifests (`dyn-share-objhdr-v4`) |
+| Flash app store | 12 MB; 256 directory slots incl. superblock; 4 KB extents; last 4 KB scratch; max 48 cached apps; one running instance per cached app | `main.cpp`, `os_config`, `kMaxCachedApps` | Full store evicts oldest unused; changed file misses; data files consume entries/extents; paged entries store per-page CRC manifests (`dyn-share-objhdr-v5`) |
 | App/library modules | <=15 libraries/app, `MAX_SET=16`, `MAX_SECTIONS=64` | SCL patch 0007 | More libraries/sections refused at link |
 | ELF features | non-PIC `ET_REL`, no TLS, no GOT/PLT; no `std::string`/iostreams unless exported/library | SCL/app build contract | `-fno-pic` required; C++ header-only templates work; broader C++ library code must be in a `.lib` |
 | Seeded files | `.lib` ≤ 1 MB; app ≤ 12 MB; pushed file ≤ 216 KB; kernel must stay < store | `cmake/seed-apps.py`, `xfer.py`, linker asserts | App store and RAM pool bound sources; push borrows largest free pool block |
@@ -1333,7 +1333,7 @@ guarantees for every workload.
 | Flash sector erase | up to **~81 ms** per sector (Board spin/park cost) |
 | Boot self-test `--all` (512 KB arena + paged fixtures) | ARM **348 pass / 0 fail / 1 skipped**; RISC-V **341–342 pass / 0 fail / 3–4 skipped** (default-0 RISC-V 321/0/4) |
 | Host portability + stream-reloc gate | **42 passed / 0 failed** |
-| Code-VMEM host test (`make -C tests/code-vmem test`) | **164 checks, 0 failed** |
+| Code-VMEM host test (`make -C tests/code-vmem test`) | **191 checks, 0 failed** |
 | Board `--all --test` with paged fixtures | ARM/RISC-V: **19/19** mux, **52/52** shell |
 
 # 10. Why the design is shaped this way
@@ -1398,7 +1398,7 @@ guarantees for every workload.
 | Virtual memory, SMMU, TLB, swap, shell, terminals, benchmarks | `docs/ABSTRACT.md`, `docs/ABSTRACT_explained.md`, `docs/TLB-SMMU-MIXT.md`, `example.md` |
 | Step-by-step `exec`, library scan, cache, launch, kill | `execution_steps.md` |
 | Code-VMEM design, analysis and implementation status | `code-vmem-smmu.md` (§3.1.3.1/§11 implemented, including dynamic admission), `code-vmem-smmu.pdf` |
-| Portable code-VMEM core and host test | `tlb_smmu/code_vmem.c`, `tlb_smmu/include/tlb_smmu/code_vmem.h`, `tests/code-vmem/` (164 checks) |
+| Portable code-VMEM core and host test | `tlb_smmu/code_vmem.c`, `tlb_smmu/include/tlb_smmu/code_vmem.h`, `tests/code-vmem/` (191 checks) |
 | App/Library store and shared-library design | `docs/libraries.md`, `docs/psram_flash_apps_design.md`, `PIC.md` |
 | Writing/building apps and libs; ABI and syscalls | `docs/new_app.md`, `docs/cpp_apps_design.md`, `docs/elf_combinations.md`, `tests/rp2350-unix-lite/unix_abi.h` |
 | Dynamic memory analysis and implemented dynamic changes | `docs/dynamic_design.md` |
@@ -1424,7 +1424,7 @@ the code/build values:
 | "0x6F000000 is library data start / 15 MB private" | Fixed library window is 15 MB `0x6F000000`–`0x6FEFFFFF`; page `0x6F000000` is each process's `__unix_sys` word, library data starts at `0x6F001000`; SHM is `0x6FF00000`–`0x6FFFFFFF` |
 | "PSRAM fast swap is exactly 5.5/6.5 MB, 1,408/1,664 slots" | At default `code_arena_kb = 0`, nominal region 5.5/6.5 MiB; boot-sized swap bitmap (up to 32 KB) is taken from PSRAM top, leaving **1,400/1,656** exact 4 KB fast slots for a 1 GB card; `code_arena_kb > 0` inserts arena + reserved 4 KB PSRAM staging slot + 16 B/page descriptors before swap and shifts `TLB_PSRAM_SWAP_OFF` / CMake-generated `PSRAM_SWAP_MB_STR` down (active staging is 4 KB SRAM) |
 | "Dynamic process admission is design-only / `max_procs = 6` is fixed" | Implemented on this branch: OS-decided dynamic admission up to `MAX_PROC_SLOTS = 16` (`max_procs` optional cap default `0`), pool-allocated descriptors, runtime library-window bitmap (8 × 64 KB default), guest tasks decoupled from slots (`code-vmem-smmu.md` §3.1.3.1/§11) |
-| "Code arena already pages app code during `exec`" | Only `UNIX_CODE_PAGED` single-module native/guest apps with the page-separated layout run paged when `code_arena_kb > 0` (fixtures `tests/rp2350-unix-mixt/paged/`: `paged.c` and normal libunix `paged_main.c`, both ISAs; Flash-backed persistent page images with per-page CRC manifests `dyn-share-objhdr-v4`, cached `code_base` reuse, SRAM staging, PSRAM `Cache Data` globals, resident/pinned fixed RO pages, RX page-in with LRU eviction/refill, `RV_RPC_CODE_FAULT`, old PSRAM `paged_load` fallback); other apps still use Flash/PSRAM/SRAM paths. General arbitrary-layout SCL page-aware loading, PSRAM/SD code stores and libraries inside paged apps remain future work (`code-vmem-smmu.md` §11) |
+| "Code arena already pages app code during `exec`" | Only `UNIX_CODE_PAGED` single-module native/guest apps with the page-separated layout run paged when `code_arena_kb > 0` (fixtures `tests/rp2350-unix-mixt/paged/`: `paged.c` and normal libunix `paged_main.c`, both ISAs; Flash-backed persistent page images with per-page CRC manifests `dyn-share-objhdr-v5`, cached `code_base` reuse, SRAM staging, PSRAM `Cache Data` globals, resident/pinned fixed RO pages, RX page-in with LRU eviction/refill, `RV_RPC_CODE_FAULT`, old PSRAM `paged_load` fallback); other apps still use Flash/PSRAM/SRAM paths. General arbitrary-layout SCL page-aware loading, PSRAM/SD code stores and libraries inside paged apps remain future work (`code-vmem-smmu.md` §11) |
 | "App store directory 253/256 entries" | Each 16 KB copy = 256 × 64 B slots, slot 0 is superblock, entries 1..255 usable (255 entries per copy; two copies) |
 | "Flash code staging limited to 256 KB" | That was the old PSRAM code cap; streamed SCL patch 0007 writes code directly to flash extents. The first 256 KB of the app area is now only fallback/workspace |
 | "Pushed/transfer limit is fixed 40 KB or fixed buffer" | `rx`/`tx` borrow the largest free SRAM pool block; `xfer.py` caps at **216 KB (221,184 B)** for the smaller configured pool; actual limit may be smaller |
@@ -1463,7 +1463,7 @@ the code/build values:
    descriptors, runtime library windows, decoupled guest tasks),
    85 VMAs, 16 tables/SHM/process spaces, 15 libraries/app, 64 sections,
    64 KB stack cap, 12 MB app store, 48 cached apps, 1 GB swap total.
-10. The system is verified by a 42-test host gate, a separate 164-check
+10. The system is verified by a 42-test host gate, a separate 191-check
     code-VMEM host test and board self-tests (348 ARM / 341–342 RISC-V
     with `--all` at 512 KB arena and paged fixtures; default-0 RISC-V 321);
     measured PSRAM DMA is ~71–92 µs per 4 KB page and SD SPI1 ~1.2–2.1 ms,

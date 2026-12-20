@@ -1623,11 +1623,12 @@ Implemented:
   statistics (faults, loads, failures, evictions, BUSY hits). `code_page_t`
   stays within the 16-byte metadata stride (13 bytes used, per-page ISA).
 - **Host unit test:** `tests/code-vmem/test_code_vmem.c` and
-  `tests/code-vmem/Makefile` (**164 checks**, 0 failed) cover initialisation,
+  `tests/code-vmem/Makefile` (**191 checks**, 0 failed) cover initialisation,
   trap-stub fill, fault/page-in transitions, duplicate faults,
   multi-app admission/fragmentation/reuse, fixed-base spans, reentrant BUSY,
   read/install/verify failure paths, mark-resident/pinned LRU eviction,
-  `can_evict`, mixed-ISA spans and CRC-32 known vectors.
+  `can_evict`, overlay-window remapping/replacement/error validation,
+  mixed-ISA spans and CRC-32 known vectors.
 - **Runtime manager hooks and probe (compiled only when `CODE_ARENA_PAGES >
   0`):** `tests/rp2350-unix-lite/main.cpp` has the code-manager instance,
   Flash-XIP → 4 KB SRAM `s_code_stage` → cached PSRAM callbacks with XIP
@@ -1651,7 +1652,7 @@ Implemented:
   directory/drop logic). The extent holds linked page images at `code_off`,
   initial globals at `data_off` and a persistent **per-page CRC-32 manifest**
   at `page_crc_off` (`page_crc_count = span_pages`). `flash_obj_hdr` (store
-  format `dyn-share-objhdr-v4`) records `paged = 1`, `code_base`, `rx_pages`,
+  format `dyn-share-objhdr-v5`) records `paged = 1`, `code_base`, `rx_pages`,
   `span_pages`, CRC manifest offset/count and needs; globals use a
   persistent PSRAM `Cache Data` block (`data_blk`/`data_bytes_mem`).
   `cache_lookup()`/`cache_current()` skip paged entries; `flash_check()`
@@ -1686,12 +1687,37 @@ Implemented:
   trap-stub ISAs. Libraries are not paged yet: paged apps are single-module
   (the link error explicitly says so; normal cached/RAM apps keep full
   `.lib` support).
+- **Level-2A explicit overlays (multi-image / beyond-arena support):**
+  `unix_abi.h` version 2 adds `.overlay_pages`; a `UNIX_CODE_PAGED` main
+  app reserves that many trailing pages of its span as a fixed overlay
+  window. Overlay images are marked `UNIX_CODE_OVERLAY` (`1 << 2`),
+  self-contained read-only page-separated code/rodata (no `.data`/`.bss`,
+  no `.lib` imports), and all link for the same overlay-window address.
+  `sys_overlay_load(name)` (new `unix_api_t` slot, libunix
+  `sys_overlay_load`, guest RPC `RV_RPC_OVERLAY_LOAD = 31`) looks up or
+  stream-links the overlay into its own Flash `FK_APP` entry (marked
+  `overlay = 1`, store format `dyn-share-objhdr-v5`, same per-page CRC
+  manifest), remaps the window with `code_vmem_remap_pages`, installs its
+  fixed pages resident/pinned, and returns the overlay entry
+  (`overlay_entry`, fallback `app_entry`). Switching discards the old image
+  and releases its backing token; old overlay pointers become invalid.
+  Guest overlay requests that need a Flash write park inside the
+  supervisor's RPC wait loop on `sup_halt_req` so Core 0 can turn XIP off,
+  then resume. Store/boot validation and `flash check` accept overlay entries
+  and validate `span_pages + overlay_pages <= CODE_ARENA_PAGES`; main and
+  overlay entries are kept in use while active (`code_overlay_extent`).
 - **Fixtures and board tests:** `tests/rp2350-unix-mixt/paged/` builds
   `paged-arm.elf` / `paged-riscv.elf` (`paged.c`: direct `app_entry`,
-  `page0`..`page7` + `app_entry`, 10 pages = 9 RX + 1 fixed) and
+  `page0`..`page7` + `app_entry`, 10 pages = 9 RX + 1 fixed),
   `paged-main-arm.elf` / `paged-main-riscv.elf` (`paged_main.c`: normal
   libunix `main(argc, argv)`/crt0/printf/string; ARM 20 pages = 19 RX +
-  1 fixed, RISC-V 28 pages = 27 RX + 1 fixed). `paged_main` supports an
+  1 fixed, RISC-V 28 pages = 27 RX + 1 fixed), and the overlay family
+  `paged-overlay-{arm,riscv}.elf` (5 base pages + an 8-page overlay window)
+  with `paged-ovl-{a,b}-{arm,riscv}.elf` (8 pages each: 7 RX + 1 fixed
+  rodata). The overlay fixture loads A, switches to B at the same window
+  address, then swaps cached A back and prints `PAGED OVERLAY OK`; base + A
+  + B are 21 logical pages (the PSRAM arena holds 128 pages; the same
+  fixture on the no-PSRAM 16-page port proves true beyond-arena execution). `paged_main` supports an
   optional `wait` argument (prints `PAGED WAIT`, sleeps until
   `sys_should_stop()`) used by kill and arena-full tests. On both roots
   with temporary `code_arena_kb = 512`: `codetest` passes page-in/free;
@@ -1707,7 +1733,8 @@ Implemented:
   passed on ARM (**348 pass / 0 fail / 1 skipped**) and RISC-V (**341 pass /
   0 fail / 4 skipped**, exact skip count can vary with flash-cache state),
   and both roots passed the board `--test` suites (19/19 mux, **52/52 shell**
-  with the paged fixtures including the paged-kill check).
+  with the four paged fixtures, **54/54** when the overlay fixtures are
+  seeded too, including paged-kill and overlay A/B/A checks).
 - **Dynamic process admission and resources (slice 5):**
   `cmake/os-config.cmake` now emits `MAX_PROC_SLOTS = 16`,
   `TLB_MAX_THREAD_BINDS = 16 × (2 + uos_threads_per_proc)` (64) and

@@ -257,7 +257,10 @@ def main() -> int:
                     if "huge-arm.elf" in out:
                         has_huge = True
                     for name in ("paged-arm.elf", "paged-riscv.elf",
-                                 "paged-main-arm.elf", "paged-main-riscv.elf"):
+                                 "paged-main-arm.elf", "paged-main-riscv.elf",
+                                 "paged-overlay-arm.elf", "paged-overlay-riscv.elf",
+                                 "paged-ovl-a-arm.elf", "paged-ovl-b-arm.elf",
+                                 "paged-ovl-a-riscv.elf", "paged-ovl-b-riscv.elf"):
                         if name in out:
                             have.add(name)
                 # Strip trailing prompt for clean display
@@ -404,6 +407,24 @@ def main() -> int:
             else:
                 failed += 1
             print(f"[{'PASS' if ok else 'FAIL'}] exec {app:28s} -> code-VMEM paged fixture ({expect})")
+            if not ok:
+                for ln in out.replace("\r", "").strip().splitlines():
+                    print(f"       {ln}")
+        # Optional Level-2A overlay fixtures: base app + two interchange-
+        # able overlay images (logical code > the 16-page arena on no-PSRAM).
+        for arch, main_app, ovl_a, ovl_b in [
+            ("arm", "paged-overlay-arm.elf", "paged-ovl-a-arm.elf", "paged-ovl-b-arm.elf"),
+            ("riscv", "paged-overlay-riscv.elf", "paged-ovl-a-riscv.elf", "paged-ovl-b-riscv.elf"),
+        ]:
+            if not (main_app in have and ovl_a in have and ovl_b in have):
+                continue
+            out = run_finite_app(fd, f"exec {main_app}", "PAGED OVERLAY OK", timeout=30.0)
+            ok = ("PAGED OVERLAY OK" in out) and ("[FAIL]" not in out)
+            if ok:
+                passed += 1
+            else:
+                failed += 1
+            print(f"[{'PASS' if ok else 'FAIL'}] exec {main_app:28s} -> code-VMEM overlay window ({arch}: load A,B,reload A)")
             if not ok:
                 for ln in out.replace("\r", "").strip().splitlines():
                     print(f"       {ln}")

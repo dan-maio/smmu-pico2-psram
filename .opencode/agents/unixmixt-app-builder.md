@@ -37,11 +37,11 @@ Read the relevant docs before changing behavior:
 - `code-vmem-smmu.md` — root analysis/design for code-VMEM demand-paged
   executable code; §3.1.3.1 and §11 record the implemented slices (portable
   core `tlb_smmu/code_vmem.c` + `tlb_smmu/include/tlb_smmu/code_vmem.h`, host
-  test `tests/code-vmem` (164 checks), opt-in `code_arena_kb` config/runtime
+  test `tests/code-vmem` (191 checks), opt-in `code_arena_kb` config/runtime
   hooks/`codetest`/`code [info|stats|limit|evict|reset]`, Flash-backed
   persistent `UNIX_CODE_PAGED` native/guest path/fixtures
   `tests/rp2350-unix-mixt/paged/` (`paged.c` and normal libunix
-  `paged_main.c`, `dyn-share-objhdr-v4` per-page CRC manifests, SRAM staging,
+  `paged_main.c`, `dyn-share-objhdr-v5` per-page CRC manifests, SRAM staging,
   LRU eviction/refill, `RV_RPC_CODE_FAULT`), and OS-decided dynamic process
   admission). Remaining future work: general arbitrary-layout SCL page-aware
   loading, PSRAM/SD code stores, libraries inside paged apps.
@@ -117,7 +117,7 @@ docs (some say "not implemented yet" and keep later *implemented* notes).
      function sections, page-aligned fixed `.rodata`; see
      `tests/rp2350-unix-mixt/paged/`) and cannot use libraries yet. The
      first `exec` stream-links directly into a persistent `FK_APP` Flash
-     extent (`dyn-share-objhdr-v4`) with a per-page CRC-32 manifest; later
+     extent (`dyn-share-objhdr-v5`) with a per-page CRC-32 manifest; later
      runs reuse the cached arena `code_base` span with SRAM-staged Flash
      page-ins, LRU eviction/refill, guest `RV_RPC_CODE_FAULT` forwarding and
      PSRAM `Cache Data` globals.
@@ -186,7 +186,7 @@ docs (some say "not implemented yet" and keep later *implemented* notes).
   `--all`. If app/library bytes change, rebuild both
   presets, read actual `__flash_image_end` from the maps, and update every
   affected doc/figure/seed count (let the docs skill guide the sweep).
-- Code-VMEM core host test: `make -C tests/code-vmem test` (164 checks,
+- Code-VMEM core host test: `make -C tests/code-vmem test` (191 checks,
   including fixed-base `code_vmem_alloc_span_at`, LRU/pin/can_evict, mixed
   ISA and CRC). Runtime hooks/manager and shell `codetest`/`code` compile
   only when `CODE_ARENA_PAGES > 0`

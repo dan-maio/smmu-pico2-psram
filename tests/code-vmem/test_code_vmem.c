@@ -671,6 +671,88 @@ test_mixed_isa_spans (void)
   check_invariant (&vm, "mixed ISA end");
 }
 
+static void
+test_overlay_remap (void)
+{
+  code_vmem_t vm;
+  mock_t      m;
+  CHECK (mock_init (&vm, &m, 16u, CODE_VMEM_ISA_ARM, 1) == CODE_VMEM_OK,
+         "init overlay arena");
+  uintptr_t base = 0u;
+  CHECK (code_vmem_alloc_span (&vm, 95u, 8u, 100u, &base) == CODE_VMEM_OK,
+         "alloc 8-page span with overlay window");
+  CHECK (code_vmem_mark_resident (&vm, 95u, 0u) == CODE_VMEM_OK,
+         "pin main fixed page");
+  CHECK (code_vmem_fault (&vm, base + CODE_VMEM_PAGE_SIZE) == CODE_FAULT_LOADED,
+         "load main page 1");
+  CHECK (code_vmem_remap_pages (&vm, 95u, 4u, 4u, 3u, 200u,
+                                CODE_VMEM_ISA_ARM)
+             == CODE_VMEM_OK,
+         "remap overlay window pages 4..7 to backing 200");
+  CHECK (code_vmem_page_state (&vm, base + 0u * CODE_VMEM_PAGE_SIZE)
+             == CODE_PAGE_RESIDENT,
+         "main fixed page 0 stays resident across remap");
+  CHECK (code_vmem_page_state (&vm, base + 1u * CODE_VMEM_PAGE_SIZE)
+             == CODE_PAGE_RESIDENT,
+         "main RX page 1 stays resident across remap");
+  for (uint32_t pg = 4u; pg < 8u; ++pg)
+    CHECK (code_vmem_page_state (&vm, base + pg * CODE_VMEM_PAGE_SIZE)
+               == CODE_PAGE_STUBBED,
+           "overlay window page begins as trap stub");
+  CHECK (code_vmem_fault (&vm, base + 5u * CODE_VMEM_PAGE_SIZE + 0x40u)
+             == CODE_FAULT_LOADED,
+         "overlay page faults in from new backing");
+  CHECK (memcmp ((const void*)(base + 5u * CODE_VMEM_PAGE_SIZE),
+                 g_backing + 201u * CODE_VMEM_PAGE_SIZE,
+                 CODE_VMEM_PAGE_SIZE)
+             == 0,
+         "overlay page bytes come from backing 201");
+  CHECK (code_vmem_evict_page (&vm, 95u, 0u) == CODE_VMEM_E_NOTFOUND,
+         "main pinned page is still not evictable");
+  CHECK (code_vmem_set_evict_limit (&vm, 2u) == CODE_VMEM_OK,
+         "limit resident pages before replacing overlay");
+  CHECK (code_vmem_remap_pages (&vm, 95u, 4u, 4u, 2u, 300u,
+                                CODE_VMEM_ISA_ARM)
+             == CODE_VMEM_OK,
+         "second overlay remap replaces resident overlay pages");
+  CHECK (code_vmem_page_state (&vm, base + 5u * CODE_VMEM_PAGE_SIZE)
+             == CODE_PAGE_STUBBED,
+         "previously resident overlay page is a trap stub again");
+  CHECK (code_vmem_fault (&vm, base + 4u * CODE_VMEM_PAGE_SIZE)
+             == CODE_FAULT_LOADED,
+         "second overlay page 0 faults from backing 300");
+  CHECK (memcmp ((const void*)(base + 4u * CODE_VMEM_PAGE_SIZE),
+                 g_backing + 300u * CODE_VMEM_PAGE_SIZE,
+                 CODE_VMEM_PAGE_SIZE)
+             == 0,
+         "second overlay bytes come from backing 300");
+  CHECK (code_vmem_remap_pages (&vm, 95u, 4u, 4u, 5u, 0u,
+                                CODE_VMEM_ISA_ARM)
+             == CODE_VMEM_E_INVAL,
+         "remap rejects used_pages > slot_pages");
+  CHECK (code_vmem_remap_pages (&vm, 95u, 15u, 2u, 1u, 0u,
+                                CODE_VMEM_ISA_ARM)
+             == CODE_VMEM_E_INVAL,
+         "remap rejects a window past the span end");
+  CHECK (code_vmem_remap_pages (&vm, 95u, 4u, 1u, 1u, 0u, 99u)
+             == CODE_VMEM_E_INVAL,
+         "remap rejects an unknown ISA");
+  CHECK (code_vmem_remap_pages (&vm, 96u, 4u, 1u, 1u, 0u,
+                                CODE_VMEM_ISA_ARM)
+             == CODE_VMEM_E_NOTFOUND,
+         "remap rejects an unknown owner");
+  CHECK (code_vmem_set_evict_limit (&vm, 0u) == CODE_VMEM_OK,
+         "disable eviction limit after overlay test");
+  CHECK (code_vmem_free_span (&vm, 95u) == CODE_VMEM_OK,
+         "free span with overlay window");
+  code_vmem_stats_t s;
+  code_vmem_stats_get (&vm, &s);
+  CHECK (s.free_pages == s.total_pages && s.resident_pages == 0u
+             && s.stubbed_pages == 0u,
+         "overlay span cleanup returns every page");
+  check_invariant (&vm, "overlay remap end");
+}
+
 int
 main (void)
 {
@@ -692,6 +774,7 @@ main (void)
   test_eviction_lru_and_crc ();
   test_riscv ();
   test_mixed_isa_spans ();
+  test_overlay_remap ();
 
   free (g_backing);
   printf ("code-vmem host test: %u checks, %u failed\n", g_checks, g_failed);

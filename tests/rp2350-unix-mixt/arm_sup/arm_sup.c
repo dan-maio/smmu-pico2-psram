@@ -84,7 +84,19 @@ arm_rpc (uint32_t op, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3,
    * Failing the call here would fail the trapped access and kill the app.
    * (When Core 0 takes Core 1 back for good, it resets it.) */
   while (b->rpc_ack_seq != seq)
-    ;
+    {
+      /* Park in the supervisor's SRAM loop when Core 0 needs XIP off for a
+       * flash write requested by this RPC (for example overlay_load). */
+      if (b->sup_halt_req)
+        {
+          __asm__ volatile ("dmb" ::: "memory");
+          b->sup_halted = 1u;
+          while (b->sup_halt_req)
+            __asm__ volatile ("dmb" ::: "memory");
+          b->sup_halted = 0u;
+          __asm__ volatile ("dmb" ::: "memory");
+        }
+    }
   __asm__ volatile ("dmb" ::: "memory");
   if (out_val)
     *out_val = b->rpc_out;
@@ -885,6 +897,17 @@ arm_sys_flash_mmap_rw (const char* name, uint32_t* size)
   return arm_sys_flash_mmap_w (name, size, 1u);
 }
 
+static void*
+arm_sys_overlay_load (const char* name)
+{
+  uint32_t out = 0u;
+  if (name == 0 || arm_rpc (RV_RPC_OVERLAY_LOAD, (uint32_t)(uintptr_t)name,
+                            0u, 0u, 0u, &out)
+                       != 0)
+    return 0;
+  return (void*)(uintptr_t)out;
+}
+
 const unix_api_t g_arm_api = { /* also vector word 8 (Core 0 reads it) */
   arm_sys_puts,          arm_sys_put_hex,       arm_sys_put_dec,
   arm_sys_mmap,          arm_sys_munmap,        arm_sys_mprotect,
@@ -895,7 +918,8 @@ const unix_api_t g_arm_api = { /* also vector word 8 (Core 0 reads it) */
   arm_sys_should_stop,   arm_sys_shm_open,      arm_sys_shm_close,
   arm_sys_shm_unlink,    arm_sys_getc,          arm_sys_getc_nonblock,
   arm_sys_atomic_add,    arm_sys_vread,         arm_sys_vwrite,
-  arm_sys_flash_map,     arm_sys_flash_mmap, arm_sys_flash_mmap_rw
+  arm_sys_flash_map,     arm_sys_flash_mmap,    arm_sys_flash_mmap_rw,
+  arm_sys_overlay_load
 };
 
 void

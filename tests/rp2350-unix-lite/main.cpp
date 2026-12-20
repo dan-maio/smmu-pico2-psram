@@ -456,9 +456,14 @@ struct proc_slot_t
    * elf_release(). */
   bool           code_paged;
   uint16_t       code_owner;
-  uint16_t       code_span_pages;
+  uint16_t       code_span_pages;   /* total reserved pages: main + overlay window */
+  uint16_t       code_main_pages;   /* pages linked for the main ELF */
+  uint16_t       code_overlay_pages; /* reserved trailing overlay-window pages */
+  uint16_t       code_overlay_used;  /* pages in the currently loaded overlay (0: none) */
   uint16_t       code_rx_pages;
   uint32_t       code_backing_token;
+  uint32_t       code_overlay_token;
+  uint32_t       code_overlay_extent; /* active overlay store extent, or 0 */
   uint8_t        code_fixed_map[kPagedMapBytes]; /* 1 = fixed/resident page */
   /* A code-cache hit: the code runs from flash; its globals (and its
    * libraries') are in this fixed PSRAM app-area block, reserved for the
@@ -3463,38 +3468,42 @@ static constexpr uint16_t kCodeProbeOwner      = 0x4356u;     /* "CV" */
 struct code_backing_map_t
 {
   uint32_t       token;
-  uint32_t       pages;
+  uint32_t       pages;      /* token range: includes reserved unused pages */
+  uint32_t       code_pages; /* backed pages (0: only the RAM fallback) */
   const uint8_t* base;       /* PSRAM backing block (fallback path), or null */
   uint32_t       flash_off;  /* app-store offset of page 0 (Flash backing), */
   uint32_t       crc_off;    /* app-store offset of page CRC table, or 0 */
   bool           used;
 };
-static code_backing_map_t s_code_backings[kMaxProcSlots + 2u];
+static code_backing_map_t s_code_backings[kMaxProcSlots * 2u + 4u];
 static unsigned           s_code_backing_seq;
 
 static uint32_t
-code_backing_add (const uint8_t* base, uint32_t pages)
+code_backing_add (const uint8_t* base, uint32_t pages, uint32_t code_pages)
 {
   for (auto& m : s_code_backings)
     if (!m.used)
       {
-        m.token     = 0x80000000u + (++s_code_backing_seq << 16);
-        m.pages     = pages;
-        m.base      = base;
-        m.flash_off = 0u;
-        m.crc_off   = 0u;
-        m.used      = true;
+        m.token      = 0x80000000u + (++s_code_backing_seq << 16);
+        m.pages      = pages;
+        m.code_pages = code_pages;
+        m.base       = base;
+        m.flash_off  = 0u;
+        m.crc_off    = 0u;
+        m.used       = true;
         return m.token;
       }
   return 0u;
 }
 
 /* A persistent Flash-backed page image: code_backing_set_flash() fills in
- * the extent + code_off once the extent has been allocated. */
+ * the extent + code_off once the extent has been allocated. `pages` is the
+ * token range (main span + reserved overlay window), `code_pages` the
+ * number of real flash-backed pages in this image. */
 static uint32_t
-code_backing_add_flash (uint32_t pages)
+code_backing_add_flash (uint32_t pages, uint32_t code_pages)
 {
-  return code_backing_add (nullptr, pages);
+  return code_backing_add (nullptr, pages, code_pages);
 }
 
 static void
@@ -3521,9 +3530,10 @@ code_backing_remove (uint32_t token)
         m.used      = false;
         m.token     = 0u;
         m.base      = nullptr;
-        m.flash_off = 0u;
-        m.crc_off   = 0u;
-        m.pages     = 0u;
+        m.flash_off  = 0u;
+        m.crc_off    = 0u;
+        m.pages      = 0u;
+        m.code_pages = 0u;
         return;
       }
 }
@@ -3558,6 +3568,8 @@ code_vm_read_page (void*, uint32_t backing_ref, void* dst)
     if (m.used && backing_ref >= m.token && backing_ref < m.token + m.pages)
       {
         const uint32_t idx = backing_ref - m.token;
+        if (idx >= m.code_pages)
+          return -1;
         if (m.flash_off != 0u)
           {
             /* Flash XIP -> SRAM staging (dst is the code manager's staging
@@ -4090,9 +4102,11 @@ struct flash_obj_hdr
    * data_blk/data_bytes_mem name the persistent PSRAM Cache Data block it is
    * copied into at start (the block stays reserved by the entry). */
   uint32_t paged;
+  uint32_t overlay;        /* 1: overlay image linked for an app's overlay window */
   uint32_t code_base;
   uint32_t rx_pages;
-  uint32_t span_pages;
+  uint32_t span_pages;     /* linked code pages in this image (main or overlay) */
+  uint32_t overlay_pages;  /* main app: trailing pages reserved for overlays */
   uint32_t page_crc_off;   /* per-page CRC32 table, from the extent */
   uint32_t page_crc_count; /* span_pages */
   uint32_t crc;
@@ -4749,7 +4763,8 @@ extent_running (const flash_dir_ent& e)
 {
   for (unsigned i = 0u; i < kMaxProcSlots; ++i)
     if (proc_at (i)->active && proc_at (i)->from_flash
-        && proc_at (i)->flash_extent == e.extent)
+        && (proc_at (i)->flash_extent == e.extent
+            || proc_at (i)->code_overlay_extent == e.extent))
       return true;
   return false;
 }
@@ -4973,7 +4988,7 @@ build_id_compute (void)
 #endif
   /* Store object-header format version: a firmware whose flash_obj_hdr
    * layout changes must not reuse older app/unit entries. */
-  static const char kStoreFmt[] = "dyn-share-objhdr-v4";
+  static const char kStoreFmt[] = "dyn-share-objhdr-v5";
   h = fnv1a (h, kStoreFmt, sizeof (kStoreFmt));
   h = fnv1a (h, GUEST_SUP_BIN, sizeof (GUEST_SUP_BIN));
 #if !ROOT_RV
@@ -5015,9 +5030,15 @@ store_drop_stale (void)
       if (!stale && e.kind == FK_APP && ht.p->paged != 0u)
         {
           const flash_obj_hdr& h = *ht.p;
+          const uint64_t total
+              = uint64_t (h.span_pages)
+                + (h.overlay != 0u ? 0u : uint64_t (h.overlay_pages));
           if (CODE_ARENA_PAGES == 0u || h.span_pages == 0u
+              || h.overlay > 1u
+              || (h.overlay != 0u && h.overlay_pages != 0u)
+              || h.page_crc_count != h.span_pages
               || h.code_base < CODE_ARENA_BASE
-              || h.code_base + uint64_t (h.span_pages) * CODE_VMEM_PAGE_SIZE
+              || h.code_base + total * CODE_VMEM_PAGE_SIZE
                      > uint64_t (CODE_ARENA_BASE)
                             + uint64_t (CODE_ARENA_KB) * 1024u)
             stale = true;
@@ -5352,6 +5373,8 @@ elf_split_bytes (const elf_view& f, uint32_t* code, uint32_t* data)
  * the paged build aligns functions to 4 KB (-falign-functions=4096), so the
  * whole .text range consists of complete page-sized instruction pages. */
 #if CODE_ARENA_PAGES > 0
+static bool crc32_view (const elf_view& v, uint32_t* out);
+
 struct paged_layout_t
 {
   uint32_t code_bytes;
@@ -5465,16 +5488,18 @@ paged_elf_layout (const elf_view& f, paged_layout_t* out)
 struct app_needs_t
 {
   uint32_t stack, heap, thread_stack;
-  bool     declared;     /* the file has a valid record */
-  bool     code_in_sram; /* UNIX_CODE_IN_SRAM */
-  bool     code_paged;   /* UNIX_CODE_PAGED */
+  uint32_t overlay_pages; /* UNIX_CODE_PAGED main: reserved overlay window */
+  bool     declared;      /* the file has a valid record */
+  bool     code_in_sram;  /* UNIX_CODE_IN_SRAM */
+  bool     code_paged;    /* UNIX_CODE_PAGED */
+  bool     code_overlay;  /* UNIX_CODE_OVERLAY */
 };
 
 static app_needs_t
 elf_needs (const elf_view& f)
 {
-  app_needs_t n{ DEFAULT_STACK_KB * 1024u, DEFAULT_HEAP_KB * 1024u, THREAD_STACK_KB * 1024u, false,
-                 false, false };
+  app_needs_t n{ DEFAULT_STACK_KB * 1024u, DEFAULT_HEAP_KB * 1024u, THREAD_STACK_KB * 1024u,
+                 0u, false, false, false, false };
   const uint32_t shoff = f.rd32 (32u), shentsize = f.rd16 (46u), shnum = f.rd16 (48u),
                  shstrndx = f.rd16 (50u);
   const uint32_t strtab = (shstrndx < shnum) ? f.rd32 (shoff + shstrndx * shentsize + 16u) : 0u;
@@ -5490,12 +5515,18 @@ elf_needs (const elf_view& f)
         continue;
       const uint32_t off = f.rd32 (sh + 16u), sz = f.rd32 (sh + 20u);
       unix_needs_t   r{};
-      if (sz < sizeof r || off + sizeof r > f.size ())
+      /* Version 1 (24 bytes) appends no overlay_pages field; accept both. */
+      const uint32_t need = 6u * 4u;
+      if (sz < need || off > f.size () || sz > f.size () - off)
         break;
-      if (!f.read (off, &r, sizeof r))
+      const uint32_t copy = (sz < sizeof r) ? sz : static_cast<uint32_t> (sizeof r);
+      if (!f.read (off, &r, copy))
         break;
-      if (r.magic != UNIX_NEEDS_MAGIC || r.version != UNIX_NEEDS_VERSION)
+      if (r.magic != UNIX_NEEDS_MAGIC
+          || (r.version != 1u && r.version != UNIX_NEEDS_VERSION))
         break;
+      if (r.version < 2u)
+        r.overlay_pages = 0u;
       n.declared = true;
       if (r.stack)
         n.stack = r.stack;
@@ -5503,8 +5534,10 @@ elf_needs (const elf_view& f)
         n.heap = r.heap;
       if (r.thread_stack)
         n.thread_stack = r.thread_stack;
+      n.overlay_pages = r.overlay_pages;
       n.code_in_sram = (r.flags & UNIX_CODE_IN_SRAM) != 0u;
       n.code_paged   = (r.flags & UNIX_CODE_PAGED) != 0u;
+      n.code_overlay = (r.flags & UNIX_CODE_OVERLAY) != 0u;
       break;
     }
   auto round = [] (uint32_t v) { return (v + kPoolAlign - 1u) & ~(kPoolAlign - 1u); };
@@ -6947,7 +6980,12 @@ cache_setup (unsigned slot, const flash_dir_ent& e, const flash_obj_hdr& h, uint
   p->code_paged    = false;
   p->code_owner    = 0u;
   p->code_span_pages = 0u;
+  p->code_main_pages = 0u;
+  p->code_overlay_pages = 0u;
+  p->code_overlay_used = 0u;
   p->code_backing_token = 0u;
+  p->code_overlay_token = 0u;
+  p->code_overlay_extent = 0u;
   p->code_rx_pages = 0u;
   std::memset (p->code_fixed_map, 0, sizeof p->code_fixed_map);
   p->lib_code_base = 0u;
@@ -7443,6 +7481,12 @@ elf_release (proc_slot_t* p)
   if (p->code_paged)
     {
 #if CODE_ARENA_PAGES > 0
+      if (p->code_overlay_token != 0u)
+        {
+          code_backing_remove (p->code_overlay_token);
+          p->code_overlay_token = 0u;
+        }
+      p->code_overlay_extent = 0u;
       if (p->code_backing_token != 0u)
         {
           code_backing_remove (p->code_backing_token);
@@ -7456,9 +7500,13 @@ elf_release (proc_slot_t* p)
         }
       p->code_owner = 0u;
 #endif
-      p->code_paged    = false;
-      p->code_span_pages = 0u;
-      p->code_rx_pages = 0u;
+      p->code_paged        = false;
+      p->code_span_pages   = 0u;
+      p->code_main_pages   = 0u;
+      p->code_overlay_pages = 0u;
+      p->code_overlay_used = 0u;
+      p->code_rx_pages     = 0u;
+      std::memset (p->code_fixed_map, 0, sizeof p->code_fixed_map);
     }
   blk_free (s_area, p->code_blk);
   p->code_blk = nullptr;
@@ -8027,6 +8075,11 @@ static int sys_thread_join (int tid);
 static const void* sys_flash_map (const char* name, uint32_t* size);
 static void* sys_flash_mmap (const char* name, uint32_t* size);
 static void* sys_flash_mmap_rw (const char* name, uint32_t* size);
+static void* sys_overlay_load (const char* name);
+
+#if CODE_ARENA_PAGES > 0
+static void* paged_overlay_load (proc_slot_t* p, const char* filename);
+#endif
 
 extern const unix_api_t g_unix_api = {
   sys_puts,          sys_put_hex,    sys_put_dec,    sys_mmap,
@@ -8036,7 +8089,7 @@ extern const unix_api_t g_unix_api = {
   sys_thread_join,   sys_sleep_ms,   sys_should_stop, sys_shm_open,
   sys_shm_close,     sys_shm_unlink, sys_getc,       sys_getc_nonblock,
   sys_atomic_add,     sys_vread,      sys_vwrite,
-  sys_flash_map,      sys_flash_mmap, sys_flash_mmap_rw
+  sys_flash_map,      sys_flash_mmap, sys_flash_mmap_rw, sys_overlay_load
 };
 
 /* -------------------------------------------------------------------------
@@ -8747,6 +8800,21 @@ guest_proxy_func (void*)
 #endif
                     break;
                   }
+                case RV_RPC_OVERLAY_LOAD:
+                  {
+#if CODE_ARENA_PAGES > 0
+                    const char* nm = reinterpret_cast<const char*> (
+                        static_cast<uintptr_t> (b->rpc_a0));
+                    void* ep = paged_overlay_load (p, nm);
+                    out      = static_cast<uint32_t> (
+                        reinterpret_cast<uintptr_t> (ep));
+                    ret      = ep != nullptr ? 0 : -1;
+#else
+                    out = 0u;
+                    ret = -1;
+#endif
+                    break;
+                  }
                 default:
                   ret = -1;
                   break;
@@ -8835,10 +8903,17 @@ paged_finish_slot (proc_slot_t* p, unsigned slot, const char* filename,
   p->code_base          = static_cast<uint32_t> (arena_base);
   p->code_paged         = true;
   p->code_owner         = owner;
-  p->code_span_pages    = static_cast<uint16_t> (pl.span_pages);
+  p->code_span_pages    = static_cast<uint16_t> (pl.span_pages + nd.overlay_pages);
+  p->code_main_pages    = static_cast<uint16_t> (pl.span_pages);
+  p->code_overlay_pages = static_cast<uint16_t> (nd.overlay_pages);
+  p->code_overlay_used  = 0u;
   p->code_backing_token = token;
+  p->code_overlay_token = 0u;
+  p->code_overlay_extent = 0u;
   p->code_rx_pages      = static_cast<uint16_t> (pl.rx_pages);
   std::memcpy (p->code_fixed_map, pl.fixed_map, sizeof p->code_fixed_map);
+  for (uint32_t pg = pl.span_pages; pg < pl.span_pages + nd.overlay_pages; ++pg)
+    p->code_fixed_map[pg >> 3] &= (uint8_t) ~(1u << (pg & 7u));
   p->entry_off          = h.entry_off;
   p->code_len           = flen;
   p->init_base          = static_cast<uint32_t> (reinterpret_cast<uintptr_t> (data_blk))
@@ -8889,10 +8964,13 @@ paged_start_cached (unsigned slot, const char* filename, uint32_t flen,
                     bool guest, const flash_dir_ent& e,
                     const flash_obj_hdr& h)
 {
-  if (h.code_base < CODE_ARENA_BASE
-      || h.code_base + uint64_t (h.span_pages) * CODE_VMEM_PAGE_SIZE
+  if (h.overlay != 0u || h.overlay_pages != nd.overlay_pages
+      || h.span_pages != pl.span_pages
+      || h.span_pages + h.overlay_pages > CODE_ARENA_PAGES
+      || h.code_base < CODE_ARENA_BASE
+      || h.code_base + uint64_t (h.span_pages + h.overlay_pages) * CODE_VMEM_PAGE_SIZE
              > uint64_t (CODE_ARENA_BASE) + uint64_t (CODE_ARENA_KB) * 1024u
-      || h.rx_pages != pl.rx_pages || h.span_pages != pl.span_pages
+      || h.rx_pages != pl.rx_pages
       || h.page_crc_count != h.span_pages
       || uint64_t (h.code_off) + uint64_t (h.span_pages) * CODE_VMEM_PAGE_SIZE
              > e.extent_bytes
@@ -8902,7 +8980,8 @@ paged_start_cached (unsigned slot, const char* filename, uint32_t flen,
     return 2;
   proc_slot_t* const p     = proc_at (slot);
   const uint16_t     owner = static_cast<uint16_t> (slot + 1u);
-  const uint32_t     token = code_backing_add_flash (h.span_pages);
+  const uint32_t     total_pages = h.span_pages + h.overlay_pages;
+  const uint32_t     token = code_backing_add_flash (total_pages, h.span_pages);
   if (token == 0u)
     return -2;
   uintptr_t arena_base = 0u;
@@ -8911,7 +8990,7 @@ paged_start_cached (unsigned slot, const char* filename, uint32_t flen,
                              ? (ROOT_RV ? CODE_VMEM_ISA_ARM : CODE_VMEM_ISA_RISCV)
                              : (ROOT_RV ? CODE_VMEM_ISA_RISCV : CODE_VMEM_ISA_ARM);
   const int arc        = code_vmem_alloc_span_at_isa (
-      &s_code_vm, owner, h.code_base, h.span_pages, token, isa, &arena_base);
+      &s_code_vm, owner, h.code_base, total_pages, token, isa, &arena_base);
   tlb_port_unlock (lk);
   if (arc == CODE_VMEM_E_NOSPACE)
     {
@@ -8952,6 +9031,12 @@ paged_flash_spawn (unsigned slot, const char* filename, loader::byte_source* src
 {
   if (!s_flash_ready || s_dir_copy < 0)
     return 1;
+  if (nd.code_overlay)
+    {
+      shprintf ("exec: '%s': is an overlay image (load it with sys_overlay_load, "
+                "not exec)\n", filename);
+      return -3;
+    }
   paged_layout_t pl{};
   if (paged_elf_layout (elf_view (src), &pl) != 0)
     {
@@ -8960,6 +9045,16 @@ paged_flash_spawn (unsigned slot, const char* filename, loader::byte_source* src
                 filename);
       return -3;
     }
+  if (nd.overlay_pages > CODE_ARENA_PAGES - pl.span_pages)
+    {
+      shprintf ("exec: '%s': %u main pages + %lu overlay-window pages exceed "
+                "the %u-page code arena\n",
+                filename, static_cast<unsigned> (pl.span_pages),
+                static_cast<unsigned long> (nd.overlay_pages),
+                static_cast<unsigned> (CODE_ARENA_PAGES));
+      return -3;
+    }
+  const uint32_t total_pages = pl.span_pages + nd.overlay_pages;
   const uint32_t nh = name_hash_ci (filename);
   /* Persistent Flash-backed copy already linked for a fixed arena span? */
   {
@@ -8975,7 +9070,9 @@ paged_flash_spawn (unsigned slot, const char* filename, loader::byte_source* src
             || e.key_size != flen || e.key_crc != crc || e.key_build != g_build_id
             || e.name_hash != nh)
           continue;
-        if (!obj_read (e, &h) || h.paged == 0u || h.span_pages != pl.span_pages
+        if (!obj_read (e, &h) || h.paged == 0u || h.overlay != 0u
+            || h.span_pages != pl.span_pages
+            || h.overlay_pages != nd.overlay_pages
             || h.rx_pages != pl.rx_pages || strcasecmp (h.name, filename) != 0)
           continue;
         if (extent_running (e) || !s_blk_owned[i])
@@ -9033,7 +9130,7 @@ paged_flash_spawn (unsigned slot, const char* filename, loader::byte_source* src
   const uint32_t data_blk_addr
       = static_cast<uint32_t> (reinterpret_cast<uintptr_t> (data_blk));
   const uint16_t owner = static_cast<uint16_t> (slot + 1u);
-  const uint32_t token = code_backing_add_flash (pl.span_pages);
+  const uint32_t token = code_backing_add_flash (total_pages, pl.span_pages);
   if (token == 0u)
     {
       blk_free (s_cdata, data_blk);
@@ -9045,7 +9142,7 @@ paged_flash_spawn (unsigned slot, const char* filename, loader::byte_source* src
   const uint8_t isa    = guest
                              ? (ROOT_RV ? CODE_VMEM_ISA_ARM : CODE_VMEM_ISA_RISCV)
                              : (ROOT_RV ? CODE_VMEM_ISA_RISCV : CODE_VMEM_ISA_ARM);
-  const int arc        = code_vmem_alloc_span_isa (&s_code_vm, owner, pl.span_pages,
+  const int arc        = code_vmem_alloc_span_isa (&s_code_vm, owner, total_pages,
                                                    token, isa, &arena_base);
   tlb_port_unlock (lk);
   if (arc != CODE_VMEM_OK)
@@ -9199,9 +9296,11 @@ paged_flash_spawn (unsigned slot, const char* filename, loader::byte_source* src
   h.needs_heap         = nd.heap;
   h.needs_thread_stack = nd.thread_stack;
   h.paged              = 1u;
+  h.overlay            = 0u;
   h.code_base          = static_cast<uint32_t> (arena_base);
   h.rx_pages           = pl.rx_pages;
   h.span_pages         = pl.span_pages;
+  h.overlay_pages      = nd.overlay_pages;
   h.page_crc_off       = page_crc_off;
   h.page_crc_count     = pl.span_pages;
   h.slot               = 0u;
@@ -9276,8 +9375,10 @@ paged_flash_spawn (unsigned slot, const char* filename, loader::byte_source* src
   for (unsigned k = 0u; k < nold; ++k)
     cache_data_block_free (old_idx[k], old_ent[k]);
   s_blk_owned[new_idx] = true;
-  shprintf ("  paging %s in flash (%lu pages, %u RX, %lu KB globals)\n", filename,
+  shprintf ("  paging %s in flash (%lu pages, %u RX, %lu overlay-window pages, "
+            "%lu KB globals)\n", filename,
             static_cast<unsigned long> (pl.span_pages), static_cast<unsigned> (pl.rx_pages),
+            static_cast<unsigned long> (nd.overlay_pages),
             static_cast<unsigned long> ((data_mem + 1023u) >> 10));
   return paged_finish_slot (p, slot, filename, flen, nd, arena_base, token,
                             extent, h, pl, false, guest);
@@ -9302,6 +9403,22 @@ paged_load (proc_slot_t* p, unsigned slot, const char* filename, uint8_t* area,
                 filename);
       return -3;
     }
+  if (nd.code_overlay)
+    {
+      shprintf ("exec: '%s': is an overlay image (load it with sys_overlay_load, "
+                "not exec)\n", filename);
+      return -3;
+    }
+  if (nd.overlay_pages > CODE_ARENA_PAGES - pl.span_pages)
+    {
+      shprintf ("exec: '%s': %u main pages + %lu overlay-window pages exceed "
+                "the %u-page code arena\n",
+                filename, static_cast<unsigned> (pl.span_pages),
+                static_cast<unsigned long> (nd.overlay_pages),
+                static_cast<unsigned> (CODE_ARENA_PAGES));
+      return -3;
+    }
+  const uint32_t total_pages = pl.span_pages + nd.overlay_pages;
   const uint32_t need_bytes = pl.span_pages * CODE_VMEM_PAGE_SIZE;
   if (need_bytes == 0u || need_bytes > file_at)
     {
@@ -9322,7 +9439,7 @@ paged_load (proc_slot_t* p, unsigned slot, const char* filename, uint8_t* area,
       return -3;
     }
   uint8_t* const place = p->blk;
-  const uint32_t token = code_backing_add (area, pl.span_pages);
+  const uint32_t token = code_backing_add (area, total_pages, pl.span_pages);
   if (token == 0u)
     {
       shprintf ("exec: '%s': no free code-backing map entry\n", filename);
@@ -9332,14 +9449,14 @@ paged_load (proc_slot_t* p, unsigned slot, const char* filename, uint8_t* area,
   uintptr_t      arena_base = 0u;
   uint32_t       lock       = tlb_port_lock ();
   const int      arc        = code_vmem_alloc_span (&s_code_vm, owner,
-                                                    pl.span_pages, token,
+                                                    total_pages, token,
                                                     &arena_base);
   tlb_port_unlock (lock);
   if (arc != CODE_VMEM_OK)
     {
       code_backing_remove (token);
       shprintf ("exec: '%s': code arena has no %u-page span (%d)\n", filename,
-                static_cast<unsigned> (pl.span_pages), arc);
+                static_cast<unsigned> (total_pages), arc);
       return -2;
     }
   auto drop_code = [&] () {
@@ -9394,10 +9511,17 @@ paged_load (proc_slot_t* p, unsigned slot, const char* filename, uint8_t* area,
   p->code_base          = static_cast<uint32_t> (arena_base);
   p->code_paged         = true;
   p->code_owner         = owner;
-  p->code_span_pages    = static_cast<uint16_t> (pl.span_pages);
+  p->code_span_pages    = static_cast<uint16_t> (total_pages);
+  p->code_main_pages    = static_cast<uint16_t> (pl.span_pages);
+  p->code_overlay_pages = static_cast<uint16_t> (nd.overlay_pages);
+  p->code_overlay_used  = 0u;
   p->code_backing_token = token;
+  p->code_overlay_token = 0u;
+  p->code_overlay_extent = 0u;
   p->code_rx_pages      = static_cast<uint16_t> (pl.rx_pages);
   std::memcpy (p->code_fixed_map, pl.fixed_map, sizeof p->code_fixed_map);
+  for (uint32_t pg = pl.span_pages; pg < pl.span_pages + nd.overlay_pages; ++pg)
+    p->code_fixed_map[pg >> 3] &= (uint8_t) ~(1u << (pg & 7u));
   p->entry_off          = a.entry_off;
   p->code_len           = flen;
   p->init_base          = a.init_base;
@@ -9433,6 +9557,450 @@ paged_load (proc_slot_t* p, unsigned slot, const char* filename, uint8_t* area,
                        a.exidx_base, static_cast<int> (a.exidx_count));
   return 0;
 }
+/* Level-2A explicit overlay load: link (or reuse a cached) page-separated
+ * UNIX_CODE_OVERLAY ELF for the parent paged app's reserved overlay window,
+ * replace the window contents, and return its entry point. Logical app code
+ * can therefore be larger than the arena: base code stays in its own
+ * pages and only one overlay image occupies the shared window at a time.
+ * The overlay is self-contained read-only code/rodata (no writable data,
+ * no .lib imports, no exceptions). */
+static void*
+paged_overlay_load (proc_slot_t* p, const char* filename)
+{
+  if (p == nullptr || !p->active || !p->code_paged || p->code_owner == 0u)
+    {
+      shprintf ("overlay: '%s': caller is not a paged app\n",
+                filename ? filename : "(null)");
+      return nullptr;
+    }
+  if (p->code_overlay_pages == 0u)
+    {
+      shprintf ("overlay: '%s': app has no overlay window (.overlay_pages = 0)\n",
+                filename ? filename : "(null)");
+      return nullptr;
+    }
+  if (p->worker_active)
+    {
+      shprintf ("overlay: '%s': cannot switch while a worker thread is active\n",
+                filename ? filename : "(null)");
+      return nullptr;
+    }
+  if (filename == nullptr || filename[0] == '\0')
+    return nullptr;
+  if (!s_flash_ready || s_dir_copy < 0 || s_cache_disabled)
+    {
+      shprintf ("overlay: '%s': needs the Flash app cache\n", filename);
+      return nullptr;
+    }
+
+  pool_tmp<fat32_file_t> ft;
+  if (ft.p == nullptr)
+    return nullptr;
+  s_fs_mtx.lock ();
+  const int orr = fat32_file_open (&g_fs, filename, ft.p);
+  s_fs_mtx.unlock ();
+  if (orr != 0 || ft.p->size < 52u || ft.p->cluster_bytes == 0u
+      || ft.p->size > 0xffffffffu - 1u)
+    {
+      shprintf ("overlay: '%s': no such overlay file\n", filename);
+      return nullptr;
+    }
+  const uint32_t flen = ft.p->size;
+  const uint32_t nclus
+      = (flen + ft.p->cluster_bytes - 1u) / ft.p->cluster_bytes;
+  if (nclus == 0u || nclus > 0xffffffffu / 4u)
+    return nullptr;
+  tmp_mem map_mem (nclus * 4u);
+  if (!map_mem.p)
+    return nullptr;
+  uint32_t map_n = 0u;
+  s_fs_mtx.lock ();
+  const int cr = fat32_file_chain (ft.p,
+                                   reinterpret_cast<uint32_t*> (map_mem.p),
+                                   nclus, &map_n);
+  s_fs_mtx.unlock ();
+  if (cr != 0 || map_n != nclus)
+    return nullptr;
+  fat_byte_source ovl_src (ft.p, reinterpret_cast<uint32_t*> (map_mem.p), map_n);
+  const elf_view  ovl (&ovl_src);
+  if (ovl.rd8 (0u) != 0x7Fu || ovl.rd8 (1u) != 'E' || ovl.rd8 (2u) != 'L'
+      || ovl.rd8 (3u) != 'F')
+    {
+      shprintf ("overlay: '%s': not an ELF overlay\n", filename);
+      return nullptr;
+    }
+  const uint16_t machine = static_cast<uint16_t> (ovl.rd16 (18u));
+  const uint16_t native_machine = ROOT_RV ? 243u : 40u;
+  const uint16_t want_machine
+      = p->is_guest ? (native_machine == 40u ? 243u : 40u) : native_machine;
+  if (machine != want_machine)
+    {
+      shprintf ("overlay: '%s': ISA mismatch (overlay %u, app %u)\n", filename,
+                static_cast<unsigned> (machine),
+                static_cast<unsigned> (want_machine));
+      return nullptr;
+    }
+  app_needs_t nd = elf_needs (ovl);
+  if (!nd.code_overlay || nd.overlay_pages != 0u)
+    {
+      shprintf ("overlay: '%s': not built with UNIX_CODE_OVERLAY\n", filename);
+      return nullptr;
+    }
+  paged_layout_t pl{};
+  if (paged_elf_layout (ovl, &pl) != 0 || pl.data_bytes != 0u)
+    {
+      shprintf ("overlay: '%s': needs page-separated read-only code/rodata "
+                "with no writable data\n", filename);
+      return nullptr;
+    }
+  if (pl.span_pages > p->code_overlay_pages)
+    {
+      shprintf ("overlay: '%s': needs %u pages, app overlay window is %u pages\n",
+                filename, static_cast<unsigned> (pl.span_pages),
+                static_cast<unsigned> (p->code_overlay_pages));
+      return nullptr;
+    }
+  uint32_t fcr = 0u;
+  if (!crc32_view (ovl, &fcr))
+    return nullptr;
+  const uint32_t overlay_base
+      = p->code_base
+        + static_cast<uint32_t> (p->code_main_pages) * CODE_VMEM_PAGE_SIZE;
+  const uint32_t nh = name_hash_ci (filename);
+
+  uint32_t token      = 0u;
+  uint32_t extent     = 0u;
+  uint32_t entry_off  = 0u;
+  bool     from_cache = false;
+  {
+    pool_tmp<flash_obj_hdr> htp;
+    if (htp.p == nullptr)
+      return nullptr;
+    flash_obj_hdr& h = *htp.p;
+    for (unsigned i = 1u; s_dir_copy >= 0 && i < kFlashDirEntries; ++i)
+      {
+        flash_dir_ent e;
+        std::memcpy (&e, dir_ent_at (s_dir_copy, i), sizeof (e));
+        if (!ent_valid (e) || e.kind != FK_APP || e.isa != machine
+            || e.key_size != flen || e.key_crc != fcr || e.key_build != g_build_id
+            || e.name_hash != nh)
+          continue;
+        if (!obj_read (e, &h) || h.kind != FK_APP || h.paged == 0u
+            || h.overlay == 0u || h.isa != machine || h.file_size != flen
+            || h.file_crc != fcr || h.build_id != g_build_id
+            || h.code_base != overlay_base || h.span_pages != pl.span_pages
+            || h.rx_pages != pl.rx_pages || h.overlay_pages != 0u
+            || h.page_crc_count != h.span_pages
+            || uint64_t (h.code_off) + uint64_t (h.span_pages) * CODE_VMEM_PAGE_SIZE
+                   > e.extent_bytes
+            || uint64_t (h.page_crc_off) + uint64_t (h.page_crc_count) * 4u
+                   > e.extent_bytes
+            || strcasecmp (h.name, filename) != 0)
+          continue;
+        if (extent_running (e))
+          continue;
+        token = code_backing_add_flash (pl.span_pages, pl.span_pages);
+        if (token == 0u)
+          return nullptr;
+        code_backing_set_flash (token, e.extent + h.code_off,
+                                e.extent + h.page_crc_off);
+        extent     = e.extent;
+        entry_off  = h.entry_off;
+        from_cache = true;
+        break;
+      }
+  }
+
+  if (!from_cache)
+    {
+      loader::byte_source* srcs[1] = { &ovl_src };
+      reloc::stream_layout sl{};
+      if (reloc::measure_split_set_no_init (
+              std::span<loader::byte_source* const> (srcs, 1u), sl)
+          != loader::error::OK)
+        {
+          shprintf ("overlay: '%s': measure failed\n", filename);
+          return nullptr;
+        }
+      if (sl.data_bytes != 0u || sl.code_bytes > pl.span_pages * CODE_VMEM_PAGE_SIZE)
+        {
+          shprintf ("overlay: '%s': writable data or code does not fit its "
+                    "%u-page overlay window\n",
+                    filename, static_cast<unsigned> (pl.span_pages));
+          return nullptr;
+        }
+      token = code_backing_add_flash (pl.span_pages, pl.span_pages);
+      if (token == 0u)
+        return nullptr;
+      auto drop_token = [&] () {
+        code_backing_remove (token);
+        token = 0u;
+      };
+      const uint32_t code_off = MU_FLASH_SECTOR;
+      const uint32_t code_span
+          = static_cast<uint32_t> (pl.span_pages) * CODE_VMEM_PAGE_SIZE;
+      const uint32_t page_crc_off = code_off + code_span;
+      const uint32_t page_crc_bytes = pl.span_pages * 4u;
+      const uint32_t page_crc_span
+          = (page_crc_bytes + MU_FLASH_SECTOR - 1u) & ~(MU_FLASH_SECTOR - 1u);
+      const uint32_t extent_bytes = page_crc_off + page_crc_span;
+      if (extent_alloc (extent_bytes, &extent) != 0)
+        {
+          drop_token ();
+          shprintf ("overlay: '%s': no free Flash extent\n", filename);
+          return nullptr;
+        }
+      code_backing_set_flash (token, extent + code_off, extent + page_crc_off);
+      const uint32_t scratch_bytes = 4096u + 8u;
+      const uint64_t exidx64 = uint64_t (sl.exidx_entries) * 8u;
+      if (exidx64 > 0xffffffffu || sl.exidx_entries > 0xffffffffu / 8u)
+        {
+          drop_token ();
+          return nullptr;
+        }
+      const uint32_t exidx_bytes = static_cast<uint32_t> (exidx64);
+      if (4096u > 0xffffffffu - scratch_bytes
+          || 4096u + scratch_bytes > 0xffffffffu - exidx_bytes - 8u)
+        {
+          drop_token ();
+          return nullptr;
+        }
+      const uint32_t work_bytes = 4096u + scratch_bytes + exidx_bytes + 8u;
+      tmp_mem work (work_bytes);
+      tmp_mem set_mem (sizeof (reloc::module_set));
+      if (!work.p || !set_mem.p)
+        {
+          drop_token ();
+          return nullptr;
+        }
+      uint8_t* const sink_sector = work.p;
+      uint8_t* const scratch     = work.p + 4096u;
+      std::byte* const exidx_buf
+          = reinterpret_cast<std::byte*> (work.p + 4096u + scratch_bytes);
+      reloc::module_set& set
+          = *new (set_mem.p) reloc::module_set{};
+      lib_link_t link{ false, 0u, nullptr, nullptr, 0u };
+      if (!flash_txn_begin ())
+        {
+          drop_token ();
+          return nullptr;
+        }
+      flash_code_sink sink{ extent, code_off, overlay_base, 0u, 0u,
+                            sink_sector, false };
+      reloc::stream_options opt{};
+      opt.code_run = overlay_base;
+      opt.sink     = reloc::stream_sink{ flash_code_sink_write, &sink };
+      opt.scratch  = std::span<std::byte> (
+          reinterpret_cast<std::byte*> (scratch), scratch_bytes);
+      opt.exidx    = std::span<std::byte> (exidx_buf, exidx_bytes);
+      const reloc::area data_area{};
+      const loader::error lerr = reloc::load_split_set_stream_no_init (
+          std::span<loader::byte_source* const> (srcs, 1u), opt, data_area,
+          loader::symbol_source{ link_resolve, &link }, set, true);
+      if (lerr != loader::error::OK)
+        {
+          flash_txn_end ();
+          drop_token ();
+          shprintf ("overlay: '%s': link failed: %s (overlays are read-only, "
+                    "single-module code)\n", filename, scl_error_name (lerr));
+          return nullptr;
+        }
+      if (!flash_code_sink_finish (&sink) || sink.flushed != sl.code_bytes)
+        {
+          flash_txn_end ();
+          drop_token ();
+          shprintf ("overlay: '%s': code stream incomplete\n", filename);
+          return nullptr;
+        }
+      reloc::module& m = set.mods[0];
+      uint32_t entry = reloc::sym (m, "overlay_entry");
+      if (entry == 0u)
+        entry = reloc::sym (m, "app_entry");
+      if (entry == 0u)
+        {
+          flash_txn_end ();
+          drop_token ();
+          shprintf ("overlay: '%s': no overlay_entry/app_entry symbol\n",
+                    filename);
+          return nullptr;
+        }
+      entry_off = (entry & ~1u) - overlay_base;
+      pool_tmp<flash_obj_hdr> htp;
+      if (htp.p == nullptr)
+        {
+          flash_txn_end ();
+          drop_token ();
+          return nullptr;
+        }
+      flash_obj_hdr& h = *htp.p;
+      h                    = flash_obj_hdr{};
+      h.magic              = kObjMagic;
+      h.header_bytes       = sizeof (h);
+      std::snprintf (h.name, sizeof h.name, "%s", filename);
+      h.kind               = FK_APP;
+      h.isa                = machine;
+      h.file_size          = flen;
+      h.file_crc           = fcr;
+      h.build_id           = g_build_id;
+      h.code_off           = code_off;
+      h.code_bytes         = m.used;
+      h.entry_off          = entry_off;
+      h.needs_stack        = nd.stack;
+      h.needs_heap         = nd.heap;
+      h.needs_thread_stack = nd.thread_stack;
+      h.paged              = 1u;
+      h.overlay            = 1u;
+      h.code_base          = overlay_base;
+      h.rx_pages           = pl.rx_pages;
+      h.span_pages         = pl.span_pages;
+      h.overlay_pages      = 0u;
+      h.page_crc_off       = page_crc_off;
+      h.page_crc_count     = pl.span_pages;
+      h.crc                = obj_crc (h);
+      flash_write_bytes (store_rel (extent), &h, sizeof (h));
+      if (!flash_txn_end ())
+        {
+          drop_token ();
+          return nullptr;
+        }
+      if (page_crc_bytes > scratch_bytes)
+        {
+          drop_token ();
+          return nullptr;
+        }
+      xip_cache_clean_invalidate (
+          static_cast<uint32_t> (kAppStoreBase + extent + code_off), code_span);
+      uint32_t* const crc_tab = reinterpret_cast<uint32_t*> (scratch);
+      for (uint32_t pg = 0u; pg < pl.span_pages; ++pg)
+        crc_tab[pg] = code_vmem_crc32 (
+            reinterpret_cast<const void*> (kAppStoreBase + extent + code_off
+                                           + pg * CODE_VMEM_PAGE_SIZE),
+            CODE_VMEM_PAGE_SIZE);
+      if (!flash_txn_begin ())
+        {
+          drop_token ();
+          return nullptr;
+        }
+      flash_write_bytes (store_rel (extent + page_crc_off), crc_tab,
+                         page_crc_bytes);
+      if (!flash_txn_end ())
+        {
+          drop_token ();
+          return nullptr;
+        }
+      flash_dir_ent e{};
+      e.magic        = kEntMagic;
+      e.state        = 0xFFFFFFFFu;
+      e.kind         = FK_APP;
+      e.isa          = machine;
+      e.name_hash    = nh;
+      e.key_size     = flen;
+      e.key_crc      = fcr;
+      e.key_build    = g_build_id;
+      e.extent       = extent;
+      e.extent_bytes = extent_bytes;
+      e.data_blk     = 0u;
+      e.data_bytes   = 0u;
+      e.reserved[0]  = 0u;
+      e.reserved[1]  = 2u; /* paged overlay */
+      while (!dir_has_free ()
+             && (cache_evict_one () || libfile_evict_one () || unit_evict_one ()))
+        {
+        }
+      unsigned      old_idx[4];
+      flash_dir_ent old_ent[4];
+      const unsigned nold
+          = cache_same_name (filename, p->slot_idx, e, old_idx, old_ent, 4u);
+      unsigned new_idx = 0u;
+      e.generation     = s_dir_gen + 1u;
+      e.crc            = ent_crc (e);
+      if (dir_add (e, old_idx, nold, &new_idx) != 0)
+        {
+          drop_token ();
+          return nullptr;
+        }
+      for (unsigned k = 0u; k < nold; ++k)
+        cache_data_block_free (old_idx[k], old_ent[k]);
+      shprintf ("  overlay %s in flash (%lu pages, %u RX)\n", filename,
+                static_cast<unsigned long> (pl.span_pages),
+                static_cast<unsigned> (pl.rx_pages));
+    }
+
+  /* Replace the reserved overlay window with the new image. */
+  const uint8_t isa = (machine == 40u) ? CODE_VMEM_ISA_ARM
+                                       : CODE_VMEM_ISA_RISCV;
+  {
+    const uint32_t lk = tlb_port_lock ();
+    const int rr = code_vmem_remap_pages (
+        &s_code_vm, p->code_owner, p->code_main_pages,
+        p->code_overlay_pages, pl.span_pages, token, isa);
+    tlb_port_unlock (lk);
+    if (rr != CODE_VMEM_OK)
+      {
+        code_backing_remove (token);
+        shprintf ("overlay: '%s': overlay window remap failed (%d)\n", filename,
+                  rr);
+        return nullptr;
+      }
+  }
+  /* The old overlay is gone with the remap; release its backing now. */
+  if (p->code_overlay_token != 0u)
+    {
+      code_backing_remove (p->code_overlay_token);
+      p->code_overlay_token = 0u;
+    }
+  p->code_overlay_extent = 0u;
+  p->code_overlay_used   = 0u;
+  for (uint32_t pg = p->code_main_pages;
+       pg < p->code_main_pages + p->code_overlay_pages; ++pg)
+    p->code_fixed_map[pg >> 3] &= (uint8_t) ~(1u << (pg & 7u));
+  for (uint32_t pg = 0u; pg < pl.span_pages; ++pg)
+    {
+      if (!paged_map_get (pl, pg))
+        continue;
+      const uint32_t lk = tlb_port_lock ();
+      const bool io_ok
+          = code_vm_read_page (nullptr, token + pg, s_code_stage) == 0
+            && code_vm_install_page (
+                   nullptr,
+                   overlay_base
+                       + static_cast<uintptr_t> (pg) * CODE_VMEM_PAGE_SIZE,
+                   s_code_stage, CODE_VMEM_PAGE_SIZE)
+                   == 0;
+      const int mr = io_ok
+                         ? code_vmem_mark_resident (
+                               &s_code_vm, p->code_owner,
+                               p->code_main_pages + pg)
+                         : CODE_VMEM_E_IO;
+      if (mr == CODE_VMEM_OK)
+        p->code_fixed_map[(p->code_main_pages + pg) >> 3]
+            |= (uint8_t) (1u << ((p->code_main_pages + pg) & 7u));
+      tlb_port_unlock (lk);
+      if (!io_ok || mr != CODE_VMEM_OK)
+        {
+          /* Leave the window stubbed (no half-loaded fixed pages). */
+          const uint32_t lk2 = tlb_port_lock ();
+          (void)code_vmem_remap_pages (
+              &s_code_vm, p->code_owner, p->code_main_pages,
+              p->code_overlay_pages, 0u, 0u, isa);
+          tlb_port_unlock (lk2);
+          for (uint32_t q = p->code_main_pages;
+               q < p->code_main_pages + p->code_overlay_pages; ++q)
+            p->code_fixed_map[q >> 3] &= (uint8_t) ~(1u << (q & 7u));
+          code_backing_remove (token);
+          shprintf ("overlay: '%s': fixed-page install failed\n", filename);
+          return nullptr;
+        }
+    }
+  p->code_overlay_token  = token;
+  p->code_overlay_extent = extent;
+  p->code_overlay_used   = static_cast<uint16_t> (pl.span_pages);
+  uintptr_t ep = overlay_base + entry_off;
+  if (machine == 40u)
+    ep |= 1u; /* Thumb entry bit */
+  return reinterpret_cast<void*> (ep);
+}
+
 #endif /* CODE_ARENA_PAGES > 0 */
 
 static int proc_launch (unsigned slot, const char* filename, int nargs,
@@ -9486,8 +10054,14 @@ proc_spawn_inner (unsigned slot, const char* filename, int nargs, char* const* a
   p->code_paged    = false;
   p->code_owner    = 0u;
   p->code_span_pages = 0u;
+  p->code_main_pages = 0u;
+  p->code_overlay_pages = 0u;
+  p->code_overlay_used = 0u;
   p->code_backing_token = 0u;
+  p->code_overlay_token = 0u;
+  p->code_overlay_extent = 0u;
   p->code_rx_pages = 0u;
+  std::memset (p->code_fixed_map, 0, sizeof p->code_fixed_map);
   p->lib_code_base = 0u;
   p->nux           = 0u;
   p->nlibs         = 0u;
@@ -10365,7 +10939,7 @@ memstat_print (void)
       else
         std::snprintf (ts, sizeof ts, "-");
       app_needs_t nd{ DEFAULT_STACK_KB * 1024u, DEFAULT_HEAP_KB * 1024u, THREAD_STACK_KB * 1024u,
-                      false, false, false };
+                      0u, false, false, false, false };
       if (e.learned)
         {
           nd.stack = memstat_stack_for (e.learn_stack, e.guest);
@@ -11931,11 +12505,16 @@ flash_check (bool quiet = false)
         {
           const flash_obj_hdr& h = *ht.p;
           const uint64_t code_end = uint64_t (h.code_off) + uint64_t (h.span_pages) * 4096u;
+          const uint64_t total_pages
+              = uint64_t (h.span_pages)
+                + (h.overlay != 0u ? 0u : uint64_t (h.overlay_pages));
           bool paged_ok
               = h.kind == FK_APP && h.span_pages != 0u
+                && h.overlay <= 1u
+                && (h.overlay == 0u || h.overlay_pages == 0u)
                 && h.rx_pages <= h.span_pages
                 && h.code_base >= CODE_ARENA_BASE
-                && h.code_base + uint64_t (h.span_pages) * 4096u
+                && h.code_base + total_pages * 4096u
                        <= uint64_t (CODE_ARENA_BASE)
                               + uint64_t (CODE_ARENA_KB) * 1024u
                 && code_end <= e.extent_bytes
@@ -12546,6 +13125,17 @@ static void*
 sys_flash_mmap_rw (const char* name, uint32_t* size)
 {
   return flash_mmap_for (current_proc (), name, size, true);
+}
+
+static void*
+sys_overlay_load (const char* name)
+{
+#if CODE_ARENA_PAGES > 0
+  return paged_overlay_load (current_proc (), name);
+#else
+  (void)name;
+  return nullptr;
+#endif
 }
 
 static int
@@ -14452,6 +15042,29 @@ os_main (int argc, char* argv[])
     if (seed_has (xpm))
       check (app_rc (xpm) == 0,
              "code-VMEM: guest normal-libunix paged fixture runs");
+    {
+      const char* on  = ROOT_RV ? "paged-overlay-riscv.elf" : "paged-overlay-arm.elf";
+      const char* oa  = ROOT_RV ? "paged-ovl-a-riscv.elf" : "paged-ovl-a-arm.elf";
+      const char* ob  = ROOT_RV ? "paged-ovl-b-riscv.elf" : "paged-ovl-b-arm.elf";
+      const char* ox  = ROOT_RV ? "paged-overlay-arm.elf" : "paged-overlay-riscv.elf";
+      const char* oxa = ROOT_RV ? "paged-ovl-a-arm.elf" : "paged-ovl-a-riscv.elf";
+      const char* oxb = ROOT_RV ? "paged-ovl-b-arm.elf" : "paged-ovl-b-riscv.elf";
+      if (seed_has (on) && seed_has (oa) && seed_has (ob))
+        {
+          check (app_rc (on) == 0,
+                 "code-VMEM: overlay app loads/switches A,B,A");
+          check (app_rc (on) == 0,
+                 "code-VMEM: overlay app reuses cached overlay images");
+          code_vmem_stats_t oc;
+          code_vmem_stats_get (&s_code_vm, &oc);
+          check (oc.free_pages == oc.total_pages && oc.resident_pages == 0u
+                     && oc.stubbed_pages == 0u,
+                 "code-VMEM: overlay window and base span freed after exit");
+        }
+      if (seed_has (ox) && seed_has (oxa) && seed_has (oxb))
+        check (app_rc (ox) == 0,
+               "code-VMEM: guest overlay app loads guest overlays via RPC");
+    }
     auto paged_entries = [] (const char* name) -> unsigned {
       unsigned n = 0u;
       pool_tmp<flash_obj_hdr> ht;

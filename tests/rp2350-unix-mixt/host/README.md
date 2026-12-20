@@ -33,13 +33,13 @@ The portable code-VMEM arena core (`tlb_smmu/code_vmem.c`) has its own
 host test outside this gate:
 
 ```sh
-make -C tests/code-vmem test   # 164 checks, 0 failed
+make -C tests/code-vmem test   # 191 checks, 0 failed
 ```
 
 The `UNIX_CODE_PAGED` fixtures (`tests/rp2350-unix-mixt/paged/`: `paged.c`
-direct entry and `paged_main.c` normal libunix `main()`/crt0, with optional
-`wait` mode for kill/arena-full tests; native and guest) are
-target/board-only loader tests (like `insram` for SRAM code); build them with
+direct entry, `paged_main.c` normal libunix `main()`/crt0 with optional
+`wait` mode for kill/arena-full tests, and Level-2A overlay base +
+`overlay_a.c`/`overlay_b.c`; native and guest) are target/board-only loader tests (like `insram` for SRAM code); build them with
 `make -C tests/rp2350-unix-mixt/paged all` and run them on the board with the
 `code_arena_kb > 0` configuration as described in the top-level `README.md`
 §7.5.1. They are not part of this host portability gate.

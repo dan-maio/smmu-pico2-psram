@@ -146,7 +146,7 @@ editing the JSON triggers reconfigure. Missing/non-numeric values fail.
     with paged fixtures seeded, `--all` reported ARM 348 pass / 0 fail /
     1 skipped and RISC-V 341–342 pass / 0 fail / 3–4 skipped; default 0
     RISC-V `--all` reported 321 pass / 0 fail / 4 skipped. Always record
-    actual board output. Host gates: `tests/code-vmem` 164/164,
+    actual board output. Host gates: `tests/code-vmem` 191/191,
     `tests/rp2350-unix-mixt/host` 42/42. `--test` shell suite passed 52/52
     on RISC-V (19/19 mux). Optional `huge` fixture is built separately and
     added with `--app`, not in `--all`.
@@ -221,9 +221,9 @@ ELF/toolchain flags:
 | `cmake/gen-lib-loc.py` | localize-symbol lists for library builds (used by standalone/CMake? check when editing) |
 | `tlb_smmu/CMakeLists.txt` | `tlb-smmu::tlb-smmu` INTERFACE: `code_vmem.c`, core/vma/shm/backends/flash/ports + ARM/RV specific files |
 | `tlb_smmu/code_vmem.c`, `tlb_smmu/include/tlb_smmu/code_vmem.h` | portable code-VMEM core (arena/spans, per-span ISA trap stubs, page-fault state machine, LRU eviction/pinning/can_evict, CRC-32); note `code_vmem.c` is at `tlb_smmu/`, not `tlb_smmu/src/` |
-| `tests/rp2350-unix-lite/main.cpp` | OS: boot/seeds, shell/PTY/mux, dynamic process admission (MAX_PROC_SLOTS=16, pool descriptors, runtime library windows, decoupled guest tasks), process/arena/pool, loader/flash store, guest switch/proxy, syscalls, self-test; when `CODE_ARENA_PAGES > 0` also code-VMEM manager/callbacks, Flash-backed persistent `UNIX_CODE_PAGED` native/guest path (`dyn-share-objhdr-v4`, per-page CRC manifests, cached `code_base`, SRAM `s_code_stage`, fixed RO pinned, LRU eviction/refill, BUSY retry, guest `RV_RPC_CODE_FAULT`, kill/exit cleanup, PSRAM `paged_load` fallback), `tlb_usagefault_hook` (ARM), `tlb_code_fault_rv` (RISC-V), `codetest` and `code [info\|stats\|limit\|evict\|reset]` |
+| `tests/rp2350-unix-lite/main.cpp` | OS: boot/seeds, shell/PTY/mux, dynamic process admission (MAX_PROC_SLOTS=16, pool descriptors, runtime library windows, decoupled guest tasks), process/arena/pool, loader/flash store, guest switch/proxy, syscalls, self-test; when `CODE_ARENA_PAGES > 0` also code-VMEM manager/callbacks, Flash-backed persistent `UNIX_CODE_PAGED` native/guest path (`dyn-share-objhdr-v5`, per-page CRC manifests, cached `code_base`, SRAM `s_code_stage`, fixed RO pinned, LRU eviction/refill, BUSY retry, guest `RV_RPC_CODE_FAULT`, kill/exit cleanup, PSRAM `paged_load` fallback), `tlb_usagefault_hook` (ARM), `tlb_code_fault_rv` (RISC-V), `codetest` and `code [info\|stats\|limit\|evict\|reset]` |
 | `tests/rp2350-unix-mixt/paged/` | `UNIX_CODE_PAGED` native/guest fixtures (`paged.c` direct entry and `paged_main.c` normal libunix `main()`/crt0 with optional `wait` mode; `app_elf_paged.ld`, `Makefile`; builds `paged-{arm,riscv}.elf` and `paged-main-{arm,riscv}.elf`) for page-separated apps |
-| `tests/code-vmem/` | portable code-VMEM host unit test (`make -C tests/code-vmem test`, 164 checks incl. fixed spans, LRU/pin/can_evict, mixed ISA, CRC) |
+| `tests/code-vmem/` | portable code-VMEM host unit test (`make -C tests/code-vmem test`, 191 checks incl. fixed spans, LRU/pin/can_evict, mixed ISA, CRC) |
 | `tlb_smmu/src/tlb_emulate_rv.c` | RISC-V trap emulation; calls `tlb_code_fault_rv` before handling an illegal-instruction/guest trap |
 | `tests/rp2350-unix-lite/fat32.cpp/.h` | FAT32 partition 1 driver (LFN ≤63 chars) |
 | `tests/rp2350-unix-lite/unix.ld`, `root-rv/unix_rv.ld` | memory maps/asserts |
