@@ -26,31 +26,31 @@
 <line x1="170" y1="620.51" x2="178" y2="620.51" stroke="#94a3b8" stroke-width="1"/>
 <text x="166" y="624.51" text-anchor="end" font-family="DejaVu Sans Mono" font-size="11" fill="#334155">0x2006A370</text>
 <line x1="358" y1="623.9" x2="380" y2="615.9" stroke="#94a3b8" stroke-width="1" stroke-dasharray="3,2"/>
-<text x="386" y="611.9" font-family="DejaVu Sans" font-size="11.5" font-weight="bold" fill="#0f172a">s_procs[6]: 6 x 900 B (VRAM tables in PSRAM)</text>
+<text x="386" y="611.9" font-family="DejaVu Sans" font-size="11.5" font-weight="bold" fill="#0f172a">s_procs[6]: 6 x 912 B (VRAM tables in PSRAM)</text>
 <rect x="178" y="627.25" width="180" height="30.50" fill="#e0f2fe" stroke="#64748b" stroke-width="1"/>
 <text x="268.0" y="642.5" text-anchor="middle" font-family="DejaVu Sans" font-size="11.2" font-weight="bold" fill="#0f172a">other .bss (2)</text>
 <line x1="170" y1="627.25" x2="178" y2="627.25" stroke="#94a3b8" stroke-width="1"/>
-<text x="166" y="631.25" text-anchor="end" font-family="DejaVu Sans Mono" font-size="11" fill="#334155">0x2006B888</text>
+<text x="166" y="631.25" text-anchor="end" font-family="DejaVu Sans Mono" font-size="11" fill="#334155">0x2006B8D0</text>
 <line x1="358" y1="642.5" x2="380" y2="634.5" stroke="#94a3b8" stroke-width="1" stroke-dasharray="3,2"/>
 <text x="386" y="630.5" font-family="DejaVu Sans" font-size="11.5" font-weight="bold" fill="#0f172a">other .bss (2): 24,328 B: tlb_g, stacks, tables, cache state</text>
 <rect x="178" y="657.74" width="180" height="40.86" fill="#e2e8f0" stroke="#64748b" stroke-width="1"/>
 <text x="268.0" y="678.2" text-anchor="middle" font-family="DejaVu Sans" font-size="11.2" font-weight="bold" fill="#0f172a">.heap</text>
 <line x1="170" y1="657.74" x2="178" y2="657.74" stroke="#94a3b8" stroke-width="1"/>
-<text x="166" y="661.74" text-anchor="end" font-family="DejaVu Sans Mono" font-size="11" fill="#334155">0x20071790</text>
+<text x="166" y="661.74" text-anchor="end" font-family="DejaVu Sans Mono" font-size="11" fill="#334155">0x200717D8</text>
 <line x1="358" y1="678.2" x2="380" y2="670.2" stroke="#94a3b8" stroke-width="1" stroke-dasharray="3,2"/>
-<text x="386" y="666.2" font-family="DejaVu Sans" font-size="11.5" font-weight="bold" fill="#0f172a">.heap: µOS++ heap 32 KB (to 0x20079790)</text>
+<text x="386" y="666.2" font-family="DejaVu Sans" font-size="11.5" font-weight="bold" fill="#0f172a">.heap: µOS++ heap 32 KB (to 0x200797D8)</text>
 <rect x="178" y="698.60" width="180" height="10.22" fill="#e2e8f0" stroke="#64748b" stroke-width="1"/>
 <text x="268.0" y="703.7" text-anchor="middle" font-family="DejaVu Sans" font-size="11.2" font-weight="bold" fill="#0f172a">.stack</text>
 <line x1="170" y1="698.60" x2="178" y2="698.60" stroke="#94a3b8" stroke-width="1"/>
-<text x="166" y="702.60" text-anchor="end" font-family="DejaVu Sans Mono" font-size="11" fill="#334155">0x20079790</text>
+<text x="166" y="702.60" text-anchor="end" font-family="DejaVu Sans Mono" font-size="11" fill="#334155">0x200797D8</text>
 <line x1="358" y1="703.7" x2="380" y2="695.7" stroke="#94a3b8" stroke-width="1" stroke-dasharray="3,2"/>
-<text x="386" y="691.7" font-family="DejaVu Sans" font-size="11.5" font-weight="bold" fill="#0f172a">.stack: boot stack 8 KB (to 0x2007B790)</text>
+<text x="386" y="691.7" font-family="DejaVu Sans" font-size="11.5" font-weight="bold" fill="#0f172a">.stack: boot stack 8 KB (to 0x2007B7D8)</text>
 <rect x="178" y="708.82" width="180" height="2.53" fill="#f4f4f4" stroke="#64748b" stroke-width="1"/>
 <text x="268.0" y="710.1" text-anchor="middle" font-family="DejaVu Sans" font-size="11.2" font-weight="bold" fill="#0f172a">spare</text>
 <line x1="170" y1="708.82" x2="178" y2="708.82" stroke="#94a3b8" stroke-width="1"/>
-<text x="166" y="712.82" text-anchor="end" font-family="DejaVu Sans Mono" font-size="11" fill="#334155">0x2007B790</text>
+<text x="166" y="712.82" text-anchor="end" font-family="DejaVu Sans Mono" font-size="11" fill="#334155">0x2007B7D8</text>
 <line x1="358" y1="710.1" x2="380" y2="702.1" stroke="#94a3b8" stroke-width="1" stroke-dasharray="3,2"/>
-<text x="386" y="698.1" font-family="DejaVu Sans" font-size="11.5" font-weight="bold" fill="#0f172a">spare: 2,160 B to 0x2007C000</text>
+<text x="386" y="698.1" font-family="DejaVu Sans" font-size="11.5" font-weight="bold" fill="#0f172a">spare: 2,088 B to 0x2007C000</text>
 <rect x="178" y="711.35" width="180" height="30.65" fill="#ddd6fe" stroke="#64748b" stroke-width="1"/>
 <text x="268.0" y="726.7" text-anchor="middle" font-family="DejaVu Sans" font-size="11.2" font-weight="bold" fill="#0f172a">top reserve</text>
 <line x1="170" y1="711.35" x2="178" y2="711.35" stroke="#94a3b8" stroke-width="1"/>

@@ -4940,6 +4940,7 @@ elf_split_bytes (const elf_view& f, uint32_t* code, uint32_t* data)
  * The paged app linker script (app_elf_paged.ld) aligns .rodata to 4 KB and
  * the paged build aligns functions to 4 KB (-falign-functions=4096), so the
  * whole .text range consists of complete page-sized instruction pages. */
+#if CODE_ARENA_PAGES > 0
 struct paged_layout_t
 {
   uint32_t code_bytes;
@@ -5013,6 +5014,7 @@ paged_elf_layout (const elf_view& f, paged_layout_t* out)
   out->span_pages = span_bytes >> TLB_PAGE_SHIFT;
   return 0;
 }
+#endif /* CODE_ARENA_PAGES > 0 */
 
 /* What an app needs from the SRAM pool: its UNIX_APP_NEEDS record (the
  * section .unix_needs of its file), a field left 0 taking the default of
@@ -6626,7 +6628,7 @@ app_link_stream (const char* filename, std::span<loader::byte_source* const> src
  * slot up to run from flash. Code is streamed into the extent (no RAM copy
  * of the code, no whole-file RAM copy); globals go to the fixed PSRAM cache
  * data block. 0: cached and ready; 1: not cached (fall back); -1: error. */
-static int
+static int __attribute__ ((noinline))
 cache_build (unsigned slot, const char* filename, const elf_view& app, uint32_t flen,
              uint32_t crc, uint16_t machine, const app_needs_t& nd, bool guest)
 {
@@ -8266,6 +8268,154 @@ guest_proxy_func (void*)
   return nullptr;
 }
 
+#if CODE_ARENA_PAGES > 0
+/* Real paged native app path (MVP): kept out of line so proc_spawn's stack
+ * frame stays small enough for the 8 KB RISC-V main/shell stack. Returns 0
+ * and fills the slot's paged fields on success; on error the caller's fail()
+ * frees the gap and SRAM after the code arena/backing are released here. */
+static int __attribute__ ((noinline))
+paged_load (proc_slot_t* p, unsigned slot, const char* filename, uint8_t* area,
+            uint32_t file_at, uint32_t flen, const app_needs_t& nd, uint8_t* gap)
+{
+  auto round = [] (uint32_t v) {
+    return (v + kPoolAlign - 1u) & ~(kPoolAlign - 1u);
+  };
+  paged_layout_t pl{};
+  if (paged_elf_layout (elf_view (area + file_at, flen), &pl) != 0)
+    {
+      shprintf ("exec: '%s': UNIX_CODE_PAGED needs page-separated .text/.rodata "
+                "and no libraries\n",
+                filename);
+      return -3;
+    }
+  const uint32_t need_bytes = pl.span_pages * CODE_VMEM_PAGE_SIZE;
+  if (need_bytes == 0u || need_bytes > file_at)
+    {
+      shprintf ("exec: '%s': paged code needs %u bytes (%u fit below its %u-byte file)\n",
+                filename, static_cast<unsigned> (need_bytes),
+                static_cast<unsigned> (file_at), static_cast<unsigned> (flen));
+      return -3;
+    }
+  const uint32_t place_sz = round (pl.data_bytes) + nd.heap;
+  const uint32_t total    = place_sz + nd.stack;
+  if (!proc_take_sram (p, place_sz, nd.stack))
+    {
+      shprintf ("exec: '%s' needs %u bytes of SRAM (globals %u, heap %u, stack %u)\n",
+                filename, static_cast<unsigned> (total),
+                static_cast<unsigned> (pl.data_bytes),
+                static_cast<unsigned> (nd.heap),
+                static_cast<unsigned> (nd.stack));
+      return -3;
+    }
+  uint8_t* const place = p->blk;
+  const uint32_t token = code_backing_add (area, pl.span_pages);
+  if (token == 0u)
+    {
+      shprintf ("exec: '%s': no free code-backing map entry\n", filename);
+      return -2;
+    }
+  const uint16_t owner = static_cast<uint16_t> (slot + 1u);
+  uintptr_t      arena_base = 0u;
+  uint32_t       lock       = tlb_port_lock ();
+  const int      arc        = code_vmem_alloc_span (&s_code_vm, owner,
+                                                    pl.span_pages, token,
+                                                    &arena_base);
+  tlb_port_unlock (lock);
+  if (arc != CODE_VMEM_OK)
+    {
+      code_backing_remove (token);
+      shprintf ("exec: '%s': code arena has no %u-page span (%d)\n", filename,
+                static_cast<unsigned> (pl.span_pages), arc);
+      return -2;
+    }
+  auto drop_code = [&] () {
+    lock = tlb_port_lock ();
+    (void)code_vmem_free_span (&s_code_vm, owner);
+    tlb_port_unlock (lock);
+    code_backing_remove (token);
+  };
+  /* Link RX .text for the arena span, globals/data into the process block,
+   * and keep the linked page images in `area` as the backing store. Zero the
+   * page-image range first so alignment gaps do not retain stale app-file
+   * bytes (the source file lives safely above `need_bytes`). */
+  std::memset (area, 0, need_bytes);
+  app_link_out_t a;
+  lib_link_t     link{ false, 0u, nullptr, nullptr, 0u };
+  if (app_link (filename, area + file_at, flen, nullptr, area, file_at,
+                static_cast<uint32_t> (arena_base), place, place_sz, 0u, link, &a)
+      != 0)
+    {
+      drop_code ();
+      return -3;
+    }
+  /* Fixed (non-RX) code-area pages (rodata/exidx) stay resident in the
+   * arena; RX pages remain the trap stubs installed by alloc_span. */
+  bool fixed_ok = true;
+  for (uint32_t pg = pl.rx_pages; pg < pl.span_pages; ++pg)
+    if (code_vm_install_page (nullptr,
+                              arena_base + static_cast<uintptr_t> (pg) * CODE_VMEM_PAGE_SIZE,
+                              area + pg * CODE_VMEM_PAGE_SIZE, CODE_VMEM_PAGE_SIZE)
+            != 0
+        || code_vmem_mark_resident (&s_code_vm, owner, pg) != CODE_VMEM_OK)
+      {
+        fixed_ok = false;
+        break;
+      }
+  if (!fixed_ok)
+    {
+      drop_code ();
+      return -3;
+    }
+  /* Flush/invalidate the backing page images so a code fault on either
+   * core sees the linked bytes, then keep only them (the file is dead). */
+  xip_cache_clean_invalidate (static_cast<uint32_t> (reinterpret_cast<uintptr_t> (area)),
+                              need_bytes);
+  cpu_sync_i ();
+  blk_shrink (s_area, gap, need_bytes);
+  p->code_blk           = gap;
+  p->code_base          = static_cast<uint32_t> (arena_base);
+  p->code_paged         = true;
+  p->code_owner         = owner;
+  p->code_span_pages    = static_cast<uint16_t> (pl.span_pages);
+  p->code_backing_token = token;
+  p->code_rx_pages      = static_cast<uint16_t> (pl.rx_pages);
+  p->entry_off          = a.entry_off;
+  p->code_len           = flen;
+  p->init_base          = a.init_base;
+  p->init_count         = a.init_count;
+  p->fini_base          = a.fini_base;
+  p->fini_count         = a.fini_count;
+  p->globals_blk        = nullptr;
+  p->globals_len        = 0u;
+  p->from_flash         = false;
+  p->flash_extent       = 0u;
+  p->lib_code_base      = 0u;
+  p->lib_hdr            = nullptr;
+  p->nlibs              = 0u;
+  p->nux                = 0u;
+  p->stack_sz           = nd.stack;
+  p->stack_lo           = p->stack_blk ? p->stack_blk : p->blk + total - nd.stack;
+  p->tstack_sz          = nd.thread_stack;
+  p->is_elf             = true;
+  uint8_t* const heap_lo = place + a.data_used;
+  uint8_t* const heap_hi
+      = p->stack_blk ? place + place_sz : p->blk + total - nd.stack;
+#if ELF_NATIVE_RT
+  app_heap_init (p, heap_lo, heap_hi);
+#else
+  p->heap_lo = heap_lo;
+  p->heap_hi = heap_hi;
+#endif
+  if (a.unix_sys != 0u)
+    *reinterpret_cast<const unix_api_t**> (static_cast<uintptr_t> (a.unix_sys))
+        = &g_unix_api;
+  if (a.exidx_count != 0u && a.exidx_base != 0u)
+    dl_exidx_register (static_cast<uint32_t> (arena_base), a.code_used,
+                       a.exidx_base, static_cast<int> (a.exidx_count));
+  return 0;
+}
+#endif /* CODE_ARENA_PAGES > 0 */
+
 static int proc_launch (unsigned slot, const char* filename, int nargs,
                         char* const* args, bool is_guest_app, uint32_t flen);
 
@@ -8528,136 +8678,9 @@ proc_spawn (unsigned slot, const char* filename, int nargs, char* const* args)
 #if CODE_ARENA_PAGES > 0
   if (gap != nullptr && nd.code_paged && !is_guest_app && code_arena_usable ())
     {
-      paged_layout_t pl{};
-      if (paged_elf_layout (elf_view (area + file_at, flen), &pl) != 0)
-        {
-          shprintf ("exec: '%s': UNIX_CODE_PAGED needs page-separated .text/.rodata "
-                    "and no libraries\n",
-                    filename);
-          return fail (-3);
-        }
-      const uint32_t need_bytes = pl.span_pages * CODE_VMEM_PAGE_SIZE;
-      if (need_bytes == 0u || need_bytes > file_at)
-        {
-          shprintf ("exec: '%s': paged code needs %u bytes (%u fit below its %u-byte file)\n",
-                    filename, static_cast<unsigned> (need_bytes), static_cast<unsigned> (file_at),
-                    static_cast<unsigned> (flen));
-          return fail (-3);
-        }
-      const uint32_t place_sz = round (pl.data_bytes) + nd.heap;
-      const uint32_t total    = place_sz + nd.stack;
-      if (!proc_take_sram (p, place_sz, nd.stack))
-        {
-          shprintf ("exec: '%s' needs %u bytes of SRAM (globals %u, heap %u, stack %u)\n",
-                    filename, static_cast<unsigned> (total),
-                    static_cast<unsigned> (pl.data_bytes),
-                    static_cast<unsigned> (nd.heap), static_cast<unsigned> (nd.stack));
-          return fail (-3);
-        }
-      uint8_t* const place = p->blk;
-      const uint32_t token = code_backing_add (area, pl.span_pages);
-      if (token == 0u)
-        {
-          shprintf ("exec: '%s': no free code-backing map entry\n", filename);
-          return fail (-2);
-        }
-      const uint16_t owner = static_cast<uint16_t> (slot + 1u);
-      uintptr_t      arena_base = 0u;
-      uint32_t       lock       = tlb_port_lock ();
-      const int      arc        = code_vmem_alloc_span (&s_code_vm, owner, pl.span_pages,
-                                                        token, &arena_base);
-      tlb_port_unlock (lock);
-      if (arc != CODE_VMEM_OK)
-        {
-          code_backing_remove (token);
-          shprintf ("exec: '%s': code arena has no %u-page span (%d)\n", filename,
-                    static_cast<unsigned> (pl.span_pages), arc);
-          return fail (-2);
-        }
-      /* Link RX .text for the arena span, globals/data into the process block,
-       * and keep the linked page images in `area` as the backing store.
-       * Zero the page-image range first so alignment gaps do not retain stale
-       * app-file bytes (the source file lives safely above `need_bytes`). */
-      std::memset (area, 0, need_bytes);
-      app_link_out_t a;
-      lib_link_t     link{ false, 0u, nullptr, nullptr, 0u };
-      if (app_link (filename, area + file_at, flen, nullptr, area, file_at,
-                    static_cast<uint32_t> (arena_base), place, place_sz, 0u, link, &a)
-          != 0)
-        {
-          lock = tlb_port_lock ();
-          (void)code_vmem_free_span (&s_code_vm, owner);
-          tlb_port_unlock (lock);
-          code_backing_remove (token);
-          return fail (-3);
-        }
-      /* Fixed (non-RX) code-area pages (rodata/exidx) stay resident in the
-       * arena; RX pages remain the trap stubs installed by alloc_span. */
-      bool fixed_ok = true;
-      for (uint32_t pg = pl.rx_pages; pg < pl.span_pages; ++pg)
-        if (code_vm_install_page (nullptr,
-                                  arena_base + static_cast<uintptr_t> (pg) * CODE_VMEM_PAGE_SIZE,
-                                  area + pg * CODE_VMEM_PAGE_SIZE, CODE_VMEM_PAGE_SIZE)
-                != 0
-            || code_vmem_mark_resident (&s_code_vm, owner, pg) != CODE_VMEM_OK)
-          {
-            fixed_ok = false;
-            break;
-          }
-      if (!fixed_ok)
-        {
-          lock = tlb_port_lock ();
-          (void)code_vmem_free_span (&s_code_vm, owner);
-          tlb_port_unlock (lock);
-          code_backing_remove (token);
-          return fail (-3);
-        }
-      /* Flush/invalidate the backing page images so a code fault on either
-       * core sees the linked bytes, then keep only them (the file is dead). */
-      xip_cache_clean_invalidate (static_cast<uint32_t> (reinterpret_cast<uintptr_t> (area)),
-                                  need_bytes);
-      cpu_sync_i ();
-      blk_shrink (s_area, gap, need_bytes);
-      p->code_blk           = gap;
-      p->code_base          = static_cast<uint32_t> (arena_base);
-      p->code_paged         = true;
-      p->code_owner         = owner;
-      p->code_span_pages    = static_cast<uint16_t> (pl.span_pages);
-      p->code_backing_token = token;
-      p->code_rx_pages      = static_cast<uint16_t> (pl.rx_pages);
-      p->entry_off          = a.entry_off;
-      p->code_len           = flen;
-      p->init_base          = a.init_base;
-      p->init_count         = a.init_count;
-      p->fini_base          = a.fini_base;
-      p->fini_count         = a.fini_count;
-      p->globals_blk        = nullptr;
-      p->globals_len        = 0u;
-      p->from_flash         = false;
-      p->flash_extent       = 0u;
-      p->lib_code_base      = 0u;
-      p->lib_hdr            = nullptr;
-      p->nlibs              = 0u;
-      p->nux                = 0u;
-      p->stack_sz           = nd.stack;
-      p->stack_lo           = p->stack_blk ? p->stack_blk : p->blk + total - nd.stack;
-      p->tstack_sz          = nd.thread_stack;
-      p->is_elf             = true;
-      uint8_t* const heap_lo = place + a.data_used;
-      uint8_t* const heap_hi
-          = p->stack_blk ? place + place_sz : p->blk + total - nd.stack;
-#if ELF_NATIVE_RT
-      app_heap_init (p, heap_lo, heap_hi);
-#else
-      p->heap_lo = heap_lo;
-      p->heap_hi = heap_hi;
-#endif
-      if (a.unix_sys != 0u)
-        *reinterpret_cast<const unix_api_t**> (static_cast<uintptr_t> (a.unix_sys))
-            = &g_unix_api;
-      if (a.exidx_count != 0u && a.exidx_base != 0u)
-        dl_exidx_register (static_cast<uint32_t> (arena_base), a.code_used, a.exidx_base,
-                           static_cast<int> (a.exidx_count));
+      const int prc = paged_load (p, slot, filename, area, file_at, flen, nd, gap);
+      if (prc != 0)
+        return fail (prc);
       return proc_launch (slot, filename, nargs, args, false, flen);
     }
 #endif

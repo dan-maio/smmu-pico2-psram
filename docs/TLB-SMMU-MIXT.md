@@ -129,8 +129,8 @@ The CMake images of this folder were flashed and used on the board with
 **SRAM use** (the CMake builds, `--all`). ARM root: RAM is 496 KB
 (`0x20000000`–`0x2007C000`; the top 16 KB are for the RISC-V guest
 supervisor, 8 KB, the mailbox and its stack). `.data` + `.bss` end at
-`0x20071790`, then the 32 KB µOS++ heap (`0x20071790`–`0x20079790`) and
-the 8 KB stack (to `0x2007B790`): 2,160 B stay free. RISC-V root: RAM is 488 KB
+`0x200717D8`, then the 32 KB µOS++ heap (`0x200717D8`–`0x200797D8`) and
+the 8 KB stack (to `0x2007B7D8`): 2,088 B stay free. RISC-V root: RAM is 488 KB
 (`0x20000000`–`0x2007A000`; the top 24 KB are `arm_sup`, 20 KB with the C++
 runtime of ARM guests, the mailbox and its stack). `.data` + `.bss` end,
 then the irq and boot stacks (16 KB), and the rest is the
@@ -140,8 +140,8 @@ frames (`s_sram`, 388 KB on ARM, 344 KB on RISC-V), of which the pool may
 take all but the TLB's 64 KB floor; per process a globals + heap block and
 a main-stack block (one block with its code without PSRAM) and the
 second-thread stacks; the process
-table adds 6 entries of 900 B each on ARM (5,400 B) or 852 B on RISC-V
-(5,112 B) (`docs/cpp_apps_design.md` §8).
+table adds 6 entries of 912 B each on ARM (5,472 B) or 864 B on RISC-V
+(5,184 B) (`docs/cpp_apps_design.md` §8).
 
 # 4. One Source File, Two Builds: What Actually Differs
 

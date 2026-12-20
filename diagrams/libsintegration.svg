@@ -36,7 +36,7 @@
 <rect x="425" y="215" width="375" height="170" rx="7" fill="#eff6ff" stroke="#3b82f6" stroke-width="1.1"/>
 <text x="612" y="237" text-anchor="middle" font-family="DejaVu Sans" font-size="12.2" font-weight="bold" fill="#1e3a8a">SRAM 520 KB: process + pool</text>
 <rect x="439" y="248" width="347" height="55" rx="7" fill="#dbeafe" stroke="#3b82f6" stroke-width="1.1"/>
-<text x="612" y="267" text-anchor="middle" font-family="DejaVu Sans" font-size="10.8" font-weight="bold" fill="#1e3a8a">Process table entry (slot k, 900/852 B; VRAM tables in PSRAM)</text>
+<text x="612" y="267" text-anchor="middle" font-family="DejaVu Sans" font-size="10.8" font-weight="bold" fill="#1e3a8a">Process table entry (slot k, 912/864 B; VRAM tables in PSRAM)</text>
 <text x="612" y="284" text-anchor="middle" font-family="DejaVu Sans" font-size="10.1" font-weight="normal" fill="#1e3a8a">pid, ASID, L1/VMA space, task state, tty</text>
 <rect x="439" y="312" width="347" height="61" rx="7" fill="#bfdbfe" stroke="#3b82f6" stroke-width="1.1"/>
 <text x="612" y="331" text-anchor="middle" font-family="DejaVu Sans" font-size="10.8" font-weight="bold" fill="#1e3a8a">SRAM pool block (variable size)</text>

@@ -352,7 +352,7 @@ unwinder (`libraries.md`, "RISC-V C++ and exceptions").
 
 ![Where an app lives: cached code is streamed into flash; the PSRAM code part is fallback/temp; without PSRAM everything is in its pool block](figures/slot-layout.svg){width=100%}
 
-- `s_procs` is bookkeeping only: 6 entries of 900 B on ARM, 852 B on
+- `s_procs` is bookkeeping only: 6 entries of 912 B on ARM, 864 B on
   RISC-V (an address space's L1 and VMA tables are in the PSRAM table
   pool, `dynamic_design.md` §5.5). Six is still the compile-time default;
   OS-decided dynamic process admission is design only
@@ -466,7 +466,7 @@ unwinder (`libraries.md`, "RISC-V C++ and exceptions").
 | RAM in the linker script | 496 KB (top 16 KB: `rv_sup` 8 KB, mailbox, its stack) | 488 KB (top 24 KB: `arm_sup` 20 KB, mailbox, its stack) |
 | guest supervisor | `rv_sup.bin`, 5,688 B in SRAM (the supervisor and the C core of RISC-V guests: heap, exit, errno, atexit), and `rv_sup_xip.bin`, 33,864 B, in flash at `0x103F0000` (libsupc++, libgcc's DWARF unwinder, their frame tables) | `arm_sup.bin`, 19,008 B: the supervisor and the C++ runtime of ARM guests (libsupc++, the unwinder; built with `-ffunction-sections -Wl,--gc-sections`) |
 | C++ runtime in the kernel | the full libsupc++ and the ARM EHABI unwinder, about 10 KB of flash | the full libsupc++ and libgcc's DWARF unwinder, about 32 KB of flash, with the kernel's frame tables (registered at boot) |
-| what is left | 2,160 B free above the stack (the µOS++ heap is a fixed 32 KB, peak use 27,120 B) | the µOS++ heap: 50,992 B (peak use 41,600 B) |
+| what is left | 2,088 B free above the stack (the µOS++ heap is a fixed 32 KB, peak use 27,120 B) | the µOS++ heap: 50,992 B (peak use 41,600 B) |
 
 The RISC-V root's µOS++ heap is what is left between its stacks and
 `arm_sup`: 50,992 B (from `0x2006D8D0` to `0x2007A000`). µOS++ allocates thread stacks from it (2 KB at least

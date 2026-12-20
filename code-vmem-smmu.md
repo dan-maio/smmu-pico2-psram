@@ -526,7 +526,7 @@ sum over live paged apps of ceil(RX_text_bytes / 4 KB) ≤ arena pages
 compile-time configuration in `os_config.json` that sizes several
 static kernel structures and fixed resources:
 
-- `s_procs[max_procs]` (~900 B/slot ARM, ~852 B/slot RISC-V) and other
+- `s_procs[max_procs]` (~912 B/slot ARM, ~864 B/slot RISC-V) and other
   per-process arrays (`s_pool_v`, `s_pheap_v`, `DL_EXIDX_MAX =
   4 × max_procs`);
 - per-slot library data windows: 64 KB PSRAM each at
@@ -893,7 +893,7 @@ live in the paged arena. A small **SRAM hot-code cache** (e.g. 8–16 KB)
 could later accelerate the hottest code pages or hold code-manager
 helpers, but the current SRAM budget is already tight (388/344 KB arena,
 96 KB tables, 32 KB bitmap, 24 KB cache globals, process table, stacks;
-only 2,160 B spare on ARM and ~50 KB µOS++ heap on RISC-V in the current
+only 2,088 B spare on ARM and ~50 KB µOS++ heap on RISC-V in the current
 baseline), so do not assume free SRAM.
 
 # 3.2 Level 2A — Explicit overlay slots (code larger than the arena)
@@ -1521,7 +1521,7 @@ orders of magnitude for the fault/page-in budget.
    either core during flash writes; route code-manager calls away from
    flash transactions; test interrupts/NMI during flash writes.
 10. **Size of code manager/trap entry:** will the new handler fit in
-    SRAM/Flash without disturbing current headroom (ARM 2,160 B spare
+    SRAM/Flash without disturbing current headroom (ARM 2,088 B spare
     above stack; RISC-V 50,992 B heap; page-table/arena budgets)? Which
     code is resident vs paged?
 11. **Toolchain/linker effort:** how much SCL/linker work to implement
@@ -1657,7 +1657,13 @@ Implemented so far:
   `free` after each exit showed 0 KB used with `resident=0 stubbed=0`.
   The first ARM two-core run exposed that only Core 0 had
   `SHCSR.USGFAULTENA` (the boot `codetest` ran there); `tlb_mpu_install`
-  now enables bit 18 on every core and the repeated runs passed.
+  now enables bit 18 on every core and the repeated runs passed. Compiling
+  the paged path into the RISC-V root also enlarged `proc_spawn`'s frame
+  enough to corrupt the 8 KB main/shell stack during guest/library loads
+  under the 512 KB `--all` self-test; the path now lives in a `noinline`
+  `paged_load()` helper and `cache_build()` is kept `noinline`, after which
+  the RISC-V `--all` self-test (`320 pass / 0 fail / 4 skipped` with the
+  arena) and both board test suites passed.
 
 Not yet implemented (next slices):
 

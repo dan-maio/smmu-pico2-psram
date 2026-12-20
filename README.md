@@ -526,7 +526,7 @@ string; each key has a `doc` line.
 |---|---|---|
 | `frames_kb` | `128` | SRAM page frames of the TLB (4 KB each); with the pool, one SRAM arena |
 | `frames_min_kb` | `64` | the TLB's floor in the arena: what it keeps however much the pool takes |
-| `max_procs` | `6` | current default: apps running at once; each has a process-table entry (900 B on ARM, 852 B on RISC-V: its VRAM tables are in PSRAM, taken when it maps something) and takes its memory from the SRAM pool. OS-decided dynamic admission is designed in `code-vmem-smmu.md` §3.1.3.1 (not yet implemented) |
+| `max_procs` | `6` | current default: apps running at once; each has a process-table entry (912 B on ARM, 864 B on RISC-V: its VRAM tables are in PSRAM, taken when it maps something) and takes its memory from the SRAM pool. OS-decided dynamic admission is designed in `code-vmem-smmu.md` §3.1.3.1 (not yet implemented) |
 | `default_stack_kb` | `16` | main-thread stack of an app that declares none (`UNIX_APP_NEEDS`, `docs/new_app.md`) |
 | `thread_stack_kb` | `4` | second-thread stack of an app that declares none; taken from the pool at `thread_create` |
 | `default_heap_kb` | `8` | heap of an app that declares none (both ISAs) |
@@ -563,7 +563,7 @@ run time that a value suits the apps:
 
 **The SRAM budget.** The fixed costs are the SRAM arena (`frames_kb` + the
 pool of the root: the TLB uses what the pool does not hold, at least
-`frames_min_kb`), and `max_procs` table entries (900 B each on ARM, 852 B on
+`frames_min_kb`), and `max_procs` table entries (912 B each on ARM, 864 B on
 RISC-V). The pool is shared at run time: on the cache path an app takes
 separate heap and main-stack blocks (its globals are in PSRAM `Cache Data`
 or a library window/fixed VA); on the PSRAM fallback it takes a globals+heap
@@ -576,7 +576,7 @@ largest free block. What is left with today's values (the `--all` build):
 
 | Root | Spare SRAM | So |
 |---|---|---|
-| ARM | 2,160 B above the stack top (RAM ends at `0x2007C000`; the µOS++ heap is 32 KB at `0x20071790`–`0x20079790`, the boot stack 8 KB to `0x2007B790`, peak use over the self-test 27,120 B) | almost nothing: the rest went to the arena (388 KB) |
+| ARM | 2,088 B above the stack top (RAM ends at `0x2007C000`; the µOS++ heap is 32 KB at `0x200717D8`–`0x200797D8`, the boot stack 8 KB to `0x2007B7D8`, peak use over the self-test 27,120 B) | almost nothing: the rest went to the arena (388 KB) |
 | RISC-V | the µOS++ heap is the rest of RAM between the boot stacks and `arm_sup`: 50,992 B (`0x2006D8D0`–`0x2007A000`); its peak use over the self-test is 41,600 B (its threads' stacks; below that it stops with `bad_alloc`), and the link refuses less than 46 KB | about 5 KB to spend on pool or frames |
 
 The RISC-V heap is used at run time (µOS++, `new`). The ARM root runs
@@ -588,7 +588,7 @@ is tested with about 45 KB. Spend that margin with care.
 | Key | Change freely? | What a change does |
 |---|---|---|
 | `frames_kb` | yes, within the SRAM budget | fewer frames: more VRAM pages swapped to PSRAM/SD (slower); more: less SRAM for the rest. The boot self-test, `mux.py --test` and `test-shell.py` follow the value (they check that all frames are free, `N/N`) |
-| `max_procs` | yes, 3 to 11 | set `guest_max_tasks` to the same value (configure stops if it is smaller; at most 11, the mailbox). Each process costs a table entry (about 1 KB of SRAM; on RISC-V it comes off the µOS++ heap), `2 + uos_threads_per_proc` thread binds and 4 unwind-table entries (`DL_EXIDX_MAX = 4 × max_procs`, at least 16, sized by the build). More processes do not make the pool bigger: they share it. **8, ARM root:** tested on the board (`--all`: 186 pass, 8 apps at once; with PSRAM 8 `case` apps take 164,352 B of the pool). **8, RISC-V root** (measured when an entry was about 3 KB, before its VRAM tables moved to PSRAM; now the entry is 852 B, two extra take about 1.7 KB, not tested): the two extra entries took 8 KB of its µOS++ heap (44,976 to 36,720 B) and the boot stopped with `bad_alloc`; lower `sram_pool_kb_riscv` to about 156 KB, and the self-test then spawns the 7 `case` apps the pool holds (it spawns as many as fit, up to `max_procs`). Without PSRAM an app's code is in its block too, so it spawns 6. Above 8, an app gets no `mux` terminal (8 channels). Below 3 the tests fail. 6 is the default, tested on both roots |
+| `max_procs` | yes, 3 to 11 | set `guest_max_tasks` to the same value (configure stops if it is smaller; at most 11, the mailbox). Each process costs a table entry (912 B ARM / 864 B RISC-V; on RISC-V it comes off the µOS++ heap), `2 + uos_threads_per_proc` thread binds and 4 unwind-table entries (`DL_EXIDX_MAX = 4 × max_procs`, at least 16, sized by the build). More processes do not make the pool bigger: they share it. **8, ARM root:** tested on the board (`--all`: 186 pass, 8 apps at once; with PSRAM 8 `case` apps take 164,352 B of the pool). **8, RISC-V root** (measured when an entry was about 3 KB, before its VRAM tables moved to PSRAM; now the entry is 864 B, two extra take about 1.7 KB, not tested): the two extra entries took 8 KB of its µOS++ heap (44,976 to 36,720 B) and the boot stopped with `bad_alloc`; lower `sram_pool_kb_riscv` to about 156 KB, and the self-test then spawns the 7 `case` apps the pool holds (it spawns as many as fit, up to `max_procs`). Without PSRAM an app's code is in its block too, so it spawns 6. Above 8, an app gets no `mux` terminal (8 channels). Below 3 the tests fail. 6 is the default, tested on both roots |
 | `default_stack_kb` | with care | the main-thread stack of every app that declares none, native or guest. The built-in apps are tested with 16 KB; a stack overflow is not caught at build time and can corrupt memory at run time |
 | `thread_stack_kb` | with care | the second thread of a native app that declares none (`tpc-arm`, the two-thread tests); tested with 4 KB, same risk |
 | `default_heap_kb` | with care | the starting heap of an app that declares none (both ISAs); it grows up to 7 extra native regions or 4 guest regions, and `new` / `malloc` fail only when the pool and PSRAM heap are full. The built-in apps are tested with 8 KB; `uosapi-arm.elf` declares none and checks growth |
@@ -604,7 +604,7 @@ is tested with about 45 KB. Spend that margin with care.
 | `code_arena_kb` | yes, default 0 | opt-in executable code arena after the PSRAM heap/library area; each 4 KB of arena costs 4 KB of PSRAM swap plus its metadata block (4 KB staging block + 16 bytes per page, rounded to 4 KB). Derived addresses are `CODE_ARENA_BASE`, `CODE_ARENA_STAGING_BASE`, `CODE_ARENA_DESC_BASE`. Physical placement and live-app admission are described in `code-vmem-smmu.md` §3.1.3/§3.1.3.1; the portable allocator/page state machine is in `tlb_smmu/code_vmem.c`, host-tested by `tests/code-vmem`. When enabled, the `codetest` shell command exercises a native page-in, and `UNIX_CODE_PAGED` native apps (page-separated layout, e.g. `tests/rp2350-unix-mixt/paged/`) execute from an arena span with PSRAM-backed page images. The general SCL three-way page sink, Flash backing, guest/multi-core forwarding and eviction are still pending |
 | `flash_base` | **no** | the hardware's XIP address |
 | `flash_mb` | only to match the chip | 16 MB on this board. `free` and the flash writer (steps 3–5) use it; a value bigger than the chip would write past it. The build does not know the chip |
-| `app_store_base`, `app_store_mb` | with care | must stay above the kernel image (the link checks it): the image ends at 2,165 KB (ARM, with the µOS++ export table) and 2,237 KB (RISC-V) with `--all` (58 apps and 34 libraries; `libc-riscv.lib` alone is 548 KB), and on the ARM root `rv_sup`'s flash part takes the 64 KB at `0x103F0000`, so the 4 MB base leaves room. The store is also the streaming target for code/exports and the source of library files; moving or shrinking it loses what is stored there: cached code is rebuilt at the next `exec`, data files are gone |
+| `app_store_base`, `app_store_mb` | with care | must stay above the kernel image (the link checks it): the image ends at 2,165 KB (ARM, with the µOS++ export table) and 2,239 KB (RISC-V) with `--all` (58 apps and 34 libraries; `libc-riscv.lib` alone is 548 KB), and on the ARM root `rv_sup`'s flash part takes the 64 KB at `0x103F0000`, so the 4 MB base leaves room. The store is also the streaming target for code/exports and the source of library files; moving or shrinking it loses what is stored there: cached code is rebuilt at the next `exec`, data files are gone |
 
 **What the file does not set.** These are fixed in the code and the
 linker scripts, not in `os_config.json`: the PSRAM map (L2 tables

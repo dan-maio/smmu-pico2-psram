@@ -477,7 +477,7 @@ the cost.
   from an arena span with PSRAM-backed page images; guests, libraries and
   arbitrary layouts still use the non-paged paths (general SCL page-aware
   loading and Flash backing are pending).
-- **Why:** each process has a fixed table entry (900 B on ARM, 852 B on
+- **Why:** each process has a fixed table entry (912 B on ARM, 864 B on
   RISC-V: its thread objects, TLB space, input ring; the VRAM tables are
   in PSRAM), and the mailbox holds at most 11 guest tasks. Its memory comes
   from the shared SRAM pool.
@@ -509,7 +509,7 @@ area, and globals, heap and stack use the pool.
   - No other buffer is used, so loading costs no extra SRAM.
 - **How to relax (implemented on the cache path):**
   - `sram_pool_kb_arm` / `sram_pool_kb_riscv` in `os_config.json`: the ARM
-    root has 2,160 B of SRAM spare (the rest went to the arena); on the
+    root has 2,088 B of SRAM spare (the rest went to the arena); on the
     RISC-V root every KB comes off its µOS++ heap.
   - Reading the file in pieces from the FAT `byte_source` and streaming
     relocation (`measure_split_set_no_init` /

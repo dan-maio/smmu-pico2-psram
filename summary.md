@@ -53,11 +53,11 @@ undefined symbols.
 | Fixed shared-library VA window | 15 MB at `0x6F000000`–`0x6FEFFFFF` |
 | SRAM arena | ARM 388 KB (97 × 4 KB), RISC-V 344 KB (86 × 4 KB); shared by TLB frames and process pool |
 | PSRAM layout | L2 tables 512 KB; app area 512 KB; library windows 512 KB; ARM heap area 1 MB; with default `code_arena_kb = 0`: swap regions 5.5 / 6.5 MiB nominal (top 32 KiB bitmap, leaving 1,400 / 1,656 usable 4 KB slots). A non-zero code arena + 4 KB staging/16 B-per-page metadata is inserted before swap and reduces it |
-| Code-VMEM core | portable `tlb_smmu/code_vmem.c` + header; host test `tests/code-vmem` (117 checks); opt-in `code_arena_kb = 0` derived `CODE_ARENA_BASE/PAGES/META_KB/STAGING_BASE/DESC_BASE` |
+| Code-VMEM core | portable `tlb_smmu/code_vmem.c` + header; host test `tests/code-vmem` (117 checks); opt-in `code_arena_kb = 0` derived `CODE_ARENA_BASE/PAGES/META_KB/STAGING_BASE/DESC_BASE`; `UNIX_CODE_PAGED` fixture `tests/rp2350-unix-mixt/paged/` (PSRAM backing, resident fixed RO, RX page-in) |
 | Flash app store | 12 MB at `0x10400000`–`0x10FFFFFF` |
 | Seeded files (`--all`) | 92 files: 58 `.elf` + 34 `.lib` (20 built-in apps, 18 standalone examples, 20 library test apps; 17 libraries per ISA) |
-| ARM kernel image end | `0x1021d470` (~2.11 MB; 2,165 KB) |
-| RISC-V kernel image end | `0x1022f700` (~2.18 MB; 2,237 KB) |
+| ARM kernel image end | `0x1021d488` (~2.11 MB; 2,165 KB) |
+| RISC-V kernel image end | `0x1022fa10` (~2.18 MB; 2,239 KB) |
 | `rv_sup` | 5,688 B SRAM at `0x2007C000`; 33,864 B `rv_sup_xip` at `0x103F0000` |
 | `arm_sup` | 19,008 B SRAM at `0x2007A000` (20 KB slot) |
 | Host portability gate | 42 passed, 0 failed (includes the `huge` fixture) |
@@ -622,34 +622,46 @@ The next `exec` prints the fixed-VA link line and creates a new global
 
 ## Current verification status (20 December 2026)
 
-- Local builds: both `arm` and `riscv` presets pass with default
-  `code_arena_kb = 0` and with a temporary 512 KB arena; host portability
-  gate `42 passed / 0 failed`; code-VMEM host test `117 checks / 0 failed`;
-  host stream test compares the streamed loader byte-for-byte with the RAM
-  split loader on ARM/RISC-V, ARM exidx, data and `huge` fixtures (scratch
-  64, 512 and 4120 bytes).
-- Board code-VMEM test (20 December 2026, temporary `code_arena_kb = 512`):
-  both ARM and RISC-V roots built, flashed and passed the full
-  `./shell.sh --root arm|riscv --test` suites; `codetest` printed
-  `page-in=OK value=42 loads=1 faults=1 free=OK` on both roots. The first
-  ARM attempt exposed the missing per-core SHCSR.USGFAULTENA bit (bit 18;
-  now set on every core in `tlb_mpu_install`); retested and passed. The
-  `UNIX_CODE_PAGED` fixture (`paged-arm.elf` / `paged-riscv.elf`) then ran
-  `PAGED OK` on repeated `exec`/`wait` cycles on both roots: 9 RX-page
-  faults/loads per run, fixed RO pages resident, and `free` showed the arena
-  back at 0 KB with `resident=0 stubbed=0` after each exit.
-- ARM root: `./shell.sh --root arm --all --test` passed both suites (`44
-  pass / 0 fail`; `46 pass / 0 fail` when `huge-arm.elf`/`huge-riscv.elf`
-  were seeded); log `/tmp/stream-arm-test-huge.log`.
-- RISC-V root: both presets build; the normal `--all` image was confirmed
-  working on the board with the final streaming fix (user report), although
-  the boot self-test and full test run are noticeably slow. When both
-  original (larger) `huge` fixtures were seeded into the RISC-V kernel image
-  the image grew to ~3.7 MB and did not show a serial prompt. The fixtures
-  were then reduced to 8,000 functions / 32,768 table words (306,944 B ARM /
-  363,616 B RISC-V loaded code; ~574 / ~671 KB files); the reduced fixtures
-  passed the host stream test and the ARM board with `--app`; a RISC-V board
-  run with the reduced `huge` fixtures is not recorded.
+- Local builds: both `arm` and `riscv` presets pass with the committed
+  default `code_arena_kb = 0` and with the temporary 512 KB arena used for
+  board testing; the 0-build paged loader helper is compiled out cleanly.
+  Host portability gate `42 passed / 0 failed`; code-VMEM host test
+  `117 checks / 0 failed`; host stream test compares the streamed loader
+  byte-for-byte with the RAM split loader on ARM/RISC-V, ARM exidx, data and
+  `huge` fixtures (scratch 64, 512 and 4120 bytes).
+- Board code-VMEM / paged apps (20 December 2026, temporary
+  `code_arena_kb = 512`):
+  - **ARM root:** `./shell.sh --root arm --test` passed both suites
+    (`mux.py --test` 19/19, `test-shell.py` 46/46); `codetest` printed
+    `page-in=OK value=42 loads=1 faults=1 free=OK`. `paged-arm.elf` ran
+    `PAGED OK` on repeated `exec`/`wait` cycles (including a run observed on
+    `cpus=0+1`): 9 RX-page faults/loads per run, fixed RO pages resident,
+    and `free` showed the arena back at 0 KB with `resident=0 stubbed=0`.
+  - **RISC-V root:** cold `--all` boot self-test passed with the arena
+    enabled: `Totals: checks 320 pass / 0 fail / 4 skipped` (the extra check
+    is `codetest`); after boot `./shell.sh --test` passed both suites
+    (19/19 and 46/46). With the committed default 0 the `--all` boot
+    self-test is `319 pass / 0 fail / 4 skipped` and `./shell.sh --test`
+    also passes. The first boot after a fresh image is slow (~1–2.5 min)
+    while the flash cache is filled; later boots with the same build are
+    fast. `codetest` passed with
+    `page-in=OK value=42 loads=1 faults=1 free=OK`; `paged-riscv.elf` ran
+    `PAGED OK` on repeated `exec`/`wait` cycles (observed on `cpus=0` and
+    `cpus=0+1`), 9 RX-page faults/loads per run, fixed RO pages resident,
+    and `free` back at 0 KB / `resident=0 stubbed=0`.
+  - Two fixes found by these runs and covered above: ARM needs
+    `SHCSR.USGFAULTENA` (bit 18) on **every** core (`tlb_mpu_install`), and
+    the RISC-V shell stack overflowed when `CODE_ARENA_PAGES > 0` until the
+    paged loader was moved out of `proc_spawn` into a `noinline` helper and
+    `cache_build` was kept `noinline` too.
+- ARM root baseline: `--all` boot self-test `327 checks` (326 pass, 1
+  skipped on the first boot of an image); `mux.py --test` / `test-shell.py`
+  pass. RISC-V root baseline: `323 checks` (319 pass, 4 skipped).
+  The optional `huge` fixtures are exercised with `--app`/host tests, not
+  in `--all`; an earlier RISC-V image embedding both original larger `huge`
+  fixtures reached ~3.7 MB and did not show a serial prompt (the reduced
+  fixtures are ~574 / ~671 KB files and pass the host stream test; a
+  RISC-V board run with both reduced fixtures is not recorded).
 
 # 7. Where to look in the tree
 

@@ -153,14 +153,14 @@ build artifacts win; the main reconciliations are listed at the end.
 
 | Region | ARM root | RISC-V root | Purpose |
 |---|---:|---:|---|
-| `.data` + hot MMU code + `.psram_ram` + pad to `0x20007000` | 28,672 B (`.data` 26,704 B) | 28 KB | `.data`, hot `libtlb_smmu` code, PSRAM init and SRAM flash writer; `libtlb_smmu` code is copied to zero-wait SRAM |
+| `.data` + hot MMU code + `.psram_ram` + pad to `0x20007000` | 28,672 B (`.data` 26,736 B) | 28 KB | `.data`, hot `libtlb_smmu` code, PSRAM init and SRAM flash writer; `libtlb_smmu` code is copied to zero-wait SRAM |
 | `s_sram` shared arena | 397,312 B = 388 KB (97 × 4 KB) | 344 KB (86 × 4 KB) | TLB frames + process pool; pool can take all but the 64 KB floor |
 | other `.bss` before process table | 9,072 B | included in `.bss` | guest-proxy stack 4 KB, spin stack 2 KB, scan/area tables |
-| `s_procs[max_procs]` | 5,400 B (6 × 900 B) | 5,112 B (6 × 852 B) | Process table entries; VRAM tables are in PSRAM and allocated lazily |
+| `s_procs[max_procs]` | 5,472 B (6 × 912 B) | 5,184 B (6 × 864 B) | Process table entries; VRAM tables are in PSRAM and allocated lazily |
 | other `.bss` after process table | 24,328 B | included in `.bss` | `tlb_g` ~7,932 B, Core 1/shell stacks, SHM table, cache/store state, loader state |
 | µOS++ heap | 32,768 B (peak use 27,120 B) | 50,992 B (`0x2006D8D0`–`0x2007A000`, peak 41,600 B) | Thread stacks and kernel `new`; RISC-V link asserts ≥ 46 KB |
 | boot stack / irq stack | 8,192 B boot stack | 8 KB irq + 8 KB boot = 16 KB | Fixed stacks |
-| spare before top reserve | 2,160 B to `0x2007C000` | none separately; heap is the remainder | Limited room for enlarging pool/frames |
+| spare before top reserve | 2,088 B to `0x2007C000` | none separately; heap is the remainder | Limited room for enlarging pool/frames |
 | top reserve | 16 KB `0x2007C000`–`0x20080000`: `rv_sup` 8 KB slot (uses 5,688 B), 4 KB gap, mailbox 1 KB at `0x2007F000`, 3 KB guest stack | 24 KB `0x2007A000`–`0x20080000`: `arm_sup` 20 KB slot (uses 19,008 B), mailbox 1 KB, 3 KB guest stack | Guest supervisor and Core 0↔Core 1 RPC |
 | top 8 KB | `0x20080000`–`0x20081FFF` unused | same | untouched |
 
@@ -243,7 +243,7 @@ and reduces the usable slots.
 
 | Flash range | Size / end | Use |
 |---|---|---|
-| `0x10000000`–`0x1021d470` (ARM) / `0x1022f700` (RISC-V) | ~2.11 MB / ~2.18 MB with `--all` | Kernel image: vectors, `IMAGE_DEF`, OS text/rodata, µOS++ export table, embedded seed arrays for built-in apps/libraries |
+| `0x10000000`–`0x1021d488` (ARM) / `0x1022fa10` (RISC-V) | ~2.11 MB / ~2.18 MB with `--all` | Kernel image: vectors, `IMAGE_DEF`, OS text/rodata, µOS++ export table, embedded seed arrays for built-in apps/libraries |
 | up to `0x103F0000` | 64 KB slot | ARM root: `rv_sup_xip` = RISC-V guest C++ runtime (libsupc++ + DWARF unwinder), **33,864 B used** |
 | `0x10400000`–`0x10404000` | 16 KB | App-store directory copy 0 (256 × 64 B slots; slot 0 is the superblock, 255 usable entries) |
 | `0x10404000`–`0x10408000` | 16 KB | App-store directory copy 1 (alternate copy; newer valid generation wins) |
@@ -837,7 +837,7 @@ mailbox round trip (use `sys_vread`/`sys_vwrite` for bulk data).
 - The process table has `max_procs = 6` entries (`s_procs`) by current
   compile-time default. OS-decided dynamic process admission is design-only
   in `code-vmem-smmu.md` §3.1.3.1/§11, not implemented. Each entry is
-  **900 B ARM / 852 B RISC-V**: thread pointers, TLB space, args/ring,
+  **912 B ARM / 864 B RISC-V**: thread pointers, TLB space, args/ring,
   atexit/unwind lists, heap regions, shares, etc. It is bookkeeping, not a
   fixed memory partition.
 - A process's memory is assembled from several places:
@@ -939,7 +939,7 @@ mailbox round trip (use `sys_vread`/`sys_vwrite` for bulk data).
 | Threads per process | Native: 2 app-visible threads (main + one `thread_create`) + 2 µOS++ API threads on ARM root; guest: 1 |
 | TLB thread binds | 24 by default; configure caps at 64 |
 | App terminals | 8 dynamic app channels + shell channel 0 |
-| Process table entry | 900 B ARM / 852 B RISC-V |
+| Process table entry | 912 B ARM / 864 B RISC-V |
 | Default stack / heap / thread stack | 16 KB / 8 KB / 4 KB; stack cap 64 KB; rounded 32 B |
 | Heap growth | Native up to 7 extra regions (pool then ARM PSRAM heap), guest up to 4 regions |
 | Args / string buffer | Up to 8 words, 128 bytes |
@@ -1240,7 +1240,7 @@ admission are not implemented yet; see `code-vmem-smmu.md` §11.
 | Medium | What lives there | Who uses it | Persistence / concurrency | Capacity / limit |
 |---|---|---|---|---:|
 | **Flash (16 MB)** | Kernel image XIP, embedded seed arrays, `rv_sup_xip`, 12 MB app store (directory, cached app/lib extents, raw `.lib`, data files, scratch) | CPU XIP / Core 0 loader / Core 1 guest runtime | Persistent; written on cache miss, `flash put`, directory commit; Core 1 parked during write | 16 MB total; image ends ~2.11/2.18 MB; `rv_sup_xip` 33,864 B of 64 KB; store 12 MB |
-| **SRAM (520 KB)** | Hot MMU/TLB/flash-writer code, kernel `.data/.bss`, stacks, heap 32 KB/50,992 B, process table 5,400/5,112 B, `s_sram` arena 388/344 KB (frames + pool), supervisors + mailbox, TLB/SHM/store state | Both cores; SMMU frames; process pool; supervisors | Volatile; hot code/data copied from flash at boot; pool/frames dynamic | 520 KB total; lower 512 KB used; top 8 KB unused; floor 64 KB frames; pool max 324/280 KB |
+| **SRAM (520 KB)** | Hot MMU/TLB/flash-writer code, kernel `.data/.bss`, stacks, heap 32 KB/50,992 B, process table 5,472/5,184 B, `s_sram` arena 388/344 KB (frames + pool), supervisors + mailbox, TLB/SHM/store state | Both cores; SMMU frames; process pool; supervisors | Volatile; hot code/data copied from flash at boot; pool/frames dynamic | 520 KB total; lower 512 KB used; top 8 KB unused; floor 64 KB frames; pool max 324/280 KB |
 | **PSRAM (8 MB)** | 512 KB L2/L1/VMA tables, 512 KB app area (256 KB temp/fallback + 256 KB Cache Data), 512 KB library windows, ARM 1 MB heap; at default `code_arena_kb = 0`: PSRAM fast swap 5.5/6.5 MB nominal and top 32 KB swap bitmap; if `code_arena_kb > 0`: executable arena + 4 KB staging + 16-byte/page descriptors inserted after heap/library area, reducing swap | CPU cached alias + DMA uncached alias; code arena (when enabled) cached alias | Persistent only while powered (contents invalid after power); swap pages hold dirty VRAM state | 8 MB; default fast slots 1,400/1,656 after bitmap; ARM heap 0 on RV; windows 6 × 64 KB; arena/metadata taken from swap |
 | **microSD** | Partition 1 FAT32: `.elf` apps, `.lib` libraries, user/log/data source files; Partition 2 raw cold swap up to 1 GB | OS FAT32 driver and SMMU SD backend, both under TLB/SD lock | Persistent across reboot; swap content invalid/reset at boot; FAT files persist | FAT names up to 63 chars; swap 1 GB nominal, ~1,023.75 MiB minus guard; bitmap max 262,144 slots total; SD 41.66 MHz default |
 
@@ -1391,7 +1391,7 @@ the code/build values:
 | "32 VMAs per address space" | **85 VMAs** (one 2 KB PSRAM table); `TLB_MAX_VMAS` derives from table size |
 | "32 frames / 64 KB fixed frame pool" | Arena is **388 KB / 97 frames** ARM, **344 KB / 86 frames** RISC-V when pool empty; 64 KB (16 frames) is only the floor; `frames_kb` is part of arena sizing |
 | "rv_sup 5,404 B / arm_sup 18,740 B" | Current binaries: `rv_sup.bin` **5,688 B** (SRAM) + `rv_sup_xip.bin` **33,864 B**; `arm_sup.bin` **19,008 B** |
-| "process entry 900 B always / VRAM tables in SRAM" | **900 B ARM / 852 B RISC-V**; L1/VMA/L2 tables are in the 512 KB PSRAM pool, allocated lazily |
+| "process entry 900 B always / VRAM tables in SRAM" | **912 B ARM / 864 B RISC-V**; L1/VMA/L2 tables are in the 512 KB PSRAM pool, allocated lazily |
 | "fixed 16-entry atexit table" | Dynamic list nodes from the app's heap (40-handler self-test); no 16 cap |
 | "guest heap fixed / only ARM grows" | Native heap grows up to 7 regions; guest heap grows up to 4 regions via `RV_RPC_HEAP_GROW` |
 | "0x6F000000 is library data start / 15 MB private" | Fixed library window is 15 MB `0x6F000000`–`0x6FEFFFFF`; page `0x6F000000` is each process's `__unix_sys` word, library data starts at `0x6F001000`; SHM is `0x6FF00000`–`0x6FFFFFFF` |

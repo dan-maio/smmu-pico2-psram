@@ -20,7 +20,7 @@ digraph multiapp {
     sup -> guest;
   }
   mbox [label="Mailbox 0x2007F000\nRPC + flash park", fillcolor="#fef3c7"];
-  tbl [label="Process table 6 (900/852 B each) +\nSRAM arena 388/344 KB (pool up to 324/280 KB)", fillcolor="#dbeafe"];
+  tbl [label="Process table 6 (912/864 B each) +\nSRAM arena 388/344 KB (pool up to 324/280 KB)", fillcolor="#dbeafe"];
   frames [label="SRAM frames (arena share; floor 64 KB,\nup to 97/86 frames when pool empty)", fillcolor="#bfdbfe"];
   psram [label="PSRAM: L2 + app area +\nlib windows + heap + swap", fillcolor="#d1fae5"];
   flash [label="Flash store: cache code\nlibs (FK_LIBUNIT/FK_LIBSHARE), data files", fillcolor="#ede9fe"];

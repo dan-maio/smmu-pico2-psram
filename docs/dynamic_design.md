@@ -51,14 +51,14 @@ the decisions that were open at the time.
 
 | Part | Size | Fixed by |
 |---|---:|---|
-| `.data` + hot code (+ alignment to `0x20007000`) | 28,672 B (`.data` 26,704 B) | the image |
+| `.data` + hot code (+ alignment to `0x20007000`) | 28,672 B (`.data` 26,736 B) | the image |
 | `s_sram` (SRAM arena: TLB frames + process pool) | 388 KB (`0x20007000`–`0x20068000`) | `frames_kb` + `sram_pool_kb_arm` (128 + 260 KB) |
 | other `.bss` before `s_procs` (guest-proxy stack 4 KB, spin stack 2 KB, loader/scan tables) | 9,072 B | source |
-| `s_procs[6]` (process table) | 5,400 B (900 B each; the VRAM tables are in PSRAM) | `max_procs` |
+| `s_procs[6]` (process table) | 5,472 B (912 B each; the VRAM tables are in PSRAM) | `max_procs` |
 | other `.bss` after `s_procs` (`tlb_g` 7,932 B, core1/shell stacks, SHM, cache/store state) | 24,328 B | source, `TLB_MAX_FRAMES`, `TLB_MAX_SPACES` |
 | µOS++ heap | 32 KB (peak use 27,120 B) | `unix.ld` |
 | boot stack | 8 KB | `unix.ld` |
-| spare | 2,160 B | |
+| spare | 2,088 B | |
 | top: `rv_sup` 8 KB slot (uses 5,688 B), 4 KB gap, mailbox 1 KB, guest stack 3 KB | 16 KB | `unix.ld`, `guest_bridge.h` |
 
 The swap bitmap (32 KB for a 1 GB swap, 1 bit per 4 KB) is no longer in SRAM:
@@ -193,7 +193,7 @@ windows, heaps that grow, and the swap tier.
 ## 5.3 No fixed number of processes
 
 - `s_procs[kMaxProcs]` becomes entries allocated from the SRAM manager
-  (900 B each on ARM / 852 B on RISC-V today; it was 3,240 B before §5.5 moved the VRAM tables to PSRAM), found by pid in a small
+  (912 B each on ARM / 864 B on RISC-V today; it was 3,240 B before §5.5 moved the VRAM tables to PSRAM), found by pid in a small
   table that grows.
 - The other caps follow:
   - **address spaces** (`TLB_MAX_SPACES` 16): the ASID is a software tag
@@ -248,10 +248,10 @@ process and their binds (the guests' mailbox and the TLB port's table,
 sized by the build from `max_procs`), libraries in one app's group
 (`LIB_HDR_MAX` = `scl::reloc`'s `MAX_SET`, the guests' library header),
 heap regions (the guest runtimes' `RT_HEAP_RGNS`), the command line
-(`unix_args_t`, the app ABI). A process-table entry went from 964 to
-900 B (ARM; 916 to 852 B on RISC-V), the latest +132 B being the
-`.unix_share` process reference array (`shares[LIB_HDR_MAX]`) in this
-`-share` copy.*
+(`unix_args_t`, the app ABI). A process-table entry is 912 B now on ARM
+(864 B on RISC-V): the `-share` copy's `.unix_share` reference array
+(`shares[LIB_HDR_MAX]`) took it from 964/916 to 900/852 B, and the
+code-VMEM paged fields add 12 B.*
 
 ## 5.5 The TLB space on demand
 
@@ -269,7 +269,7 @@ path). Its VMA table is another, taken at its first mapping: up to 85
 VMAs instead of 32 (`TLB_MAX_VMAS` = what fits in one table), scanned only
 up to the highest one in use (`vma_hw`). `tlb_space_destroy` gives all of
 them back (and any L2 table left without a counted entry). A space costs
-16 B of SRAM, not 2.3 KB: a process-table entry is 900 B on ARM / 852 B on
+16 B of SRAM, not 2.3 KB: a process-table entry is 912 B on ARM / 864 B on
 RISC-V (it was 3,088 B on ARM / 3,040 B on RISC-V before the reductions;
 the `.unix_share` reference array is included), and the kernel's own space
 in `tlb_g` shrank too. A page walk now reads its L1 entry from PSRAM (cached,
@@ -301,7 +301,7 @@ it is 324 / 280 KB (arena 388 / 344 KB, 97 / 86 frames).
 **After §5.4** (about 2.9 KB more per root): on RISC-V 4 KB more went to
 the arena (`sram_pool_kb_riscv` 216: 344 KB, 86 frames, pool up to
 280 KB), its µOS++ heap standing at 50,992 B (peak use 41,600 B); on ARM
-2,160 B stay free above the stack.
+2,088 B stay free above the stack.
 
 ## 5.7 Guests
 

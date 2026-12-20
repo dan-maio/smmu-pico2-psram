@@ -129,7 +129,7 @@ The word *slot* names three related but distinct things in this tree
 (`code-reloc-dyn`).
 
 **Process-table entry (`s_procs[kMaxProcs]`)**: bookkeeping only, about 1 KB
-of SRAM each (900 B ARM / 852 B RISC-V in the current build), default 6
+of SRAM each (912 B ARM / 864 B RISC-V in the current build), default 6
 entries (`max_procs`; configurable 3–11, 8 tested on ARM; `guest_max_tasks`
 must be at least `max_procs`). It holds `tlb_space_t` (ASID and two pointers: its L1 directory and its
 VMA table are 2 KB tables of the PSRAM table pool, taken at its first mapping), thread pointers, pid/name/args, heap region list, tty state, C++/RISC-V
@@ -179,7 +179,7 @@ mapped so a later eviction of the same page reuses it, and is freed on
 
 | Medium | Contribution |
 |---|---|
-| **Flash (16 MB QSPI, XIP)** | Non-volatile firmware and code storage. Kernel image at `0x10000000` (with `--all` builds in this tree the image ends at `0x1021d470` ARM / `0x1022f700` RISC-V, about 2.11 / 2.18 MB), `rv_sup_xip` C++ runtime slot at `0x103F0000` (ARM root), and the **12 MB app store** at `0x10400000`: two directory copies, cached app/per-app-library extents, per-slot shared-library units, global fixed-VA `FK_LIBSHARE` units, library-file copies, and data files. Flash writes are rare (cache misses, `flash put`, directory commits). |
+| **Flash (16 MB QSPI, XIP)** | Non-volatile firmware and code storage. Kernel image at `0x10000000` (with `--all` builds in this tree the image ends at `0x1021d488` ARM / `0x1022fa10` RISC-V, about 2.11 / 2.18 MB), `rv_sup_xip` C++ runtime slot at `0x103F0000` (ARM root), and the **12 MB app store** at `0x10400000`: two directory copies, cached app/per-app-library extents, per-slot shared-library units, global fixed-VA `FK_LIBSHARE` units, library-file copies, and data files. Flash writes are rare (cache misses, `flash put`, directory commits). |
 | **SRAM (520 KB)** | The active execution/memory space: process table (6 × ~1 KB), one **SRAM arena** (388 KB ARM / 344 KB RISC-V): the variable **process pool** for globals/heap/stacks and the **VRAM frames** (what the pool leaves, at least 64 KB), soft-TLBs/L1s/swap bitmap, kernel data, shell/guest-proxy stacks, guest supervisor (SRAM part) and 1 KB mailbox at `0x2007F000`. |
 | **PSRAM (8 MB)** | CPU-accessible cached backing: L2 page tables, app area (fallback RAM code/temp workspace + cached global blocks), per-slot library data windows, ARM app heap overflow area, and fast DMA swap. Cached app code streams to flash. Shared by all apps; page tables/swap entries are owned per ASID/PTE. |
 | **SD card** | **Partition 1 (FAT32):** `.elf` apps, `.lib` libraries, data files for `flash put`, user files, `rx`/`tx` uploads. **Partition 2 (raw swap):** cold VRAM pages once PSRAM swap is full. One 4 KB page = 8 sectors. |
@@ -424,21 +424,21 @@ to 8 KB in SRAM plus its XIP runtime in flash.
 
 | Region | Size | Purpose |
 |---|---:|---|
-| `.data` + hot code + pad (`0x20000000`) | 28,672 B (5.4%) | `.data`/globals, `.psram_ram`, hot `libtlb_smmu` code, SRAM flash writer (`.data.ramfunc`), alignment to `0x20007000`. Total `.data` = 26,704 B. |
+| `.data` + hot code + pad (`0x20000000`) | 28,672 B (5.4%) | `.data`/globals, `.psram_ram`, hot `libtlb_smmu` code, SRAM flash writer (`.data.ramfunc`), alignment to `0x20007000`. Total `.data` = 26,736 B. |
 | `s_sram` (`0x20007000`) | 397,312 B (74.6%) | **the SRAM arena**, 97 × 4 KB: the VRAM frames and the variable process pool (globals, heaps, main stacks, second-thread stacks, `rx`/`tx` temporary); the pool may take all but 64 KB. |
 | other `.bss` (1) (`0x20068000`) | 9,072 B (1.7%) | guest-proxy stack 4 KB, spin stack 2 KB, scan/area tables. |
-| `s_procs[6]` (`0x2006A370`) | 5,400 B (1.0%) | 6 process-table entries (900 B each: their VRAM tables are in PSRAM). |
-| other `.bss` (2) (`0x2006B888`) | 24,328 B (4.6%) | `tlb_g` (~8 KB: soft-TLBs, frame metadata, the kernel space), Core 1/shell stacks, SHM table, cache/store state. |
+| `s_procs[6]` (`0x2006A370`) | 5,472 B (1.1%) | 6 process-table entries (912 B each: their VRAM tables are in PSRAM). |
+| other `.bss` (2) (`0x2006B8D0`) | 24,328 B (4.6%) | `tlb_g` (~8 KB: soft-TLBs, frame metadata, the kernel space), Core 1/shell stacks, SHM table, cache/store state. |
 | tail | kernel/lib bss | the swap bitmap (1 bit per 4 KB swap slot, 32 KB for 1 GB) is no longer here: it is at the top of PSRAM, sized from the swap found at boot. |
-| `.heap` (`0x20071790`) | 32,768 B (6.2%) | µOS++ small heap; the shell thread's 16 KB stack comes from it (peak use 27,120 B). Before the free store starts, the PSRAM test at boot borrows 8 KB of it. |
-| `.stack` (`0x20079790`) | 8,192 B (1.5%) | Boot stack. |
-| spare + top reserve | 26,736 B (5.0%) | 2,160 B spare to `0x2007C000`; 8 KB `rv_sup` slot at `0x2007C000` (uses 5,688 B); 1 KB mailbox at `0x2007F000`; 3 KB guest stack; 4 KB gap; 8 KB top untouched. |
+| `.heap` (`0x200717D8`) | 32,768 B (6.2%) | µOS++ small heap; the shell thread's 16 KB stack comes from it (peak use 27,120 B). Before the free store starts, the PSRAM test at boot borrows 8 KB of it. |
+| `.stack` (`0x200797D8`) | 8,192 B (1.5%) | Boot stack. |
+| spare + top reserve | 26,664 B (5.0%) | 2,088 B spare to `0x2007C000`; 8 KB `rv_sup` slot at `0x2007C000` (uses 5,688 B); 1 KB mailbox at `0x2007F000`; 3 KB guest stack; 4 KB gap; 8 KB top untouched. |
 
 ### RISC-V-root SRAM consumers (current `--all` build)
 
-* `.psram_ram` + `.data`/hot MMU 26,656 B + pad → 28 KB to `0x20007000`.
-* `.bss` 403,664 B (394.2 KB), containing `s_procs[6]` 5,112 B
-  (852 B each; at `0x2000AF28`), the SRAM arena `s_sram` 344 KB
+* `.psram_ram` + `.data`/hot MMU 26,720 B + pad → 28 KB to `0x20007000`.
+* `.bss` 403,664 B (394.2 KB), containing `s_procs[6]` 5,184 B
+  (864 B each; at `0x2000AF28`), the SRAM arena `s_sram` 344 KB
   (at `0x2000D000`; frames + pool), `tlb_g` ~8 KB, stacks/cache state (the
   PSRAM test at boot borrows the first 8 KB of the arena, before the TLB
   starts).
@@ -452,7 +452,7 @@ Key points: **no SRAM for L2 page tables** (512 KB pool in PSRAM);
 **`.vram_bss` 16 MB at `0x60000000` costs 0 B SRAM until touched**; process
 pool is shared dynamically, so six small apps fit while a big app can take
 most of the 324/280 KB alone; the 388 KB ARM arena + 32 KB heap leave only
-2,160 B spare above the stack, which is why the old 66 KB gap from the
+2,088 B spare above the stack, which is why the old 66 KB gap from the
 non-opt layout is gone.
 
 # 2. The address space and its geometry
@@ -521,7 +521,7 @@ uncached alias, avoiding cache-coherence maintenance on code/data.
 
 | Flash range | Use |
 |---|---|
-| `0x10000000`–`0x1022f700` | Kernel image (XIP): OS code/rodata, generated µOS++ export table, seed arrays of built-in apps/libraries. Current `--all` images end at `0x1021d470` (ARM, ~2.11 MB / 2,165 KB) and `0x1022f700` (RISC-V, ~2.18 MB / 2,237 KB). Link asserts the image stays below `0x10400000` (and ARM below `0x103F0000` plus `rv_sup_xip`). |
+| `0x10000000`–`0x1022fa10` | Kernel image (XIP): OS code/rodata, generated µOS++ export table, seed arrays of built-in apps/libraries. Current `--all` images end at `0x1021d488` (ARM, ~2.11 MB / 2,165 KB) and `0x1022fa10` (RISC-V, ~2.18 MB / 2,239 KB). Link asserts the image stays below `0x10400000` (and ARM below `0x103F0000` plus `rv_sup_xip`). |
 | `0x103F0000`–`0x10400000` | `rv_sup_xip` 64 KB slot (ARM root): RISC-V guest C++ runtime (libsupc++/DWARF unwinder), 33,864 B used; runs XIP on Core 1, never in the supervisor park loop. |
 | `0x10400000`–`0x10404000` | App-store directory copy 0 (16 KB = 256 × 64 B slots; slot 0 is the superblock, 255 usable entries). |
 | `0x10404000`–`0x10408000` | App-store directory copy 1 (alternate copy; newer valid generation wins). |
@@ -957,7 +957,7 @@ can freeze the board up to tens of ms per sector (typed UART input can be
 lost); code in flash/PSRAM is slower than SRAM outside the 16 KB XIP cache;
 code cannot run from VRAM; up to 85 VMAs per space; 1 MB global SHM at
 `0x6FF00000`; swap capacity PSRAM tier + SD partition; ARM root only has
-2,160 B SRAM spare at default config; RISC-V keeps ~50 KB µOS++ heap.
+2,088 B SRAM spare at default config; RISC-V keeps ~50 KB µOS++ heap.
 
 # 12. Where to read the code
 

@@ -148,7 +148,7 @@ grep -n 'SEED_NAPPS' build/arm/gen/seed_apps.h build/riscv/gen/seed_apps_rv.h
   `make -C tests/rp2350-unix-mixt/huge`, add with `--app` (not `--all`).
 - `--all` current baseline: 20 built-in apps + standalone/library files
   = 58 `.elf` + 34 `.lib` = 92 seeded (`SEED_NAPPS 92u`); image ends
-  currently ARM `0x1021d470`, RISC-V `0x1022f700`; always update from
+  currently ARM `0x1021d488`, RISC-V `0x1022fa10`; always update from
   actual builds after changes and sweep docs/figures/PDFs. These baseline
   offsets/swaps assume default `code_arena_kb=0`; runtime code-VMEM
   integration/hooks and `codetest` compile only when `CODE_ARENA_PAGES > 0`

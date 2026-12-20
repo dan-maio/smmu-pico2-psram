@@ -46,7 +46,7 @@
 <g id="node7" class="node">
 <title>tbl</title>
 <path fill="#dbeafe" stroke="#475569" d="M613.16,-350.5C613.16,-350.5 420.83,-350.5 420.83,-350.5 414.83,-350.5 408.83,-344.5 408.83,-338.5 408.83,-338.5 408.83,-326.5 408.83,-326.5 408.83,-320.5 414.83,-314.5 420.83,-314.5 420.83,-314.5 613.16,-314.5 613.16,-314.5 619.16,-314.5 625.16,-320.5 625.16,-326.5 625.16,-326.5 625.16,-338.5 625.16,-338.5 625.16,-344.5 619.16,-350.5 613.16,-350.5"/>
-<text xml:space="preserve" text-anchor="middle" x="517" y="-335.02" font-family="DejaVu Sans" font-size="8.40">Process table 6 (900/852 B each) +</text>
+<text xml:space="preserve" text-anchor="middle" x="517" y="-335.02" font-family="DejaVu Sans" font-size="8.40">Process table 6 (912/864 B each) +</text>
 <text xml:space="preserve" text-anchor="middle" x="517" y="-324.52" font-family="DejaVu Sans" font-size="8.40">SRAM arena 388/344 KB (pool up to 324/280 KB)</text>
 </g>
 <!-- os&#45;&gt;tbl -->
