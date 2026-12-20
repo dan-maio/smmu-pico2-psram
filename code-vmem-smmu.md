@@ -6,8 +6,9 @@ date: "20 December 2026"
 
 # How to read this document
 
-This is an analysis and design document, not an implemented feature. It
-asks a deliberately hard question:
+This is primarily an analysis and design document; Section 11 records the
+first implementation slice on this branch. It asks a deliberately hard
+question:
 
 > The existing `libtlb_smmu` gives processes **virtual data memory** in the
 > 256 MB window `0x60000000`–`0x6FFFFFFF`: a software TLB, two-level page
@@ -20,7 +21,8 @@ hardware reasons, compares the realistic architectures, gives a concrete
 recommended design and a phased implementation/test plan.
 
 This document targets the **Waveshare RP2350-PiZero** tree in
-`micro-os-tlb-smmu-elf-opt-dyn-share-stream_reloc`:
+`micro-os-tlb-smmu-code-reloc-dyn` (a copy of
+`micro-os-tlb-smmu-elf-opt-dyn-share-stream_reloc`):
 
 - RP2350B, 250 MHz, 2 CPU sockets (Cortex-M33 or Hazard3 RISC-V per socket);
 - 520 KB SRAM (`0x20000000`–`0x20081FFF`);
@@ -28,10 +30,12 @@ This document targets the **Waveshare RP2350-PiZero** tree in
 - 8 MB QSPI PSRAM (APS6404), cached alias `0x11000000`–`0x117FFFFF`,
   uncached/DMA alias `0x15000000`–`0x157FFFFF`, QMI auto-tuned to 125 MHz;
 - 12 MB flash app store at `0x10400000`–`0x10FFFFFF`;
-- PSRAM current split: 512 KB L2 table pool, 512 KB app area, 512 KB
-  library windows, 1 MB ARM heap, then 5.5 MiB ARM / 6.5 MiB RISC-V
-  nominal fast-swap tier (minus the 32 KiB top swap bitmap; 1,400 / 1,656
-  usable 4 KB slots);
+- PSRAM default split (arena off, `code_arena_kb = 0`): 512 KB L2 table
+  pool, 512 KB app area, 512 KB library windows, 1 MB ARM heap, then
+  5.5 MiB ARM / 6.5 MiB RISC-V nominal fast-swap tier (minus the 32 KiB
+  top swap bitmap; 1,400 / 1,656 usable 4 KB slots). Setting
+  `code_arena_kb > 0` inserts the executable arena and its descriptor
+  metadata before the swap tier;
 - the existing data-SMMU virtual window, page tables, Soft-TLB and POSIX
   VM/SHM APIs described in `scl-tlb-smmu-synt.md`.
 
@@ -1572,3 +1576,53 @@ orders of magnitude for the fault/page-in budget.
   admission (not a hard-coded six-app cap) with clean backing store.
   Do not attempt transparent arbitrary native code paging or a
   VRAM-executable window.
+
+# 11. Implementation status (`micro-os-tlb-smmu-code-reloc-dyn`)
+
+This branch is the first implementation slice of the design; the rest of
+this document remains the architectural reference.
+
+Implemented so far:
+
+- **Portable code-arena core:** `tlb_smmu/include/tlb_smmu/code_vmem.h`
+  and `tlb_smmu/src/code_vmem.c`. It provides the fixed physical arena
+  model, dynamic contiguous per-app span allocation/free (so the OS can
+  admit or reject an app based on free pages), repeated trap-stub fill for
+  ARM (`0xDE00`) and RISC-V (`0x0000`), a per-page state machine
+  (`FREE` / `STUBBED` / `LOADING` / `RESIDENT` / `FAULTED`), fault PC →
+  page-in flow with read/install/verify callbacks and reentrant
+  `BUSY` handling, and per-arena statistics. The core is independent of
+  hardware registers, so it is host-tested.
+- **Host unit test:** `tests/code-vmem/test_code_vmem.c` and
+  `tests/code-vmem/Makefile` (106 checks) cover initialisation,
+  trap-stub fill, fault/page-in state transitions, duplicate faults,
+  multi-app admission/fragmentation/reuse, read/install/verify failures,
+  reentrant busy handling and both ISA trap patterns. Run with
+  `make -C tests/code-vmem test`.
+- **PSRAM layout/config scaffolding:** `os_config.json` has
+  `code_arena_kb` (default `0`, opt-in). `cmake/os-config.cmake` derives
+  `CODE_ARENA_BASE`, `CODE_ARENA_PAGES`, `CODE_ARENA_META_KB`,
+  `CODE_ARENA_DESC_BASE` and the shifted `TLB_PSRAM_SWAP_OFF` /
+  `PSRAM_SWAP_MB_STR`, validating that the arena plus its 16-byte-per-page
+  metadata remain disjoint from the PSRAM swap tier. Both ARM and RISC-V
+  roots build with the default (arena off) and with a temporary 512 KB
+  arena configuration; the final default remains 0 to preserve existing
+  board behavior until the fault/loader path is ready.
+
+Not yet implemented (next slices):
+
+1. OS code-manager instance and port callbacks: PSRAM cached-alias
+   `install_page` with XIP cache clean+invalidate and `dsb/isb` or
+   `fence.i`; SRAM 4 KiB staging buffer; fault-vector hooks in ARM
+   UsageFault and RISC-V illegal-instruction/guest-supervisor traps;
+   locking and dual-core/shootdown policy.
+2. SCL three-way split and page-aware stream sink: RX text pages with
+   page-boundary padding (ARM Thumb-2), fixed `.rodata`/unwind tables,
+   existing writable data paths, backing-store page images and manifest;
+   `exec` integration behind `UNIX_CODE_PAGED` or equivalent.
+3. Dynamic process admission as described in §3.1.3.1: decouple process
+   descriptors, library windows and guest mailbox task IDs from a fixed
+   `max_procs = 6`, add runtime resource checks and free-on-exit cleanup.
+4. Board Phase-0 probes from §6.2 (trap opcode/exception return on both
+   ISAs and guest supervisors, cache coherence, MPU/PMP priority, timing).
+

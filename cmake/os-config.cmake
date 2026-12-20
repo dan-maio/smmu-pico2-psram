@@ -57,8 +57,8 @@ endforeach ()
 # The checks: what the code relies on.
 foreach (_k FRAMES_KB FRAMES_MIN_KB MAX_PROCS DEFAULT_STACK_KB THREAD_STACK_KB UOS_THREADS_PER_PROC DEFAULT_HEAP_KB
             SRAM_POOL_KB_ARM SRAM_POOL_KB_RISCV GUEST_MAX_TASKS APP_AREA_BASE APP_AREA_KB APP_AREA_ALIGN
-            APP_AREA_BLOCKS LIB_WINDOW_BASE LIB_WINDOW_KB LIB_AREA_KB PSRAM_HEAP_KB FLASH_BASE FLASH_MB
-            APP_STORE_BASE APP_STORE_MB)
+            APP_AREA_BLOCKS LIB_WINDOW_BASE LIB_WINDOW_KB LIB_AREA_KB PSRAM_HEAP_KB
+            CODE_ARENA_KB FLASH_BASE FLASH_MB APP_STORE_BASE APP_STORE_MB)
   if (NOT DEFINED CFG_${_k})
     message (FATAL_ERROR "os_config.json: '${_k}' (lower case) is missing")
   endif ()
@@ -121,8 +121,21 @@ _cfg_check ("lib_area_kb must be a multiple of 4, at most 4096 (the swap keeps a
 # SRAM pool is full) follows the windows; the RISC-V root has no use for
 # it and keeps it as swap.
 math (EXPR _ph "${CFG_PSRAM_HEAP_KB} % 4")
-math (EXPR _pl "${CFG_LIB_AREA_KB} + ${CFG_PSRAM_HEAP_KB}")
-_cfg_check ("psram_heap_kb must be a multiple of 4, and lib_area_kb + psram_heap_kb at most 4096 (the swap keeps at least 3 MB; now ${_pl})" ${_ph} EQUAL 0 AND ${_pl} LESS_EQUAL 4096)
+math (EXPR _ca "${CFG_CODE_ARENA_KB} % 4")
+math (EXPR CFG_CODE_ARENA_PAGES "${CFG_CODE_ARENA_KB} / 4")
+_cfg_check ("psram_heap_kb must be a multiple of 4" ${_ph} EQUAL 0)
+_cfg_check ("code_arena_kb must be a multiple of 4, 0 to 4096, at most 65535 pages" ${_ca} EQUAL 0 AND ${CFG_CODE_ARENA_KB} GREATER_EQUAL 0 AND ${CFG_CODE_ARENA_KB} LESS_EQUAL 4096 AND ${CFG_CODE_ARENA_PAGES} LESS_EQUAL 65535)
+# Code arena metadata: 16 bytes per page descriptor, rounded to a 4 KB
+# PSRAM block (the code manager's 4 KB SRAM staging buffer is supplied by
+# the OS, not counted here). 0 bytes when the arena is disabled.
+if (CFG_CODE_ARENA_PAGES GREATER 0)
+  math (EXPR _cm "(${CFG_CODE_ARENA_PAGES} * 16 + 4095) / 4096")
+  math (EXPR CFG_CODE_ARENA_META_KB "${_cm} * 4")
+else ()
+  set (CFG_CODE_ARENA_META_KB 0)
+endif ()
+math (EXPR _pl "${CFG_LIB_AREA_KB} + ${CFG_PSRAM_HEAP_KB} + ${CFG_CODE_ARENA_KB} + ${CFG_CODE_ARENA_META_KB}")
+_cfg_check ("lib_area_kb + psram_heap_kb + code_arena_kb + code-arena metadata at most 4096 (the swap keeps at least 3 MB; now ${_pl})" ${_pl} LESS_EQUAL 4096)
 if (CMAKE_SYSTEM_PROCESSOR STREQUAL "riscv")
   set (CFG_PSRAM_HEAP_ROOT_KB 0)
 else ()
@@ -131,10 +144,29 @@ endif ()
 math (EXPR CFG_PSRAM_HEAP_BASE "${CFG_LIB_WINDOW_BASE} + ${CFG_LIB_AREA_KB} * 1024" OUTPUT_FORMAT HEXADECIMAL)
 string (APPEND _defs "#define PSRAM_HEAP_BASE ${CFG_PSRAM_HEAP_BASE}u /* computed: after the library windows */\n")
 string (APPEND _defs "#define PSRAM_HEAP_ROOT_KB ${CFG_PSRAM_HEAP_ROOT_KB}u /* this root's PSRAM heap area (0 on RISC-V) */\n")
-# The PSRAM swap tier starts after the windows and the heap area: its
-# offset in PSRAM.
-math (EXPR CFG_TLB_PSRAM_SWAP_OFF "${CFG_LIB_WINDOW_BASE} - 285212672 + (${CFG_LIB_AREA_KB} + ${CFG_PSRAM_HEAP_ROOT_KB}) * 1024")
-string (APPEND _defs "#define TLB_PSRAM_SWAP_OFF ${CFG_TLB_PSRAM_SWAP_OFF}u /* computed: the PSRAM swap tier starts after the library windows and the heap area */\n")
+# The executable code arena follows this root's heap area (library area on
+# RISC-V), then its descriptor metadata block. All are taken from swap.
+math (EXPR CFG_CODE_ARENA_BASE "${CFG_PSRAM_HEAP_BASE} + ${CFG_PSRAM_HEAP_ROOT_KB} * 1024" OUTPUT_FORMAT HEXADECIMAL)
+math (EXPR _cd "${CFG_CODE_ARENA_BASE} + ${CFG_CODE_ARENA_KB} * 1024" OUTPUT_FORMAT HEXADECIMAL)
+if (CFG_CODE_ARENA_PAGES GREATER 0)
+  set (CFG_CODE_ARENA_DESC_BASE "${_cd}")
+else ()
+  set (CFG_CODE_ARENA_DESC_BASE 0)
+endif ()
+string (APPEND _defs "#define CODE_ARENA_BASE ${CFG_CODE_ARENA_BASE}u /* computed: executable code arena after the heap/library area */\n")
+string (APPEND _defs "#define CODE_ARENA_DESC_BASE ${CFG_CODE_ARENA_DESC_BASE}u /* computed: code_page_t metadata (0 when code_arena_kb is 0) */\n")
+string (APPEND _defs "#define CODE_ARENA_PAGES ${CFG_CODE_ARENA_PAGES}u /* 4 KB executable code pages (code_arena_kb / 4) */\n")
+string (APPEND _defs "#define CODE_ARENA_META_KB ${CFG_CODE_ARENA_META_KB}u /* computed: descriptor metadata block, taken from swap */\n")
+# The PSRAM swap tier starts after the windows, heap area, code arena and
+# its metadata: its offset in PSRAM.
+math (EXPR CFG_TLB_PSRAM_SWAP_OFF "${CFG_LIB_WINDOW_BASE} - 285212672 + (${CFG_LIB_AREA_KB} + ${CFG_PSRAM_HEAP_ROOT_KB} + ${CFG_CODE_ARENA_KB} + ${CFG_CODE_ARENA_META_KB}) * 1024")
+string (APPEND _defs "#define TLB_PSRAM_SWAP_OFF ${CFG_TLB_PSRAM_SWAP_OFF}u /* computed: the PSRAM swap tier starts after the library windows, heap area, code arena and metadata */\n")
+# Nominal PSRAM swap size, one decimal, as text ("6.5 MB").
+math (EXPR _swap_kb "8192 - ${CFG_TLB_PSRAM_SWAP_OFF} / 1024")
+math (EXPR _swap_tenths "(${_swap_kb} * 10 + 512) / 1024")
+math (EXPR _swap_whole "${_swap_tenths} / 10")
+math (EXPR _swap_frac "${_swap_tenths} % 10")
+string (APPEND _defs "#define PSRAM_SWAP_MB_STR \"${_swap_whole}.${_swap_frac} MB\" /* computed: 8 MB minus the swap offset */\n")
 math (EXPR _sb "${CFG_APP_STORE_BASE} % 4096")
 math (EXPR _se "${CFG_APP_STORE_BASE} + ${CFG_APP_STORE_MB} * 1048576")
 math (EXPR _fe "${CFG_FLASH_BASE} + ${CFG_FLASH_MB} * 1048576")

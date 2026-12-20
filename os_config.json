@@ -84,6 +84,10 @@
     "psram_heap_kb": {
       "value": 1024,
       "doc": "ARM root: PSRAM right after the library windows where native apps' heaps grow when the SRAM pool is full; taken from the swap tier (the RISC-V root keeps it as swap)"
+    },
+    "code_arena_kb": {
+      "value": 0,
+      "doc": "executable code arena after the PSRAM heap/library area, taken from the swap tier (multiple of 4; 0 = off; the derived CODE_ARENA_META_KB descriptors follow it)"
     }
   },
   "flash": {

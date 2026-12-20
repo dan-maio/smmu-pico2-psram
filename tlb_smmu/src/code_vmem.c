@@ -1,0 +1,370 @@
+/*
+ * code_vmem.c - portable executable-code arena/page cache core.
+ *
+ * See tlb_smmu/include/tlb_smmu/code_vmem.h for the contract.  No hardware
+ * registers, OS calls or allocator are used here: the port supplies the
+ * executable arena address, descriptors, staging buffer and callbacks.
+ */
+#include <tlb_smmu/code_vmem.h>
+
+#include <string.h>
+
+uint16_t
+code_vmem_trap_halfword (uint8_t isa)
+{
+  return isa == CODE_VMEM_ISA_ARM ? 0xDE00u : 0x0000u;
+}
+
+static int
+vm_ok (const code_vmem_t* vm)
+{
+  return vm != NULL && vm->magic == CODE_VMEM_MAGIC && vm->pages != NULL
+         && vm->staging != NULL && vm->page_count != 0u
+         && vm->ops.read_page != NULL && vm->ops.install_page != NULL;
+}
+
+static void
+fill_trap_pattern (uint8_t isa, void* dst)
+{
+  uint8_t* p = (uint8_t*)dst;
+  const uint16_t hw = code_vmem_trap_halfword (isa);
+  for (uint32_t i = 0u; i < CODE_VMEM_PAGE_SIZE; i += 2u)
+    {
+      p[i]     = (uint8_t) (hw & 0xFFu);
+      p[i + 1] = (uint8_t) ((hw >> 8) & 0xFFu);
+    }
+}
+
+static void
+state_sub (code_vmem_t* vm, uint8_t state)
+{
+  switch (state)
+    {
+    case CODE_PAGE_FREE:
+      if (vm->free_pages != 0u)
+        vm->free_pages--;
+      break;
+    case CODE_PAGE_STUBBED:
+      if (vm->stubbed_pages != 0u)
+        vm->stubbed_pages--;
+      break;
+    case CODE_PAGE_LOADING:
+      if (vm->loading_pages != 0u)
+        vm->loading_pages--;
+      break;
+    case CODE_PAGE_RESIDENT:
+      if (vm->resident_pages != 0u)
+        vm->resident_pages--;
+      break;
+    case CODE_PAGE_FAULTED:
+      if (vm->faulted_pages != 0u)
+        vm->faulted_pages--;
+      break;
+    default:
+      break;
+    }
+}
+
+static void
+state_add (code_vmem_t* vm, uint8_t state)
+{
+  switch (state)
+    {
+    case CODE_PAGE_FREE:
+      vm->free_pages++;
+      break;
+    case CODE_PAGE_STUBBED:
+      vm->stubbed_pages++;
+      break;
+    case CODE_PAGE_LOADING:
+      vm->loading_pages++;
+      break;
+    case CODE_PAGE_RESIDENT:
+      vm->resident_pages++;
+      break;
+    case CODE_PAGE_FAULTED:
+      vm->faulted_pages++;
+      break;
+    default:
+      break;
+    }
+}
+
+static void
+set_state (code_vmem_t* vm, code_page_t* page, uint8_t state)
+{
+  if (page->state == state)
+    return;
+  state_sub (vm, page->state);
+  page->state = state;
+  state_add (vm, state);
+}
+
+static int
+write_stub_page (code_vmem_t* vm, uint32_t index)
+{
+  fill_trap_pattern (vm->isa, vm->staging);
+  const uintptr_t addr = vm->base
+                         + (uintptr_t)index * (uintptr_t) CODE_VMEM_PAGE_SIZE;
+  if (vm->ops.install_page (vm->ctx, addr, vm->staging, CODE_VMEM_PAGE_SIZE)
+      != 0)
+    return CODE_VMEM_E_IO;
+  if (vm->ops.verify_page != NULL
+      && vm->ops.verify_page (vm->ctx, addr, vm->staging, CODE_VMEM_PAGE_SIZE)
+             != 0)
+    return CODE_VMEM_E_VERIFY;
+  return CODE_VMEM_OK;
+}
+
+static int
+span_lookup (const code_vmem_t* vm, uint16_t owner, uint32_t* first,
+             uint32_t* count)
+{
+  uint32_t start = 0u;
+  uint32_t n     = 0u;
+  int      found = 0;
+  for (uint32_t i = 0u; i < vm->page_count; ++i)
+    if (vm->pages[i].state != CODE_PAGE_FREE && vm->pages[i].owner == owner)
+      {
+        if (!found)
+          {
+            start = i;
+            found = 1;
+          }
+        n++;
+      }
+  if (!found || n == 0u)
+    return CODE_VMEM_E_NOTFOUND;
+  /* The allocation is contiguous and span_page must be 0..n-1. */
+  if (start + n > vm->page_count)
+    return CODE_VMEM_E_INVAL;
+  for (uint32_t j = 0u; j < n; ++j)
+    if (vm->pages[start + j].state == CODE_PAGE_FREE
+        || vm->pages[start + j].owner != owner
+        || vm->pages[start + j].span_page != (uint16_t)j)
+      return CODE_VMEM_E_INVAL;
+  *first = start;
+  *count = n;
+  return CODE_VMEM_OK;
+}
+
+int
+code_vmem_init (code_vmem_t* vm, uintptr_t base, uint32_t page_count,
+                code_page_t* pages, uint8_t isa, void* staging,
+                const code_vmem_ops_t* ops, void* ctx)
+{
+  if (vm == NULL)
+    return CODE_VMEM_E_INVAL;
+  memset (vm, 0, sizeof *vm);
+  if (base == 0u || (base & (CODE_VMEM_PAGE_SIZE - 1u)) != 0u
+      || page_count == 0u || page_count > 0xFFFFu || pages == NULL
+      || staging == NULL || ops == NULL || ops->read_page == NULL
+      || ops->install_page == NULL
+      || (isa != CODE_VMEM_ISA_ARM && isa != CODE_VMEM_ISA_RISCV))
+    return CODE_VMEM_E_INVAL;
+
+  vm->magic       = CODE_VMEM_MAGIC;
+  vm->base        = base;
+  vm->page_count  = page_count;
+  vm->pages       = pages;
+  vm->isa         = isa;
+  vm->staging     = staging;
+  vm->ops         = *ops;
+  vm->ctx         = ctx;
+  vm->free_pages  = page_count;
+  for (uint32_t i = 0u; i < page_count; ++i)
+    {
+      memset (&pages[i], 0, sizeof pages[i]);
+      pages[i].state = CODE_PAGE_FREE;
+    }
+  return CODE_VMEM_OK;
+}
+
+int
+code_vmem_alloc_span (code_vmem_t* vm, uint16_t owner, uint32_t page_count,
+                      uint32_t backing_base, uintptr_t* out_base)
+{
+  if (!vm_ok (vm) || owner == 0u || page_count == 0u || out_base == NULL
+      || page_count > vm->page_count)
+    return CODE_VMEM_E_INVAL;
+
+  for (uint32_t i = 0u; i < vm->page_count; ++i)
+    if (vm->pages[i].state != CODE_PAGE_FREE && vm->pages[i].owner == owner)
+      return CODE_VMEM_E_EXISTS;
+
+  uint32_t start = 0u;
+  uint32_t run   = 0u;
+  int      found = 0;
+  for (uint32_t i = 0u; i < vm->page_count; ++i)
+    {
+      if (vm->pages[i].state == CODE_PAGE_FREE)
+        {
+          if (run == 0u)
+            start = i;
+          run++;
+          if (run == page_count)
+            {
+              found = 1;
+              break;
+            }
+        }
+      else
+        run = 0u;
+    }
+  if (!found)
+    return CODE_VMEM_E_NOSPACE;
+
+  /* Fill the complete span with trap markers before exposing its base. */
+  for (uint32_t j = 0u; j < page_count; ++j)
+    {
+      const int rc = write_stub_page (vm, start + j);
+      if (rc != CODE_VMEM_OK)
+        return rc;
+    }
+
+  for (uint32_t j = 0u; j < page_count; ++j)
+    {
+      code_page_t* p = &vm->pages[start + j];
+      p->backing_ref = backing_base + j;
+      p->owner       = owner;
+      p->span_page   = (uint16_t)j;
+      p->flags       = 0u;
+      p->reserved    = 0u;
+      set_state (vm, p, CODE_PAGE_STUBBED);
+    }
+  vm->alloc_spans++;
+  *out_base = vm->base
+              + (uintptr_t)start * (uintptr_t) CODE_VMEM_PAGE_SIZE;
+  return CODE_VMEM_OK;
+}
+
+int
+code_vmem_free_span (code_vmem_t* vm, uint16_t owner)
+{
+  if (!vm_ok (vm) || owner == 0u)
+    return CODE_VMEM_E_INVAL;
+  uint32_t first = 0u;
+  uint32_t count = 0u;
+  int      rc    = span_lookup (vm, owner, &first, &count);
+  if (rc != CODE_VMEM_OK)
+    return rc;
+
+  /* Make sure stale code bytes cannot be executed after the owner is gone. */
+  for (uint32_t j = 0u; j < count; ++j)
+    {
+      const int src = write_stub_page (vm, first + j);
+      if (rc == CODE_VMEM_OK && src != CODE_VMEM_OK)
+        rc = src;
+    }
+
+  for (uint32_t j = 0u; j < count; ++j)
+    {
+      code_page_t* p = &vm->pages[first + j];
+      set_state (vm, p, CODE_PAGE_FREE);
+      memset (p, 0, sizeof *p);
+      p->state = CODE_PAGE_FREE;
+    }
+  vm->free_spans++;
+  return rc;
+}
+
+int
+code_vmem_span_info (const code_vmem_t* vm, uint16_t owner, uintptr_t* out_base,
+                     uint32_t* out_pages)
+{
+  if (!vm_ok (vm) || owner == 0u || out_base == NULL || out_pages == NULL)
+    return CODE_VMEM_E_INVAL;
+  uint32_t first = 0u;
+  uint32_t count = 0u;
+  const int rc   = span_lookup (vm, owner, &first, &count);
+  if (rc != CODE_VMEM_OK)
+    return rc;
+  *out_base  = vm->base
+               + (uintptr_t)first * (uintptr_t) CODE_VMEM_PAGE_SIZE;
+  *out_pages = count;
+  return CODE_VMEM_OK;
+}
+
+int
+code_vmem_page_state (const code_vmem_t* vm, uintptr_t pc)
+{
+  if (!vm_ok (vm) || pc < vm->base)
+    return -1;
+  const uintptr_t off = pc - vm->base;
+  if (off / CODE_VMEM_PAGE_SIZE >= vm->page_count)
+    return -1;
+  return (int)vm->pages[off / CODE_VMEM_PAGE_SIZE].state;
+}
+
+code_fault_result_t
+code_vmem_fault (code_vmem_t* vm, uintptr_t pc)
+{
+  if (!vm_ok (vm) || pc < vm->base)
+    return CODE_FAULT_NOT_ARENA;
+  const uintptr_t off = pc - vm->base;
+  if (off / CODE_VMEM_PAGE_SIZE >= vm->page_count)
+    return CODE_FAULT_NOT_ARENA;
+  const uint32_t idx  = (uint32_t) (off / CODE_VMEM_PAGE_SIZE);
+  code_page_t*   page = &vm->pages[idx];
+
+  switch ((code_page_state_t)page->state)
+    {
+    case CODE_PAGE_RESIDENT:
+      return CODE_FAULT_REAL;
+    case CODE_PAGE_FAULTED:
+      return CODE_FAULT_FAULTED;
+    case CODE_PAGE_LOADING:
+      return CODE_FAULT_BUSY;
+    case CODE_PAGE_FREE:
+      return CODE_FAULT_NOT_OWNED;
+    case CODE_PAGE_STUBBED:
+      break;
+    default:
+      return CODE_FAULT_INVAL;
+    }
+
+  vm->faults++;
+  set_state (vm, page, CODE_PAGE_LOADING);
+  const uintptr_t addr = vm->base
+                         + (uintptr_t)idx * (uintptr_t) CODE_VMEM_PAGE_SIZE;
+
+  if (vm->ops.read_page (vm->ctx, page->backing_ref, vm->staging) != 0)
+    goto failed;
+  if (vm->ops.install_page (vm->ctx, addr, vm->staging, CODE_VMEM_PAGE_SIZE)
+      != 0)
+    goto failed;
+  if (vm->ops.verify_page != NULL
+      && vm->ops.verify_page (vm->ctx, addr, vm->staging, CODE_VMEM_PAGE_SIZE)
+             != 0)
+    goto failed;
+
+  set_state (vm, page, CODE_PAGE_RESIDENT);
+  vm->loads++;
+  return CODE_FAULT_LOADED;
+
+failed:
+  vm->load_failures++;
+  set_state (vm, page, CODE_PAGE_FAULTED);
+  return CODE_FAULT_FAULTED;
+}
+
+void
+code_vmem_stats_get (const code_vmem_t* vm, code_vmem_stats_t* out)
+{
+  if (out == NULL)
+    return;
+  memset (out, 0, sizeof *out);
+  if (!vm_ok (vm))
+    return;
+  out->total_pages   = vm->page_count;
+  out->free_pages    = vm->free_pages;
+  out->stubbed_pages = vm->stubbed_pages;
+  out->loading_pages = vm->loading_pages;
+  out->resident_pages = vm->resident_pages;
+  out->faulted_pages = vm->faulted_pages;
+  out->alloc_spans   = vm->alloc_spans;
+  out->free_spans    = vm->free_spans;
+  out->faults        = vm->faults;
+  out->loads         = vm->loads;
+  out->load_failures = vm->load_failures;
+}
