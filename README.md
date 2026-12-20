@@ -929,6 +929,70 @@ fixtures seeded:
 The detailed overlay-test description and manual commands are in
 [`docs/code_vmem_plain_english.md`](docs/code_vmem_plain_english.md).
 
+### Overlay-specific tests and coverage
+
+The overlay support has dedicated tests at four levels; the same fixture
+sources and checks are used on the no-PSRAM and PSRAM projects.
+
+- **Core unit test** (`tests/code-vmem/test_code_vmem.c`,
+  `test_overlay_remap()`): allocates an 8-page span with an overlay window,
+  remaps window pages 4..7 to a new backing, verifies main fixed/RX pages
+  stay resident across the remap, verifies window pages start as trap stubs
+  and fault in with the new bytes, swaps a second overlay under an eviction
+  limit and checks previously resident overlay pages become trap stubs
+  again, rejects invalid remaps (too many used pages, window past span end,
+  unknown ISA/owner), frees the span and verifies every page returns to the
+  free pool.
+- **A/B/A fixture** (`tests/rp2350-unix-mixt/paged/overlay_main.c`,
+  `overlay_a.c`, `overlay_b.c`): the base app reserves 5 pages + an 8-page
+  overlay window (13 pages). Two 8-page read-only overlay images (six
+  page-aligned helpers + `overlay_entry` + one aligned `.rodata` tag
+  `OVLA`/`OVLB`) link for the same window address. The base checks its own
+  functions, loads A, checks its result, switches to B at the same address
+  and checks its result, reloads cached A and checks it again, verifies
+  the combined base+A+B+A result and prints `PAGED OVERLAY OK`; distinct
+  error codes identify each failing step. The fixture is 21 logical pages
+  (5 + 8 + 8).
+- **Boot/runtime self-test:** runs the native overlay app A/B/A, runs it a
+  second time for cached overlay reuse, checks the arena is left with all
+  pages free / 0 resident / 0 stubbed after exit, runs the guest overlay
+  app and guest overlay images through `RV_RPC_OVERLAY_LOAD`, and runs
+  `flash check` to verify paged and overlay Flash entries and their per-page
+  CRC manifests.
+- **Shell test:** `test-shell.py` runs `paged-overlay-arm.elf` and
+  `paged-overlay-riscv.elf` and requires `PAGED OVERLAY OK`; with all ten
+  paged/overlay fixtures seeded it reports 54/54 (52/52 with only the four
+  base paged fixtures).
+
+Not yet covered by dedicated automated negative/fault-injection tests:
+deliberately corrupting an overlay Flash page CRC, requesting an overlay
+with the wrong ISA / missing `UNIX_CODE_OVERLAY` / writable data / a
+too-small window, running `exec` directly on an overlay ELF, or using a
+pointer into the previous overlay after a switch (invalid by design; the
+unit test checks old pages become trap stubs). Those runtime diagnostics
+exist, but are currently covered by code review rather than separate
+failing-board tests.
+
+#### Running the overlay tests (PSRAM)
+
+From `/home/dan/Downloads/cortex-m33/mmu/micro-os-tlb-smmu-code-reloc-dyn`:
+
+```sh
+cd /home/dan/Downloads/cortex-m33/mmu/micro-os-tlb-smmu-code-reloc-dyn
+grep -A2 '"code_arena_kb"' os_config.json   # should show 512 for paged tests
+make -C tests/code-vmem test                 # 191 checks, 0 failed
+make -C tests/rp2350-unix-mixt/host test     # 42 passed, 0 failed
+make -C tests/rp2350-unix-mixt/paged all
+```
+
+Then run the ten-`--app` ARM and RISC-V commands shown above (or
+`./shell.sh --test --dev /dev/ttyACM0` on a board already running the
+fixture-seeded image). Expected: both overlay fixtures print
+`PAGED OVERLAY OK`, `mux.py --test` 19/19, `test-shell.py` 54/54, and
+`==> --test: both tests PASS`; the all-ten RISC-V boot self-test reported
+351 pass / 0 fail / 4 skipped. Manual overlay check: `exec paged-overlay-arm.elf`,
+`wait`, `exec paged-overlay-riscv.elf`, `wait`, `free`, `flash check`.
+
 The first boot after a fresh image can take about 1–2.5 minutes while the
 flash cache fills; later boots with the same build are fast. If the scripts
 time out before the prompt, wait for `Interactive shell ready on UART0` and
@@ -948,16 +1012,25 @@ code info
 code stats
 free
 exec paged-arm.elf
+wait
 exec paged-main-arm.elf
+wait
+exec paged-overlay-arm.elf
+wait
+exec paged-overlay-riscv.elf
+wait
 flash check
 ```
 
 Expected: `codetest` prints
 `page-in=OK value=42 loads=1 faults=1 free=OK`; the paged fixtures print
-`PAGED OK` / `PAGED MAIN OK`; `free` shows the arena clean after exit; `flash
-check` verifies the page CRCs and reports `OK`. `codetest` and `code ...`
-compile/print a disabled message when `code_arena_kb = 0`. See §7.5.1 for
-the detailed paged-fixture expectations and default-0 check.
+`PAGED OK` / `PAGED MAIN OK`; the overlay fixtures print
+`PAGED OVERLAY OK` (base app reserves 5 base + 8 overlay-window pages and
+switches overlay A, B, then cached A at the same window address); `free`
+shows the arena clean after exit; `flash check` verifies the page CRCs and
+reports `OK`. `codetest` and `code ...` compile/print a disabled message
+when `code_arena_kb = 0`. See §7.5.1 for the detailed paged-fixture
+expectations and default-0 check.
 
 ### 7.5.1 Testing the opt-in code-VMEM arena and paged apps (`code_arena_kb`)
 
