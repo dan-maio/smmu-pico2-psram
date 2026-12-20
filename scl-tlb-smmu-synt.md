@@ -26,6 +26,21 @@ Partition 2. Where older prose in the repository disagrees with the current
 code, `os_config.json`, linker maps or built binaries, the code and the
 build artifacts win; the main reconciliations are listed at the end.
 
+> **In plain English — what this project does.**
+> The RP2350 is a fast microcontroller with ordinary RAM (SRAM) and Flash,
+> but no hardware unit that translates program addresses (an MMU) and no
+> hardware SMMU. `libtlb_smmu` creates a *software* memory manager: a
+> protected “fake memory” range is set aside, every access to it makes the
+> CPU stop and ask the library to do the load/store, and the library keeps
+> the real data in 4 KB pieces of SRAM, moving cold pieces to PSRAM and
+> then to the microSD card when SRAM is full. On top of that, µOS++ provides
+> threads and scheduling, and `main.cpp` provides a small Unix-like shell
+> that can load relocatable `.elf` applications from the SD card, link
+> them at the right addresses, and run them. Both ARM and RISC-V programs
+> can run: the OS boots as one ISA, and can hot-switch Core 1 to the other
+> ISA for guest apps. Throughout this document, **plain-English notes**
+> like this one explain the jargon at the point where it is used.
+
 ## The system in one page
 
 - **The RP2350 has no hardware MMU and no hardware SMMU.** `libtlb_smmu`
@@ -97,6 +112,23 @@ build artifacts win; the main reconciliations are listed at the end.
 | **Slot** | One of the 6 process-table entries (`max_procs = 6`); not a fixed memory partition |
 | **Extent** | One 4 KB-aligned block in the 12 MB flash app store |
 | **`FK_*`** | Flash-store entry kind: app, data file, per-slot library unit, library file copy, global fixed-VA library |
+| **vmem / virtual memory** | The 256 MB range of *fake* addresses `0x60000000`–`0x6FFFFFFF` that every process sees. Programs use these addresses; the OS maps each 4 KB page to a real SRAM frame (or swap). `vmem-arm.elf` / `vmem-riscv.elf` are the stock stress apps that touch a large VRAM working set to exercise swapping. |
+| **Page table / PTE** | A table recording, for each virtual page, where its data is: an SRAM frame, a swap slot, or “not mapped yet”. A **PTE** (Page Table Entry) is one 8-byte row of that table. |
+| **Swap page / swap slot** | A 4 KB copy of a dirty VRAM page stored outside SRAM: first in PSRAM fast swap, then in a raw slot on microSD Partition 2. A swap **slot** is one numbered parking place for one page. |
+| **Swap bitmap** | A tiny array of **bits**, one bit per 4 KB swap slot: 1 = slot is occupied, 0 = free. It records allocation only; the actual page data is in PSRAM/SD. |
+| **CPU vs DMA** | **CPU** is the program executing load/store instructions; **DMA** is a separate hardware copy engine that moves bytes without CPU instructions. On this board PSRAM swap pages are copied by DMA (channel 0); the CPU uses the cached PSRAM alias for ordinary reads/writes. |
+| **Shared region** | A virtual range mapped at the same address in more than one process. Named **SHM** at `0x6FF00000`–`0x6FFFFFFF` is truly shared (same physical pages, writes visible to all). The fixed-VA library window at `0x6F000000`–`0x6FEFFFFF` uses the same **virtual** address in every process but each process gets private copy-on-write pages. |
+| **Copy-on-write (CoW)** | Sharing one read-only page/template until someone writes. The first writer gets a private copy; later writes stay private. |
+| **Cache Data** | The last 256 KB of the PSRAM app area, where cached apps' writable globals live. It is ordinary writable RAM, separate from the flash code cache. |
+
+> **In plain English — “bitmap”, “region”, “frame”, “slot”.**
+> A **bitmap** is just a row of on/off bits; here each bit answers one
+> yes/no question (“is this 4 KB swap slot in use?”). A **region** is a
+> named range of addresses (e.g. the fixed library window or the SHM
+> window). A **frame** is a real 4 KB physical SRAM block. A **slot** is a
+> numbered entry in a table — process slot, library slot, or swap slot —
+> and the context says which table. **vmem** is short for virtual memory,
+> the software-managed address space described above.
 
 # 1. Hardware and fixed platform numbers
 
@@ -131,6 +163,22 @@ build artifacts win; the main reconciliations are listed at the end.
 
 ![SRAM map: ARM and RISC-V roots](docs/figures/mem-sram.svg){width=100%}
 
+> **In plain English — why SRAM is split into an “arena” and a “pool”.**
+> Everything in the table is in the same physical SRAM chip, but only
+> some of it is fixed forever. The kernel `.data`, page-table pool, cache
+> state and stacks are ordinary static memory. The **`s_sram` arena** is a
+> clever shared region: at boot, when no app is running, all 388 KB (or
+> 344 KB) acts as 4 KB TLB page frames; when apps need heap or stack
+> memory, the process pool borrows whole 4 KB pages from the TLB down to
+> a guaranteed **64 KB floor**. The line between “TLB frame memory” and
+> “process memory” therefore moves at run time; the total is fixed.
+>
+> A **heap** is where `malloc`/`new` gets memory; a **stack** holds local
+> variables and call frames. A stack cannot move or grow in place because
+> SRAM has no address translation. **Link headroom** is the unused gap
+> after the kernel's static data, before the reserved top-of-SRAM area;
+> a new static array has to fit in that gap.
+
 ## 1.2 PSRAM: 8 MB mapped in two aliases
 
 The cached alias `0x11000000`–`0x117FFFFF` is used by the CPU for page
@@ -146,6 +194,26 @@ tables, app globals, library windows and heap. The uncached alias
 | 2.5–8 MB (ARM) | 5.5 MB nominal | `0x11280000` | `0x15280000` | ARM PSRAM fast-swap tier (actual usable slots after top bitmap: 1,400 × 4 KB) |
 | 1.5–8 MB (RISC-V) | 6.5 MB nominal | `0x11180000` | `0x15180000` | RISC-V PSRAM fast-swap tier (actual usable slots after top bitmap: 1,656 × 4 KB) |
 | top of PSRAM | up to 32 KB | top of `0x11000000` range | — | Swap bitmap, sized at boot (32 KB for 1 GB / 262,144 slots); the PSRAM swap backend gives up this many bytes |
+
+> **In plain English — the two PSRAM addresses are two doors to one chip.**
+> `0x11000000` and `0x15000000` are not two chips or two 8 MB zones; they
+> are two hardware aliases to the **same physical APS6404 PSRAM**. An
+> access through `0x11000000` goes through the RP2350's 16 KB cache
+> (shared with Flash XIP); an access through `0x15000000` bypasses that
+> cache and goes straight to QMI. The CPU uses the cached door for page
+> tables, globals, library windows and heap. DMA channel 0 uses the
+> uncached door for 4 KB swap-page copies because DMA bypasses the CPU
+> cache: using the cached alias would need cache clean/invalidate around
+> every transfer and would pollute the shared XIP cache. The two aliases
+> are kept on disjoint PSRAM offsets, so the same byte is never touched
+> through both paths at the same time.
+>
+> A **swap page** is one 4 KB dirty VRAM page saved in PSRAM (or later on
+> SD). The **swap bitmap** does not hold page data; it is only one bit per
+> 4 KB swap slot saying whether that slot is free (0) or occupied (1).
+> The allocator scans the fast PSRAM bits first, then spills to SD. The
+> 32 KB bitmap itself sits at the very top of PSRAM and therefore takes
+> 32 KB away from the usable fast-swap region.
 
 **Swap-bitmap nuance.** Earlier documentation rounded the fast tier to
 5.5 MB / 1,408 slots (ARM) and 6.5 MB / 1,664 slots (RISC-V); those figures
@@ -178,6 +246,28 @@ restores settings and re-enters XIP through a boot-RAM stub.
 
 ![Flash map](docs/figures/mem-flash.svg){width=100%}
 
+> **In plain English — XIP, app store, directory, extent, superblock.**
+> **XIP** (execute in place) means the CPU fetches instructions directly
+> from QSPI Flash through a small 16 KB cache; code does not need a copy
+> in SRAM. Flash can only be erased in 4 KB sectors and programmed in
+> 256 B pages, and wears out after many writes, so the OS writes it
+> rarely and carefully.
+>
+> The **app store** is a reserved slice of Flash used as a persistent
+> cache (and, on the upstream board, a data store). Cached linked code
+> lives in a contiguous 4 KB-aligned **extent** of flash sectors. The
+> first sector of the extent has a small **header** describing the code,
+> initial globals, entry point, constructors and CRCs. The **directory**
+> is the index of all extents: two 16 KB copies are kept so a power cut
+> while writing one leaves a valid copy. Each copy is 256 slots of 64
+> bytes; slot 0 is the **superblock** (generation number + checksum of
+> each of the copy's four sectors), slots 1–255 are entries. A **CRC32**
+> is a checksum; if sectors/entry bytes do not match it, the copy is
+> considered torn/invalid and ignored. **Seed arrays** are the built-in
+> app/library binaries compiled into the kernel image; boot copies them
+> out to the SD card's FAT32 filesystem so they behave like ordinary SD
+> files.
+
 ## 1.4 microSD: two partitions
 
 | Partition | Type | Use | Access details |
@@ -190,6 +280,20 @@ traffic locks the shared TLB/SD port lock so File I/O and swap do not
 corrupt each other.
 
 ![SD card layout](docs/figures/sd-layout.svg){width=100%}
+
+> **In plain English — filesystem vs raw swap, and what the bitmap is for.**
+> Partition 1 is a normal FAT32 filesystem: you can read/write `.elf`,
+> `.lib` and user files with a PC card reader. Partition 2 is **not** a
+> filesystem; it is one big raw parking lot for 4 KB pages evicted from
+> SRAM. The OS finds it from the MBR (the small partition table in sector
+> 0) and never mounts it. A **swap slot** is one 4 KB parking space in
+> that partition; the **swap bitmap** in PSRAM has one bit per slot (0 =
+> free, 1 = used). At boot the OS clears the bitmap and scrubs the first
+> and last 64 KB of Partition 2, so old contents are never trusted.
+> If Partition 2 is missing, the OS still boots and runs with only the
+> resident SRAM frames. The card's FAT32 filesystem and the raw swap
+> partition share the same SD card and SPI pins, so the driver serializes
+> file I/O and swap accesses.
 
 # 2. Module A — TLB: the fast translation cache
 
@@ -205,6 +309,16 @@ virtual page much cheaper.
 It is a **software TLB**, not a hardware TLB. Its arrays are ordinary SRAM
 data structures consulted by the fault handler after the hardware
 MPU/PMP has already trapped the instruction.
+
+> **In plain English — what a translation cache is.**
+> A program asks for a **virtual address** (a page number in its fake
+> memory). The real data sits in a 4 KB **SRAM frame**. Walking a table
+> to find that frame takes time, so the core keeps a small cheat sheet of
+> recent answers: `(which process, which virtual page) → which SRAM frame`.
+> That cheat sheet is the **TLB**. A **hit** means the answer is already on
+> the cheat sheet; a **miss** means walk the page table and add the answer.
+> Because the table is in ordinary SRAM, the fault handler can search it
+> in C; no hardware lookup unit is involved.
 
 ## 2.2 Where it is
 
@@ -237,6 +351,16 @@ MPU/PMP has already trapped the instruction.
   µOS++ thread to its `tlb_space_t`; default capacity is
   `max_procs × (2 + uos_threads_per_proc) = 6 × 4 = 24` binds (configure
   caps at 64).
+
+> **In plain English — ASID and shootdown.**
+> The **ASID** is the process's tag on each cheat-sheet line. Without it,
+> two processes using the same virtual address could accidentally use each
+> other's cached frame. A **shootdown** means “erase stale cheat-sheet
+> lines when a page moves or its permissions change”. Because both cores'
+> cheat sheets are plain SRAM arrays, the core making the change writes
+> over the other core's entries directly while holding a hardware
+> spinlock (a tiny lock that only one core can hold at a time). That is
+> why there is **zero IPI**: no inter-processor interrupt message is sent.
 
 ## 2.4 Dimensions, measurements and limits
 
@@ -273,6 +397,23 @@ RP2350 what its hardware lacks:
 6. a **fixed-VA window** used by SMMU-aliased globally shared libraries;
 7. a 3-tier physical memory hierarchy: SRAM frames → PSRAM fast swap →
    microSD cold swap.
+
+> **In plain English — virtual memory and trapping.**
+> Programs use **virtual addresses** (`0x60000000` and above). Those
+> addresses are not physical RAM; they are page numbers in a per-process
+> map. The OS's page tables say for each page: “currently in SRAM frame
+> F”, “saved in swap slot S”, or “untouched (return zeros)”. This gives
+> every process a large, isolated address space, while the real data
+> moves between SRAM, PSRAM and SD as needed.
+>
+> The RP2350 lacks a hardware page-table walker, so the OS marks the whole
+> window “forbidden” using the MPU/PMP. When the program touches it, the
+> CPU **traps** into the fault handler instead of doing the access. The
+> handler decodes the instruction, finds the real SRAM frame, performs the
+> load/store itself, skips the instruction and returns — that is
+> **emulation**. The program never knows, except for the ~2 µs cost.
+> Ordinary SRAM/Flash accesses outside the window do not trap and run at
+> full speed.
 
 ## 3.2 Where it is
 
@@ -327,6 +468,19 @@ RP2350 what its hardware lacks:
    frame, advances PC and returns. Unaligned cross-page accesses are split
    into two page operations.
 
+> **In plain English — page table walk, swap in/out, Clock-LRU.**
+> To translate one virtual page, the handler follows **L1 → L2**: the L1
+> table points to an L2 table for a 1 MB chunk, and the L2 entry (PTE)
+> says whether the page is in SRAM, saved in swap, or backed by a Flash
+> file/template. If it is in swap, “swap in” copies the saved 4 KB page
+> back into an SRAM frame. If SRAM is full, **Clock-LRU** scans frame
+> reference bits, gives recently used pages a second chance, and picks a
+> victim. A dirty victim is copied out (“swap out”) to PSRAM or SD; a
+> clean victim can simply be dropped because it can be re-read from its
+> Flash source. **Copy-on-write** means a read-only shared/flash page is
+> shared until someone writes; the writer gets a private copy, which can
+> then be swapped like ordinary memory.
+
 ### 3.3.3 Page-table geometry and address-space regions
 
 ```text
@@ -355,6 +509,19 @@ L2  = VPN & 0xFF                (one 4 KB page per PTE)
   0..31-style index into the configured frame area (capacity 512 max);
   backing slot or source offset.
 
+> **In plain English — virtual address vs physical frame, and why tables
+> are allocated on demand.**
+> A **virtual address** is what the program prints or computes; a **frame**
+> is the actual 4 KB block of SRAM holding the bytes. The page table is
+> the translator. L1 has one entry per 1 MB slice, L2 has 256 entries for
+> the 4 KB pages inside one slice, and a VMA records a whole mapped range
+> (start, end, protection, source) so `munmap`/`mprotect` can work on
+> ranges. Instead of permanently reserving all tables for every process,
+> the OS allocates a 2 KB table slot only when a space first maps or
+> faults a page in that region. That is why a space that never uses VRAM
+> costs only a 16-byte descriptor, and why the shared table pool can serve
+> several processes with a few tables.
+
 ### 3.3.4 Mapping sources and copy-on-write
 
 | Source kind | Meaning | On write | On eviction |
@@ -366,6 +533,17 @@ L2  = VPN & 0xFF                (one 4 KB page per PTE)
 `tlb_read` / `tlb_write` and the app helpers `sys_vread` / `sys_vwrite`
 access a block through the explicit fault path once instead of trapping
 per element; guests use `VREAD`/`VWRITE` mailbox RPCs for bulk copies.
+
+> **In plain English — copy-on-write.**
+> A read-only file or shared-library data template can be mapped into many
+> processes without copying it. On first read it is brought into an SRAM
+> frame as a clean copy. If the program only reads, the data can be
+> re-read from its Flash source whenever evicted. The first write must not
+> change the shared source or another process's copy, so the handler
+> duplicates the page into a private writable frame and marks it dirty.
+> From then on it behaves like anonymous memory and can be swapped. The
+> same idea is used by `fork` in Linux, but here it is explicit for mapped
+> files/templates and shared-library data.
 
 ### 3.3.5 The 3-tier RAM hierarchy and swap
 
@@ -388,6 +566,18 @@ per element; guests use `VREAD`/`VWRITE` mailbox RPCs for bulk copies.
 - If a board has no PSRAM, `TLB_SWAP_TIERED` falls back to SD-only swap;
   current `os_config.json` and hardware have 8 MB PSRAM.
 
+> **In plain English — tiers, swap pages and the bitmap.**
+> Tier 1 is the hot data: live VRAM pages in SRAM frames. Tier 2 is the
+> **fast swap** in PSRAM: evicted dirty pages are copied there first so a
+> later page-in is quick and the SD card is not worn. Tier 3 is **cold
+> swap** on microSD Partition 2: used only when the PSRAM slots are full.
+> The **swap bitmap** has one bit per 4 KB slot: 1 means occupied, 0
+> means free. It is only an occupancy map; the page contents live in the
+> PSRAM region or on the SD card itself. The allocator finds a free bit
+> in PSRAM first; only when every fast bit is 1 does it move to the SD
+> circular rover. The bitmap is sized at boot (32 KB for 1 GB) and placed
+> at the top of PSRAM, so the fast tier loses 32 KB of usable capacity.
+
 ### 3.3.6 POSIX VM API and named shared memory
 
 - `mmap` / `munmap` / `mprotect` / `msync` / `madvise`; `vmalloc` /
@@ -404,6 +594,19 @@ per element; guests use `VREAD`/`VWRITE` mailbox RPCs for bulk copies.
   live data. `.vram_bss` costs 0 bytes SRAM until touched.
 - The µOS++ hybrid `pmr` resource sends allocations `< 8 KB` to the SRAM
   heap and `>= 8 KB` to `tlb_vmalloc_global()` (VRAM + guard page).
+
+> **In plain English — named shared memory vs fixed-VA shared data.**
+> Named **SHM** (`tlb_shm_open`/`shm_open`, the `shm` shell command) is
+> truly shared memory: one set of physical pages is mapped at the same
+> virtual address in every process, so if A writes, B sees the new value.
+> It is used as an IPC mailbox between apps and between ARM and RISC-V
+> code; DMA is not involved, and atomics (`atomic_add`, LDREX/STREX,
+> LR/SC) are emulated under one lock to stay coherent across cores.
+> By contrast, the **fixed-VA shared-library window** gives every process
+> the same *virtual* address for a library's global variables, but each
+> process's page is private copy-on-write — a write in A does not change
+> B's variable. Code and initial data template are shared in Flash; only
+> the virtual address is common.
 
 ### 3.3.7 Fixed-VA shared libraries: SMMU-aliased data
 
@@ -427,6 +630,20 @@ code copy for every process slot without a GOT/PIC ABI:
   (~2.1 µs on a native hit, plus page faults/swap; guest accesses add a
   mailbox RPC). Use only for cold/state-light libraries, not libc, libm,
   `printf`, `malloc` or C++ exception-heavy hot state.
+
+> **In plain English — why one library code copy can serve all processes.**
+> Normal shared libraries need position-independent code (PIC) or a GOT:
+> every process places the code at a different address, so pointers inside
+> it must be adjusted. Here a `.unix_share` library is linked **once** at
+> one fixed Flash code address and one fixed **virtual** data address, so
+> the compiler's normal absolute addresses work unchanged in every
+> process. Every process maps that same virtual data address to its own
+> private copy-on-write pages made from the Flash template. “One copy of
+> the code and template, one private copy of writable variables per
+> process” is the whole trick. Because library globals sit inside the
+> trapped VRAM window, every variable read/write pays a ~2 µs trap (more
+> for guests or page-ins) — fine for a small cold library, bad for hot
+> state or libc.
 
 ## 3.4 SMMU placement on the four media
 
@@ -567,6 +784,18 @@ Guest limits are structural: guests are cooperative (yield/sleep/blocking
 I/O), have one thread, all share Core 1, and each VRAM trap is a cross-core
 mailbox round trip (use `sys_vread`/`sys_vwrite` for bulk data).
 
+> **In plain English — guest, supervisor, mailbox, RPC.**
+> A **guest** app is compiled for the ISA that is not the root. Core 0
+> must keep running the root kernel, so Core 1 is temporarily reset into
+> the guest ISA and runs a tiny **supervisor** (`rv_sup` or `arm_sup`) plus
+> the guest app. The supervisor cannot call Core 0 functions directly, so
+> it writes a request into a shared **1 KB mailbox** in SRAM and signals;
+> Core 0's `guest-proxy` thread executes the syscall or VRAM operation and
+> writes the result back. That request/response exchange is an **RPC**
+> (remote procedure call). It is much slower than a direct call, so guest
+> apps should use bulk `vread`/`vwrite` and avoid tight `printf` loops.
+> When the last guest exits, Core 1 is reset back to the root ISA.
+
 ### 4.3.4 µOS++ SMP kernel glue
 
 - µOS++ IIIe SMP provides the preemptive scheduler, thread objects,
@@ -608,6 +837,19 @@ mailbox round trip (use `sys_vread`/`sys_vwrite` for bulk data).
 - **Exit/kill:** destructors/atexit run, threads/objects stop, TLB space
   and pool blocks are freed, and the slot is reaped. Cached flash entry
   and its PSRAM globals block stay for reuse.
+
+> **In plain English — process memory in one picture.**
+> A cached app has four pieces: (1) code/constants in a Flash extent,
+> shared as a persistent cache entry; (2) writable variables (globals)
+> in its PSRAM `Cache Data` block, or in a slot library window/fixed-VA
+> window for shared libraries; (3) heap and main stack as SRAM pool
+> blocks; (4) optionally large buffers as VRAM pages via `mmap`/`vmalloc`.
+> `malloc`/`new` grows into the heap; function calls use the stack; a
+> region that is entirely free is returned to the pool so other apps can
+> use it. A fallback or no-PSRAM app puts code+globals+heap+stack in one
+> SRAM pool block instead; a second thread gets a separate stack block.
+> “Reaped” means the process slot is marked free after its memory and
+> unwind registrations are released.
 
 ### 4.3.6 Files, shell, terminals, syscalls
 
@@ -705,6 +947,19 @@ used. The detailed PIC alternative is analysed in `PIC.md`; the current
 implemented design is ET_REL + SCL and `.unix_share` fixed-VA libraries
 for global sharing.
 
+> **In plain English — linking on the microcontroller.**
+> Normally a PC linker combines `.o` files and libraries into an
+> executable with fixed addresses before you run it. Here, every `.elf`
+> is still an `ET_REL` object: sections of code/data plus symbols and
+> **relocations** (records saying “after placing this section at address
+> X, patch word Y to point at symbol Z”). At `exec`, SCL finds the
+> libraries the app needs, scans their exported symbols, chooses run
+> addresses for code and data, and applies all relocation patches itself.
+> That is why the same app file runs on either root, can be cached in
+> Flash, and can use fixed-VA shared-library data. SCL is **freestanding**
+> — it has no `malloc` and no file I/O of its own; the OS hands it a byte
+> reader, scratch buffers and a Flash sector writer.
+
 ## 5.2 Where it is
 
 | Piece | Location | Role |
@@ -795,6 +1050,21 @@ for global sharing.
    mailbox task slots and run by Core 1 supervisor. Destructors and
    `atexit` run in reverse on exit.
 
+> **In plain English — cache hit vs cache miss, and what a relocation
+> pass writes.**
+> A **cache hit** in this document does not mean a CPU cache; it means
+> “the flash app store already has a valid linked copy of this app with
+> the same file CRC, ISA, firmware build id and library CRCs”. On a hit,
+> `exec` only restores the initial globals into RAM and starts the entry
+> point. A **cache miss** reads the ELF from FAT32, computes section
+> sizes, allocates a Flash extent, streams the relocated code into it
+> through a 4 KB sector buffer, writes the header/initial globals, and
+> adds a directory entry. The first execution (or after changing an app
+> or rebuilding the kernel) therefore writes Flash and is slower; later
+> runs are hits. Relocations are simply the fix-up instructions/data
+> words that turn a relocatable object into runnable code at its chosen
+> Flash/RAM addresses.
+
 ### 5.3.3 Shared-library families
 
 | Kind | Where code is linked | Code execution | Writable globals | Flash store entry | Copies |
@@ -817,6 +1087,19 @@ for global sharing.
   ordinary linking. The marker is ignored when no flash store is
   available.
 
+> **In plain English — per-slot library vs global fixed-VA library.**
+> An ordinary shared library is linked once into a `FK_LIBUNIT` extent
+> and can be used by one process slot at a time; its writable variables
+> live in a dedicated 64 KB PSRAM window belonging to that slot, so
+> accessing them is fast direct PSRAM. A `.unix_share` library is linked
+> once globally per ISA into a `FK_LIBSHARE` extent; all processes run
+> the same code from Flash, and each process maps the same fixed virtual
+> data address to its own private CoW pages. That saves one flash copy
+> and works without PIC, but every mutable global access traps. The
+> `.unix_share` ELF section is just a marker; the loader checks that all
+> members and imported units of a group are marked before choosing this
+> global path.
+
 ### 5.3.4 Flash app store, cache policy and persistence
 
 | Property | Value |
@@ -833,6 +1116,21 @@ for global sharing.
 | Persistence | Cache entries and data files survive reset/power cycle while firmware build ID and SD files match; flash `put` data files live until erased/removed |
 | Flash writer | SRAM-resident `.data.ramfunc`; cleans 16 KB XIP cache; saves QMI Flash+PSRAM settings; ROM erase/program/flush; restores; Core 1 parked per XIP-off section; SRAM 4 KB staging from pool; up to ~81 ms sector erase |
 | Data files | `flash put FILE [NAME]` streams FAT32 file in 4 KB chunks into `FK_DATA`; `sys_flash_map` returns XIP pointer; `sys_flash_mmap` read-only VRAM view; `sys_flash_mmap_rw` private CoW VRAM view |
+
+> **In plain English — how the store survives power cuts and eviction.**
+> The directory has two 16 KB copies. To add/drop an entry, the OS always
+> writes the *other* copy completely (four 4 KB sectors), writes its
+> superblock last (the superblock carries CRC32 of each sector), then
+> switches to it. If power fails mid-write, the previous copy still
+> validates and the half-written one is ignored. Each extent has its own
+> header CRC. When the store or directory is full, the oldest unused
+> entries (apps, raw library copies, shared units, data files) are dropped
+> to make room; a changed file or rebuilt kernel causes a cache miss and a
+> new entry. A **cache key** is the set of identity checks (file CRC/size,
+> ISA, build id, library CRCs/unit generations) that must match for a hit;
+> if anything changed, the old entry is not reused. **Pinned** entries
+> (a shared unit still mapped by a running process, or a unit needed by a
+> running app) cannot be evicted until released.
 
 ### 5.3.5 SCL placement on the four media
 
@@ -925,7 +1223,10 @@ for global sharing.
 - The process table has 6 entries, but app memory is **not** a fixed slot:
   code, globals, heap and stacks are placed in the relevant PSRAM/SRAM
   blocks at `exec`; the pool is shared and first-fit with size classes
-  (small blocks < 8 KB from top, larger from bottom).
+  (small blocks < 8 KB from top, larger from bottom). **First-fit** means
+  scan free gaps and use the first that is big enough; **fragmentation**
+  is the leftover tiny gaps that cannot hold a request because blocks
+  cannot move without an MMU.
 - The SRAM arena is shared: TLB frames and process pool borrow/give pages
   dynamically down to the 64 KB TLB floor.
 - The flash app store is a cache not a partition: entries are created on
