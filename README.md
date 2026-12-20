@@ -862,12 +862,13 @@ and its USB serial port, the microSD card inserted, and no other program
 holding the serial port. The scripts auto-detect the serial device; if needed
 pass `DEV=/dev/ttyACM0` (or your `ttyACM*`).
 
-Check the configuration first. The committed default is `code_arena_kb = 0`;
-for the full code-VMEM and paged-app coverage the worktree setting is `512`:
+Check the configuration first. The tree's `os_config.json` currently sets
+`code_arena_kb = 512` for full code-VMEM, paged-app and overlay coverage
+(`0` disables paging); verify it before flashing:
 
 ```sh
-grep -A2 '"code_arena_kb"' os_config.json   # 512 for paged tests
-make -C tests/rp2350-unix-mixt/paged all
+grep -A2 '"code_arena_kb"' os_config.json   # should show 512 for paged tests
+make -C tests/rp2350-unix-mixt/paged all    # paged + overlay fixture ELFs
 ```
 
 Host gates (no board needed):
@@ -878,22 +879,27 @@ make -C tests/rp2350-unix-mixt/host test  # 42 passed, 0 failed
 ```
 
 Build, flash/reset, and run both board suites (`--root ... --test` implies
-`--all`; the four `--app` files add both native and guest paged fixtures):
+`--all`; all ten `--app` files add the four native/guest paged fixtures and
+the six overlay window fixtures so the shell suite reports 54/54):
 
 ```sh
+PAGED="$(pwd)/tests/rp2350-unix-mixt/paged"
+
 # ARM root:
 ./shell.sh --root arm --test \
-  --app "$(pwd)/tests/rp2350-unix-mixt/paged/paged-arm.elf" \
-  --app "$(pwd)/tests/rp2350-unix-mixt/paged/paged-main-arm.elf" \
-  --app "$(pwd)/tests/rp2350-unix-mixt/paged/paged-riscv.elf" \
-  --app "$(pwd)/tests/rp2350-unix-mixt/paged/paged-main-riscv.elf"
+  --app "$PAGED/paged-arm.elf" --app "$PAGED/paged-riscv.elf" \
+  --app "$PAGED/paged-main-arm.elf" --app "$PAGED/paged-main-riscv.elf" \
+  --app "$PAGED/paged-overlay-arm.elf" --app "$PAGED/paged-overlay-riscv.elf" \
+  --app "$PAGED/paged-ovl-a-arm.elf" --app "$PAGED/paged-ovl-b-arm.elf" \
+  --app "$PAGED/paged-ovl-a-riscv.elf" --app "$PAGED/paged-ovl-b-riscv.elf"
 
 # RISC-V root:
 ./shell.sh --root riscv --test \
-  --app "$(pwd)/tests/rp2350-unix-mixt/paged/paged-arm.elf" \
-  --app "$(pwd)/tests/rp2350-unix-mixt/paged/paged-main-arm.elf" \
-  --app "$(pwd)/tests/rp2350-unix-mixt/paged/paged-riscv.elf" \
-  --app "$(pwd)/tests/rp2350-unix-mixt/paged/paged-main-riscv.elf"
+  --app "$PAGED/paged-arm.elf" --app "$PAGED/paged-riscv.elf" \
+  --app "$PAGED/paged-main-arm.elf" --app "$PAGED/paged-main-riscv.elf" \
+  --app "$PAGED/paged-overlay-arm.elf" --app "$PAGED/paged-overlay-riscv.elf" \
+  --app "$PAGED/paged-ovl-a-arm.elf" --app "$PAGED/paged-ovl-b-arm.elf" \
+  --app "$PAGED/paged-ovl-a-riscv.elf" --app "$PAGED/paged-ovl-b-riscv.elf"
 ```
 
 If the serial device is not auto-detected:
@@ -908,14 +914,20 @@ Force a reflash when the built image matches the last flashed one:
 ./shell.sh --root arm --flash --test --app ...
 ```
 
-Expected results with `code_arena_kb = 512` and paged fixtures seeded:
+Expected results with `code_arena_kb = 512` and all ten paged/overlay
+fixtures seeded:
 
-- boot self-test: ARM **348 pass / 0 fail / 1 skipped**; RISC-V
-  **341–342 pass / 0 fail / 3–4 skipped** (the skip count varies with
-  flash-cache state; default-0 RISC-V `--all` is **321 pass / 0 fail / 4
-  skipped**);
-- `mux.py --test`: **19/19**; `test-shell.py`: **52/52** with the four paged fixtures (**54/54** with the six overlay fixtures too);
+- boot self-test includes paged + overlay checks; the all-ten RISC-V run
+  on the PSRAM board reported **351 pass / 0 fail / 4 skipped** (with only
+  the four base paged fixtures it was ARM 348 pass / 0 fail / 1 skipped and
+  RISC-V 341–342 pass / 0 fail / 3–4 skipped; skip counts vary with
+  flash-cache state);
+- `mux.py --test`: **19/19**; `test-shell.py`: **54/54** with all ten
+  paged/overlay fixtures (**52/52** with the four paged fixtures only);
 - final line: `==> --test: both tests PASS`.
+
+The detailed overlay-test description and manual commands are in
+[`docs/code_vmem_plain_english.md`](docs/code_vmem_plain_english.md).
 
 The first boot after a fresh image can take about 1–2.5 minutes while the
 flash cache fills; later boots with the same build are fast. If the scripts
