@@ -1,6 +1,7 @@
 ---
 title: "A really dynamic version: no fixed partitions, no fixed counts (analysis)"
-date: "18 December 2026"
+subtitle: "Dynamic SRAM arena, process memory learning, library windows and guest tasks"
+date: "21 December 2026"
 ---
 
 # 1. Goal
@@ -56,26 +57,26 @@ the decisions that were open at the time.
 | Part | Size | Fixed by |
 |---|---:|---|
 | `.data` + hot code (+ alignment to `0x20007000`) | 28,672 B (`.data` 26,736 B) | the image |
-| `s_sram` (SRAM arena: TLB frames + process pool) | 388 KB (`0x20007000`–`0x20068000`) | `frames_kb` + `sram_pool_kb_arm` (128 + 260 KB) |
+| `s_sram` (SRAM arena: TLB frames + process pool) | 388 KB (`0x20007000`–`0x20068000`) at arena off; 384 KB with current `code_arena_kb = 512` (4 KB `s_code_stage`) | `frames_kb` + `sram_pool_kb_arm` (128 + 260 KB) |
 | other `.bss` before `s_procs` (guest-proxy stack 4 KB, spin stack 2 KB, loader/scan tables) | 9,072 B | source |
 | `s_procs[16]` (process pointer table) | 64 B (descriptors ~0.9 KB each are allocated from the SRAM pool on admission and freed on reap) | `MAX_PROC_SLOTS` |
 | other `.bss` after `s_procs` (`tlb_g` 7,932 B, core1/shell stacks, SHM, cache/store state) | 24,328 B | source, `TLB_MAX_FRAMES`, `TLB_MAX_SPACES` |
 | µOS++ heap | 32 KB (peak use ~28.4 KB) | `unix.ld` |
 | boot stack | 8 KB | `unix.ld` |
-| spare | ~3.1 KB | |
-| top: `rv_sup` 8 KB slot (uses 5,688 B), 4 KB gap, mailbox 1 KB, guest stack 3 KB | 16 KB | `unix.ld`, `guest_bridge.h` |
+| spare | ~2.5 KB (2,512 B) | |
+| top: `rv_sup` 8 KB slot (uses 5,796 B), 4 KB gap, mailbox 1 KB, guest stack 3 KB | 16 KB | `unix.ld`, `guest_bridge.h` |
 
 The swap bitmap (32 KB for a 1 GB swap, 1 bit per 4 KB) is no longer in SRAM:
 the port reserves it at the top of PSRAM at boot (§5.6). The RISC-V root is
-the same with a 216 KB pool (its `s_sram` arena is 344 KB), the µOS++ heap as
+the same with a 216 KB pool (its `s_sram` arena is 344 KB at arena off, 340 KB with current `code_arena_kb = 512`), the µOS++ heap as
 the rest (53,968 B with the 12 KB main-thread stack, peak 45,696 B over the
-`--all` self-test), and `arm_sup` (19,008 B in a 20 KB slot) at the top.
+`--all` self-test), and `arm_sup` (19,144 B in a 20 KB slot) at the top.
 
 **So, of about 500 KB, the big allocations are**: the shared SRAM arena
-388 / 344 KB (`frames_kb` 128 + pool 260 / 216 KB; the TLB keeps a 64 KB
+388 / 344 KB at arena off (`frames_kb` 128 + pool 260 / 216 KB; 384 / 340 KB at current `code_arena_kb = 512`; the TLB keeps a 64 KB
 floor and borrows every 4 KB not covered by pool blocks), the OS heap
 32 KB / ~50 KB, stacks and fixed structures. This is not two fixed
-partitions: at boot, while no app runs, the pool is empty and up to 97 / 86
+partitions: at boot, while no app runs, the pool is empty and up to 97 / 86 (96 / 85 at current `code_arena_kb = 512`)
 frames are available to the TLB; with a full pool the TLB keeps its 64 KB
 floor.
 
@@ -86,12 +87,12 @@ fallback RAM code + temporary stream buffers, last 256 KB cached globals,
 `app_area_blocks` 96); library windows 8 × 64 KB in 512 KB (`lib_area_kb`,
 allocated at run time only by processes that use `.lib` files and freed at
 exit); PSRAM heap 1 MB (ARM root); then the swap tier
-(nominal 5.5 / 6.5 MiB; 1,400 / 1,656 usable 4 KB slots after the top
+(nominal 5.0 / 6.0 MiB at current `code_arena_kb = 512`; 5.5 / 6.5 MiB with arena off; 1,400 / 1,656 usable 4 KB slots after the top
 32 KiB bitmap). Cached app code streams into flash (SCL patch
 0007), so the first 256 KB is not a code-size cap. Every border is a
 constant in `os_config.json`.
 
-With the new opt-in `code_arena_kb` (default `0`, off in the numbers above
+With the new `code_arena_kb` (currently `512`; `0` disables; the numbers above are arena-off
 and in §3), an executable code arena plus a reserved 4 KB PSRAM staging slot
 (active page-in staging is a 4 KB SRAM buffer) and
 16-byte-per-page `code_page_t` metadata block (`CODE_ARENA_META_KB`) are
@@ -110,9 +111,9 @@ hardware or protocol.
 
 | What | Value | Kind | Where | Dynamic? |
 |---|---|---|---|---|
-| SRAM arena (`frames_kb` + pool) / OS heap | 388 KB = 128 + 260 KB (ARM), 344 KB = 128 + 216 KB (RISC-V); OS heap 32 KB ARM / ~50 KB RISC-V | P | `os_config.json`, `unix.ld` | yes (§5.1) |
-| PSRAM: L2 / app area (fallback code/temp + Cache Data) / lib windows / heap / swap | 512 K / 512 K (256 K + 256 K) / 6×64 K / 1 M / rest | P | `os_config.json` | yes (§5.2) |
-| PSRAM code arena (opt-in) | `code_arena_kb` default 0 (off) + reserved 4 KB PSRAM staging slot + 16 B/page `code_page_t` metadata (`CODE_ARENA_META_KB`), between heap/library area and swap; active page-in staging is a 4 KB SRAM buffer | P | `os_config.json`, `cmake/os-config.cmake` | yes (§5.2); `code-vmem-smmu.md` §11 |
+| SRAM arena (`frames_kb` + pool) / OS heap | 388 KB = 128 + 260 KB (ARM), 344 KB = 128 + 216 KB (RISC-V) at arena off; at current `code_arena_kb = 512` the active `s_code_stage` takes 4 KB so the arena is 384 / 340 KB (96/85 frames); OS heap 32 KB ARM / ~50 KB RISC-V | P | `os_config.json`, `unix.ld` | yes (§5.1) |
+| PSRAM: L2 / app area (fallback code/temp + Cache Data) / lib windows / heap / swap | 512 K / 512 K (256 K + 256 K) / 8×64 K / 1 M / rest | P | `os_config.json` | yes (§5.2) |
+| PSRAM code arena (opt-in) | `code_arena_kb` current 512 (0 disables) + reserved 4 KB PSRAM staging slot + 16 B/page `code_page_t` metadata (`CODE_ARENA_META_KB`), between heap/library area and swap; active page-in staging is a 4 KB SRAM buffer | P | `os_config.json`, `cmake/os-config.cmake` | yes (§5.2); `code-vmem-smmu.md` §11 |
 | processes | dynamic, up to `MAX_PROC_SLOTS = 16` (`max_procs = 0` optional cap) | C | `s_procs[16]` pointer table + pool descriptors | implemented (§5.3) |
 | guest tasks (mailbox) | 6, at most 11 (1 KB mailbox) | C, X | `guest_bridge.h` | yes, with a mailbox in pool memory (§5.7) |
 | address spaces | 16 (`TLB_MAX_SPACES`) | C | `tlb_smmu.h` | yes: software ASIDs (§5.3) |
@@ -313,7 +314,7 @@ before the TLB starts, `tlb_init` zeroes the bitmap after.*
 (`sram_pool_kb_arm` 212 → 260, `sram_pool_kb_riscv` 164 → 212). The arena
 at that step was 388 KB on the ARM root (97 frames) and 340 KB on the
 RISC-V root (85); the pool could hold up to 324 / 276 KB then; after §5.4
-it is 324 / 280 KB (arena 388 / 344 KB, 97 / 86 frames at default 0;
+it is 324 / 280 KB (arena 388 / 344 KB, 97 / 86 frames with arena off;
 96 / 85 with a 512 KB code arena).
 
 **After §5.4** (about 2.9 KB more per root): on RISC-V 4 KB more went to
@@ -575,7 +576,9 @@ PSRAM together have no room.
 
    *Implemented (first form of §5.1): the TLB frames (`frames_kb`) and
    the process pool (`sram_pool_kb`) are one SRAM arena, `s_sram`: 388 KB
-   on the ARM root (97 frames), 344 KB on the RISC-V root (86). The TLB
+   on the ARM root (97 frames), 344 KB on the RISC-V root (86) at arena
+   off; current `code_arena_kb = 512` reserves 4 KB `s_code_stage`, leaving
+   384 KB / 96 frames ARM and 340 KB / 85 frames RISC-V. The TLB
    uses every frame that no pool block covers. When the pool takes a
    block, `tlb_frames_lend` takes the frames under it out of the TLB
    (a frame shared by two blocks is counted twice: `lent` in its
@@ -585,7 +588,7 @@ PSRAM together have no room.
    `blk_shrink` give back the frames no block covers any more. The TLB
    always keeps `frames_min_kb` (64 KB, 16 frames), so the pool can hold
    up to 324 KB (ARM) / 280 KB (RISC-V) instead of the initially fixed
-   212 / 164 KB, and an idle system gives the VRAM cache 388 / 344 KB
+   212 / 164 KB, and an idle system gives the VRAM cache 388 / 344 KB (384 / 340 KB at current `code_arena_kb = 512`)
    instead of 128 KB. No
    reclaimer thread is needed: the frames are taken back when the pool
    allocates, under the pool's lock, then the TLB's. `free` shows the

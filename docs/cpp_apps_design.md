@@ -1,5 +1,7 @@
 ---
 title: "C and C++ apps as ELF objects: the loader and the C++ runtime (design)"
+subtitle: "SCL scl::reloc, app_elf linking, EHABI/DWARF exceptions and native/guest runtime rules"
+date: "21 December 2026"
 ---
 
 # 1. What this is
@@ -17,15 +19,19 @@ memory it costs. How to write and build an app step by step is in
 The current tree (`micro-os-tlb-smmu-code-reloc-dyn`) also carries the
 code-VMEM implementation: portable `tlb_smmu/code_vmem.c` core, host test
 `tests/code-vmem/` (191 checks), `code_arena_kb` in `os_config.json`
-(default `0`, off), runtime hooks, `codetest` and `code` (when
+(current `512`; `0` disables the arena/runtime), runtime hooks, `codetest` and `code` (when
 `CODE_ARENA_PAGES > 0`) and the Flash-backed persistent `UNIX_CODE_PAGED`
 path for native and guest apps (`tests/rp2350-unix-mixt/paged/`:
 page-separated `paged.c` and normal libunix `paged_main.c`, persistent
 `FK_APP` Flash extent with per-page CRC manifests, SRAM staging, LRU
 eviction/refill, cached `code_base` reuse, guest `RV_RPC_CODE_FAULT` and
 PSRAM `Cache Data` globals), plus OS-decided dynamic process admission up
-to `MAX_PROC_SLOTS = 16`. With default `0` the non-paged placements below
-are unchanged; see `code-vmem-smmu.md` §3.1.3.1/§11.
+to `MAX_PROC_SLOTS = 16`. With arena off (`0`) the non-paged placements
+below are unchanged; the current tree enables `512` for paged/overlay
+testing. Level-2A overlays (`UNIX_CODE_OVERLAY`, `.overlay_pages`,
+`sys_overlay_load`, `RV_RPC_OVERLAY_LOAD = 31`, `code_vmem_remap_pages`) add
+a fixed overlay window and per-overlay Flash entries; see `code-vmem-smmu.md`
+§3.1.3.1/§11.
 
 **State (18 December 2026):**
 
@@ -35,7 +41,7 @@ are unchanged; see `code-vmem-smmu.md` §3.1.3.1/§11.
 | RISC-V C apps | guests on Core 1 (`rv_sup`) | native |
 | ARM C++ apps (globals, `new`, exceptions, RTTI) | native, runtime in the OS | guests, runtime in `arm_sup` |
 | RISC-V C++ apps (globals, `new`, exceptions, RTTI) | guests, runtime in `rv_sup` (Section 7.3) | native, runtime in the OS (Section 7.3) |
-| Board | `--all` at 512 KB arena: boot self-test 348 pass / 0 fail / 1 skipped | `--all` at 512 KB arena: boot self-test 341–342 pass / 0 fail / 3–4 skipped (default 0: 321 pass / 0 fail / 4 skipped) |
+| Board | `--all` at 512 KB arena with four paged fixtures: boot self-test 348 pass / 0 fail / 1 skipped | `--all` at 512 KB arena: 341–342 pass / 0 fail / 3–4 skipped with four paged fixtures and **351 pass / 0 fail / 4 skipped** with all ten paged+overlay fixtures (arena off: 321 pass / 0 fail / 4 skipped) |
 
 Numbers marked *measured* come from the code or from builds with the
 project's compilers (`xpacks/.bin`).
@@ -383,7 +389,7 @@ unwinder (`libraries.md`, "RISC-V C++ and exceptions").
 - The heap starts at 8 KB by default, or what the app declares with
   `UNIX_APP_NEEDS`. Native heaps grow by extra regions from the SRAM pool,
   then (ARM root only) the 1 MB PSRAM heap area, up to 7 regions (the
-  PSRAM heap area and swap sizes assume default `code_arena_kb = 0`; a
+  PSRAM heap area and swap sizes assume `code_arena_kb = 0` (arena off); a
   nonzero code arena plus its reserved 4 KB PSRAM staging slot (active
   page-in staging is 4 KB SRAM) and 16-byte-per-page
   metadata is inserted before swap, `code-vmem-smmu.md` §11); guest
@@ -477,7 +483,7 @@ unwinder (`libraries.md`, "RISC-V C++ and exceptions").
 | | ARM root | RISC-V root |
 |---|---|---|
 | RAM in the linker script | 496 KB (top 16 KB: `rv_sup` 8 KB, mailbox, its stack) | 488 KB (top 24 KB: `arm_sup` 20 KB, mailbox, its stack) |
-| guest supervisor | `rv_sup.bin`, 5,688 B in SRAM (the supervisor and the C core of RISC-V guests: heap, exit, errno, atexit), and `rv_sup_xip.bin`, 33,864 B, in flash at `0x103F0000` (libsupc++, libgcc's DWARF unwinder, their frame tables) | `arm_sup.bin`, 19,008 B: the supervisor and the C++ runtime of ARM guests (libsupc++, the unwinder; built with `-ffunction-sections -Wl,--gc-sections`) |
+| guest supervisor | `rv_sup.bin`, 5,796 B in SRAM (the supervisor and the C core of RISC-V guests: heap, exit, errno, atexit), and `rv_sup_xip.bin`, 33,864 B, in flash at `0x103F0000` (libsupc++, libgcc's DWARF unwinder, their frame tables) | `arm_sup.bin`, 19,144 B: the supervisor and the C++ runtime of ARM guests (libsupc++, the unwinder; built with `-ffunction-sections -Wl,--gc-sections`) |
 | C++ runtime in the kernel | the full libsupc++ and the ARM EHABI unwinder, about 10 KB of flash | the full libsupc++ and libgcc's DWARF unwinder, about 32 KB of flash, with the kernel's frame tables (registered at boot) |
 | what is left | ~4.5 KB free above the heap limit (the µOS++ heap is a fixed 32 KB, peak use ~28.4 KB) | the µOS++ heap: 53,968 B with the 12 KB main-thread stack (peak use 45,696 B over `--all`) |
 
@@ -522,7 +528,7 @@ The self-test's C++ group (2 checks per app): `exec cppdemo-arm.elf` /
 so exit 0 is a pass.
 
 **Board, 18 December 2026** (`--all`, 58 apps and 34 libraries): ARM root
-348 pass / 0 fail / 1 skipped at 512 KB arena with paged fixtures; RISC-V root 341–342 pass / 0 fail / 3–4 skipped (default 0: 321 pass / 0 fail / 4 skipped). Both include
+348 pass / 0 fail / 1 skipped at 512 KB arena with four paged fixtures; RISC-V root 341–342 pass / 0 fail / 3–4 skipped with four paged fixtures and 351 pass / 0 fail / 4 skipped with all ten paged+overlay fixtures (arena off: 321 pass / 0 fail / 4 skipped). Both include
 a C++ app that ends the hard way (an uncaught exception; out of memory in `new`, after `new (std::nothrow)` returned null), for each ISA: then another app in its slot and the app normally again (6 checks per ISA, plus 1 for the guest: its heap grew from Core 0 and all came back; plus 1 on the RISC-V root: no ended process keeps unwind tables). The RISC-V C++ library apps (`cyc-fmif-c1-c2-cpp3`,
 `eh-cppeh-ehx`: a throw in `cppeh` caught in `ehx`, `sh-cppsh`, `sa`, `sb`,
 `nl`) pass natively on the RISC-V root and as guests with `rv_sup` on the
@@ -578,6 +584,6 @@ Guest heap growth is implemented (up to 4 extra regions via
   staging, LRU eviction/refill, cached `code_base` reuse, `RV_RPC_CODE_FAULT`)
   and OS-decided dynamic process admission up to `MAX_PROC_SLOTS = 16`
   (pool descriptors, runtime library windows, dynamic guest tasks, optional
-  `max_procs` cap default 0) are implemented in `code-vmem-smmu.md`
+  `max_procs` cap arena-off `code_arena_kb = 0`) are implemented in `code-vmem-smmu.md`
   §3.1.3.1/§11; general arbitrary-layout SCL page-aware loading, PSRAM/SD
   code stores and libraries inside paged apps remain future work.

@@ -345,12 +345,27 @@ code_vmem_remap_pages (code_vmem_t* vm, uint16_t owner,
       return CODE_VMEM_E_BUSY;
 
   /* Stub the old image before changing descriptors, so a failure cannot
-   * leave executable bytes where the page table now says STUBBED. */
+   * leave executable bytes where the page table now says STUBBED.  If a
+   * later stub write fails, pages already overwritten must not keep their
+   * old RESIDENT/PINNED descriptors: mark them FAULTED with no backing so
+   * execution fails closed instead of running a mismatched image. */
   for (uint32_t j = 0u; j < slot_pages; ++j)
     {
       const int wr = write_stub_page (vm, first + first_span_page + j, isa);
       if (wr != CODE_VMEM_OK)
-        return wr;
+        {
+          for (uint32_t k = 0u; k < j; ++k)
+            {
+              code_page_t* q = &vm->pages[first + first_span_page + k];
+              q->backing_ref = 0u;
+              q->flags       = 0u;
+              q->last_used   = 0u;
+              q->isa         = isa;
+              q->reserved    = 0u;
+              set_state (vm, q, CODE_PAGE_FAULTED);
+            }
+          return wr;
+        }
     }
   for (uint32_t j = 0u; j < slot_pages; ++j)
     {
@@ -430,6 +445,13 @@ code_vmem_evict_page (code_vmem_t* vm, uint16_t owner, uint32_t span_page)
   return evict_page_locked (vm, first + span_page, owner, span_page);
 }
 
+/* Wrap-aware comparison of 16-bit LRU generations (serial number arithmetic). */
+static int
+lru_before (uint16_t a, uint16_t b)
+{
+  return (int) (int16_t) (a - b) < 0;
+}
+
 int
 code_vmem_evict_lru (code_vmem_t* vm, uint16_t owner,
                      uint32_t protect_span_page)
@@ -442,7 +464,7 @@ code_vmem_evict_lru (code_vmem_t* vm, uint16_t owner,
   if (rc != CODE_VMEM_OK)
     return rc;
   int      victim = -1;
-  uint32_t oldest = 0xFFFFFFFFu;
+  uint16_t oldest = 0u;
   for (uint32_t j = 0u; j < count; ++j)
     {
       if (j == protect_span_page)
@@ -454,7 +476,7 @@ code_vmem_evict_lru (code_vmem_t* vm, uint16_t owner,
       if (vm->ops.can_evict != NULL
           && vm->ops.can_evict (vm->ctx, owner, j) == 0)
         continue;
-      if (p->last_used < oldest)
+      if (victim < 0 || lru_before (p->last_used, oldest))
         {
           oldest = p->last_used;
           victim = (int) j;
@@ -477,6 +499,9 @@ code_vmem_free_span (code_vmem_t* vm, uint16_t owner)
   int      rc    = span_lookup (vm, owner, &first, &count);
   if (rc != CODE_VMEM_OK)
     return rc;
+  for (uint32_t j = 0u; j < count; ++j)
+    if (vm->pages[first + j].state == CODE_PAGE_LOADING)
+      return CODE_VMEM_E_BUSY;
 
   /* Make sure stale code bytes cannot be executed after the owner is gone. */
   for (uint32_t j = 0u; j < count; ++j)

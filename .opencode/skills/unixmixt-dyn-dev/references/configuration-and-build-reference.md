@@ -127,21 +127,23 @@ editing the JSON triggers reconfigure. Missing/non-numeric values fail.
   `code_arena_kb = 512` in this tree; the canonical 92-file addresses below
   were measured at `code_arena_kb = 0`, while 512 shifts swap and compiles
   the runtime code-VMEM integration; always rebuild and re-read maps):
-  - ARM root: RAM ends `0x2007C000`; `.bss` ends `0x200713B0`; µOS++
-    heap `.heap` `0x200713B0` +`0x8000` (32 KB), boot stack `0x200793B0`
-    +`0x2000` to `0x2007B3B0` (~3,152 B spare to `0x2007C000`); `rv_sup`
-    8 KB at `0x2007C000`; mailbox `0x2007F000`; stack top `0x20080000`;
-    current `--all` image `__flash_image_end = 0x10264EC4` (at 512 KB
-    arena; 0 slightly smaller); `.rv_sup_xip` at `0x103F0000`
-    (33,864 B), `rv_sup.bin` 5,688 B.
+  - ARM root: RAM ends `0x2007C000`; current `.bss` ends `0x2007162C`; µOS++
+    heap `.heap` `0x20071630` +`0x8000` (32 KB) to `0x20079630`, boot stack
+    `0x20079630` +`0x2000` to `0x2007B630` (2,512 B spare to `0x2007C000`);
+    `rv_sup` 8 KB at `0x2007C000`; mailbox `0x2007F000`; stack top
+    `0x20080000`; current ten-fixture `--all` image
+    `__flash_image_end = 0x1028a784`; `.rv_sup_xip` at `0x103F0000`
+    (33,864 B), `rv_sup.bin` 5,796 B.
   - RISC-V root: RAM ends `0x2007A000`; `arm_sup` 20 KB at
-    `0x2007A000` (`arm_sup.bin` 19,008 B); 12 KB OS main-thread stack from
+    `0x2007A000` (`arm_sup.bin` 19,144 B); 12 KB OS main-thread stack from
     the heap; µOS++ heap from `0x2006CD30` to limit `0x2007A000`
-    (53,968 B; peak 45,696 B over `--all`); `__flash_image_end =
-    0x10277C30` at 512 KB arena.
-  - Seeded files `--all`: `SEED_NAPPS = 92` = 58 `.elf` (20 built-in +
+    (53,968 B; peak 45,696 B over `--all`); current ten-fixture
+    `__flash_image_end = 0x1029dc70`.
+  - Seeded files `--all`: default `SEED_NAPPS = 92` = 58 `.elf` (20 built-in +
     18 standalone examples + 20 library test apps) + 34 `.lib` (17 per
-    ISA).
+    ISA); the checked-in ten-fixture build has `SEED_NAPPS = 102` (92 + 10
+    paged/overlay fixtures), and the image ends above are for that
+    102-file build.
     The boot self-test count depends on selection: at `code_arena_kb = 512`
     with paged fixtures seeded, `--all` reported ARM 348 pass / 0 fail /
     1 skipped and RISC-V 341–342 pass / 0 fail / 3–4 skipped; with arena 0

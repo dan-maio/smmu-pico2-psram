@@ -1,7 +1,7 @@
 ---
 title: "Writing a new app for RP2350-UnixMixt"
 subtitle: "Step by step: oper-arm (add/prod templates, C++), tpc-arm (producer/consumer between two threads), TPC-SPLIT (sender/receiver between two apps), calc-arm, and C++ with new and exceptions; each a normal C/C++ program with main (argc, argv), built on its own as an .ELF file for ARM and RISC-V and put on the SD card"
-date: "20 December 2026"
+date: "21 December 2026"
 ---
 
 # 1. What we build
@@ -76,12 +76,12 @@ unless a step says otherwise.
 This tree (`micro-os-tlb-smmu-code-reloc-dyn`) also implements the
 code-VMEM arena: the portable `tlb_smmu/code_vmem.c` core, host test
 `tests/code-vmem/` (191 checks), `code_arena_kb` in `os_config.json`
-(default `0`, off), runtime code-manager hooks, `codetest` and `code`
+(current `512`; `0` disables the arena/runtime), runtime code-manager hooks, `codetest` and `code`
 (available only when `CODE_ARENA_PAGES > 0`; otherwise they print disabled
 messages), and the `UNIX_CODE_PAGED` native/guest path/fixtures
 (`tests/rp2350-unix-mixt/paged/`: persistent Flash extent with per-page
 CRC manifests, SRAM staging, LRU eviction/refill, guest code-fault
-forwarding). With default `0` the non-paged layouts and limits in this
+forwarding). With arena off (`0`) the non-paged layouts and limits in this
 guide are unchanged; see `code-vmem-smmu.md` §3.1.3.1/§11 and
 `dynamic_design.md` §5.3. OS-decided dynamic process admission is
 implemented up to `MAX_PROC_SLOTS = 16`; `max_procs` is an optional cap,
@@ -1141,7 +1141,10 @@ UNIX_APP_NEEDS (.heap = 32768); /* the stacks keep their defaults */
 ```
 
 One per app; any of the fields, e.g. `UNIX_APP_NEEDS (.stack = 8192,
-.thread_stack = 2048);` for smaller stacks.
+.thread_stack = 2048);` for smaller stacks. `UNIX_APP_NEEDS` version 2
+(28 bytes) adds `.overlay_pages` (trailing overlay-window pages for a
+`UNIX_CODE_PAGED` main app); `.flags = UNIX_CODE_OVERLAY` marks a read-only
+overlay image loaded by `sys_overlay_load()`.
 
 `.flags = UNIX_CODE_IN_SRAM` asks for the app's code in SRAM: `exec`
 loads the whole app (code, globals, heap, main stack) into one block of
@@ -1176,8 +1179,9 @@ normal libunix `main()`/crt0, `app_elf_paged.ld`, `Makefile`), run with
 `./shell.sh --root arm|riscv --app ...` as shown in README §7.5.1 and
 `code-vmem-smmu.md` §11.
 
-- It writes a 24-byte record `unix_needs_t` (`unix_abi.h`: a magic, a
-  version, `stack`, `heap`, `thread_stack`, `flags`) in the section
+- It writes a 28-byte version-2 record `unix_needs_t` (`unix_abi.h`: magic,
+  version, `stack`, `heap`, `thread_stack`, `flags`, `overlay_pages`; v1 is
+  accepted with `overlay_pages = 0`) in the section
   `.unix_needs`; `exec` reads it from the file. A field left out (0) takes
   the default of `os_config.json`.
 - `exec` rounds each size up to 32 bytes; a stack is capped at 64 KB and the heap at the pool size.
@@ -1189,7 +1193,7 @@ normal libunix `main()`/crt0, `app_elf_paged.ld`, `Makefile`), run with
   block from the SRAM pool, else on the ARM root from the 1 MB PSRAM heap
   area (`PSRAM Heap` in `free`), up to 7 more blocks, and takes each back
   once it is entirely free. The 1 MB PSRAM heap area and the swap sizes are
-  for default `code_arena_kb = 0`; when `code_arena_kb > 0`, an executable
+  for `code_arena_kb = 0` (arena off); when `code_arena_kb > 0`, an executable
   code arena plus a reserved 4 KB PSRAM staging slot and 16-byte-per-page
   metadata (active page-in staging uses a 4 KB SRAM buffer) are
   inserted after the heap/library area, shifting the swap base

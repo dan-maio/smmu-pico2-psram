@@ -4115,6 +4115,9 @@ static_assert (sizeof (flash_obj_hdr) <= MU_FLASH_SECTOR,
                "the object header shares the extent's first sector");
 
 static mutex    s_flash_mtx{ "flash" };
+/* Serialises overlay linking/remapping with other overlay loads and shell
+ * flash-store mutations (extent allocation and directory updates). */
+static mutex_recursive s_code_store_mtx{ "code-store" };
 /* The sector staging buffer (SRAM: PSRAM and flash are off while it is
  * programmed): a pool block, taken by flash_txn_begin, freed by its end. */
 static uint8_t* s_flash_stage;
@@ -4762,9 +4765,9 @@ static bool
 extent_running (const flash_dir_ent& e)
 {
   for (unsigned i = 0u; i < kMaxProcSlots; ++i)
-    if (proc_at (i)->active && proc_at (i)->from_flash
-        && (proc_at (i)->flash_extent == e.extent
-            || proc_at (i)->code_overlay_extent == e.extent))
+    if (proc_at (i)->active
+        && (proc_at (i)->code_overlay_extent == e.extent
+            || (proc_at (i)->from_flash && proc_at (i)->flash_extent == e.extent)))
       return true;
   return false;
 }
@@ -5515,7 +5518,8 @@ elf_needs (const elf_view& f)
         continue;
       const uint32_t off = f.rd32 (sh + 16u), sz = f.rd32 (sh + 20u);
       unix_needs_t   r{};
-      /* Version 1 (24 bytes) appends no overlay_pages field; accept both. */
+      /* Version 1 (24 bytes) has no overlay_pages field; version 2 is the
+       * complete struct (28 bytes) and must provide the field. */
       const uint32_t need = 6u * 4u;
       if (sz < need || off > f.size () || sz > f.size () - off)
         break;
@@ -5527,6 +5531,8 @@ elf_needs (const elf_view& f)
         break;
       if (r.version < 2u)
         r.overlay_pages = 0u;
+      else if (sz < sizeof r)
+        break;
       n.declared = true;
       if (r.stack)
         n.stack = r.stack;
@@ -9565,7 +9571,7 @@ paged_load (proc_slot_t* p, unsigned slot, const char* filename, uint8_t* area,
  * The overlay is self-contained read-only code/rodata (no writable data,
  * no .lib imports, no exceptions). */
 static void*
-paged_overlay_load (proc_slot_t* p, const char* filename)
+paged_overlay_load_locked (proc_slot_t* p, const char* filename)
 {
   if (p == nullptr || !p->active || !p->code_paged || p->code_owner == 0u)
     {
@@ -9581,10 +9587,17 @@ paged_overlay_load (proc_slot_t* p, const char* filename)
     }
   if (p->worker_active)
     {
-      shprintf ("overlay: '%s': cannot switch while a worker thread is active\n",
+      shprintf ("overlay: '%s': cannot switch while another thread is active\n",
                 filename ? filename : "(null)");
       return nullptr;
     }
+  for (unsigned t = 1u; t < kMaxThreadsPerProc; ++t)
+    if (p->th[t] != nullptr)
+      {
+        shprintf ("overlay: '%s': cannot switch while another thread is active\n",
+                  filename ? filename : "(null)");
+        return nullptr;
+      }
   if (filename == nullptr || filename[0] == '\0')
     return nullptr;
   if (!s_flash_ready || s_dir_copy < 0 || s_cache_disabled)
@@ -9677,16 +9690,48 @@ paged_overlay_load (proc_slot_t* p, const char* filename)
     if (htp.p == nullptr)
       return nullptr;
     flash_obj_hdr& h = *htp.p;
+    /* Loading the currently active overlay again is a no-op: return its
+     * entry pointer without relinking or duplicating its directory entry. */
+    if (p->code_overlay_token != 0u && p->code_overlay_extent != 0u)
+      for (unsigned i = 1u; s_dir_copy >= 0 && i < kFlashDirEntries; ++i)
+        {
+          flash_dir_ent e;
+          std::memcpy (&e, dir_ent_at (s_dir_copy, i), sizeof (e));
+          if (!ent_valid (e) || e.kind != FK_APP
+              || e.extent != p->code_overlay_extent || e.isa != machine
+              || e.key_size != flen || e.key_crc != fcr
+              || e.key_build != g_build_id || e.name_hash != nh
+              || e.reserved[1] != 2u)
+            continue;
+          if (!obj_read (e, &h) || h.kind != FK_APP || h.paged == 0u
+              || h.overlay != 1u || h.isa != machine || h.file_size != flen
+              || h.file_crc != fcr || h.build_id != g_build_id
+              || h.code_base != overlay_base || h.span_pages != pl.span_pages
+              || h.rx_pages != pl.rx_pages || h.overlay_pages != 0u
+              || h.page_crc_count != h.span_pages
+              || uint64_t (h.code_off) + uint64_t (h.span_pages) * CODE_VMEM_PAGE_SIZE
+                     > e.extent_bytes
+              || uint64_t (h.page_crc_off) + uint64_t (h.page_crc_count) * 4u
+                     > e.extent_bytes
+              || uint64_t (h.entry_off)
+                     >= uint64_t (pl.span_pages) * CODE_VMEM_PAGE_SIZE
+              || strcasecmp (h.name, filename) != 0)
+            continue;
+          uintptr_t ep = overlay_base + h.entry_off;
+          if (machine == 40u)
+            ep |= 1u; /* Thumb entry bit */
+          return reinterpret_cast<void*> (ep);
+        }
     for (unsigned i = 1u; s_dir_copy >= 0 && i < kFlashDirEntries; ++i)
       {
         flash_dir_ent e;
         std::memcpy (&e, dir_ent_at (s_dir_copy, i), sizeof (e));
         if (!ent_valid (e) || e.kind != FK_APP || e.isa != machine
             || e.key_size != flen || e.key_crc != fcr || e.key_build != g_build_id
-            || e.name_hash != nh)
+            || e.name_hash != nh || e.reserved[0] != p->slot_idx + 1u)
           continue;
         if (!obj_read (e, &h) || h.kind != FK_APP || h.paged == 0u
-            || h.overlay == 0u || h.isa != machine || h.file_size != flen
+            || h.overlay != 1u || h.isa != machine || h.file_size != flen
             || h.file_crc != fcr || h.build_id != g_build_id
             || h.code_base != overlay_base || h.span_pages != pl.span_pages
             || h.rx_pages != pl.rx_pages || h.overlay_pages != 0u
@@ -9695,6 +9740,8 @@ paged_overlay_load (proc_slot_t* p, const char* filename)
                    > e.extent_bytes
             || uint64_t (h.page_crc_off) + uint64_t (h.page_crc_count) * 4u
                    > e.extent_bytes
+            || uint64_t (h.entry_off)
+                   >= uint64_t (pl.span_pages) * CODE_VMEM_PAGE_SIZE
             || strcasecmp (h.name, filename) != 0)
           continue;
         if (extent_running (e))
@@ -9824,7 +9871,18 @@ paged_overlay_load (proc_slot_t* p, const char* filename)
                     filename);
           return nullptr;
         }
-      entry_off = (entry & ~1u) - overlay_base;
+      const uint32_t entry_addr = entry & ~1u;
+      if (entry_addr < overlay_base
+          || entry_addr - overlay_base
+                 >= pl.span_pages * CODE_VMEM_PAGE_SIZE)
+        {
+          flash_txn_end ();
+          drop_token ();
+          shprintf ("overlay: '%s': entry point outside overlay window\n",
+                    filename);
+          return nullptr;
+        }
+      entry_off = entry_addr - overlay_base;
       pool_tmp<flash_obj_hdr> htp;
       if (htp.p == nullptr)
         {
@@ -9901,7 +9959,7 @@ paged_overlay_load (proc_slot_t* p, const char* filename)
       e.extent_bytes = extent_bytes;
       e.data_blk     = 0u;
       e.data_bytes   = 0u;
-      e.reserved[0]  = 0u;
+      e.reserved[0]  = static_cast<uint32_t> (p->slot_idx + 1u);
       e.reserved[1]  = 2u; /* paged overlay */
       while (!dir_has_free ()
              && (cache_evict_one () || libfile_evict_one () || unit_evict_one ()))
@@ -9943,13 +10001,15 @@ paged_overlay_load (proc_slot_t* p, const char* filename)
         return nullptr;
       }
   }
-  /* The old overlay is gone with the remap; release its backing now. */
+  /* The old overlay is gone with the remap; mark the new extent active
+   * before releasing the old backing so cache eviction cannot drop it while
+   * its fixed pages are being installed. */
+  p->code_overlay_extent = extent;
   if (p->code_overlay_token != 0u)
     {
       code_backing_remove (p->code_overlay_token);
       p->code_overlay_token = 0u;
     }
-  p->code_overlay_extent = 0u;
   p->code_overlay_used   = 0u;
   for (uint32_t pg = p->code_main_pages;
        pg < p->code_main_pages + p->code_overlay_pages; ++pg)
@@ -9987,6 +10047,7 @@ paged_overlay_load (proc_slot_t* p, const char* filename)
           for (uint32_t q = p->code_main_pages;
                q < p->code_main_pages + p->code_overlay_pages; ++q)
             p->code_fixed_map[q >> 3] &= (uint8_t) ~(1u << (q & 7u));
+          p->code_overlay_extent = 0u;
           code_backing_remove (token);
           shprintf ("overlay: '%s': fixed-page install failed\n", filename);
           return nullptr;
@@ -9999,6 +10060,15 @@ paged_overlay_load (proc_slot_t* p, const char* filename)
   if (machine == 40u)
     ep |= 1u; /* Thumb entry bit */
   return reinterpret_cast<void*> (ep);
+}
+
+static void*
+paged_overlay_load (proc_slot_t* p, const char* filename)
+{
+  s_code_store_mtx.lock ();
+  void* const r = paged_overlay_load_locked (p, filename);
+  s_code_store_mtx.unlock ();
+  return r;
 }
 
 #endif /* CODE_ARENA_PAGES > 0 */
@@ -10150,6 +10220,12 @@ proc_spawn_inner (unsigned slot, const char* filename, int nargs, char* const* a
                     }
                   const bool is_guest_app = (machine == 243u) != (ROOT_RV != 0);
                   app_needs_t nd = elf_needs (app);
+                  if (nd.code_overlay)
+                    {
+                      shprintf ("exec: '%s': is an overlay image (load it with sys_overlay_load, not exec)\n",
+                                filename);
+                      return -3;
+                    }
                   memstat_size (filename, is_guest_app, nd);
                   bool tried_paged = false;
 #if CODE_ARENA_PAGES > 0
@@ -10289,6 +10365,12 @@ proc_spawn_inner (unsigned slot, const char* filename, int nargs, char* const* a
   uint32_t file_at = (area_sz - flen) & ~3u;
   std::memmove (area + file_at, area, flen);
   app_needs_t nd = elf_needs (elf_view (area + file_at, flen));
+  if (nd.code_overlay)
+    {
+      shprintf ("exec: '%s': is an overlay image (load it with sys_overlay_load, not exec)\n",
+                filename);
+      return fail (-3);
+    }
   memstat_size (filename, is_guest_app, nd); /* sizes learned from earlier runs */
   auto round = [] (uint32_t v) { return (v + kPoolAlign - 1u) & ~(kPoolAlign - 1u); };
 #if CODE_ARENA_PAGES > 0
@@ -13494,12 +13576,20 @@ run_shell_cmd (const char* line, bool echo_prompt)
       return (io_err == 0u && bad == 0u) ? 0 : -2;
     }
   if (std::strcmp (argv[0], "lib") == 0)
-    return cmd_lib (argc, argv);
+    {
+      s_code_store_mtx.lock ();
+      const int r = cmd_lib (argc, argv);
+      s_code_store_mtx.unlock ();
+      return r;
+    }
   if (std::strcmp (argv[0], "bench") == 0 && argc >= 2)
     return cmd_bench (argv[1], argc >= 3 ? static_cast<unsigned> (std::strtoul (argv[2], nullptr, 10)) : 3u);
   if (std::strcmp (argv[0], "flash") == 0)
     {
-      return cmd_flash (argc, argv);
+      s_code_store_mtx.lock ();
+      const int r = cmd_flash (argc, argv);
+      s_code_store_mtx.unlock ();
+      return r;
     }
   if (std::strcmp (argv[0], "codetest") == 0)
     {

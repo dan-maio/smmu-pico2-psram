@@ -1,7 +1,7 @@
 ---
 title: "execution_steps"
 subtitle: "How an app and its libraries run: from Flash to exit"
-date: "20 December 2026"
+date: "21 December 2026"
 ---
 
 # Overview of the path
@@ -126,7 +126,7 @@ will place it in one of these places depending on the situation:
   `0x6F000000` and private CoW data mappings for `.unix_share` libraries
   (`TLB_LIB_FIXED_BASE/SIZE`, `TLB_MAP_LIB`).
 - **Opt-in executable PSRAM code arena (`UNIX_CODE_PAGED`):** with
-  `code_arena_kb > 0` in `os_config.json` (default `0`, off),
+  `code_arena_kb > 0` in `os_config.json` (current `512`; `0` disables the arena/runtime),
   `cmake/os-config.cmake` derives `CODE_ARENA_BASE`, `CODE_ARENA_PAGES`,
   `CODE_ARENA_META_KB`, `CODE_ARENA_STAGING_BASE` and `CODE_ARENA_DESC_BASE`,
   inserting the arena + reserved 4 KB PSRAM staging slot (active page-in
@@ -156,7 +156,7 @@ After boot and the built-in self-test, the OS has:
 - mounted FAT32 on SD Partition 1,
 - initialized the Flash app store directory,
 - set up the PSRAM partitioning (L2 page tables, app area, library windows,
-  optional code arena when `code_arena_kb > 0`, swap tier; default
+  optional code arena when `code_arena_kb > 0` (current `512`), swap tier; baseline
   `code_arena_kb = 0` keeps the 5.5 / 6.5 MB nominal swap tiers unchanged),
 - initialized the SRAM process pool and process descriptors: OS-decided
   dynamic process admission up to `MAX_PROC_SLOTS = 16` (`max_procs` optional
@@ -165,7 +165,7 @@ After boot and the built-in self-test, the OS has:
   binds; `code-vmem-smmu.md` §3.1.3.1/§11),
 - installed the software-MMU trap window (`0x60000000`–`0x6FFFFFFF`),
 - started the shell (whose command list includes `codetest`; it requires
-  `code_arena_kb > 0` and reports disabled at the default 0):
+  `code_arena_kb > 0` and reports disabled when `code_arena_kb = 0`):
   - `rp2350-arm:/# `
   - `rp2350-riscv:/# `
 
@@ -343,7 +343,8 @@ struct unix_needs_t {
     uint32_t stack;
     uint32_t heap;
     uint32_t thread_stack;
-    uint32_t flags;          // bit: UNIX_CODE_IN_SRAM
+    uint32_t flags;          // bits: UNIX_CODE_IN_SRAM / _PAGED / _OVERLAY
+    uint32_t overlay_pages;  // ABI v2: reserved overlay-window pages
 };
 ```
 
@@ -1517,7 +1518,7 @@ still load the app via the non-cached path rather than corrupting Flash.
   `tlb_mpu_install` enables `SHCSR.USGFAULTENA` on every ARM core so an app
   migrated to Core 1 is caught too. The same hooks page in `UNIX_CODE_PAGED`
   apps' RX pages from Flash through 4 KB SRAM staging (PSRAM fallback), while
-  `codetest` probes the path directly; at default `code_arena_kb = 0`,
+  `codetest` probes the path directly; with `code_arena_kb = 0` (arena off),
   `codetest` prints disabled.
 - **`exit(code)` in app:** libc's `__unix_exit` → `app_unix_exit` runs
   destructors/libraries cleanup and sets `done`, same as returning from
@@ -1663,7 +1664,7 @@ Rules:
   ```
 
   Fields default from `os_config.json` (stack 16 KB, heap 8 KB,
-  thread stack 4 KB). It writes a 24-byte `unix_needs_t` record in section
+  thread stack 4 KB). It writes a 28-byte `unix_needs_t` version-2 record in section
   `.unix_needs` (magic/version checked by `exec`). `exec` rounds to 32 B and
   caps stacks at 64 KB.
   - `.flags = UNIX_CODE_IN_SRAM` asks for the whole app in one SRAM pool

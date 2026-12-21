@@ -85,7 +85,9 @@ maps and `main.cpp` before updating docs.
   + boot stack 8 KB in linker script; RISC-V heap is rest of RAM (~50 KB
   at current config, link requires ≥46 KB, self-test peak ~41.6 KB).
 - **SRAM arena:** `frames_kb 128 + sram_pool_kb_root` = **388 KB ARM /
-  344 KB RISC-V** (97/86 4 KB frames when pool empty). TLB frames can be
+  344 KB RISC-V** (97/86 4 KB frames when pool empty) with arena off;
+  current `code_arena_kb = 512` reserves 4 KB `s_code_stage`, leaving
+  **384 KB ARM / 340 KB RISC-V** (96/85 frames). TLB frames can be
   lent to the process pool down to floor `frames_min_kb` 64 KB (16
   frames); max pool **324 KB ARM / 280 KB RISC-V**. On the cached path
   globals are in PSRAM `Cache Data` (or library window/fixed VA), with

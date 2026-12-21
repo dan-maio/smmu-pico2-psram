@@ -75,9 +75,9 @@ typedef enum
   CODE_FAULT_INVAL          /* invalid arguments/state */
 } code_fault_result_t;
 
-/* One 12-byte descriptor per arena page (keep <= 16 bytes: metadata is
- * 16 bytes/page when reserved in PSRAM, or a static descriptor array in the
- * no-PSRAM SRAM-arena port). */
+/* One 16-byte descriptor per arena page (metadata is reserved as
+ * 16 bytes/page in PSRAM, or a static descriptor array in the no-PSRAM
+ * SRAM-arena port). */
 typedef struct
 {
   uint32_t backing_ref; /* opaque page reference passed to read_page() */

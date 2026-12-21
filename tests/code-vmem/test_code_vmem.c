@@ -664,6 +664,13 @@ test_mixed_isa_spans (void)
          "invalid ISA rejected");
   CHECK (code_vmem_free_span (&vm, 92u) == CODE_VMEM_OK,
          "free RISC-V span fills its own stub ISA");
+  rz = 1;
+  for (uint32_t i = 0u; i < 2u * CODE_VMEM_PAGE_SIZE; ++i)
+    if (rp[i] != 0u)
+      {
+        rz = 0;
+        break;
+      }
   CHECK (rz, "freed span still 0x0000");
   CHECK (code_vmem_free_span (&vm, 91u) == CODE_VMEM_OK,
          "free ARM span");

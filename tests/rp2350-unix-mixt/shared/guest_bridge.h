@@ -14,7 +14,7 @@
 
 /* Core 1 guest supervisor placement (top of 512 KB main SRAM, below Scratch X/Y):
  *   - Hazard3 RV32 supervisor (under ARM Root): 0x2007C000 (8 KB), its C++
- *     runtime in flash at 0x103F0000 (64 KB, the ARM root's image)
+ *     runtime in flash at 0x103F0000 (64 KB slot in the ARM root's image)
  *   - ARM Cortex-M33 supervisor (under RV32 Root): 0x2007A000 (20 KB)
  *   - Shared RPC mailbox (both roots):          0x2007F000 (1 KB)
  *   - Guest supervisor stack top (both roots):  0x20080000 (3 KB)

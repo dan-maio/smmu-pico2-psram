@@ -5,8 +5,9 @@
  *   1. RV32I + RV32C + RV32A (Load/Store/LR/SC/AMO) trap emulator for the
  *      256 MB virtual window (0x60000000 - 0x6FFFFFFF) backed by Core 0's
  *      libtlb_smmu.a (private 256 MB ASIDs + 1 GB microSD swap + 1 MB POSIX SHM!)
- *   2. Lightweight cooperative round-robin scheduler supporting up to 4
- *      simultaneous RISC-V PIC userland apps on Core 1!
+ *   2. Lightweight cooperative round-robin scheduler supporting the
+ *      configured guest task slots (guest_max_tasks; up to 11 in the 1 KB
+ *      mailbox) for simultaneous RISC-V userland apps on Core 1.
  *   3. Native RISC-V unix_api_t syscall table forwarding syscalls over the
  *      shared SRAM RPC mailbox (0x2007F000) to Core 0.
  *   4. The C and C++ runtime of RISC-V .ELF guests (rv_rt.c).

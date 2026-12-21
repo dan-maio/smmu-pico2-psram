@@ -10,7 +10,8 @@
  *      with full Thumb-16 / Thumb-32 / VFP (FPv5-SP-D16) / LDREX / STREX
  *      emulation forwarding accesses via 0x2007F000 RPC to Core 0's
  *      libtlb_smmu_rv.a (255 MB private ASIDs + 1 GB SD swap + 1 MB POSIX SHM!)
- *   2. Cooperative round-robin scheduler for up to 4 concurrent ARM apps on Core 1
+ *   2. Cooperative round-robin scheduler for the configured guest task
+ *      slots (guest_max_tasks; up to 11 in the 1 KB mailbox) on Core 1
  *   3. Native ARM unix_api_t syscall table (with hardware FPU enabled!)
  *   4. The C++ runtime of the apps (arm_rt.c, exported by arm_exports.c)
  */

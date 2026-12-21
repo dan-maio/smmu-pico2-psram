@@ -18,12 +18,14 @@
 /* What the app needs from the OS's SRAM pool, at file scope, once:
  *   UNIX_APP_NEEDS (.stack = 8192, .heap = 32768, .thread_stack = 4096);
  * (in C++, the fields in this order). A field left out takes the OS's
- * default (16 KB stack, 8 KB heap, 4 KB second-thread stack). Without it,
- * the app gets the defaults. `.flags = UNIX_CODE_IN_SRAM` asks for its
- * code in SRAM (its pool block), never in PSRAM or the flash cache;
- * `.flags = UNIX_CODE_PAGED` opts into the code-VMEM arena when
+ * default from os_config.json (16 KB stack, 8 KB heap, 4 KB second-thread
+ * stack). Without it, the app gets the defaults. `.flags = UNIX_CODE_IN_SRAM`
+ * asks for its code in SRAM (its pool block), never in PSRAM or the flash
+ * cache; `.flags = UNIX_CODE_PAGED` opts into the code-VMEM arena when
  * `code_arena_kb > 0` (native or guest, single-module page-separated
- * layout; see `tests/rp2350-unix-mixt/paged/`). */
+ * layout; see `tests/rp2350-unix-mixt/paged/`). `.overlay_pages = N`
+ * reserves a trailing overlay window, and `.flags = UNIX_CODE_OVERLAY`
+ * marks a read-only overlay image loaded with `sys_overlay_load()`. */
 #define UNIX_APP_NEEDS(...)                                                    \
   _Pragma ("GCC diagnostic push")                                              \
   _Pragma ("GCC diagnostic ignored \"-Wmissing-field-initializers\"")          \

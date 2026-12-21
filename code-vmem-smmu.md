@@ -1,7 +1,7 @@
 ---
 title: "Code-VMEM-SMMU: demand-paged executable code with swap alongside the data TLB/SMMU"
 subtitle: "Analysis and design for a code extension mechanism on the Waveshare RP2350-PiZero (RP2350B, 16 MB Flash, 8 MB PSRAM, 520 KB SRAM)"
-date: "20 December 2026"
+date: "21 December 2026"
 ---
 
 # How to read this document
@@ -33,7 +33,9 @@ windows help big apps, see
 - 8 MB QSPI PSRAM (APS6404), cached alias `0x11000000`–`0x117FFFFF`,
   uncached/DMA alias `0x15000000`–`0x157FFFFF`, QMI auto-tuned to 125 MHz;
 - 12 MB flash app store at `0x10400000`–`0x10FFFFFF`;
-- PSRAM default split (arena off, `code_arena_kb = 0`): 512 KB L2 table
+- PSRAM layout (arena off baseline, `code_arena_kb = 0`; the current
+  `os_config.json` enables `512` = 128 pages, shifting swap to 5.0/6.0 MB):
+  512 KB L2 table
   pool, 512 KB app area, 512 KB library windows, 1 MB ARM heap, then
   5.5 MiB ARM / 6.5 MiB RISC-V nominal fast-swap tier (minus the 32 KiB
   top swap bitmap; 1,400 / 1,656 usable 4 KB slots). Setting
@@ -487,10 +489,10 @@ lock) for page-ins from Flash, PSRAM or SD before writing the arena. The
 same staging buffer works for SD reads: the SPI/SD driver fills SRAM,
 then the manager copies SRAM → cached PSRAM.
 
-Config/port changes (implemented in this branch; default `code_arena_kb = 0`):
+Config/port changes (implemented in this branch; current `os_config.json` sets `code_arena_kb = 512`, `0` disables the arena/runtime):
 
 - `os_config.json` / `cmake/os-config.cmake`: `code_arena_kb` (multiple
-  of 4, default 0), validated so that `lib_area_kb + psram_heap_kb +
+  of 4; 0 disables, current value `512`), validated so that `lib_area_kb + psram_heap_kb +
   code_arena_kb + CODE_ARENA_META_KB <= 4096` (at least 3 MB of PSRAM swap
   remains from the 1 MB PSRAM start of the lib/heap area). Derived
   defines: `CODE_ARENA_BASE`, `CODE_ARENA_PAGES`, `CODE_ARENA_META_KB`,
@@ -509,8 +511,8 @@ Config/port changes (implemented in this branch; default `code_arena_kb = 0`):
   `CODE_ARENA_BASE` and before the swap tier. Active page-in staging uses a
   dedicated 4 KB SRAM buffer (`s_code_stage`) instead; when
   `CODE_ARENA_PAGES > 0`, `kArenaBytes` is reduced by 4 KB (ARM 384 KB/96
-  frames and RISC-V 340 KB/85 frames at a 512 KB arena, while the committed
-  default `code_arena_kb = 0` stays 388 KB/97 and 344 KB/86). The reserved
+  frames and RISC-V 340 KB/85 frames at the current 512 KB arena; with
+  `code_arena_kb = 0` it stays 388 KB/97 and 344 KB/86). The reserved
   PSRAM staging slot is kept for now so the derived layout/config stays
   compatible.
 
@@ -1425,7 +1427,7 @@ orders of magnitude for the fault/page-in budget.
 
 ## Phase 1 — Level-1 code page cache MVP (single-root native app first)
 - Add `code_arena_kb` config + PSRAM layout carve (start 256–512 KB),
-  moving swap base/size and bitmap accounting; keep default 0 to preserve
+  moving swap base/size and bitmap accounting; use arena off (`0`) to preserve
   existing behavior.
 - Implement the code-arena allocator with runtime admission: each live
   paged app gets a dynamically allocated contiguous page span (plus a
@@ -1644,7 +1646,7 @@ Implemented:
   arena, resident/stubbed/faulted counts, fault timings/evictions/failures,
   active process slots and library-window use. With `code_arena_kb = 0` the
   runtime integration is compiled out and `code`/`codetest` print a disabled
-  message (default non-paged paths unchanged; default-0 RISC-V `--all`
+  message (arena-off non-paged paths unchanged; RISC-V `--all`
   self-test passed 321/0/4 skipped).
 - **Flash-backed persistent paged apps (`UNIX_CODE_PAGED`, slices 1–3):**
   `tests/rp2350-unix-lite/unix_abi.h` defines `UNIX_CODE_PAGED` (`1u << 1`).
@@ -1723,7 +1725,7 @@ Implemented:
   fixture on the no-PSRAM 16-page port proves true beyond-arena execution). `paged_main` supports an
   optional `wait` argument (prints `PAGED WAIT`, sleeps until
   `sys_should_stop()`) used by kill and arena-full tests. On both roots
-  with temporary `code_arena_kb = 512`: `codetest` passes page-in/free;
+  with the current `code_arena_kb = 512` configuration: `codetest` passes page-in/free;
   all four fixtures print `PAGED OK` / `PAGED MAIN OK` on first and cached
   runs; `code limit 4` forces LRU evictions and refill (18 evictions observed
   over the self-test); concurrent
@@ -1732,12 +1734,16 @@ Implemented:
   arena-full admission rejects an extra concurrent paged app and leaves the
   arena/pool clean after `kill all`; `flash check` verifies CRC manifests;
   a reboot reuses the persistent Flash entries (stale entries from another
-  build/root are dropped at boot before checking). The full self-tests
-  passed on ARM (**348 pass / 0 fail / 1 skipped**) and RISC-V (**341 pass /
-  0 fail / 4 skipped**, exact skip count can vary with flash-cache state),
-  and both roots passed the board `--test` suites (19/19 mux, **52/52 shell**
-  with the four paged fixtures, **54/54** when the overlay fixtures are
-  seeded too, including paged-kill and overlay A/B/A checks).
+  build/root are dropped at boot before checking). With the four paged
+  fixtures the full self-tests passed on ARM (**348 pass / 0 fail / 1
+  skipped**) and RISC-V (**341 pass / 0 fail / 4 skipped**, exact skip count
+  can vary with flash-cache state); with all ten paged+overlay fixtures the
+  RISC-V self-test passed **351 pass / 0 fail / 4 skipped**. Both roots
+  passed the board `--test` suites (19/19 mux; **54/54** shell with all ten
+  paged+overlay fixtures, 52/52 with the four paged fixtures), including
+  paged-kill and overlay A/B/A checks. Current all-ten-fixture images end at
+  ARM `0x1028a784` / RISC-V `0x1029dc70`; the 92-file arena-off baseline ends
+  at `0x1021d97c` / `0x1022ff20`.
 - **Dynamic process admission and resources (slice 5):**
   `cmake/os-config.cmake` now emits `MAX_PROC_SLOTS = 16`,
   `TLB_MAX_THREAD_BINDS = 16 × (2 + uos_threads_per_proc)` (64) and

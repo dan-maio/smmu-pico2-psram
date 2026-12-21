@@ -156,8 +156,9 @@ make -C tests/rp2350-unix-mixt/paged all
   = 58 `.elf` + 34 `.lib` = 92 seeded (`SEED_NAPPS 92u`); image ends at
   `code_arena_kb=0` are ARM `0x1021d97c`, RISC-V `0x1022ff20` (with the four
   paged fixtures added: `0x10260740` / `0x10272cf0` at 0, `0x10264ec4` /
-  `0x10277c30` at 512 KB arena; all ten paged+overlay fixtures seed too and
-  move ends further); always update from actual builds after changes and
+  `0x10277c30` at 512 KB arena; all ten paged+overlay fixtures at 512 KB
+  (102 seeded files) end at ARM `0x1028a784` / RISC-V `0x1029dc70`); always
+  update from actual builds after changes and
   sweep docs/figures/PDFs. Current `os_config.json` sets
   `code_arena_kb=512`; runtime code-VMEM integration/hooks and
   `codetest`/`code` compile only when `CODE_ARENA_PAGES > 0` (arena >0

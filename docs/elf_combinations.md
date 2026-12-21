@@ -1,3 +1,9 @@
+---
+title: "Four ISA/root combinations: native and guest execution on the PSRAM dyn board"
+subtitle: "Scheduling, supervisor, library and memory rules for every ARM/RISC-V native/guest combination"
+date: "21 December 2026"
+---
+
 # .ELF apps: the four ARM / RISC-V combinations
 
 This page explains, in plain words, what is special about an `.ELF` app in
@@ -8,14 +14,18 @@ the same or the other ISA. It describes the current tree (branch
 
 The tree also carries the full code-VMEM implementation slices: the portable
 `tlb_smmu/code_vmem.c` core, host test `tests/code-vmem/` (191 checks), the
-opt-in `code_arena_kb` PSRAM setting (default `0`, off), runtime hooks,
+`code_arena_kb` PSRAM setting (current `512`; `0` disables the arena/runtime), runtime hooks,
 `codetest` and `code [info|stats|limit|evict|reset]` when
 `CODE_ARENA_PAGES > 0`, and the Flash-backed persistent `UNIX_CODE_PAGED`
 path for native and guest apps (`tests/rp2350-unix-mixt/paged/`: `paged.c`
 and normal libunix `paged_main.c`, per-page CRC manifests, SRAM staging,
 LRU eviction/refill, guest `RV_RPC_CODE_FAULT` forwarding), plus OS-decided
 dynamic process admission up to `MAX_PROC_SLOTS = 16` (`code-vmem-smmu.md`
-§3.1.3.1/§11). With default `0` the app layouts below are unchanged.
+§3.1.3.1/§11). With arena off (`code_arena_kb = 0`) the app layouts below
+are unchanged; the current tree enables `512` for paged/overlay testing.
+Level-2A overlays (`UNIX_CODE_OVERLAY`, `.overlay_pages`, `sys_overlay_load`,
+`RV_RPC_OVERLAY_LOAD = 31`, `code_vmem_remap_pages`) swap read-only overlay
+images through a fixed window inside a paged app span.
 
 ## 1. The words used here
 
@@ -415,7 +425,7 @@ is slower. `sys_vread` / `sys_vwrite` (one call per block) help most there.
 ## 8. What the self-test covers on each root
 
 - **ARM root: 348 checks** with `--all` at 512 KB arena and paged fixtures
-  (0 fail / 1 skipped; default 0 reduces the count). They include
+  (0 fail / 1 skipped; arena-off `code_arena_kb = 0` reduces the count). They include
   `cppdemo-arm.elf` and `cppeh-arm.elf`
   (native), `oper-arm.elf` + `oper-riscv.elf` (one native, one guest),
   `uosapi-arm.elf`, the µOS++ API (4 checks: the app, its exit, the OS
@@ -426,7 +436,7 @@ is slower. `sys_vread` / `sys_vwrite` (one call per block) help most there.
   `rv_sup`'s flash part at the address
   it was linked for, and a C++ app that ends the hard way (an uncaught exception; out of memory in `new`, after `new (std::nothrow)` returned null), for each ISA: then another app in its slot and the app normally again (6 checks per ISA, plus 1 for the guest: its heap grew from Core 0 and all came back; plus 1 on the RISC-V root: no ended process keeps unwind tables). Memory placement (`dynamic_design.md` §10): 3 checks on the SRAM pool (small blocks at its top, a big block below them), 4 on the SRAM arena the pool shares with the TLB frames (§5.1), 2 frame checks (after the SHM test and at the end, both roots) and 2 on the PSRAM fallback (ARM root).
 - **RISC-V root: 341–342 checks** with `--all` at 512 KB arena and paged
-  fixtures (0 fail / 3–4 skipped; default 0: 321 pass / 4 skipped), the
+  fixtures (0 fail / 3–4 skipped; arena-off `code_arena_kb = 0`: 321 pass / 4 skipped), the
   skips being the PSRAM heap/fallback (3), which this root doesn't have,
   and the flash-cache hit on the first boot. `cppdemo-arm.elf`, `cppeh-arm.elf` and the 10 ARM
   library test apps run as guests on Core 1 with `arm_sup`'s runtime; the
@@ -494,7 +504,7 @@ the cost.
   practical limit: 12 case apps use 12 × 20.5 KB + descriptors.
 - **How to relax:** raise `MAX_PROC_SLOTS` (up to the thread-bind/mailbox
   bounds) or enlarge the pool; `--all` self-tests adapt to what fits.
-  The PSRAM swap sizes noted below assume default `code_arena_kb = 0`; a
+  The PSRAM swap sizes noted below assume `code_arena_kb = 0` (arena off); a
   nonzero code arena plus its reserved 4 KB PSRAM staging slot and
   16-byte-per-page metadata is inserted before swap and reduces it, while
   active page-in staging uses a 4 KB SRAM buffer that shrinks the shared

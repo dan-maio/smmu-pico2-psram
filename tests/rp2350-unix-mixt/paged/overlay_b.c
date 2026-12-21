@@ -2,7 +2,7 @@
  * overlay_b.c - second Level-2A overlay image, sharing the same fixed
  * overlay-window address as overlay_a.c.  Loading it replaces every page of
  * the previous overlay; its code is counted separately from the base app,
- * so app + overlay A + overlay B exceed the 16-page SRAM code arena while
+ * so app + overlay A + overlay B exceed the 16-page no-PSRAM / 128-page PSRAM code arena while
  * only one overlay occupies the window at a time.
  */
 #include <unix_abi.h>

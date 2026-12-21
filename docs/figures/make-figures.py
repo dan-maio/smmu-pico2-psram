@@ -113,37 +113,37 @@ def mem_sram():
     s.text(410, 24, "SRAM (520 KB at 0x20000000; lower 512 KB used, top 8 KB untouched): OS data, supervisors, arena", 13, weight="bold")
     arm = [
         ("0x20000000", 30, "os", [".data + hot MMU + flash writer + pad: 28 KB"]),
-        ("0x20007000", 200, "vm", ["SRAM arena s_sram: 388 KB (97 x 4 KB)",
+        ("0x20007000", 200, "vm", ["SRAM arena s_sram: 384 KB (96 x 4 KB) at 512 KB arena",
                                    "TLB frames (min 64 KB / 16 frames) + process pool",
                                    "(up to 324 KB ARM): blocks for globals,",
                                    "heap, main stack, 2nd-thread stack, rx/tx"]),
         ("0x20068000", 40, "os", ["other .bss + s_procs[16] pointers",
                                   "pool-allocated descriptors, tlb_g"]),
-        ("0x20071170", 34, "os", ["µOS++ heap 32 KB (.heap)"]),
-        ("0x20079170", 26, "os", ["boot stack 8 KB (.stack)"]),
-        ("0x2007B170", 20, "free", ["spare 3,728 B"]),
-        ("0x2007C000", 34, "guest", ["rv_sup 8 KB (uses 5,688 B)"]),
+        ("0x20071630", 34, "os", ["µOS++ heap 32 KB (.heap)"]),
+        ("0x20079630", 26, "os", ["boot stack 8 KB (.stack)"]),
+        ("0x2007B630", 20, "free", ["spare 2,512 B"]),
+        ("0x2007C000", 34, "guest", ["rv_sup 8 KB (uses 5,796 B)"]),
         ("0x2007F000", 30, "guest", ["mailbox 1 KB + guest stack 3 KB"]),
     ]
     rv = [
         ("0x20000000", 40, "os", [".psram_ram + .data/hot MMU + pad"]),
         ("0x20007000", 30, "os", ["other .bss + s_procs[16] pointers",
                                   "pool descriptors, tables/stacks"]),
-        ("0x2000C000", 190, "vm", ["SRAM arena s_sram: 344 KB (86 x 4 KB)",
+        ("0x2000C000", 190, "vm", ["SRAM arena s_sram: 340 KB (85 x 4 KB) at 512 KB arena",
                                    "TLB frames (min 64 KB / 16 frames) + process pool",
                                    "(up to 280 KB RISC-V): blocks for globals,",
                                    "heap, main stack, 2nd-thread stack, rx/tx"]),
         ("0x20062000", 30, "os", ["rest of .bss + tlb_g, buffers"]),
         ("0x20068D30", 34, "os", ["irq stack 8 KB + boot stack 8 KB"]),
         ("0x2006CD30", 60, "os", ["µOS++ heap 53,968 B (to 0x2007A000)"]),
-        ("0x2007A000", 70, "guest", ["arm_sup 20 KB (uses 19,008 B),", "mailbox 1 KB + 3 KB stack"]),
+        ("0x2007A000", 70, "guest", ["arm_sup 20 KB (uses 19,144 B),", "mailbox 1 KB + 3 KB stack"]),
     ]
     column(s, 120, 70, 270, "ARM root", arm, "0x20080000")
     column(s, 530, 70, 270, "RISC-V root", rv, "0x20080000")
     s.text(410, 655, "The OS's code runs from flash; TLB frames and the process pool share one SRAM arena "
            "(dynamic OS-decided admission, MAX_PROC_SLOTS = 16).", 11, fill="#555")
     s.text(410, 672, "With code_arena_kb > 0, 4 KB of the arena is the SRAM s_code_stage buffer "
-           "(384/340 KB at 512 KB; default 0 keeps 388/344 KB).", 11, fill="#555")
+           "(384/340 KB at 512 KB; arena off keeps 388/344 KB).", 11, fill="#555")
     legend(s, 150, 704, ["os", "app", "vm", "guest", "free"])
     s.save("mem-sram")
 
@@ -218,7 +218,7 @@ def mem_vram():
     # backing chain
     bx = 540
     s.text(bx + 110, 82, "where a page lives", 13, weight="bold")
-    boxes = [("vm", ["SRAM frames", "64-388 KB (16-97 frames)"]), ("vm", ["PSRAM swap tier", "5.5 / 6.5 MB, DMA ~71-89 µs"]),
+    boxes = [("vm", ["SRAM frames", "64-384 KB (16-96; 388/97 arena off)"]), ("vm", ["PSRAM swap tier", "5.0 / 6.0 MB at 512 KB arena, DMA ~71-89 µs"]),
              ("store", ["SD card partition 2", "1 GB, ~1-2 ms a page"])]
     y = 100
     for i, (k, l) in enumerate(boxes):

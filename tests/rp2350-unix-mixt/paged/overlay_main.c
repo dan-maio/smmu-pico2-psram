@@ -5,7 +5,7 @@
  * (13 of the 16 arena pages).  At run time it loads overlay A, runs it,
  * loads overlay B at the same fixed window address, then reloads overlay A
  * (cached in the Flash app store and swapped back in).  Main + A + B are
- * 5 + 8 + 8 = 21 logical code pages (> the 16-page SRAM arena), proving
+ * 5 + 8 + 8 = 21 logical code pages (> the 16-page no-PSRAM / 128-page PSRAM arena), proving
  * that explicit overlays extend paged code beyond the physical arena.
  */
 #include <unix_abi.h>

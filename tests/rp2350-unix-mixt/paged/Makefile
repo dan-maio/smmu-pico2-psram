@@ -1,7 +1,8 @@
-# Code-VMEM paged app fixtures: page-separated RX pages and .rodata on its
-# own page. paged-*.elf define app_entry directly (fast minimal probe);
-# paged-main-*.elf are normal libunix/main() apps with crt0 compiled for the
-# page-separated layout. Seed with shell.sh --app or copy to the SD card.
+# Code-VMEM paged/overlay app fixtures: page-separated RX pages and .rodata
+# on their own page. paged-*.elf and paged-overlay-*.elf define app_entry
+# directly (the latter reserve .overlay_pages); paged-main-*.elf are normal
+# libunix/main() apps with crt0; paged-ovl-*.elf are read-only overlay images
+# exporting overlay_entry. Seed with shell.sh --app or copy to the SD card.
 ROOT       ?= ../../..
 XPACKS_BIN ?= $(ROOT)/xpacks/.bin
 SDK        ?= $(ROOT)/tests/rp2350-unix-lite

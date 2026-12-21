@@ -199,7 +199,8 @@ docs (some say "not implemented yet" and keep later *implemented* notes).
   (canonical `--all` 92-file baseline at `code_arena_kb = 0`: ARM
   `0x1021d97c`, RISC-V `0x1022ff20`; with the four paged fixtures seeded
   they are `0x10260740` / `0x10272cf0` at 0 and `0x10264ec4` / `0x10277c30`
-  at 512 KB; the six overlay fixtures seed too and move both ends further;
+  at 512 KB; with all ten paged/overlay fixtures at the current 512 KB
+  config (102 seeded files) they are `0x1028a784` / `0x1029dc70`;
   see `references/configuration-and-build-reference.md`, with `rv_sup_xip`
   at `0x103F0000`); the optional `huge` fixture (>300 KB code,
   >500 KB file) is built separately and added with `--app`, not in

@@ -411,7 +411,7 @@ def main() -> int:
                 for ln in out.replace("\r", "").strip().splitlines():
                     print(f"       {ln}")
         # Optional Level-2A overlay fixtures: base app + two interchange-
-        # able overlay images (logical code > the 16-page arena on no-PSRAM).
+        # able overlay images (logical code > the 16-page no-PSRAM arena / 128-page PSRAM arena).
         for arch, main_app, ovl_a, ovl_b in [
             ("arm", "paged-overlay-arm.elf", "paged-ovl-a-arm.elf", "paged-ovl-b-arm.elf"),
             ("riscv", "paged-overlay-riscv.elf", "paged-ovl-a-riscv.elf", "paged-ovl-b-riscv.elf"),

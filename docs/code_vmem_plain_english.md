@@ -1,3 +1,9 @@
+---
+title: "How code runs now, in plain English (big apps, paging and overlays)"
+subtitle: "PSRAM board: 12 MB Flash XIP, 512 KB PSRAM code arena, Level-2A overlays and test workflows"
+date: "21 December 2026"
+---
+
 # How code runs now, in plain English (including big code, paging and overlays)
 
 This page explains how the PSRAM board (Waveshare RP2350-PiZero: 8 MB PSRAM,
@@ -39,8 +45,9 @@ Think of it like this:
   boxes). The arena is configurable (`code_arena_kb`; `0` disables it).
 - The workbench is divided into **128 small boxes**, each holding 4 KB of
   code. The arena is taken from the PSRAM swap tier, after the PSRAM heap
-  and library windows; a reserved 4 KB PSRAM metadata slot holds page
-  descriptors, while the active page-in staging buffer is 4 KB of SRAM.
+  and library windows; the reserved 4 KB PSRAM staging slot is followed by
+  a separate 16-byte-per-page descriptor block (`CODE_ARENA_META_KB`, 8 KB
+  total at 512 KB), while the active page-in staging buffer is 4 KB of SRAM.
 - The program's code is stored safely in flash as those same 4 KB pieces.
 - At the start, the boxes contain only a **stop marker**, not the real code.
 
@@ -627,4 +634,4 @@ reported 351 pass / 0 fail / 4 skipped, including both overlay fixtures,
 cached overlay reload, paged kill/arena-full cleanup and `flash check` CRC
 OK. Host checks (no board): `make -C tests/code-vmem test` (191 checks) and
 `make -C tests/rp2350-unix-mixt/host test` (42 checks). Board test commands
-are in `README.md` §7.5.1 and `BUILD_AND_TEST_COMMANDS.md` §2.1.
+are in `README.md` §7.5.1.

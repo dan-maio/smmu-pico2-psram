@@ -78,27 +78,31 @@ headers, `main.cpp`) before copying them.
    - Canonical `--all` 92-file baseline at `code_arena_kb = 0`: ARM image
      end `0x1021d97c`; RISC-V `0x1022ff20`. Adding the four paged fixtures
      gives `0x10260740` / `0x10272cf0` at 0 and `0x10264ec4` / `0x10277c30`
-     at 512 KB arena; the six overlay fixtures seed too and move both ends
-     further (rebuild and read maps after changes).
+     at 512 KB arena; with all ten paged/overlay fixtures at the current
+     512 KB config (102 seeded files) the ends are `0x1028a784` /
+     `0x1029dc70` (rebuild and read maps after changes).
      `rv_sup_xip` at `0x103F0000` size `0x8448` (33,864 B); `rv_sup.bin`
-     5,688 B; `arm_sup.bin` 19,008 B.
-   - SRAM arena ARM 388 KB (97 frames) / RV 344 KB (86), floor 64 KB
+     5,796 B; `arm_sup.bin` 19,144 B.
+   - SRAM arena ARM 384 KB (96 frames) / RV 340 KB (85) at current
+     `code_arena_kb = 512` (arena off: ARM 388 KB/97, RV 344 KB/86), floor 64 KB
      (16), max pool 324/280 KB; dynamic process admission up to
      `MAX_PROC_SLOTS = 16` (`max_procs = 0` default optional cap; pool
      descriptors, runtime library windows, decoupled guest tasks;
      `code-vmem-smmu.md` §3.1.3.1/§11); `guest_max_tasks` 6 (1..11,
      independent of `max_procs`); `TLB_MAX_THREAD_BINDS = 64`;
      `DL_EXIDX_MAX = 64`; app area 512 KB; lib windows 512 KB (8 × 64 KB
-     runtime pool); PSRAM heap 1 MB ARM; swap nominal 5.5/6.5 MiB
-     (1,400/1,656 usable 4 KB slots after top bitmap) with default
-     `code_arena_kb = 512` in current JSON (arena/meta + reserved 4 KB
-     PSRAM staging slot shifts swap; active page-in staging is 4 KB SRAM
-     `s_code_stage`, shrinking the shared SRAM arena by 4 KB; at 512 KB
-     ARM 384 KB/96 frames, RISC-V 340 KB/85; with 0: ARM 388 KB/97,
-     RISC-V 344 KB/86); app store 12 MB at `0x10400000`.
-   - Current memory facts (at 512 KB arena): ARM `.bss` ends `0x2007116c`, heap
-     `.heap` `0x20071170`–`0x20079170`, boot stack 8 KB to `0x2007b170`
-     (~3.7 KB spare to `0x2007c000`); RISC-V heap `0x2006cd30`–`0x2007a000`
+     runtime pool); PSRAM heap 1 MB ARM; current `code_arena_kb = 512` in
+     `os_config.json` gives PSRAM swap 5.0/6.0 MiB, with arena/meta and the
+     reserved 4 KB PSRAM staging slot shifting swap; active page-in staging
+     is 4 KB SRAM `s_code_stage`, shrinking the shared SRAM arena by 4 KB
+     (384 KB/96 frames ARM, 340 KB/85 RISC-V). Arena off (`code_arena_kb = 0`)
+     keeps 5.5/6.5 MiB nominal swap (1,400/1,656 usable 4 KB slots after
+     top bitmap) and 388/344 KB (97/86 frames); app store 12 MB at
+     `0x10400000`.
+   - Current memory facts (at 512 KB arena): ARM `.bss` ends `0x2007162c`, heap
+     `.heap` `0x20071630`–`0x20079630`, boot stack 8 KB to `0x2007b630`
+     (2,512 B spare to `0x2007c000`, plus `rv_sup` at `0x2007c000`);
+     RISC-V heap `0x2006cd30`–`0x2007a000`
      = 53,968 B (12 KB main-thread stack from it; peak 45,696 B over
      `--all`).
    - Board boot self-test with `--all` at 512 KB arena + paged fixtures:

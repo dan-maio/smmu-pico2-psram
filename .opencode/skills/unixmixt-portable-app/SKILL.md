@@ -117,8 +117,9 @@ Reference sources in the tree:
      flash-store emulator.
 5. **Memory / needs / placement (PSRAM dyn):**
    - Defaults 16 KB main stack, 8 KB heap, 4 KB second-thread stack;
-     `UNIX_APP_NEEDS` fields order `stack, heap, thread_stack, flags`
-     (magic/version emitted by macro), all sizes rounded 32 B, stacks
+     `UNIX_APP_NEEDS` fields order `stack, heap, thread_stack, flags,
+     overlay_pages` (ABI v2, 28-byte `.unix_needs`; v1 accepted with
+     `overlay_pages = 0`; magic/version emitted by macro), all sizes rounded 32 B, stacks
      capped 64 KB; macro is guarded on Linux.
    - `UNIX_APP_NEEDS` is now a minimum/hint: `memstat` learns actual
      stack/heap use in RAM and gives next runs learned sizes (+50 % stack

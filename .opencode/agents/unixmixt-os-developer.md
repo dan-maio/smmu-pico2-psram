@@ -123,7 +123,7 @@ historical design notes:
 - **Dynamic SRAM arena (implemented first form):** `kArenaBytes =
   (frames_kb + sram_pool_kb_root) × 1024` minus 4 KB when the code arena is
   enabled = 384 KB ARM / 340 KB RISC-V at current `code_arena_kb = 512`
-  (96/85 frames when pool empty; 388/344 KB, 97/86 frames if disabled at 0).
+  (96/85 frames when pool empty; 388/344 KB, 97/86 frames with arena off at 0).
   TLB frames and process pool
   share it: pool blocks lend/evict frames, TLB keeps floor
   `frames_min_kb` (64 KB, 16 frames); pool can reach up to **324 KB
@@ -162,7 +162,7 @@ historical design notes:
   `code_arena_kb = 512` (0 disables and prints disabled messages). When
   enabled, active page-in staging is 4 KB SRAM (`s_code_stage`), the shared
   SRAM arena shrinks by 4 KB (384 KB/96 frames ARM, 340 KB/85 RISC-V at
-  512 KB arena; disabled/default 0 stays 388/344), and `UNIX_CODE_PAGED`
+  512 KB arena; arena off at 0 stays 388/344), and `UNIX_CODE_PAGED`
   native/guest apps persist page images in Flash `FK_APP` extents
   (`paged=1`, store format `dyn-share-objhdr-v5`, per-page CRC-32 manifest
   verified on each page-in and `flash check`) with PSRAM `Cache Data`
@@ -269,9 +269,10 @@ historical design notes:
   (see `unixmixt-docs-and-tests` skill). Current baseline `--all`: 20
   built-in apps, 58 `.elf` + 34 `.lib` = 92 seeded files; canonical
   `--all` image ends at `code_arena_kb = 0` are ARM `0x1021d97c`, RISC-V
-  `0x1022ff20` (add the four paged fixtures: `0x10260740` / `0x10272cf0`
-  at 0, `0x10264ec4` / `0x10277c30` at 512 KB; the six overlay fixtures
-  move them further); confirm after any rebuild and update maps/docs.
+  `0x1022ff20` (four paged fixtures: `0x10260740` / `0x10272cf0` at 0,
+  `0x10264ec4` / `0x10277c30` at 512 KB; all ten paged/overlay fixtures at
+  the current 512 KB config and 102 seeded files: `0x1028a784` /
+  `0x1029dc70`); confirm after any rebuild and update maps/docs.
 - **Python host tools:** `python3 -m py_compile` any edited `.py` files.
 - **Verification:** build both presets:
   `cmake --preset arm && cmake --build --preset arm -j4` and the same for
