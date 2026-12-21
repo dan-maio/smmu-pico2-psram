@@ -31,3 +31,12 @@ cd "$ROOT" || exit 1
 for doc in README summary example execution_steps PIC scl-tlb-smmu-synt code-vmem-smmu; do
   pandoc_doc "$doc.md" "$doc.pdf"
 done
+
+# Per-directory README.md -> README.pdf for every code subfolder
+cd "$ROOT" || exit 1
+for md in $(find . \( -path './build' -o -path './xpacks' -o -path './.git' \) -prune -o -type f -name README.md -print | sort); do
+  [ "$md" = "./README.md" ] && continue
+  dir=$(dirname "$md")
+  cd "$ROOT/$dir" || exit 1
+  pandoc_doc README.md README.pdf
+done

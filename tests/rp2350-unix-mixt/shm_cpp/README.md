@@ -1,3 +1,9 @@
+---
+title: "C++ shared-memory producer/consumer loop (ARM <-> RISC-V)"
+subtitle: "Cross-ISA C++ SHM protocol example and tests with Linux host support"
+date: "21 December 2026"
+---
+
 # C++ shared-memory producer/consumer loop (ARM <-> RISC-V)
 
 A portable C++ example of cross-ISA communication through the named shared

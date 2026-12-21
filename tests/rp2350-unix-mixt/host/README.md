@@ -1,3 +1,9 @@
+---
+title: "Host-Linux portability gate"
+subtitle: "Existing host shim and test runner for apps, libraries, SHM and solvers"
+date: "21 December 2026"
+---
+
 # Host-Linux portability gate
 
 Every C/C++ app and library in this project must build and run on a hosted
