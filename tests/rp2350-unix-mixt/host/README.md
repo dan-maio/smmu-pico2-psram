@@ -1,10 +1,25 @@
 ---
 title: "Host-Linux portability gate"
-subtitle: "Existing host shim and test runner for apps, libraries, SHM and solvers"
+subtitle: "Host shim, compile rules and test runner for portable apps/libraries"
 date: "21 December 2026"
 ---
 
 # Host-Linux portability gate
+
+## What this folder contains
+
+This folder is the Linux portability layer for the UnixLite app/runtime sources: `unix_host.h` maps the small libunix syscall API onto ordinary POSIX/pthreads facilities, `run_host_tests.py` builds and drives every portable fixture, and the `Makefile` compiles the same C/C++ sources into host binaries, shared `.so` libraries and test artifacts under `build/host/`.
+The host shim is deliberately thin: VRAM becomes ordinary mmap memory, named SHM uses `shm_open`, atomics use GCC builtins, and flash data files are read from the current directory, so the algorithm and app-level checks can stay identical without pretending to emulate the RP2350 MMU or supervisors.
+
+## Why it exists
+
+Running portable fixtures on Linux catches compile errors, ABI mismatches, library-linking logic and algorithmic regressions in seconds, before spending minutes flashing and driving UART scripts on a board.
+The gate also enforces the project rule that every app and library must remain host-buildable: UnixLite-only headers/macros are guarded with `#ifndef __linux__`, and target-only features either have a documented shim or remain board-only fixtures such as `paged/`.
+
+## How to use it
+
+Use `make -C tests/rp2350-unix-mixt/host` to build the host artifacts and `make -C tests/rp2350-unix-mixt/host test` to run the complete gate (currently 42 passed / 0 failed). Add new portable sources to the Makefile/runner, keep target and host check values identical, and document any board-only exception rather than silently weakening the host build.
+Host output lives under `build/host/{bin,lib,obj,run}`; clean it with the normal build-directory cleanup, and remember the host gate is a portability/logic test, not a substitute for the real board `mux.py`/`test-shell.py` suites.
 
 Every C/C++ app and library in this project must build and run on a hosted
 Linux machine as well as on the RP2350. The rule follows the portable pattern

@@ -1,10 +1,25 @@
 ---
 title: "C++ shared-memory producer/consumer loop (ARM <-> RISC-V)"
-subtitle: "Cross-ISA C++ SHM protocol example and tests with Linux host support"
+subtitle: "Cross-ISA C++ shared-memory producer/consumer example and tests"
 date: "21 December 2026"
 ---
 
 # C++ shared-memory producer/consumer loop (ARM <-> RISC-V)
+
+## What this folder contains
+
+This folder contains the cross-ISA SHM example: `prod.cpp` implements the producer, `cons.cpp` the consumer, and `shm_cpp.h` defines the shared request/reply layout plus portable platform glue. Both sides are built as built-in ELF apps for the board and as Linux host binaries by the host gate, so the same protocol source runs on both targets.
+The shared layout is small and explicit (sequence, request, reply and status fields in the `shmcpp` segment), which makes timing, timeout and clean-exit behavior easy to reason about across cores and ISAs.
+
+## Why it exists
+
+It demonstrates a realistic cross-ISA IPC pattern on top of named shared memory: an ARM producer and RISC-V consumer exchange numbered requests, test timeout replies and terminate cleanly when either side sends `'x'` or receives a kill signal.
+Keeping the example host-buildable lets developers iterate on protocol/edge cases quickly while the board run verifies that the real SMMU shared-memory window, scheduler and mux terminal input behave the same way on both roots.
+
+## How to use it
+
+On the board, build/seed the two apps and run `spawn shm_cpp_prod-arm.elf shm_cpp_cons-riscv.elf` from the `--mux` shell; pressing `x` in either window should terminate both, and `shm rm shmcpp` cleans up a manually killed run. The self-test and `test-shell.py` also exercise the success, short-timeout and `'x'` paths.
+On Linux, run `make -C tests/rp2350-unix-mixt/host` and start `build/host/bin/shm_cpp_cons_riscv` plus `build/host/bin/shm_cpp_prod_arm` (optionally passing a timeout in milliseconds); type `x` on a real terminal to stop. After protocol changes, update both board scripts expectations and host tests together.
 
 A portable C++ example of cross-ISA communication through the named shared
 memory segment `shmcpp`:
