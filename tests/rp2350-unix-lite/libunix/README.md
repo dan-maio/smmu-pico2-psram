@@ -26,7 +26,7 @@ The current implementation files in this folder are `Makefile`, `crt0.c`, `stdio
 Apps are relocatable ELF files with no kernel and no libc. `libunix` gives
 them a familiar C environment while keeping the ABI small enough for both
 ISAs and guests. The `.unix_needs` metadata also lets an app request stack,
-heap, thread-stack, paged/overlay and in-SRAM behavior at link time. Apps are freestanding relocatable ELFs, so a small stable runtime is much cheaper and more predictable than pulling all of newlib into every app; host shims and target builds can share the same app source when the API stays thin.
+heap and thread-stack sizes at link time. Apps are freestanding relocatable ELFs, so a small stable runtime is much cheaper and more predictable than pulling all of newlib into every app; host shims and target builds can share the same app source when the API stays thin.
 
 A single source tree must produce both root ISAs, guest execution on the other core, and portable host checks. Clear ownership of ABI headers, runtime files and test scripts prevents drift between compilers, supervisors and kernels; deterministic fixtures and scripts make failures reproducible on hardware.
 

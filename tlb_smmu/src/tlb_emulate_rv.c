@@ -112,29 +112,11 @@ rv_mem_op_l (uint32_t va, unsigned size, bool write, uint32_t* val)
   return tlb_access_l (va, size, write, val);
 }
 
-/* Weak default: no code-VMEM arena in this build. */
-__attribute__ ((weak)) int
-tlb_code_fault_rv (uintptr_t pc, uint64_t mcause)
-{
-  (void)pc;
-  (void)mcause;
-  return 0;
-}
-
 /* Main RISC-V exception hook called by micro-os-plus-iii-riscv/src/trap.cpp. */
 bool
 riscv_trap_exception_hook (void* frame_void, uint64_t mcause, uint64_t mtval)
 {
   (void)mtval;
-  /* Code-VMEM trap-stub pages raise mcause 2 (illegal instruction; 0x0000
-   * stub) or 3 (breakpoint).  Let the OS code manager install the page at
-   * the same mepc first; returning true retries that same instruction. */
-  if ((mcause == 2ull || mcause == 3ull) && frame_void != NULL)
-    {
-      const uint32_t mepc = *((const uint32_t*)frame_void); /* frame[0] */
-      if (tlb_code_fault_rv ((uintptr_t)mepc, mcause) != 0)
-        return true;
-    }
   if (!tlb_g.ready || (mcause != 5ull && mcause != 7ull))
     return false;
 

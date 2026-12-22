@@ -23,7 +23,7 @@ The OS exports a controlled µOS++ API surface to native apps. This fixture
 verifies the export table, ABI and runtime behavior (including locks and
 thread cleanup) independently from the kernel's internal tests. Native apps are expected to use a controlled subset of µOS++ safely; this test verifies the export table and runtime behavior, including cleanup and process identity, without touching kernel internals.
 
-Isolated app fixtures let loader, runtime, MMU/swap, SMP and code-VMEM features be tested without making the kernel test code huge. Deterministic workloads and generated large fixtures cover both ordinary and edge-case sizes while keeping the test markers stable for automation and documentation.
+Isolated app fixtures let loader, runtime, MMU/swap and SMP features be tested without making the kernel test code huge. Deterministic workloads and generated large fixtures cover both ordinary and edge-case sizes while keeping the test markers stable for automation and documentation.
 
 ## How to use it
 

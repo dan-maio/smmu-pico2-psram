@@ -1,6 +1,6 @@
 ---
 name: build-test
-description: Builds the cortex-m33-pico2 project (both RP2350 roots, ARM and RISC-V, plus the apps and libraries) and runs every test that needs no board (code-VMEM host test, host app/library tests), then reports the results. Use after a code change, before a commit, or when asked to "build and test". It never flashes or touches the board.
+description: Builds the cortex-m33-pico2 project (both RP2350 roots, ARM and RISC-V, plus the apps and libraries) and runs every test that needs no board (host app/library tests), then reports the results. Use after a code change, before a commit, or when asked to "build and test". It never flashes or touches the board.
 tools: Bash, Read, Grep, Glob
 ---
 
@@ -36,12 +36,11 @@ root.
    `.text/.data/.bss` sizes printed by the build.
 3. Apps and libraries (as `shell.sh --all` builds them):
    ```sh
-   for d in calc oper tpc tpc-split cppdemo cppeh uosapi fmap insram big libs; do
+   for d in calc oper tpc tpc-split cppdemo cppeh uosapi fmap big libs bigcpp; do
      make -s -C tests/rp2350-unix-mixt/$d || echo "FAILED: $d"; done
    ```
 4. Host tests:
    ```sh
-   make -C tests/code-vmem test
    make -C tests/rp2350-unix-mixt/host test
    ```
 5. `git status --short`: list anything tracked that the build changed
@@ -55,7 +54,6 @@ Short, plain, one line per step:
 ARM root     : OK (text/data/bss ...) | FAILED: <first error>
 RISC-V root  : ...
 Apps/libs    : OK | FAILED: <dirs>
-code-vmem    : N checks, F failed
 host tests   : P passed, F failed
 tree         : clean | changed: <files>
 ```

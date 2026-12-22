@@ -34,7 +34,7 @@ The current implementation files in this folder are `board-rp2350-arm.cmake`, `b
 
 The kernel, apps and supervisors must be reproducible from one source without
 hand-editing addresses or duplicating flag lists. All board-specific numbers
-(SRAM arena, code arena, process slots, flash/app-store layout, default
+(SRAM arena, process slots, flash/app-store layout, default
 stacks and heaps) live in the JSON profiles; CMake checks them early and
 generates headers so C/C++ code never hard-codes a second copy. Centralising validation here prevents arithmetic or alignment mistakes in SRAM/PSRAM/flash partitions from becoming hard-to-debug runtime failures, and makes the Pico 2, WeAct and PSRAM profiles differ only by data rather than parallel build scripts.
 

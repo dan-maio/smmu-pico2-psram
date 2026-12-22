@@ -11,7 +11,7 @@ date: "21 December 2026"
 
 - `guest_bridge.h` — the single-source mailbox definition shared by the root
   kernel and both guest supervisors: supervisor base/entry/stack addresses,
-  RPC operation codes (`puts`, `mmap`, `code fault`, `overlay load`,
+  RPC operation codes (`puts`, `mmap`,
   `heap grow`, etc.), task state and layout checks.
 - `arm_sup_exports.h` / `rv_sup_exports.h` — ordered symbol-export lists used
   by `arm_exports.c`/`rv_exports.c` and the root loader when linking guest

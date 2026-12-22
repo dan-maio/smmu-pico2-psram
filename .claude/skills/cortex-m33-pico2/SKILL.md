@@ -19,7 +19,8 @@ One repository, one project tree at the root. Each development stage is a
 | `micro-os-tlb-smmu-elf-opt-dyn` | dynamic memory: one SRAM arena for pool + TLB frames, learned sizes, frame checks |
 | `micro-os-tlb-smmu-elf-opt-dyn-share` | fixed-VA libraries shared by every app slot |
 | `micro-os-tlb-smmu-elf-opt-dyn-share-stream_reloc` | SCL streamed relocation (link from the card straight to flash) |
-| `micro-os-tlb-smmu-code-reloc-dyn` | code paging (code-VMEM arena, overlays) |
+| `micro-os-tlb-smmu-code-reloc-dyn` | code paging (code-VMEM arena, overlays): removed again in `big-code-banks` |
+| `big-code-banks` | code and libraries only in flash, linked from the SD card at `exec`; big data in VMEM; `bigcpp` test |
 | `main` | the latest stage (same as the last branch) |
 
 New work: branch from `main` (or the stage it belongs to). Tags mark board-
@@ -32,13 +33,12 @@ user just asked for it.
 ## Layout
 
 - `tlb_smmu/` — the software MMU library (Soft-TLB, VMAs, swap tiers,
-  MPU/PMP trap + instruction emulation, ports, `code_vmem.c`).
+  MPU/PMP trap + instruction emulation, ports).
 - `tests/rp2350-unix-lite/main.cpp` — the OS kernel/shell/loader/self-test
   (very large; search, don't read whole).
 - `tests/rp2350-unix-mixt/` — apps, libraries (`libs/`), guest supervisors
   (`arm_sup/`, `rv_sup` is in unix-lite), board test scripts (`mux.py`,
   `test-shell.py`), host tests (`host/`).
-- `tests/code-vmem/` — host test of the code-VMEM core.
 - `os_config.json` → `gen/os_config.h` (memory map and limits; checked in
   `cmake/os-config.cmake`).
 - `patches/` — local patches applied to the dependencies by
@@ -62,14 +62,13 @@ data to PSRAM or into existing buffers over new static arrays.
 All apps, as `shell.sh --all` builds them (without flashing):
 
 ```sh
-for d in calc oper tpc tpc-split cppdemo cppeh uosapi fmap insram big libs; do
+for d in calc oper tpc tpc-split cppdemo cppeh uosapi fmap big libs bigcpp; do
   make -s -C tests/rp2350-unix-mixt/$d; done
 ```
 
 ## Host tests (no board)
 
 ```sh
-make -C tests/code-vmem test                 # code-VMEM core
 make -C tests/rp2350-unix-mixt/host test     # apps/libraries on Linux
 ```
 

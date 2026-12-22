@@ -45,33 +45,13 @@ extern "C" {
 typedef struct unix_needs
 {
   uint32_t magic;        /* UNIX_NEEDS_MAGIC */
-  uint32_t version;      /* UNIX_NEEDS_VERSION (1: no overlay_pages field) */
+  uint32_t version;      /* UNIX_NEEDS_VERSION */
   uint32_t stack;        /* main-thread stack (at most 64 KB) */
   uint32_t heap;         /* initial malloc / new heap (both ISAs; guests grow via RV_RPC_HEAP_GROW) */
   uint32_t thread_stack; /* second-thread stack, taken at thread_create (at most 64 KB) */
-  uint32_t flags;        /* UNIX_CODE_IN_SRAM / UNIX_CODE_PAGED / UNIX_CODE_OVERLAY */
-  uint32_t overlay_pages; /* UNIX_CODE_PAGED: reserved Level-2A overlay window pages */
+  uint32_t flags;        /* 0 (code always runs from flash) */
+  uint32_t reserved;     /* version 2: 0 */
 } unix_needs_t;
-/* flags: load the whole app (code too) into its SRAM pool block, never
- * into the PSRAM app area or the flash code cache (SRAM speed; no
- * libraries, which need the app area). */
-#define UNIX_CODE_IN_SRAM (1u << 0)
-
-/* Opt-in demand-paged native or guest app code: when code_arena_kb > 0 the
- * app's executable .text pages are linked for an arena span, kept in a
- * Flash app-store backing extent (or an SRAM arena block on the no-PSRAM
- * port), and loaded on first instruction fetch via the trap-stub page path.
- * Read-only sections stay resident in their arena pages; the app must have
- * no .lib imports. Requires a linker layout with .text page-separated from
- * .rodata (see tests/rp2350-unix-mixt/paged/). Guests fault through
- * RV_RPC_CODE_FAULT and may reserve a trailing overlay window. */
-#define UNIX_CODE_PAGED (1u << 1)
-
-/* Level-2A explicit overlay image (loaded with sys->overlay_load(name), not
- * exec'd directly): self-contained page-separated code/rodata linked for
- * the parent paged app's reserved overlay window; no writable data or .lib
- * imports. The parent must reserve pages with .overlay_pages. */
-#define UNIX_CODE_OVERLAY (1u << 2)
 
 struct unix_api;
 typedef int (*upic_thread_fn) (const struct unix_api* sys, uint32_t arg);
@@ -122,10 +102,6 @@ typedef struct unix_api
   /* A private writable VRAM view (copy-on-write: a written page goes to
    * swap like any other; the file in flash never changes). */
   void*       (*flash_mmap_rw) (const char* name, uint32_t* size);
-  /* Explicit overlay: load an overlay ELF (UNIX_CODE_OVERLAY) into this
-   * paged app's reserved overlay window, replacing any previous overlay,
-   * and return its entry point (or NULL on error). */
-  void*       (*overlay_load) (const char* name);
 } unix_api_t;
 
 typedef int (*upic_entry_fn) (const unix_api_t* sys, uint32_t arg);

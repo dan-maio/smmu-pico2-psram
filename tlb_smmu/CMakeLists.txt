@@ -14,7 +14,6 @@ target_sources (
   INTERFACE "src/tlb_core.c"
             "src/tlb_vma.c"
             "src/tlb_shm.c"
-            "code_vmem.c" # outside src/: stays Flash XIP, not copied to SRAM
             "src/backends/backend_memory.c"
             "src/backends/backend_tiered.c"
             "src/ports/flash_rp2350.cpp"

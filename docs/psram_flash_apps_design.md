@@ -20,7 +20,7 @@ The choices (decided):
    writes it there; every later `exec` runs it straight from flash, with no
    loading, across reboots. Flash is written only when an app is new or
    changed: a rare event.
-2. **PSRAM stays the swap tier** (with `code_arena_kb = 0` (arena off): 6.5 MiB nominal since the libraries, option A: 1–1.5 MB holds their data windows, 1,656 usable slots after the top bitmap; 5.5 MiB nominal on the ARM root since the apps' heap area, Section 9, 1,400 usable slots; a nonzero `code_arena_kb` inserts an executable arena, reserved 4 KB PSRAM staging slot and 16-byte-per-page metadata before swap and reduces it; active page-in staging is a 4 KB SRAM buffer). Only the free 512 KB
+2. **PSRAM stays the swap tier** (6.5 MiB nominal since the libraries, option A: 1–1.5 MB holds their data windows, 1,656 usable slots after the top bitmap; 5.5 MiB nominal on the ARM root since the apps' heap area, Section 9, 1,400 usable slots). Only the free 512 KB
    below it is used: a small code area for an app while it is not (yet) in
    flash, and the globals of the apps whose code is in flash.
 3. **Flash in the VRAM machinery:** a data file kept in flash can be mapped
@@ -39,13 +39,13 @@ itself (no probe needed), and Section 12 the questions that were open.
 | Fact | Where |
 |---|---|
 | Both roots run the kernel from flash (XIP): `main` and `proc_spawn` are at `0x1000xxxx`; hot `libtlb_smmu` code, `.psram_ram` and the SRAM flash writer are copied to SRAM. (Earlier revisions said the ARM root runs from SRAM: only true of that hot code.) | `unix.ld`, `unix_rv.ld`; `nm` of both builds |
-| The kernel image takes about 2.11 MB of flash on the ARM root (`0x10000000`–`0x1021d97c` for the arena-off 92-file `--all` baseline, 58 apps + 34 libraries and the µOS++ export table; 2.18 MB on the RISC-V root, ending at `0x1022ff20`). With the four paged fixtures seeded the image ends are `0x10260740` / `0x10272cf0` at arena off and `0x10264ec4` / `0x10277c30` with `code_arena_kb = 512`; with all ten paged/overlay fixtures at `code_arena_kb = 512` (102 seeded files) they end at `0x1028a784` / `0x1029dc70`. OpenOCD's `program` erases only the sectors it writes, so flash above the image survives a reflash. | `objdump -h`; `shell.sh` (`program $ELF verify`) |
-| PSRAM (8 MB, QMI chip select 1) is mapped at `0x11000000` (cached) and `0x15000000` (uncached). Used today: 0–512 KB the L2 page tables (cached alias), 1–1.5 MB the library data windows (`docs/libraries.md`), on the ARM root 1.5–2.5 MB the apps' heap area, then the swap tier to 8 MB (nominal 5.5 MiB on ARM / 6.5 MiB on RISC-V; 1,400 / 1,656 usable 4 KB slots after the top 32 KiB bitmap, uncached alias, DMA; it was 1–8 MB, 7 MB, before the libraries). These sizes are with `code_arena_kb = 0` (arena off); a nonzero `code_arena_kb` inserts the executable arena plus a reserved 4 KB PSRAM staging slot and 16 B/page `code_page_t` metadata after the heap/library area, shifting `TLB_PSRAM_SWAP_OFF` and reducing nominal swap (active page-in staging is a 4 KB SRAM buffer). 512 KB–1 MB is the app area, which `sdbench` borrows a 64 KB block of. | `tlb_smmu/src/ports/rp2350_uos_smp.cpp`, `cmake/os-config.cmake` |
+| The kernel image takes about 2.33 MB of flash on the ARM root (`0x10000000`–`0x10254d80` for the 108-file `--all` image of 22 December 2026, 60 apps + 48 libraries and the µOS++ export table; 2.40 MB on the RISC-V root, ending at `0x10266850`). OpenOCD's `program` erases only the sectors it writes, so flash above the image survives a reflash. | `objdump -h`; `shell.sh` (`program $ELF verify`) |
+| PSRAM (8 MB, QMI chip select 1) is mapped at `0x11000000` (cached) and `0x15000000` (uncached). Used today: 0–512 KB the L2 page tables (cached alias), 1–1.5 MB the library data windows (`docs/libraries.md`), on the ARM root 1.5–2.5 MB the apps' heap area, then the swap tier to 8 MB (nominal 5.5 MiB on ARM / 6.5 MiB on RISC-V; 1,400 / 1,656 usable 4 KB slots after the top 32 KiB bitmap, uncached alias, DMA; it was 1–8 MB, 7 MB, before the libraries). 512 KB–1 MB is the app area, which `sdbench` borrows a 64 KB block of. | `tlb_smmu/src/ports/rp2350_uos_smp.cpp`, `cmake/os-config.cmake` |
 | Apps run privileged (ARM: MPU with `PRIVDEFENA`; RISC-V: M-mode, PMP entry 1 is RWX for all memory). Code may run from PSRAM or flash without protection changes. | `tlb_mpu.c`, `tlb_pmp_rv.c` |
 | VRAM (`0x60000000`) is emulated: every load / store traps (about 2 µs). It can hold data but never code. | `tlb_emulate.c`, `tlb_emulate_rv.c` |
 | `libtlb_smmu` already maps a direct ROM / flash pointer into VRAM (`TLB_MAP_DIRECT`, `TLB_SRC_DIRECT`): a fault copies the 4 KB page from the source into a frame; a clean page is dropped on eviction (only dirty pages are written back); a write to a private mapping is copy-on-write. | `posix.h`, `tlb_vma.c`, `tlb_core.c` (fill, `evict`) |
 | At the time of this design, no flash-write code existed in the project; the SRAM flash writer is now implemented (§9, steps 3–5). | `grep` |
-| `max_procs` = 0 now (optional cap; OS-decided dynamic admission up to `MAX_PROC_SLOTS = 16`, pool-allocated descriptors) and `guest_max_tasks` = 6 (dynamic guest task allocation independent of slots) (`os_config.json`; `MAX_PROCS`, `RV_MAX_TASKS`; mailbox at `0x2007F000`, 1 KB: 72 B + 80 B per task), 8 terminal channels, 16 address spaces (`TLB_MAX_SPACES`). See `code-vmem-smmu.md` §3.1.3.1/§11. | `os_config.json`, `main.cpp`, `guest_bridge.h`, `rv_bridge.h`, `tlb_smmu.h` |
+| `max_procs` = 0 now (optional cap; OS-decided dynamic admission up to `MAX_PROC_SLOTS = 16`, pool-allocated descriptors) and `guest_max_tasks` = 6 (dynamic guest task allocation independent of slots) (`os_config.json`; `MAX_PROCS`, `RV_MAX_TASKS`; mailbox at `0x2007F000`, 1 KB: 72 B + 80 B per task), 8 terminal channels, 16 address spaces (`TLB_MAX_SPACES`). | `os_config.json`, `main.cpp`, `guest_bridge.h`, `rv_bridge.h`, `tlb_smmu.h` |
 | A process's threads take their stacks from the slot (`th_stack_address`); a guest's stack top is passed in its task slot. Any address works. | `main.cpp` |
 
 ## 2.1 Flash and PSRAM at the same time
@@ -147,18 +147,18 @@ or PSRAM are no problem.
     kept as long as the app stays in the cache.
 
   *As implemented: two allocators, a fixed split: the first 256 KB for
-  fallback RAM-loaded code and temporary streaming buffers, the last
+  temporary streaming buffers, the last
   256 KB (`Cache Data`) for the cached apps' globals. Cached apps no
   longer copy their code or whole file into this first part; SCL patch
   0007 streams code from the FAT `byte_source` straight to the flash
   extent.*
 - Accessed through the **cached** alias only, so both cores see the same
   bytes; the swap DMA uses the uncached alias of other addresses.
-- **Fallback path:** the file is read into the top of the largest free
-  block (without PSRAM, into the SRAM pool's largest free block). The
-  normal cache path opens it as a FAT `byte_source` and streams relocation
-  directly to flash; an app's libraries use their flash XIP copies
-  (`libraries.md`).
+- **Code only in flash (22 December 2026):** `exec` opens the app as a FAT
+  `byte_source` and streams relocation directly to flash; an app's
+  libraries use their flash XIP copies (`libraries.md`). The RAM loader
+  (code in this area or in the SRAM pool) is gone: an app that cannot be
+  placed in flash is refused (`docs/big_code_and_data.md`).
 
 ## 4.3 Speed
 
@@ -166,88 +166,9 @@ Code in flash or PSRAM is fetched through the 16 KB XIP cache, which it
 shares with the kernel's code (flash) and the page tables (PSRAM). A loop
 that fits in the cache runs at full speed; code that does not waits for the
 QSPI bus. The globals of an app in the flash cache are in PSRAM, behind the
-same cache; its stack and heap are in SRAM. To be measured (Section 11):
-MAT-ARM, CPPEH and the self-test, with code in SRAM, PSRAM and flash. An app
-that needs SRAM speed could ask for it (`UNIX_CODE_IN_SRAM`, Section 5.2): it
-would then be loaded entirely into the pool, as today, and never cached.
-*Implemented: `UNIX_APP_NEEDS (.flags = UNIX_CODE_IN_SRAM)`; such an app
-has no libraries (they need the app area).*
-
-## 4.4 Code-VMEM paged apps and overlays
-
-The code-treatment layer extends the app store and PSRAM layout described
-above without replacing the normal Flash code cache. A normal app still
-streams into one `FK_APP` extent and executes XIP; `UNIX_CODE_IN_SRAM`
-remains the whole-app SRAM block. A paged app (`UNIX_CODE_PAGED`) is a
-single-module, page-separated native or guest app whose code is linked into
-a persistent `FK_APP` extent in the same app store, but with the
-`flash_obj_hdr` marked `paged = 1` and additional metadata:
-
-- `code_off` points at the linked page images (4 KB-page aligned images
-  placed for a fixed `code_base` inside the executable arena);
-- `data_off`/initial globals are copied into a persistent PSRAM `Cache
-  Data` block (`data_blk`/`data_bytes_mem`), exactly like other cached apps;
-- `page_crc_off`/`page_crc_count` hold a persistent **per-page CRC-32
-  manifest** (`page_crc_count = span_pages`), verified on every Flash
-  page-in and by `flash check`;
-- `code_base`, `rx_pages`, `span_pages`, `overlay_pages` and needs describe
-  the arena span and fixed/RX page layout. `cache_lookup()`/`cache_current()`
-  skip paged entries for normal app loading; `flash_check()` validates all
-  paged bounds and every page CRC. Stale paged entries from another
-  build/root/layout are dropped at boot before validation.
-
-The first `exec` of a paged app stream-links it directly from the FAT
-`byte_source` with SCL patch 0007 (same `measure_split_set_no_init()` /
-`load_split_set_stream_no_init()` path as cached apps), allocates its
-persistent extent and `Cache Data` globals block, and reserves a contiguous
-span in the PSRAM executable code arena. Later runs reuse the entry and
-fixed `code_base` span via `code_vmem_alloc_span_at_isa()` (or allocate a
-new span/extent if the span is busy). On page-in, the OS validates the
-page's CRC manifest, copies the page from the XIP view through the 4 KB SRAM
-`s_code_stage` into the cached PSRAM arena (clean/invalidate + barriers),
-verifies the installed bytes, and marks the page resident; the FPU/CPU then
-executes it normally from cached PSRAM. Fixed `.rodata`/`.unix_needs`/exidx
-pages stay resident and pinned; RX pages start as trap stubs and can be
-reclaimed back to stubs under `code limit N` LRU pressure and refilled on
-the next fetch. Exit/kill frees the live arena span/backing token/
-descriptors while the persistent Flash entry and `Cache Data` block remain
-cached for later runs. `code_arena_kb = 0` disables the runtime; the old
-PSRAM-backed `paged_load()` remains the fallback when the Flash cache is
-unavailable.
-
-Overlays use the same store machinery per image: the base paged app reserves
-trailing window pages with ABI v2 `.overlay_pages`; each `UNIX_CODE_OVERLAY`
-image is a self-contained read-only page-separated ELF (no writable data,
-no `.lib` imports) looked up or stream-linked by `sys_overlay_load()` (guest
-RPC `RV_RPC_OVERLAY_LOAD = 31`) into its **own** `FK_APP` extent marked
-`overlay = 1` with the same per-page CRC manifest and `code_base` equal to
-the parent's window address. `code_vmem_remap_pages()` replaces the window
-with stubs/new backing, fixed overlay pages are installed/pinned, and its
-entry (`overlay_entry`, fallback `app_entry`) is returned. Switching
-releases the old overlay backing token; old pointers become invalid;
-reloading the active overlay returns the same entry without relinking or
-duplicate directory entries; overlay loads and shell Flash-store mutations
-are serialized; active extents are protected from eviction. A guest overlay
-load that needs a Flash write parks in its supervisor wait loop on
-`sup_halt_req` while Core 0 handles the XIP-off write. The overlay family
-`paged-overlay-{arm,riscv}` + `paged-ovl-{a,b}-{arm,riscv}` runs A→B→A with
-cached reload and prints `PAGED OVERLAY OK`.
-
-Memory/storage accounting: the paged code arena (current `code_arena_kb =
-512` = 128 pages, plus `CODE_ARENA_META_KB = 8 KB` rounded for a reserved
-4 KB PSRAM staging slot + 16 B/page `code_page_t` descriptors) is inserted
-after the library windows and ARM heap area and before the PSRAM swap tier,
-shifting `TLB_PSRAM_SWAP_OFF` and reducing nominal swap from 5.5/6.5 MB to
-5.0/6.0 MB. Active page-in staging is the separate 4 KB SRAM `s_code_stage`,
-which reduces the shared SRAM arena by 4 KB (384/340 KB, 96/85 frames at
-current configuration; 388/344 KB, 97/86 frames arena off). Paged/overlay
-entries share the 12 MB app store and 255-entry directory with ordinary
-apps/libraries and are reused across reboots of the same build; `flash
-check`, `codetest`, `code info|stats|limit|evict|reset` and `free` expose
-their state. The reserved 4 KB PSRAM staging slot is currently unused;
-general arbitrary-layout SCL paging, `.lib` modules in paged apps, PSRAM/SD
-code backing tiers and dynamic reclamation remain future work
-(`code-vmem-smmu.md` §11).
+same cache; its stack and heap are in SRAM. Code runs only from flash: the
+earlier `UNIX_CODE_IN_SRAM` option (code in the pool) was removed with the
+RAM loader. Measured times: `docs/big_code_and_data.md`.
 
 # 5. Variable-size slots
 
@@ -292,7 +213,7 @@ UNIX_APP_NEEDS (.stack = 8192, .heap = 32768, .thread_stack = 4096);
   own, `.unix_needs` (the loader reads it from the file, like the symbol
   table; the compiler marks the section allocated, so its 24 bytes are
   also placed, unused). Fields: a magic and version, `stack`, `heap`,
-  `thread_stack`, and flags (`UNIX_CODE_IN_SRAM`, or 0).
+  `thread_stack`, and flags (0; the earlier `UNIX_CODE_IN_SRAM` was removed: code runs only from flash).
 - **Defaults** (Section 12): main stack 16 KB (what every app has today),
   heap 8 KB, second-thread stack 4 KB.
 - The loader rounds each value up to 32 bytes and caps it (e.g. 64 KB for a
@@ -309,8 +230,7 @@ takes about 24 KB from the pool (16 KB stack, 8 KB heap), so the 260 KB ARM
 pool (216 KB RISC-V) holds many processes (admission is OS-decided at run
 time up to `MAX_PROC_SLOTS = 16`; the `--all` self-test spawns 12
 concurrent apps on both roots, each descriptor coming from the pool), with
-room left; an app that needs 100 KB of heap can have it, alone. See
-`code-vmem-smmu.md` §3.1.3.1.
+room left; an app that needs 100 KB of heap can have it, alone.
 
 # 6. Flash
 
@@ -366,13 +286,13 @@ masked); the QSPI pads, CS0's timing and CS1's registers are kept.*
    block (using a temporary block for large fixed-VA data); write the
    directory entry last; then run it as on a hit. A changed file has
    another key: its old entry is dropped and its extent reused.
-4. **Not cached, loaded instead** (code into the PSRAM app area, globals in
-   the pool):
-   - when the same app is already running from the cache (its globals block
-     is single: one instance at a time from flash);
-   - when the store has no room even after dropping old entries that are
-     not running;
-   - when the app asks for SRAM (`UNIX_CODE_IN_SRAM`).
+4. **Already running:** a copy in flash is linked for its own globals
+   block, so a second instance of a running app is a miss: it gets a copy
+   of its own (3). Copies that are not running are dropped, oldest first,
+   when the store needs room.
+5. **No room even after dropping the copies that are not running:** `exec`
+   refuses the app and says why. Code never runs from RAM (22 December
+   2026: the RAM loader and `UNIX_CODE_IN_SRAM` were removed).
 
 **Cost of a miss:** for 20 KB of code, about 5 sector erases and 80 page
 programs: about 0.3 s more on that one `exec` (typical times; the chip's
@@ -480,12 +400,15 @@ stale or not, free space); `flash rm NAME`; `flash clear`.
 | libunix | `UNIX_APP_NEEDS`, `unix_needs_t`; `sys_flash_map`, `sys_flash_mmap` |
 | `unix_abi.h` | the two calls appended; `unix_needs_t` |
 | `os_config.json` | `max_procs` 0 (dynamic, `MAX_PROC_SLOTS = 16`) and `guest_max_tasks` 6 (1..11, decoupled from `max_procs`) |
-| `os_config.json` | `code_arena_kb` current `512` (`0` disables) (executable arena after the heap/library area; derived `CODE_ARENA_*`, shifts `TLB_PSRAM_SWAP_OFF` and generated `PSRAM_SWAP_MB_STR`; `code-vmem-smmu.md` §11) |
 | `rv_sup`, `arm_sup` | park on `sup_halt_req` (for `flash_op`) |
-| `os_config.json` | done: every size is a key there (`sram_pool_kb_arm`, `sram_pool_kb_riscv`, `default_heap_kb`, `app_store_mb`, `app_area_kb`, ..., including `code_arena_kb`, current `512`, `0` disables), `gen/os_config.h` at configure time; `app_image_kb` went at step 2 |
+| `os_config.json` | done: every size is a key there (`sram_pool_kb_arm`, `sram_pool_kb_riscv`, `default_heap_kb`, `app_store_mb`, `app_area_kb`, ...), `gen/os_config.h` at configure time; `app_image_kb` went at step 2 |
 | tests | self-test: a big app (file > 40 KB, code > 24 KB), 8 processes, a cache miss then a hit (and after a changed file), a stale entry, `sys_flash_map` / `sys_flash_mmap`; host stream test compares streamed and RAM output on ARM/RISC-V/exidx/huge fixtures; the mixt scripts (optional `huge` fixture >300 KB code) |
 
 # 9. Steps
+
+The step notes below are history. The RAM loader they describe (code in
+the PSRAM app area or the SRAM pool) was removed on 22 December 2026: code
+now runs only from flash (`big_code_and_data.md`).
 
 1. **SCL two arenas** and the PSRAM app area: fallback loaded apps' code in
    PSRAM (cached code later streams to flash via patch 0007), globals and
@@ -530,7 +453,7 @@ the board, and committed on its own.
   up to `MAX_PROC_SLOTS = 16` (`max_procs` 0 optional cap), descriptors come
   from the SRAM pool, `guest_max_tasks` 6 (mailbox 552 B) and guest tasks
   are decoupled from process slots; the `--all` self-test spawns 12
-  concurrent apps on both roots (`code-vmem-smmu.md` §3.1.3.1/§11).
+  concurrent apps on both roots.
 - `os_config.json`: `app_image_kb` is gone; `default_stack_kb` 16,
   `thread_stack_kb` 4, `default_heap_kb` 8; the pool is per root,
   `sram_pool_kb_arm` 184 and `sram_pool_kb_riscv` 164 at step 2 (later
@@ -576,7 +499,8 @@ the board, and committed on its own.
   growing heap below, it no longer needs to).
 - Self-test: 6 `case` apps at once (3 native, 3 guests), then `kill all`
   and the pool empty again (4 checks); "zero leaked SRAM pool blocks" (1).
-  The record's `flags` field: `UNIX_CODE_IN_SRAM` (added after step 5).
+  The record's `flags` field (added after step 5) held `UNIX_CODE_IN_SRAM`,
+  removed on 22 December 2026 with the RAM loader.
 
 **After step 2: the heap grows, and overflows into PSRAM** (asked for
 after step 2; board, `--all`: ARM 148 pass, RISC-V 141 pass):
@@ -591,7 +515,7 @@ after step 2; board, `--all`: ARM 148 pass, RISC-V 141 pass):
 - Regions come from the SRAM pool first; when it has no room, from the
   **PSRAM heap area**: 1 MB (`psram_heap_kb`) at `0x11180000`, right after
   the library windows, taken from the swap tier, which now starts at
-  2.5 MB on the ARM root (5.5 MiB nominal, 1,400 usable 4 KB slots after the top bitmap). These sizes are with `code_arena_kb = 0` (arena off); a nonzero `code_arena_kb` inserts the executable arena, a reserved 4 KB PSRAM staging slot and 16-byte-per-page `code_page_t` metadata after the heap/library area (`CODE_ARENA_META_KB`), shifting `TLB_PSRAM_SWAP_OFF` and reducing nominal swap (active page-in staging is a 4 KB SRAM buffer). PSRAM is slower than SRAM
+  2.5 MB on the ARM root (5.5 MiB nominal, 1,400 usable 4 KB slots after the top bitmap). PSRAM is slower than SRAM
   (it shares the 16 KB XIP cache with code) but much faster than VRAM.
 - The 1 MB PSRAM heap area exists on the ARM root only; the RISC-V root
   keeps that MB as swap (6.5 MiB nominal, 1,656 usable slots). Both roots' native apps have growing heaps (RISC-V from the SRAM pool only, up
@@ -672,8 +596,7 @@ RISC-V 150 pass / 0 fail):
   FNV-1a hash of the OS's export tables (`g_lib_exports`, `g_app_exports`,
   the µOS++ wrappers and exports) and of the guest supervisor's binary. A
   library that changed (size or CRC) also makes a miss.
-- **The PSRAM app area is split**: the first 256 KB is fallback RAM code
-  and temporary streaming workspace (FAT cluster map, SCL chunk sink,
+- **The PSRAM app area is split**: the first 256 KB is temporary streaming workspace (FAT cluster map, SCL chunk sink,
   exidx scratch), the last 256 KB (`Cache Data` in `free`) holds cached
   apps' globals blocks. Cached app code streams into flash (patch 0007),
   so it is not limited by the first half. Each cached app has its block
@@ -687,8 +610,8 @@ RISC-V 150 pass / 0 fail):
   (workspace, 4 KB sink sector, SCL scratch, exidx entries, cluster map)
   are borrowed from PSRAM/SRAM; the shell prints `caching NAME in flash`.
   **Hit:** the initial globals are copied into the block, separate pool
-  blocks hold the heap and the main stack, and the app runs from flash. One instance
-  runs from flash at a time: a second one uses the PSRAM fallback.
+  blocks hold the heap and the main stack, and the app runs from flash. A
+  second instance of a running app gets its own copy in flash.
 - **Data files:** `flash put FILE [NAME]`, `flash rm`, `flash clear`, and
   `flash` lists the store. Apps (and guests, through two new RPCs):
   `sys_flash_map` gives the XIP address, `sys_flash_mmap` a private
@@ -715,18 +638,9 @@ RISC-V 150 pass / 0 fail):
   the same name (not running) in the same directory write as the new one,
   and frees their blocks. *Before, each changed file or kernel rebuild
   added an entry, until the 48-app limit turned the cache off.*
-- **A second instance** of an app that runs from flash is loaded the usual
-  way, and adds no entry.
-- **Paged and overlay entries:** `UNIX_CODE_PAGED` base apps and
-  `UNIX_CODE_OVERLAY` images also live in the app store as `FK_APP`
-  extents, distinguished by header fields `paged = 1`, `overlay = 1`
-  (overlays only), `overlay_pages` (base window) and `page_crc_off`/
-  `page_crc_count` per-page CRC manifests. Normal `cache_lookup()`/
-  `cache_current()` skip paged entries; paged/overlay loads use their own
-  layout/CRC validation and reuse entries by file key/ISA/build/window
-  address. `flash check` validates their bounds and every page CRC, and
-  stale build/root/layout entries are dropped at boot. See §4.4 for the
-  full code-VMEM lifecycle.
+- **A second instance** of an app that runs from flash gets its own entry
+  (a copy linked for its own globals block); idle copies are dropped,
+  oldest first, when the store needs room.
 - **The self-test** (`--all`) checks, after the writer: a hit for
   `calc-arm.elf` cached by an earlier boot of the same image (skipped on
   the first boot after a flash); a miss then a hit; a changed app file
@@ -736,23 +650,22 @@ RISC-V 150 pass / 0 fail):
 
 # 10. Limits that remain
 
-- An app runs from flash one instance at a time; a second instance is
-  loaded into PSRAM.
+- Code runs only from flash: an app (with its libraries) that does not
+  fit the store, even after the copies that are not running are dropped,
+  is refused. Each running instance of an app takes its own copy.
 - The first `exec` of a new or changed app is slower (the flash write);
   after a kernel rebuild every cached app is written again once.
 - Writing flash freezes the board for up to about 45 ms per sector (more for
   a slow erase); typed input during a cache fill can be lost.
-- Code in flash or PSRAM is slower than in SRAM when it does not fit in the
+- Code in flash is slower than in SRAM when it does not fit in the
   16 KB cache, which it shares with the kernel.
 - The SRAM pool still bounds the sum of all stacks (up to 324 KB on ARM,
   280 KB on RISC-V, taken from the TLB frames). Native heaps on both roots
   grow from the SRAM pool (up to 7 regions; ARM can also use the 1 MB PSRAM
   heap area). A guest's heap grows too: `rv_sup` / `arm_sup` ask Core 0 for
   up to 4 regions (`RV_RPC_HEAP_GROW`), taken the same way.
-- Code can never run from VRAM (the opt-in executable code arena is ordinary PSRAM, outside VRAM; `code-vmem-smmu.md` §11). Native apps remain privileged and can write their own physical SRAM/PSRAM; hardware W^X/per-app code isolation and a per-app MPU/PMP policy are not enforced yet.
-- **Paged/overlay limits:** paged apps are single-module with page-separated `.text`/`.rodata` (every function on a 4 KB boundary), no `.lib` imports, and the whole `span_pages + overlay_pages` must fit `CODE_ARENA_PAGES` (128 pages at current 512 KB arena); overlays are read-only self-contained code/rodata, old overlay pointers become invalid after switching, and only the Flash app-store extent is implemented as code backing (no PSRAM/SD code tiers yet). `code_arena_kb = 0` disables the runtime and restores non-paged paths; the reserved 4 KB PSRAM staging slot is unused and can be reclaimed. See §4.4 and `code-vmem-smmu.md` §11.
-- Dynamic process admission is implemented up to `MAX_PROC_SLOTS = 16` (pool descriptors, runtime library windows, decoupled guest tasks, optional `max_procs` cap default 0; `code-vmem-smmu.md` §3.1.3.1/§11).
-- The PSRAM swap sizes above are the arena-off baseline (`code_arena_kb = 0`); the current tree enables `code_arena_kb = 512` (5.0 MB ARM / 6.0 MB RISC-V swap), and enabling the code arena plus its metadata reduces the swap tier.
+- Code can never run from VRAM, SRAM or PSRAM: only from flash. Native apps remain privileged and can write their own physical SRAM/PSRAM; hardware W^X/per-app code isolation and a per-app MPU/PMP policy are not enforced yet.
+- Dynamic process admission is implemented up to `MAX_PROC_SLOTS = 16` (pool descriptors, runtime library windows, decoupled guest tasks, optional `max_procs` cap default 0).
 - The writer uses the standard 4 KB erase and 256 B program commands
   through the boot ROM, whatever the chip; its JEDEC id gives only its size.
 
@@ -787,13 +700,13 @@ image. Everything `flash_op` needs, the OS reads on the board itself:
 |---|---|
 | How code gets into flash | **decided:** automatic code cache at `exec` |
 | Flash in the VRAM machinery | **done:** VRAM views of data files in flash: read-only (`sys_flash_mmap`) and copy-on-write (`sys_flash_mmap_rw`) |
-| PSRAM | **decided:** swap tier kept at 7 MB, then 6.5 MB for the library windows (option A, done), then 5.5 MB on the ARM root for the apps' 1 MB heap area (done). The current tree enables `code_arena_kb = 512`, giving 5.0 MB ARM / 6.0 MB RISC-V swap; with `code_arena_kb = 0` (arena off) these remain the 5.5 / 6.5 MiB baseline sizes (1,400 / 1,656 usable 4 KB slots after the top 32 KiB bitmap). A nonzero code arena + reserved 4 KB PSRAM staging slot/16 B-per-page metadata is inserted before swap and reduces it (active page-in staging is a 4 KB SRAM buffer) |
+| PSRAM | **decided:** swap tier kept at 7 MB, then 6.5 MB for the library windows (option A, done), then 5.5 MB on the ARM root for the apps' 1 MB heap area (done). Swap: 5.5 / 6.5 MiB (1,400 / 1,656 usable 4 KB slots after the top 32 KiB bitmap) |
 | App store location and size | **done:** `0x10400000`, 12 MB, shared by all apps |
 | Directory | **decided:** 256 × 64 B slots per 16 KB copy including the superblock (255 usable entries for apps and data files) |
 | Default needs of an app | **decided:** main stack 16 KB, heap 8 KB, second-thread stack 4 KB |
-| Pool size | **decided history:** 184 KB on ARM, 164 KB on RISC-V, then 204 KB and 212 KB on 18 December 2026; current as-implemented form is the shared SRAM arena 388/344 KB (97/86 frames) with arena off, or 384/340 KB (96/85 frames) with current `code_arena_kb = 512`, and a pool up to 324/280 KB (`docs/dynamic_design.md` §10.5, `os_config.json` `sram_pool_kb_*`) |
-| Max processes | **implementation:** dynamic up to `MAX_PROC_SLOTS = 16` (`max_procs = 0` optional cap; pool-allocated descriptors, runtime library windows and dynamic guest tasks; `code-vmem-smmu.md` §3.1.3.1/§11) |
-| Code treatment | **implemented:** normal streamed Flash XIP cache; `UNIX_CODE_IN_SRAM` whole-app SRAM block; `UNIX_CODE_PAGED` 512 KB PSRAM executable arena backed by persistent Flash extents with per-page CRC-32 manifests, SRAM staging, LRU eviction/refill, cached `code_base` reuse and guest `RV_RPC_CODE_FAULT`; Level-2A overlays (`UNIX_CODE_OVERLAY`, `.overlay_pages`, `sys_overlay_load`, `RV_RPC_OVERLAY_LOAD`, `code_vmem_remap_pages`, A/B/A fixtures). Remaining: arbitrary-layout SCL paging, `.lib` modules in paged apps, PSRAM/SD code backings and privileged-app W^X (`code-vmem-smmu.md` §11) |
+| Pool size | **decided history:** 184 KB on ARM, 164 KB on RISC-V, then 204 KB and 212 KB on 18 December 2026; current as-implemented form is the shared SRAM arena 388/344 KB (97/86 frames) and a pool up to 324/280 KB (`docs/dynamic_design.md` §10.5, `os_config.json` `sram_pool_kb_*`) |
+| Max processes | **implementation:** dynamic up to `MAX_PROC_SLOTS = 16` (`max_procs = 0` optional cap; pool-allocated descriptors, runtime library windows and dynamic guest tasks) |
+| Code treatment | **implemented (22 December 2026):** code and libraries run only from flash (XIP): linked from the SD card into the app store at the first `exec`, one copy per running instance; no RAM loader, no code paging, no overlays (`docs/big_code_and_data.md`) |
 
 
 # Before step 2: libraries in flash, the µOS++ API, newlib (agreed design; the µOS++ API and stage A of the libraries are implemented)
@@ -1059,16 +972,9 @@ to `libtlb_smmu`'s ports as `TLB_PSRAM_SWAP_OFF` (`kPsramSwapOff` in
 PSRAM). The nominal size string `PSRAM_SWAP_MB_STR` is generated from
 `TLB_PSRAM_SWAP_OFF` (no longer hardcoded in `main.cpp`). Option A (done)
 moved the swap to 1.5 MB / 6.5 MB, and the apps' heap area to 2.5 MB /
-5.5 MB on the ARM root. With `code_arena_kb = 0` (arena off), the swap starts
-after `lib_area_kb + psram_heap_kb` on the ARM root (after `lib_area_kb` on
-RISC-V). If `code_arena_kb > 0`, the executable code arena, a reserved 4 KB PSRAM staging
-block and the 16-byte-per-page `code_page_t` metadata block
-(`CODE_ARENA_META_KB`) are inserted after the heap/library area, shifting
-`TLB_PSRAM_SWAP_OFF` and reducing nominal swap. CMake derives
-`CODE_ARENA_BASE`, `CODE_ARENA_PAGES`, `CODE_ARENA_META_KB`,
-`CODE_ARENA_STAGING_BASE` and `CODE_ARENA_DESC_BASE`, and validates
-`lib_area_kb + psram_heap_kb + code_arena_kb + CODE_ARENA_META_KB <= 4096`
-(also a multiple of 4, 0–4096, and at most 65535 pages).
+5.5 MB on the ARM root. The swap starts after `lib_area_kb + psram_heap_kb`
+on the ARM root (after `lib_area_kb` on RISC-V); CMake validates
+`lib_area_kb + psram_heap_kb <= 4096`.
 
 ### Flash (16 MB at `0x10000000`, XIP through the 16 KB cache)
 
@@ -1085,21 +991,10 @@ Code never runs from VRAM.
 
 - `os_config.json`: `lib_window_kb` (64), the window base; the swap tier
   follows (option A, agreed and done: swap 7 MB became 6.5 MB;
-  `os_config.json` `lib_area_kb`, `psram_heap_kb`, and opt-in
-  `code_arena_kb` current 512 (0 disables) with derived `CODE_ARENA_*` /
-  `CODE_ARENA_META_KB`; `TLB_PSRAM_SWAP_OFF` and `PSRAM_SWAP_MB_STR` are
+  `os_config.json` `lib_area_kb`, `psram_heap_kb`; `TLB_PSRAM_SWAP_OFF` and `PSRAM_SWAP_MB_STR` are
   generated by `cmake/os-config.cmake`).
-- Code-VMEM-SMMU: optional executable code arena, runtime hooks and the
-  `UNIX_CODE_PAGED` native/guest path (`tests/rp2350-unix-mixt/paged/`:
-  page-separated `paged.c` and normal libunix `paged_main.c`, Flash-backed
-  persistent pages with per-page CRC manifests, SRAM staging, LRU
-  eviction/refill, guest `RV_RPC_CODE_FAULT` forwarding and PSRAM `Cache
-  Data` globals, cached `code_base` reuse) are described in
-  `code-vmem-smmu.md` (status §11); OS-decided dynamic process admission
-  (`MAX_PROC_SLOTS = 16`, pool descriptors, runtime library windows,
-  decoupled guest tasks; §3.1.3.1) is implemented. General SCL
-  arbitrary-layout loading, PSRAM/SD code stores and libraries inside paged
-  apps remain future work.
+- Dynamic process admission (`MAX_PROC_SLOTS = 16`, pool descriptors,
+  runtime library windows, decoupled guest tasks) is implemented.
 - Order: libraries (and the µOS++ API, newlib) before step 2; step 2 now
   uses dynamic process admission (pool descriptors, runtime library-window
-  bitmap, decoupled guest tasks; `code-vmem-smmu.md` §3.1.3.1).
+  bitmap, decoupled guest tasks).

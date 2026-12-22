@@ -12,12 +12,12 @@
 <text x="370.0" y="140" font-family="DejaVu Sans,sans-serif" font-size="13" font-weight="normal" fill="#1F2937" text-anchor="middle">dynamic admission: up to MAX_PROC_SLOTS = 16</text>
 <rect x="520" y="70" width="260" height="100" rx="12" ry="12" fill="#E8F1FB" stroke="#2F6FAB" stroke-width="2"/>
 <text x="650.0" y="98" font-family="DejaVu Sans,sans-serif" font-size="16" font-weight="bold" fill="#2F6FAB" text-anchor="middle">open FAT byte_source (cache path)</text>
-<text x="650.0" y="122" font-family="DejaVu Sans,sans-serif" font-size="13" font-weight="normal" fill="#1F2937" text-anchor="middle">PSRAM app-area gap</text>
-<text x="650.0" y="140" font-family="DejaVu Sans,sans-serif" font-size="13" font-weight="normal" fill="#1F2937" text-anchor="middle">or SRAM pool block</text>
+<text x="650.0" y="122" font-family="DejaVu Sans,sans-serif" font-size="13" font-weight="normal" fill="#1F2937" text-anchor="middle">workspace: cluster map,</text>
+<text x="650.0" y="140" font-family="DejaVu Sans,sans-serif" font-size="13" font-weight="normal" fill="#1F2937" text-anchor="middle">SCL scratch (PSRAM)</text>
 <rect x="830" y="70" width="320" height="100" rx="12" ry="12" fill="#E7F8F7" stroke="#1C8C86" stroke-width="2"/>
 <text x="990.0" y="98" font-family="DejaVu Sans,sans-serif" font-size="16" font-weight="bold" fill="#1C8C86" text-anchor="middle">fat32_file_open / read_at</text>
 <text x="990.0" y="122" font-family="DejaVu Sans,sans-serif" font-size="13" font-weight="normal" fill="#1F2937" text-anchor="middle">stream .elf from SD Partition 1</text>
-<text x="990.0" y="140" font-family="DejaVu Sans,sans-serif" font-size="13" font-weight="normal" fill="#1F2937" text-anchor="middle">fallback: file in RAM</text>
+<text x="990.0" y="140" font-family="DejaVu Sans,sans-serif" font-size="13" font-weight="normal" fill="#1F2937" text-anchor="middle">no copy of the file in RAM</text>
 <path d="M 220 120 L 270 120" fill="none" stroke="#475569" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arr)"/>
 <path d="M 470 120 L 520 120" fill="none" stroke="#475569" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arr)"/>
 <rect x="520" y="220" width="300" height="110" rx="12" ry="12" fill="#FFF4DD" stroke="#C98A1B" stroke-width="2"/>
@@ -37,12 +37,6 @@
 <text x="700.0" y="450" font-family="DejaVu Sans,sans-serif" font-size="13" font-weight="normal" fill="#1F2937" text-anchor="middle">defaults from os_config.json</text>
 <text x="700.0" y="468" font-family="DejaVu Sans,sans-serif" font-size="13" font-weight="normal" fill="#1F2937" text-anchor="middle">round up 32 B; cap stack 64 KB</text>
 <path d="M 700 330 L 700 380" fill="none" stroke="#475569" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arr)"/>
-<rect x="930" y="380" width="210" height="110" rx="12" ry="12" fill="#FDECEC" stroke="#C94A46" stroke-width="2"/>
-<text x="1035.0" y="408" font-family="DejaVu Sans,sans-serif" font-size="14" font-weight="bold" fill="#C94A46" text-anchor="middle">UNIX_CODE_IN_SRAM?</text>
-<text x="1035.0" y="432" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1F2937" text-anchor="middle">YES → whole app</text>
-<text x="1035.0" y="449" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1F2937" text-anchor="middle">in SRAM pool block</text>
-<text x="1035.0" y="466" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1F2937" text-anchor="middle">no libs/cache</text>
-<path d="M 880 435 L 930 435" fill="none" stroke="#475569" stroke-width="2.2" stroke-linejoin="round" marker-end="url(#arr)"/>
 <rect x="30" y="530" width="1266.72" height="37" rx="8" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.5"/>
-<text x="44" y="552" font-family="DejaVu Sans,sans-serif" font-size="14" font-weight="normal" fill="#334155" text-anchor="start">After Step 2: ISA (native/guest) and needs known; cache path keeps a FAT source, fallback has file in RAM; next: lib_scan → cache/build (stream to flash) → proc_launch.</text>
+<text x="44" y="552" font-family="DejaVu Sans,sans-serif" font-size="14" font-weight="normal" fill="#334155" text-anchor="start">After Step 2: ISA (native/guest) and needs known; the app is read as a FAT source; next: lib_scan → cache/build (stream to flash) → proc_launch.</text>
 </svg>

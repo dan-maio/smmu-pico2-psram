@@ -63,9 +63,6 @@ enum
   RV_RPC_HEAP_GROW     = 29u, /* a0=bytes needed -> rpc_out=a new heap region
                                  for the task, rpc_ret=its size (<= 0: none);
                                  the OS frees it when the process ends */
-  RV_RPC_CODE_FAULT    = 30u, /* a0=guest PC: page-in a code-arena stub on
-                                 Core 0; rpc_ret=1 loaded/retry, 0 fault */
-  RV_RPC_OVERLAY_LOAD  = 31u  /* a0=overlay file name -> rpc_out=entry, or 0 */
 };
 
 enum

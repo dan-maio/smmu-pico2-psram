@@ -35,19 +35,6 @@ __attribute__ ((noreturn)) void tlb_port_panic (const struct tlb_fault_info* inf
 void tlb_memmanage_unhandled (void);
 void tlb_hardfault_unhandled (void);
 
-/* Weak ARM UsageFault hook: receives the stacked exception frame
- * (r0,r1,r2,r3,r12,lr,pc,xPSR,...).  Return non-zero if handled (for
- * example a code-VMEM page-in, in which case the hook must clear the
- * fault status bit); zero chains to the normal fault report.  A board/OS
- * can override this symbol. */
-int tlb_usagefault_hook (unsigned long* frame);
-
-/* Weak RISC-V code-VMEM hook, called before the data-SMMU emulator for
- * illegal-instruction / breakpoint exceptions.  Return non-zero if handled
- * (leave mepc unchanged so the instruction retries).  tlb_emulate_rv.c
- * supplies a zero-returning weak default; the OS may override it. */
-int tlb_code_fault_rv (uintptr_t pc, uint64_t mcause);
-
 #ifdef __cplusplus
 }
 #endif

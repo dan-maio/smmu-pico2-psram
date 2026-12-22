@@ -87,7 +87,7 @@ arm_rpc (uint32_t op, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3,
   while (b->rpc_ack_seq != seq)
     {
       /* Park in the supervisor's SRAM loop when Core 0 needs XIP off for a
-       * flash write requested by this RPC (for example overlay_load). */
+       * flash write requested by this RPC (for example flash_map). */
       if (b->sup_halt_req)
         {
           __asm__ volatile ("dmb" ::: "memory");
@@ -581,19 +581,6 @@ arm_fault_handler (arm_exc_t* x)
   uint32_t  sp_val  = (uint32_t)(uintptr_t)(frame + fwords)
                       + ((frame[7] & (1u << 9)) ? 4u : 0u);
 
-  /* Code-VMEM page fault (UDF 0xDE00 trap stub): ask Core 0 to page in the
-   * app's PSRAM code page, then retry the same PC if it was installed. */
-  if ((cfsr & (1u << 16)) != 0u)
-    {
-      if (arm_rpc (RV_RPC_CODE_FAULT, frame[6], 0u, 0u, 0u, NULL) == 1)
-        {
-          REG32 (SCB_CFSR) = cfsr; /* W1C: clear UNDEFINSTR */
-          if (x->kind == 1u && (hfsr & HFSR_FORCED))
-            REG32 (SCB_HFSR) = HFSR_FORCED;
-          return;
-        }
-    }
-
   if ((mmfsr & (MMFSR_DACCVIOL | MMFSR_MMARVALID))
           == (MMFSR_DACCVIOL | MMFSR_MMARVALID)
       && (mmfar - 0x60000000u) < 0x10000000u)
@@ -898,17 +885,6 @@ arm_sys_flash_mmap_rw (const char* name, uint32_t* size)
   return arm_sys_flash_mmap_w (name, size, 1u);
 }
 
-static void*
-arm_sys_overlay_load (const char* name)
-{
-  uint32_t out = 0u;
-  if (name == 0 || arm_rpc (RV_RPC_OVERLAY_LOAD, (uint32_t)(uintptr_t)name,
-                            0u, 0u, 0u, &out)
-                       != 0)
-    return 0;
-  return (void*)(uintptr_t)out;
-}
-
 const unix_api_t g_arm_api = { /* also vector word 8 (Core 0 reads it) */
   arm_sys_puts,          arm_sys_put_hex,       arm_sys_put_dec,
   arm_sys_mmap,          arm_sys_munmap,        arm_sys_mprotect,
@@ -919,8 +895,7 @@ const unix_api_t g_arm_api = { /* also vector word 8 (Core 0 reads it) */
   arm_sys_should_stop,   arm_sys_shm_open,      arm_sys_shm_close,
   arm_sys_shm_unlink,    arm_sys_getc,          arm_sys_getc_nonblock,
   arm_sys_atomic_add,    arm_sys_vread,         arm_sys_vwrite,
-  arm_sys_flash_map,     arm_sys_flash_mmap,    arm_sys_flash_mmap_rw,
-  arm_sys_overlay_load
+  arm_sys_flash_map,     arm_sys_flash_mmap,    arm_sys_flash_mmap_rw
 };
 
 void
@@ -958,6 +933,8 @@ void
 arm_sup_main (void)
 {
   arm_mpu_install ();
+  REG32 (0xE000EDFCu) |= 1u << 24; /* DEMCR.TRCENA, then DWT CYCCNTENA: sys_cycles */
+  REG32 (0xE0001000u) |= 1u;
 
   rv_bridge_t* b = GUEST_BRIDGE;
   for (unsigned i = 0u; i < RV_MAX_TASKS; ++i)

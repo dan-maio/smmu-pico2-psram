@@ -22,7 +22,7 @@ Exception support is split between the app's unwind tables and the runtime
 provided by the root OS or guest supervisor. This fixture verifies both the
 standalone root runtime and the guest C++ runtime. Exception support is one of the hardest cross-ISA/guest contract areas, so this focused test catches table-format, export and unwinder regressions before they affect larger C++ apps.
 
-Isolated app fixtures let loader, runtime, MMU/swap, SMP and code-VMEM features be tested without making the kernel test code huge. Deterministic workloads and generated large fixtures cover both ordinary and edge-case sizes while keeping the test markers stable for automation and documentation.
+Isolated app fixtures let loader, runtime, MMU/swap and SMP features be tested without making the kernel test code huge. Deterministic workloads and generated large fixtures cover both ordinary and edge-case sizes while keeping the test markers stable for automation and documentation.
 
 ## How to use it
 

@@ -119,7 +119,7 @@ def main():
         ("oper", 0, ("add<float>(1.5, 2.25)   = 3.750",)),
         ("cppdemo", 0, ("cppdemo: failed checks = 0",)),
         ("cppeh", 0, ("cppeh: failed checks = 0",)),
-        ("insram", 0, ("INSRAM: 0 failed",)),
+        ("bigcpp", 0, ("BIGCPP: 24 checks, 0 failed",)),
         ("tpc", 42, ("received 10/10 OK",)),
         ("mat_arm", 0, ("PASS",)),
         ("mat_rv", 0, ("PASS",)),

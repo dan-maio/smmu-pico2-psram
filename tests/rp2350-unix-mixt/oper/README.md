@@ -22,7 +22,7 @@ It is the smallest smoke test that the same C++ source can be compiled and
 run on both ISAs, including C++ name mangling, relocations and float ABI
 differences. It is a minimal end-to-end check of C++ compilation, float ABI differences, relocation and app output on both ISAs and in guest mode.
 
-Isolated app fixtures let loader, runtime, MMU/swap, SMP and code-VMEM features be tested without making the kernel test code huge. Deterministic workloads and generated large fixtures cover both ordinary and edge-case sizes while keeping the test markers stable for automation and documentation.
+Isolated app fixtures let loader, runtime, MMU/swap and SMP features be tested without making the kernel test code huge. Deterministic workloads and generated large fixtures cover both ordinary and edge-case sizes while keeping the test markers stable for automation and documentation.
 
 ## How to use it
 

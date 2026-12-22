@@ -12,7 +12,7 @@ cmake_minimum_required (VERSION 3.20)
 
 project (
   micro-os-tlb-smmu-code-reloc-dyn
-  DESCRIPTION "RP2350-UnixMixt on µOS++ IIIe SMP, libtlb_smmu and code-VMEM"
+  DESCRIPTION "RP2350-UnixMixt on µOS++ IIIe SMP and libtlb_smmu"
   LANGUAGES C CXX ASM
 )
 

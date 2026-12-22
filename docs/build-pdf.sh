@@ -22,13 +22,13 @@ pandoc_doc ()
 
 # docs/*.md
 cd "$DOCS" || exit 1
-for doc in ABSTRACT ABSTRACT_explained TLB-SMMU-MIXT new_app cpp_apps_design elf_combinations psram_flash_apps_design libraries dynamic_design code_vmem_plain_english; do
+for doc in ABSTRACT ABSTRACT_explained TLB-SMMU-MIXT new_app cpp_apps_design elf_combinations psram_flash_apps_design libraries dynamic_design big_code_and_data; do
   pandoc_doc "$doc.md" "$doc.pdf"
 done
 
 # Root-level project documents
 cd "$ROOT" || exit 1
-for doc in README summary example execution_steps PIC scl-tlb-smmu-synt code-vmem-smmu; do
+for doc in README summary example execution_steps PIC scl-tlb-smmu-synt; do
   pandoc_doc "$doc.md" "$doc.pdf"
 done
 

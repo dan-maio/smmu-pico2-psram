@@ -12,14 +12,11 @@ date: "22 December 2026"
 This directory holds the long-form Markdown reference documents
 (`ABSTRACT.md`, `ABSTRACT_explained.md`, `TLB-SMMU-MIXT.md`, `new_app.md`,
 `dynamic_design.md`, `libraries.md`, `psram_flash_apps_design.md`,
-`code_vmem_plain_english.md`, and profile/build references), plus the
-authoritative code-VMEM design/status in the root `code-vmem-smmu.md` and
-the per-code-folder `README.md` guides. Every document describing memory,
-loading, libraries or app development includes the current code-treatment
-implementation: normal Flash-XIP streamed code, `UNIX_CODE_IN_SRAM`
-whole-app SRAM execution, `UNIX_CODE_PAGED` demand-paged code in the 512 KB
-PSRAM arena with Flash-backed CRC manifests/LRU eviction, and Level-2A
-`UNIX_CODE_OVERLAY` swapping through a fixed window. The directory also
+`big_code_and_data.md`, and profile/build references), plus the
+per-code-folder `README.md` guides. Every document describing memory,
+loading, libraries or app development follows one rule: code and
+libraries run only from flash (XIP), linked from the SD card at `exec`;
+big data goes to VMEM (`big_code_and_data.md`). The directory also
 contains the shared PDF style template `pdf-style.typ`, the figure
 generators under `figures/`, and the build script `build-pdf.sh`. The directory contains the human-facing design documents, the shared Typst style template, figure-generation entry points and the PDF pipeline; each PDF is rendered from Markdown rather than maintained separately.
 
@@ -28,10 +25,9 @@ The current implementation files in this folder are `build-pdf.sh`. These are ho
 ## Why it exists
 
 The project has complex hardware/software contracts: dual-root SMP, guest
-supervisors, software MMU/TLB paging, the Flash app store, code-VMEM paging
-and overlays. Keeping Markdown sources next to the code and rendering styled
+supervisors, software MMU/TLB paging, the Flash app store. Keeping Markdown sources next to the code and rendering styled
 PDFs from the same source gives readers searchable, printable references
-without maintaining two copies of the text. The system has many non-obvious hardware contracts (dual-root switching, software MMU/TLB, Flash app store, code-VMEM paging and overlays), so a single source of Markdown truth plus automated styling keeps explanations, diagrams and printable references consistent with the implementation.
+without maintaining two copies of the text. The system has many non-obvious hardware contracts (dual-root switching, software MMU/TLB, Flash app store), so a single source of Markdown truth plus automated styling keeps explanations, diagrams and printable references consistent with the implementation.
 
 Keeping generation and validation in scripts avoids duplicating constants and flag lists across profiles and keeps printable documentation reproducible. Failures should surface early at configure/build time or regenerated figures, not as a silently mismatched header or stale PDF.
 

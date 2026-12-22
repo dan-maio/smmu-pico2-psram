@@ -5,7 +5,7 @@ digraph shlibflow {
   node  [shape=box, style="rounded,filled", fontname="DejaVu Sans", fontsize=10.5, margin="0.16,0.06"];
   edge  [fontname="DejaVu Sans", fontsize=9.5, color="#666666"];
 
-  rd    [label=<<b>exec app</b>: open the app as a FAT byte_source (no whole-file RAM copy), a slot chosen; fallback reads into PSRAM>, fillcolor="#dbe9f6", color="#4a78a8"];
+  rd    [label=<<b>exec app</b>: open the app as a FAT byte_source (no whole-file RAM copy), a slot chosen>, fillcolor="#dbe9f6", color="#4a78a8"];
   hit   [label=<<b>cached for this slot?</b> (or global slot 0<br/>if all shared units are FK_LIBSHARE)<br/>same file/build, units live, files unchanged>, shape=diamond, fillcolor="#f4f4f4", color="#9a9a9a"];
   miss  [label=<<b>1. Missing</b>: the app's undefined symbols the OS (or arm_sup) does not give>, fillcolor="#dbe9f6", color="#4a78a8"];
   files [label=<<b>2. Library files</b> of the app's ISA on the card (*-arm.lib / *-riscv.lib,<br/>listed dynamically, no fixed 24 cap; closure ≤15), each from its flash copy (FK_LIBFILE)>, fillcolor="#f6dede", color="#a84a4a"];

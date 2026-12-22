@@ -22,7 +22,7 @@ It validates native thread creation/join, SMP scheduling on either core and
 atomic operations in private virtual memory. Guest apps have no threads and
 run the main-thread path only. It validates thread creation/join, cross-core scheduling and coherent atomics inside a paged address space, while remaining a small deterministic fixture for the shell/self-test suites.
 
-Isolated app fixtures let loader, runtime, MMU/swap, SMP and code-VMEM features be tested without making the kernel test code huge. Deterministic workloads and generated large fixtures cover both ordinary and edge-case sizes while keeping the test markers stable for automation and documentation.
+Isolated app fixtures let loader, runtime, MMU/swap and SMP features be tested without making the kernel test code huge. Deterministic workloads and generated large fixtures cover both ordinary and edge-case sizes while keeping the test markers stable for automation and documentation.
 
 ## How to use it
 

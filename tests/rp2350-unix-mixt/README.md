@@ -12,7 +12,7 @@ date: "21 December 2026"
 - `mux.py` — dynamic split-screen terminal multiplexer / PTY driver and its
   `--test` suite (dynamic windows, kill, SHM, keyboard, free-frame check).
 - `test-shell.py` — automated interactive shell/FAT32/app/library/library
-  suite, including paged and overlay checks when those fixtures are seeded.
+  suite.
 - `xfer.py` — CRC32-verified file push/pull and one-command shell execution
   over UART.
 - `term.py` — plain interactive serial terminal with exclusive port access. The Python tools are the host-side eyes and hands of the board: they frame/parse mux output, open PTYs, transfer FAT files with CRC checks, and run deterministic shell/mux test sequences over UART0.

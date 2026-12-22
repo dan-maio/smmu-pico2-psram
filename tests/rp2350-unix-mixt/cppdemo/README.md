@@ -22,7 +22,7 @@ C++ apps require more than a flat binary loader: the runtime must run
 constructors/destructors, resolve Itanium C++ ABI symbols and support
 exceptions/guards where enabled. This fixture isolates those checks. C++ runtime correctness spans the loader, export table and runtime library; a small deterministic app makes failures easy to localize on both roots and in the host gate.
 
-Isolated app fixtures let loader, runtime, MMU/swap, SMP and code-VMEM features be tested without making the kernel test code huge. Deterministic workloads and generated large fixtures cover both ordinary and edge-case sizes while keeping the test markers stable for automation and documentation.
+Isolated app fixtures let loader, runtime, MMU/swap and SMP features be tested without making the kernel test code huge. Deterministic workloads and generated large fixtures cover both ordinary and edge-case sizes while keeping the test markers stable for automation and documentation.
 
 ## How to use it
 

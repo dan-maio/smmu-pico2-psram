@@ -1,5 +1,5 @@
 ---
-title: "RP2350-UnixMixt code-reloc-dyn: TLB, SMMU, shared apps, code-VMEM arena, build and run"
+title: "RP2350-UnixMixt: TLB, SMMU, shared apps, code in flash, big data in VMEM, build and run"
 subtitle: "Summary of the fixed-VA shared-library tree with streamed SCL relocation (micro-os-tlb-smmu-code-reloc-dyn)"
 date: "21 December 2026"
 ---
@@ -10,35 +10,20 @@ date: "21 December 2026"
 `micro-os-tlb-smmu-code-reloc-dyn`) is the copy of
 `micro-os-tlb-smmu-elf-opt-dyn-share-stream_reloc`, the RP2350-UnixMixt
 dyn-share tree with **SMMU-aliased, fixed-virtual-address shared libraries**
-plus **streamed SCL relocation**, starting the **Code-VMEM-SMMU**
-implementation. The analysis/design and implementation status are in
-`code-vmem-smmu.md` (§3.1.3.1, §11); this branch implements slices 1–6: the
-portable executable-code arena core (`tlb_smmu/code_vmem.c`, host test
-`tests/code-vmem`, 191 checks), `code_arena_kb` PSRAM layout (current `os_config.json`: `512`; `0` disables
-it), code-manager cache hooks, `codetest` and
-`code [info|stats|limit|evict|reset]` (when `code_arena_kb > 0`), and the
-Flash-backed persistent `UNIX_CODE_PAGED` native and guest path/fixtures
-(`tests/rp2350-unix-mixt/paged/`: `paged.c` and normal libunix
-`paged_main.c`, both ISAs). The first `exec` stream-links the page-separated
-app from FAT directly into an `FK_APP` Flash extent (`dyn-share-objhdr-v5`,
-per-page CRC-32 manifest verified on every page-in and by `flash check`, no
-whole-file RAM copy); later runs reserve the same arena `code_base` span
-(`code_vmem_alloc_span_at`) and reuse cached page images; fixed RO pages are
-resident/pinned, RX pages trap-stub and page in from Flash through a 4 KB
-SRAM staging buffer (`s_code_stage`), LRU eviction/refill and BUSY retry are
-implemented, guest traps forward via `RV_RPC_CODE_FAULT`, and globals use a
-persistent PSRAM `Cache Data` block. OS-decided dynamic process admission is
-implemented up to `MAX_PROC_SLOTS = 16` (`max_procs` optional cap default 0,
-pool-allocated descriptors, runtime library-window bitmap, decoupled guest
-tasks; `code-vmem-smmu.md` §3.1.3.1). Remaining future work: general
-arbitrary-layout SCL page-aware loading, PSRAM/SD code backings, libraries
-inside paged apps and privileged-app hardware W^X. The parent tree
-adds **streamed SCL relocation**: apps and libraries
+plus **streamed SCL relocation**. Branch `big-code-banks` (22 December
+2026) keeps one simple model: code and libraries run only from flash
+(XIP); app and `.lib` files stay on the SD card until `exec` links the
+app and the libraries it needs into the flash app store; big data goes to
+VMEM. The earlier code-VMEM paging, overlays and RAM code loader were
+removed (`docs/big_code_and_data.md`, with the `bigcpp` test and its
+benchmarks). OS-decided dynamic process admission is implemented up to
+`MAX_PROC_SLOTS = 16` (`max_procs` optional cap default 0, pool-allocated
+descriptors, runtime library-window bitmap, decoupled guest tasks). The
+parent tree adds **streamed SCL relocation**: apps and libraries
 are measured and relocated from a `byte_source` (the FAT file or flash
 XIP), one chunk at a time, directly into the final flash extent (SCL
 patch 0007: `measure_split_set_no_init` / `load_split_set_stream_no_init`).
-The 256 KB PSRAM app-area code part is no longer a code-size limit; it is
-only the fallback RAM loader and temporary streaming workspace.
+The 256 KB PSRAM app-area part is only temporary streaming workspace.
 
 The same C++ OS source (`tests/rp2350-unix-lite/main.cpp`) boots on the
 Waveshare RP2350-PiZero as either:
@@ -62,17 +47,16 @@ undefined symbols.
 | VRAM window | 256 MB at `0x60000000`–`0x6FFFFFFF` |
 | Named global SHM | 1 MB at `0x6FF00000`–`0x6FFFFFFF`, ASID 0 |
 | Fixed shared-library VA window | 15 MB at `0x6F000000`–`0x6FEFFFFF` |
-| SRAM arena | current `code_arena_kb = 512` (0 disables): 4 KB is the active `s_code_stage` SRAM staging buffer, so `free` reports ARM 384 KB (96 frames) / RISC-V 340 KB (85 frames). Arena-off baseline (`code_arena_kb = 0`): ARM 388 KB (97 × 4 KB), RISC-V 344 KB (86 × 4 KB), shared by TLB frames and process pool |
-| PSRAM layout | L2 tables 512 KB; app area 512 KB; library-window pool 512 KB (8 × 64 KB runtime bitmap); ARM heap area 1 MB; current `code_arena_kb = 512` inserts the executable arena + metadata (derived 4 KB PSRAM staging slot + 16 B/page descriptors; active page-in staging is the SRAM buffer) before swap, leaving **5.0 / 6.0 MB** nominal swap (top 32 KiB bitmap, 1,400 / 1,656 usable slots at arena off where swap is 5.5 / 6.5 MiB) |
-| Code-VMEM core | portable `tlb_smmu/code_vmem.c` + header (`code_vmem_alloc_span_at` for cached fixed bases, per-span ISA, LRU eviction/pinning/can_evict, CRC-32); host test `tests/code-vmem` (191 checks); opt-in `code_arena_kb` derived `CODE_ARENA_BASE/PAGES/META_KB/STAGING_BASE/DESC_BASE`; `UNIX_CODE_PAGED` Flash-backed persistent native/guest paged path and fixtures `tests/rp2350-unix-mixt/paged/` (`paged.c`, `paged_main.c`, Level-2A overlay base + `overlay_a.c`/`overlay_b.c`, both ISAs; CRC manifests, fixed RO pinned, RX page-in, LRU eviction/refill, SRAM staging, guest `RV_RPC_CODE_FAULT`/`RV_RPC_OVERLAY_LOAD`, `sys_overlay_load`, `code_vmem_remap_pages`, persistent Cache Data globals) |
-| Flash app store | 12 MB at `0x10400000`–`0x10FFFFFF`; 102 seeded files with the ten paged/overlay fixtures added |
-| Seeded files (`--all`) | 92 files: 58 `.elf` + 34 `.lib` (20 built-in apps, 18 standalone examples, 20 library test apps; 17 libraries per ISA) |
-| ARM kernel image end | current 512 KB arena + ten paged/overlay fixtures (102 seeded files): `0x1028a784`; four paged fixtures at 512: `0x10264ec4`; 92-file arena-off baseline: `0x1021d97c` (four paged at arena off: `0x10260740`) |
-| RISC-V kernel image end | current 512 KB arena + ten paged/overlay fixtures (102 seeded files): `0x1029dc70`; four paged fixtures at 512: `0x10277c30`; 92-file arena-off baseline: `0x1022ff20` (four paged at arena off: `0x10272cf0`) |
+| SRAM arena | ARM 388 KB (97 × 4 KB), RISC-V 344 KB (86 × 4 KB), shared by TLB frames and process pool |
+| PSRAM layout | L2 tables 512 KB; app area 512 KB; library-window pool 512 KB (8 × 64 KB runtime bitmap); ARM heap area 1 MB; then swap: **5.5 / 6.5 MB** nominal (top 32 KiB bitmap, 1,400 / 1,656 usable slots) |
+| Code | runs only from flash (XIP): one copy per running app in the app store, linked from the SD card at `exec` with only the libraries it needs |
+| Flash app store | 12 MB at `0x10400000`–`0x10FFFFFF` |
+| Seeded files (`--all`) | 108 files: 60 `.elf` + 48 `.lib` (24 libraries per ISA) |
+| ARM kernel image end | `0x10254d80` (108 seeded files) |
+| RISC-V kernel image end | `0x10266850` (108 seeded files) |
 | `rv_sup` | 5,796 B SRAM at `0x2007C000`; 33,864 B `rv_sup_xip` at `0x103F0000` |
 | `arm_sup` | 19,144 B SRAM at `0x2007A000` (20 KB slot) |
 | Host portability gate | 42 passed, 0 failed (includes the `huge` fixture) |
-| Code-VMEM host test | `make -C tests/code-vmem test`: 191 checks, 0 failed |
 | Host stream-reloc test | byte-for-byte match with the RAM split loader on ARM/RISC-V, exidx, libraries and `huge` fixtures |
 | SCL stream patch | `patches/SCL-shared-new/0007-reloc-streamed-split-set.patch`; `MAX_SECTIONS` is now 64 |
 | Large-app fixture | `tests/rp2350-unix-mixt/huge/`: 8,000 functions, >300 KB loaded code, >500 KB `.elf`; not in `--all` (optional `--app`) |
@@ -121,8 +105,8 @@ A Soft-TLB hit costs about **2.1 µs**; a full PSRAM page walk costs about
 
 | Tier | Backing | Current size/role |
 |---|---|---|
-| 1 | SRAM frames | Share the SRAM arena with the process pool; TLB keeps at least 64 KB (16 frames), up to 384 KB ARM / 340 KB RISC-V (96/85 frames) at current `code_arena_kb = 512` when the pool is empty (388 KB / 344 KB, 97/86 frames with arena off) |
-| 2 | PSRAM fast swap | 5.5 / 6.5 MiB nominal regions at uncached `0x15280000` / `0x15180000` (`code_arena_kb = 0` (arena off); a non-zero arena + metadata shifts the base and shrinks them); 1,400 / 1,656 usable 4 KB slots after the 32 KiB top bitmap; 32-bit DMA ~71–89 µs per page |
+| 1 | SRAM frames | Share the SRAM arena with the process pool; TLB keeps at least 64 KB (16 frames), up to 388 KB ARM / 344 KB RISC-V (97/86 frames) when the pool is empty |
+| 2 | PSRAM fast swap | 5.5 / 6.5 MiB nominal regions at uncached `0x15280000` / `0x15180000`; 1,400 / 1,656 usable 4 KB slots after the 32 KiB top bitmap; 32-bit DMA ~71–89 µs per page |
 | 3 | microSD raw swap | Partition 2, 1 GB (~1.16 ms read / ~2 ms write per 4 KB page) |
 
 Clock-LRU eviction picks victims; dirty pages go to PSRAM swap, then SD.
@@ -377,7 +361,7 @@ slots per copy, slot 0 a superblock, 255 usable entries; per-sector CRC32;
 - **Stale-entry cleanup:** `g_build_id` includes the store object-header
   format tag (`dyn-share-objhdr-v5`). At boot, entries whose object header
   cannot be read with the current layout, whose kind is unknown, whose build
-  id is stale, or whose paged arena layout is from another root/build are
+  id is stale are
   dropped in one power-cut-safe directory commit before cached apps are
   counted. A clean store gets no boot-time flash write.
 
@@ -412,13 +396,11 @@ slots per copy, slot 0 a superblock, 255 usable entries; per-sector CRC32;
 - **Existing loader rules still apply:** non-PIC `ET_REL`, supported ARM
   or RISC-V relocation types only, no GOT/TLS; `app_elf.ld` must keep the
   section count within 64.
-- **RAM fallback unchanged:** `load_split_set_no_init()` /
-  `load_no_init()` still read the whole file into RAM when the cache is
-  off/fails (PSRAM app-area gap, or the SRAM pool without PSRAM).
+- **No RAM fallback:** an app that cannot be placed in flash is refused.
 - **Performance:** streaming removes the whole-code RAM staging, but ELF
   metadata/sections still pass through the source (measure + load) and
   are relocated chunk by chunk; large FAT reads pay SD/FAT-sector costs.
-  No dedicated board timing benchmark for streamed loads is recorded yet.
+  Board timings: `docs/big_code_and_data.md`.
 
 **OS integration and storage:**
 
@@ -429,19 +411,15 @@ slots per copy, slot 0 a superblock, 255 usable entries; per-sector CRC32;
   oldest unused entries (apps, library-file copies, units).
 - **Cache capacity:** at most 48 cached app entries in PSRAM
   (`kMaxCachedApps`); `Cache Data` is a fixed 256 KB for cached-app
-  globals. One instance runs from flash at a time; a second instance of
-  the same app uses the PSRAM fallback loader.
+  globals. A second instance of a running app gets its own flash copy.
 - **Streaming only removes code staging:** globals, heap, main/second
   stacks, FAT cache, SCL sink/scratch and exidx workspace still need
-  SRAM/PSRAM. Current defaults (`code_arena_kb = 512`): SRAM arena
-  384/340 KB (96/85 frames; arena off 388/344 KB, 97/86 frames),
+  SRAM/PSRAM. Current defaults: SRAM arena 388/344 KB (97/86 frames),
   pool max 324/280 KB with a 64 KB TLB floor, 8 dynamically allocated 64 KB
   library windows (`lib_area_kb / lib_window_kb`), and the first 256 KB of
-  the PSRAM app area shared between fallback code and temporary stream
-  workspace.
+  the PSRAM app area for temporary stream workspace.
 - **Current caps:** OS-decided dynamic process admission up to
-  `MAX_PROC_SLOTS = 16` (`max_procs = 0` default optional cap;
-  `code-vmem-smmu.md` §3.1.3.1 implemented), guest tasks 6 (1..11,
+  `MAX_PROC_SLOTS = 16` (`max_procs = 0` default optional cap), guest tasks 6 (1..11,
   decoupled from slots, mailbox max 11), `TLB_MAX_THREAD_BINDS = 64`,
   `DL_EXIDX_MAX = 64`, 8 app terminals, closure at most 15 libraries,
   seeded `.lib` at most
@@ -468,12 +446,9 @@ slots per copy, slot 0 a superblock, 255 usable entries; per-sector CRC32;
    process slot (OS-decided admission up to `MAX_PROC_SLOTS = 16`,
    `max_procs` optional cap default 0); open the `.elf` as a FAT stream source
    (no whole-file RAM copy on the cache path); read `.unix_needs`
-   (`UNIX_APP_NEEDS`) for stack/heap/thread-stack/flags. Only the fallback
-   path (cache disabled/failed) reads the whole file into the PSRAM app
-   area gap (`0x11080000`, first 256 KB).
+   (`UNIX_APP_NEEDS`) for stack/heap/thread-stack.
 2. **Validate and classify:** ELF magic/`e_machine` (ARM 40 or RISC-V
-   243) decides native vs guest; unsupported files are refused. Code may
-   also use `UNIX_CODE_IN_SRAM` to run wholly from an SRAM pool block.
+   243) decides native vs guest; unsupported files are refused.
 3. **Library discovery (`lib_scan`):** scan `.lib` files of the app's ISA
    on FAT32, follow undefined symbols to build the closure, classify each
    library as per-app vs shared and (for shared) per-slot vs fixed-VA
@@ -537,9 +512,6 @@ Run the host-Linux portability/logic gate (apps, libraries, shims):
 ```sh
 make -C tests/rp2350-unix-mixt/host test
 # expected: Host tests: 42 passed, 0 failed
-
-make -C tests/code-vmem test
-# expected: code-vmem host test: 191 checks, 0 failed
 ```
 
 Regenerate docs figures/PDFs if docs change:
@@ -555,10 +527,7 @@ admission up to `MAX_PROC_SLOTS = 16`), `guest_max_tasks = 6` (1..11,
 decoupled), `sram_pool_kb_arm = 260`, `sram_pool_kb_riscv = 216`,
 app area 512 KB at `0x11080000`, library windows 512 KB at `0x11100000`
 (8 × 64 KB runtime pool), ARM PSRAM heap 1 MB at `0x11180000`, app store 12 MB at
-`0x10400000`, and `code_arena_kb = 512` current (0 disables; executable arena; derived
-`CODE_ARENA_BASE`, `CODE_ARENA_PAGES`, `CODE_ARENA_META_KB`,
-`CODE_ARENA_STAGING_BASE`, `CODE_ARENA_DESC_BASE`; swap base and generated
-`PSRAM_SWAP_MB_STR` shift when non-zero).
+`0x10400000`.
 
 # 6. How to run and test
 
@@ -577,7 +546,7 @@ app area 512 KB at `0x11080000`, library windows 512 KB at `0x11100000`
 # Attach tests to an already-running board without reflashing
 ./shell.sh --test
 
-# Flash/run with all apps, standalone examples and libs seeded (92 files)
+# Flash/run with all apps, standalone examples and libs seeded (108 files)
 ./shell.sh --root arm --all
 ./shell.sh --root riscv --all
 
@@ -640,47 +609,19 @@ rp2350-arm:/# wait
 The next `exec` prints the fixed-VA link line and creates a new global
 `FK_LIBSHARE` entry.
 
-## Current verification status (21 December 2026)
+## Current verification status (22 December 2026)
 
-- Local builds: both `arm` and `riscv` presets pass with the current
-  `code_arena_kb = 512` configuration and with the arena-off baseline
-  (`code_arena_kb = 0`, runtime compiled out cleanly). Host
-  portability gate `42 passed / 0 failed`; code-VMEM host test `191 checks /
-  0 failed`; host stream test compares the streamed loader byte-for-byte
-  with the RAM split loader on ARM/RISC-V, ARM exidx, data and `huge`
-  fixtures (scratch 64, 512 and 4120 bytes).
-- Board code-VMEM / paged/overlay apps (20–21 December 2026, current
-  `code_arena_kb = 512`):
-  - **ARM root:** `--all` boot self-test **348 pass / 0 fail / 1 skipped**
-    with the four paged fixtures seeded; `./shell.sh --root arm --all --test`
-    passed both suites (`mux.py --test` 19/19, `test-shell.py` 54/54 with all ten paged+overlay fixtures; 52/52 with the four paged fixtures);
-    `codetest` printed `page-in=OK value=42 loads=1 faults=1 free=OK`.
-    `paged-arm.elf` (10 pages / 9 RX) and `paged-main-arm.elf` (normal
-    libunix `main()`/crt0, 20 pages / 19 RX) printed `PAGED OK` /
-    `PAGED MAIN OK` on fresh and cached runs; LRU eviction/refill, explicit
-    `code evict`, kill cleanup, concurrent native+guest paged apps,
-    arena-full rejection and `flash check` CRC verification passed.
-  - **RISC-V root:** `--all` boot self-test **341 pass / 0 fail / 4 skipped**
-    with four paged fixtures (skip count varies 3–4 with flash-cache state)
-    and **351 pass / 0 fail / 4 skipped** with all ten paged+overlay
-    fixtures; `./shell.sh --test` passed both suites (19/19 and **54/54**
-    with all ten fixtures; 52/52 with four paged fixtures). `paged-riscv.elf` (10 pages / 9 RX)
-    and `paged-main-riscv.elf` (28 pages / 27 RX) ran native and cached;
-    `paged-arm.elf` / `paged-main-arm.elf` ran as guests through
-    `RV_RPC_CODE_FAULT`; a SWD reset with the same build reused the paged
-    Flash entries; `flash check` reported OK; `code` stats and `free`
-    reported clean arena/process/window state after exit.
-  - **Arena off (`code_arena_kb = 0`):** RISC-V `--all` boot self-test **321 pass / 0 fail /
-    4 skipped**; both roots build cleanly. The first boot after a fresh
-    image is slow (~1–2.5 min) while the flash cache is filled; later boots
-    with the same build are fast.
+- Local builds: both `arm` and `riscv` presets build with no warnings.
+  Host portability gate `42 passed / 0 failed` (with `bigcpp`: 24 checks,
+  0 failed; also clean under ASan/UBSan); host stream test compares the
+  streamed loader byte-for-byte with the RAM split loader on ARM/RISC-V,
+  ARM exidx, data and `huge` fixtures.
+- Board (Waveshare RP2350-PiZero, `--all`, 108 seeded files): ARM root
+  345 pass / 0 fail; RISC-V root 338 pass / 0 fail. `bigcpp` runs native and as a guest on both
+  roots, cold and cached (`docs/big_code_and_data.md`).
 - Dynamic process admission: the `--all` self-test spawns 12 concurrent
-  `case` apps on both roots (6 native + 6 guests) with `max_procs = 0`.
-  The optional `huge` fixtures are exercised with `--app`/host tests, not
-  in `--all`; an earlier RISC-V image embedding both original larger `huge`
-  fixtures reached ~3.7 MB and did not show a serial prompt (the reduced
-  fixtures are ~574 / ~671 KB files and pass the host stream test; a
-  RISC-V board run with both reduced fixtures is not recorded).
+  `case` apps on both roots (6 native + 6 guests) with `max_procs = 0`;
+  each instance gets its own flash copy.
 
 # 7. Where to look in the tree
 
@@ -691,7 +632,8 @@ The next `exec` prints the fixed-VA link line and creates a new global
 | `tests/rp2350-unix-mixt/libs/shared/shc.c`, `libs/libcppsh/src/widget.cpp`, `libs/shx.c` | `.unix_share` test libraries and fixed-VA test app |
 | `docs/libraries.md` | shared-library build rules, fixed-VA flavor, store/cache behavior, fixtures |
 | `PIC.md` | PIC/GOT/SCL analysis and §8.8 implementation notes for fixed-VA shared libraries |
-| `docs/figures/app-load-link-run-workflow.svg` | one-exec load/link/run workflow diagram (streamed cache path + fallback) |
+| `docs/figures/app-load-link-run-workflow.svg` | one-exec load/link/run workflow diagram |
+| `tests/rp2350-unix-mixt/bigcpp/`, `docs/big_code_and_data.md` | C++ app + 3 shared libraries + 2 MB of VMEM data; the code/data model and benchmarks |
 | `tests/rp2350-unix-mixt/huge/` | large-app fixture (>300 KB code, >500 KB file) for streamed relocation |
 | `docs/figures/shlib-flow.svg`, `shlib-layout.svg`, `shlib-graph.svg` | shared-library flow, layout and test dependency graph |
 | `README.md`, `docs/ABSTRACT.md`, `docs/TLB-SMMU-MIXT.md` | full OS/docs reference and configuration tables |

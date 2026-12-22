@@ -2,21 +2,17 @@
 
 ## Current build categories
 
-This tree (`micro-os-tlb-smmu-code-reloc-dyn`, branch
-`micro-os-tlb-smmu-code-reloc-dyn`; code-VMEM slice + Level-2A overlays
-`code-vmem-smmu.md` §11, current `os_config.json` sets `code_arena_kb=512`,
-0 disables) does **not** have the old
+This tree (`cortex-m33-pico2`, branch `big-code-banks`: code and
+libraries only in flash, big data in VMEM) does **not** have the old
 `app_lib`/`lib_*_fiytures`/`math_lib` CMake rules. Current split:
 
 | Category | Built by | Output / use |
 |---|---|---|
 | Built-in apps (20 total, `BUILTIN_APPS`) | `cmake/guest-apps.cmake` `app_elf()` | `build/<root>/apps/<name>.ELF`; packed into `gen/seed_apps*.h`; selected by `APPS`/`--apps`/`--all` |
-| Standalone examples (calc, oper, tpc, tpc-split, cppdemo, cppeh, uosapi, fmap, insram, big) | each folder's `Makefile` including `elf-app.mk` | local `*.elf`; added by `shell.sh --all` via `EXTRA_APPS` |
+| Standalone examples (calc, oper, tpc, tpc-split, cppdemo, cppeh, uosapi, fmap, big, bigcpp) | each folder's `Makefile` including `elf-app.mk` | local `*.elf`; added by `shell.sh --all` via `EXTRA_APPS` |
 | Libraries + library test apps | `tests/rp2350-unix-mixt/libs/Makefile` | local `*-arm.lib`, `*-riscv.lib`, test `*.elf`; added by `shell.sh --all` via `EXTRA_APPS` |
 | Guest supervisors | `cmake/guest-apps.cmake` `sup_bin()` | `rv_sup.bin`/`rv_sup_xip.bin` (ARM root), `arm_sup.bin` (RV root) |
 | Host-Linux gate | `tests/rp2350-unix-mixt/host/Makefile` | `build/host/{bin,lib,obj,run}`; Linux binaries + `.so` fixtures |
-| Code-VMEM core host test | `tests/code-vmem/Makefile` | `build/code-vmem-host/test_code_vmem`; `make -C tests/code-vmem test` (191 checks incl. fixed spans, LRU/pin/can_evict, overlay remap, mixed ISA, CRC); core is `tlb_smmu/code_vmem.c` + `tlb_smmu/include/tlb_smmu/code_vmem.h` |
-| Paged/overlay fixtures | `tests/rp2350-unix-mixt/paged/Makefile` | `make -C tests/rp2350-unix-mixt/paged all`: four paged + base overlay + A/B overlay ELFs; not in `--all`, seed with `--app` |
 
 ## 1. Adding a built-in app
 
@@ -69,7 +65,7 @@ This tree (`micro-os-tlb-smmu-code-reloc-dyn`, branch
   `$(RV_CXX)`, `$(ARM_FLAGS)`/`$(RV_FLAGS)`, `$(C_FLAGS)`/`$(CXX_FLAGS)`,
   `$(ARM_LIBS)`/`$(RV_LIBS)`, `objcopy $(ARM_STRIP)`/`$(RV_STRIP)`.
 - `shell.sh --all` only invokes an explicit list:
-  `calc oper tpc tpc-split cppdemo cppeh uosapi fmap insram big libs`.
+  `calc oper tpc tpc-split cppdemo cppeh uosapi fmap big libs bigcpp`.
   To include a new folder in `--all`, add it to that list in `shell.sh`;
   otherwise use `--app path/x.elf` or CMake `-DEXTRA_APPS`.
 - Outputs `*.elf` / `*.full` are gitignored by pattern.
@@ -115,9 +111,8 @@ This tree (`micro-os-tlb-smmu-code-reloc-dyn`, branch
 ## 5. Verification snippets
 
 ```sh
-# host gate + code-VMEM core host test
+# host gate
 make -C tests/rp2350-unix-mixt/host test
-make -C tests/code-vmem test
 
 # both target roots
 cmake --preset arm   && cmake --build --preset arm -j4
@@ -134,11 +129,7 @@ $B/arm-none-eabi-nm tests/rp2350-unix-mixt/libs/shp-arm.lib  # T/D/B own, locals
 grep -n '__flash_image_end' build/arm/rp2350-unix-lite.map build/riscv/rp2350-unix-mixt-rv.map
 grep -n 'SEED_NAPPS' build/arm/gen/seed_apps.h build/riscv/gen/seed_apps_rv.h
 
-# build paged + overlay fixtures for code-VMEM tests (seed via --app)
-make -C tests/code-vmem test
-make -C tests/rp2350-unix-mixt/paged all
-
-# board (user runs; close serial readers first; add ten fixture ELFs via --app)
+# board (user runs; close serial readers first)
 ./shell.sh --root arm --test
 ./shell.sh --root riscv --test
 ./shell.sh --root arm --mux
@@ -153,20 +144,9 @@ make -C tests/rp2350-unix-mixt/paged all
   `exec shm_cpp_cons-riscv.elf 150` then `kill`; optional huge fixture:
   `make -C tests/rp2350-unix-mixt/huge`, add with `--app` (not `--all`).
 - `--all` current baseline: 20 built-in apps + standalone/library files
-  = 58 `.elf` + 34 `.lib` = 92 seeded (`SEED_NAPPS 92u`); image ends at
-  `code_arena_kb=0` are ARM `0x1021d97c`, RISC-V `0x1022ff20` (with the four
-  paged fixtures added: `0x10260740` / `0x10272cf0` at 0, `0x10264ec4` /
-  `0x10277c30` at 512 KB arena; all ten paged+overlay fixtures at 512 KB
-  (102 seeded files) end at ARM `0x1028a784` / RISC-V `0x1029dc70`); always
-  update from actual builds after changes and
-  sweep docs/figures/PDFs. Current `os_config.json` sets
-  `code_arena_kb=512`; runtime code-VMEM integration/hooks and
-  `codetest`/`code` compile only when `CODE_ARENA_PAGES > 0` (arena >0
-  shifts PSRAM swap; 0 prints `codetest`/`code` disabled). Board
-  `test-shell.py` reports 52/52 with four paged fixtures and 54/54 with all
-  ten paged+overlay fixtures seeded via `--app`.
-  `code-vmem-smmu.md` is included in the root `docs/build-pdf.sh` workflow
-  (see `unixmixt-docs-and-tests`).
+  = 60 `.elf` + 48 `.lib` = 108 seeded (`SEED_NAPPS 108u`); image ends
+  ARM `0x10254d80`, RISC-V `0x10266850`; always update from actual builds after
+  changes and sweep docs/figures/PDFs.
 - `--app` optional `huge` fixture is built by `make -C
   tests/rp2350-unix-mixt/huge` (8,000 functions / 32,768-word table;
   306,944 B ARM / 363,616 B RISC-V loaded code; ~574 / ~671 KB `.elf`);

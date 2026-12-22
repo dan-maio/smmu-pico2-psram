@@ -19,7 +19,7 @@
     },
     "max_procs": {
       "value": 0,
-      "doc": "optional cap on live processes; 0 = OS decides from runtime resources (descriptor, SRAM pool, library window, guest task, code arena), bounded by max_proc_slots 16"
+      "doc": "optional cap on live processes; 0 = OS decides from runtime resources (descriptor, SRAM pool, library window, guest task), bounded by max_proc_slots 16"
     },
     "default_stack_kb": {
       "value": 16,
@@ -84,10 +84,6 @@
     "psram_heap_kb": {
       "value": 1024,
       "doc": "ARM root: PSRAM right after the library windows where native apps' heaps grow when the SRAM pool is full; taken from the swap tier (the RISC-V root keeps it as swap)"
-    },
-    "code_arena_kb": {
-      "value": 512,
-      "doc": "executable code arena after the PSRAM heap/library area, taken from the swap tier (multiple of 4; 0 = off; the derived CODE_ARENA_META_KB descriptors follow it)"
     }
   },
   "flash": {

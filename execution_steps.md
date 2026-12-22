@@ -113,41 +113,18 @@ will place it in one of these places depending on the situation:
   linked code/constants are streamed directly into a flash extent and run
   from Flash XIP, with no whole-file or 256 KB code staging copy. Globals
   live in a PSRAM Cache Data block, or a fixed-VA template for `.unix_share`.
-- **PSRAM app area (fallback):** first 256 KB is used for RAM-loaded code
-  and temporary streaming buffers (FAT cluster map, SCL sink/scratch, exidx);
-  the fallback reads the app file into the 512 KB app area at `0x11080000`
-  and runs code from PSRAM.
-- **SRAM pool:** the process's globals, heap, and main stack (and its code too
-  if it requests `UNIX_CODE_IN_SRAM`, or without PSRAM).
+- **PSRAM app area:** the first 256 KB holds temporary streaming buffers
+  (FAT cluster map, SCL sink/scratch, exidx); the last 256 KB is `Cache
+  Data`, the cached apps' globals.
+- **SRAM pool:** the process's heap and main stack.
 - **PSRAM library window:** each process slot has a 64 KB window for
   per-slot shared libraries' globals and headers.
 - **Fixed-VA shared data (VRAM):** `0x6F000000`–`0x6FEFFFFF` (15 MB below
   the top 1 MB named SHM) holds the per-process `__unix_sys` word at
   `0x6F000000` and private CoW data mappings for `.unix_share` libraries
   (`TLB_LIB_FIXED_BASE/SIZE`, `TLB_MAP_LIB`).
-- **Opt-in executable PSRAM code arena (`UNIX_CODE_PAGED`):** with
-  `code_arena_kb > 0` in `os_config.json` (current `512`; `0` disables the arena/runtime),
-  `cmake/os-config.cmake` derives `CODE_ARENA_BASE`, `CODE_ARENA_PAGES`,
-  `CODE_ARENA_META_KB`, `CODE_ARENA_STAGING_BASE` and `CODE_ARENA_DESC_BASE`,
-  inserting the arena + reserved 4 KB PSRAM staging slot (active page-in
-  staging is 4 KB SRAM) + 16-byte/page descriptor metadata after the
-  heap/library area and shifting `TLB_PSRAM_SWAP_OFF` /
-  generated `PSRAM_SWAP_MB_STR` downward. The portable page manager is
-  `tlb_smmu/code_vmem.c`; runtime callbacks/hooks and `codetest` are gated by
-  `CODE_ARENA_PAGES > 0`. A native single-module app with
-  `UNIX_CODE_PAGED` and a page-separated layout (fixtures
-  `tests/rp2350-unix-mixt/paged/`: `paged.c` and normal libunix
-  `paged_main.c`) stream-links on first `exec` into a persistent `FK_APP`
-  Flash extent, reuses the cached arena `code_base` span on later runs
-  (`code_vmem_alloc_span_at`), keeps globals in a PSRAM `Cache Data` block,
-  installs fixed RO pages resident and demand-pages RX pages through the
-  fault hooks (Flash XIP → 4 KB SRAM `s_code_stage` → cached PSRAM arena);
-  the live span and backing map are freed on exit while the Flash entry stays
-  cached (older PSRAM-backed `paged_load` remains the no-Flash fallback).
-  Other apps still choose Flash XIP, the existing PSRAM app area, or SRAM;
-  general SCL page-aware/arbitrary-layout loading, PSRAM/SD code stores,
-  eviction/shootdown, guest/multi-core paging and dynamic OS admission remain
-  pending (`code-vmem-smmu.md` §11).
+Code never runs from SRAM or PSRAM: if an app cannot be placed in flash,
+`exec` refuses it (`big_code_and_data.md`).
 
 ## 1.7 What is ready when the shell prompt appears
 
@@ -156,16 +133,14 @@ After boot and the built-in self-test, the OS has:
 - mounted FAT32 on SD Partition 1,
 - initialized the Flash app store directory,
 - set up the PSRAM partitioning (L2 page tables, app area, library windows,
-  optional code arena when `code_arena_kb > 0` (current `512`), swap tier; baseline
-  `code_arena_kb = 0` keeps the 5.5 / 6.5 MB nominal swap tiers unchanged),
+  swap tier: 5.5 / 6.5 MB nominal),
 - initialized the SRAM process pool and process descriptors: OS-decided
   dynamic process admission up to `MAX_PROC_SLOTS = 16` (`max_procs` optional
   cap default 0; descriptors allocated from the pool, runtime library-window
   bitmap of 8 × 64 KB by default, dynamic guest task IDs, 64 TLB thread
-  binds; `code-vmem-smmu.md` §3.1.3.1/§11),
+  binds),
 - installed the software-MMU trap window (`0x60000000`–`0x6FFFFFFF`),
-- started the shell (whose command list includes `codetest`; it requires
-  `code_arena_kb > 0` and reports disabled when `code_arena_kb = 0`):
+- started the shell:
   - `rp2350-arm:/# `
   - `rp2350-riscv:/# `
 
@@ -184,10 +159,6 @@ already copied in the Flash app store from an earlier run).
 - Libraries and store entries: `docs/libraries.md`.
 - Loader and ELF rules: `docs/elf_combinations.md`,
   `tests/rp2350-unix-lite/main.cpp`.
-- Code arena config/core/design: `os_config.json` (`code_arena_kb`),
-  `cmake/os-config.cmake`, `tlb_smmu/code_vmem.c`,
-  `tlb_smmu/include/tlb_smmu/code_vmem.h`, `code-vmem-smmu.md` (§11
-  implementation status; §3.1.3.1 dynamic admission implemented).
 - Boot/flash/build workflow: `README.md` §§6–7.
 
 # Step 2 — `exec APP.elf`: read the file, validate it, and find its memory needs
@@ -209,7 +180,7 @@ the shell:
    `MAX_PROC_SLOTS = 16` slots) after reaping finished processes; admission
    is then decided from runtime resources in `proc_spawn` / `proc_launch`
    (`max_procs` optional cap default 0; descriptor, SRAM pool blocks, TLB
-   space/thread bind, library window, guest task, code-arena span);
+   space/thread bind, library window, guest task);
 2. if all 16 slots are occupied or the optional `max_procs` cap is reached,
    prints `exec: all 16 process descriptors busy (use 'ps' / 'kill')` and
    stops; a resource admission failure prints a specific `exec: ...` error
@@ -236,34 +207,12 @@ section bytes on demand without allocating a whole-file buffer. The cache
 lookup computes the file CRC by streaming the source, and a miss measures
 and stream-relocates directly into flash. Small temporary buffers (cluster
 map, workspace, 4 KB sink sector, SCL scratch, exidx entries) come from
-`tmp_mem` (PSRAM app area first, SRAM pool fallback).
+`tmp_mem` (PSRAM app area first, else the SRAM pool).
 
-Only the fallback path (cache off/failed or `UNIX_CODE_IN_SRAM`) reserves
-RAM for the whole file:
-
-- **With PSRAM available:** `proc_spawn()` asks the PSRAM app area
-  (`s_area`, the 512 KB area at `0x11080000`) for its **largest free
-  4 KB-aligned gap** (`blk_take_largest()`). The gap is reserved while this
-  exec is loading.
-- **Without PSRAM, or if the app area has no gap:** it takes the **largest
-  free block in the SRAM process pool** instead. That block will become the
-  process's own block; code, globals, heap, and stack will all be placed
-  inside it.
-
-Then, under the filesystem mutex, it calls:
-
-```c
-fat32_read_file (&g_fs, filename, area, area_sz, &flen)
-```
-
-This reads the `.elf` file from **FAT32 Partition 1 on the SD card** into the
-reserved buffer, up to the buffer size.
-
-Errors are reported immediately:
-
-- `exec: cannot read 'X' from FAT32` — file missing/could not be read;
-- file shorter than 52 bytes — not even an ELF header;
-- file fills the whole buffer — `exec: 'X' is too big (...)`.
+Without the flash app store (no flash or no PSRAM) `exec` stops here:
+`exec: 'X': no flash app store (needs flash and PSRAM)`. If the file cannot
+be opened: `exec: cannot run 'X' from flash: cannot read it from the SD
+card (FAT32)`.
 
 Notice: the file is read from the **SD card** here, not from the Flash app
 store. The Flash app store is checked later (Step 4) as a cache.
@@ -343,8 +292,8 @@ struct unix_needs_t {
     uint32_t stack;
     uint32_t heap;
     uint32_t thread_stack;
-    uint32_t flags;          // bits: UNIX_CODE_IN_SRAM / _PAGED / _OVERLAY
-    uint32_t overlay_pages;  // ABI v2: reserved overlay-window pages
+    uint32_t flags;          // 0 (code always runs from flash)
+    uint32_t reserved;       // version 2: 0
 };
 ```
 
@@ -352,8 +301,7 @@ Fields left at zero take defaults from `os_config.json`:
 
 - main stack: **16 KB** default;
 - heap: **8 KB** default (both ISAs; native grows up to 7 regions, guests up to 4 via RPC);
-- second-thread stack: **4 KB** default;
-- `UNIX_CODE_IN_SRAM` flag: false by default.
+- second-thread stack: **4 KB** default.
 
 The sizes are normalized for the pool:
 
@@ -367,37 +315,20 @@ Example:
 UNIX_APP_NEEDS (.stack = 8192, .heap = 32768);
 ```
 
-## 2.5 Special case: an app that asks for its code in SRAM
-
-If the app declared `UNIX_CODE_IN_SRAM` (or a benchmark forced this mode):
-
-- the file is moved out of the PSRAM app-area gap into the **largest free
-  block of the SRAM pool**;
-- the PSRAM gap is released;
-- the whole app (code + globals + heap + stack) will live in one SRAM pool
-  block;
-- it is **never cached in Flash** and does not load libraries.
-
-If the file is too big for the pool's largest free block, `exec` reports how
-many bytes the file needs and stops.
-
-## 2.6 What has been decided at the end of Step 2
+## 2.5 What has been decided at the end of Step 2
 
 At this point:
 
 - a process slot is reserved;
-- the `.elf` file is in RAM (PSRAM app-area gap or SRAM pool block);
+- the `.elf` file is open as a FAT `byte_source` (not copied to RAM);
 - the OS knows the app's ISA (native or guest);
-- the OS knows the app's requested stack, heap, second-thread stack, and
-  `UNIX_CODE_IN_SRAM` flag;
-- the file has been moved to the top of its temporary area, leaving space
-  below for linked code/globals;
+- the OS knows the app's requested stack, heap and second-thread stack;
 - the next decisions are:
 
   1. find the libraries the app imports from its undefined symbols
      (`lib_scan`) — Step 3;
-  2. check/build the Flash code cache or link in PSRAM (`cache_lookup` /
-     `cache_build` / `elf_load`) — Step 4;
+  2. check/build the Flash code cache (`cache_lookup` / `cache_build`) —
+     Step 4;
   3. create the process and start it (`proc_launch`) — Step 5.
 
 ## Codebase / docs involved
@@ -414,7 +345,7 @@ At this point:
 - PSRAM app area and SRAM pool allocators:
   `tests/rp2350-unix-lite/main.cpp` (`app_area_ok`, `s_area`, `pool()`,
   `blk_take_largest`, `blk_alloc`), `os_config.json` (`app_area_kb`,
-  `max_procs`, `code_arena_kb`, default stack/heap sizes).
+  `max_procs`, default stack/heap sizes).
 
 # Step 3 — Find the app's libraries from its undefined symbols
 
@@ -485,12 +416,7 @@ Anything else is skipped with a message:
 - `exec: 'X' is not a library: not used` (too small);
 - `exec: 'X' is not a library of this ISA: not used` (wrong ELF type/ISA).
 
-## 3.3 Where the library bytes come from: Flash copy or PSRAM app area
-
-There are two paths depending on whether the Flash app store is usable
-(`libfile_store_ok()`):
-
-### With the Flash app store
+## 3.3 Where the library bytes come from: their Flash copy
 
 For each candidate library file, `libfile_get(name, size)`:
 
@@ -510,17 +436,6 @@ For each candidate library file, `libfile_get(name, size)`:
 The linker then reads the library directly from the Flash copy as a
 `memory_byte_source`; its code streams into its flash extent, so the library
 file itself uses no RAM, only a temporary extent if it has to be cached.
-
-### Without the Flash app store
-
-When the app store is off or unavailable, `exec` reads each `.lib` file
-from FAT32 into the **PSRAM app area below the two `module_set`s**. The
-read pointer (`lo`) moves downward for each file, and every file must fit
-with the 4 KB reserved margin below the app file. If it does not fit:
-
-```text
-exec: 'X' (N bytes) ...: no room left in the app area to read it
-```
 
 ## 3.4 Build the closure graph: which libraries are needed
 
@@ -639,9 +554,8 @@ At this point `lib_scan_t s_scan` knows:
 - which libraries are **per-app** (`shared[q] = false`, count `napp`) —
   they will be linked together with the app;
 - the unit grouping of cycles (`unit[]`, `nunits`, `uorder[]`);
-- the lowest file offset used in the PSRAM app area (`files_lo`) for the
-  fallback path; the cache path uses a small workspace instead, so streamed
-  code is not bounded by it.
+- the files' sources (flash copies), read through a small workspace, so
+  streamed code is not bounded by RAM.
 
 The next decisions are:
 
@@ -651,8 +565,7 @@ The next decisions are:
 2. if missing, link shared units for the slot and/or link the app with its
    per-app libraries, write the linked code to Flash extents, and record
    directory entries (Step 4, cache miss);
-3. if Flash cache cannot be used, link everything for this run in PSRAM
-   (Step 4 fallback).
+3. if the app cannot be placed in flash, `exec` refuses it with the reason.
 
 ## Codebase / docs involved
 
@@ -673,117 +586,47 @@ The next decisions are:
 - Build rules for libraries (`-r`, strip/localize exports):
   `tests/rp2350-unix-mixt/elf-app.mk`, `tests/rp2350-unix-mixt/libs/`.
 
-# Step 3.8 — Who decides where the app's code runs, and why
+# Step 3.8 — Where the app's code runs
 
-![Step 3.8 — Placement decision tree: Flash XIP, PSRAM app area or SRAM pool](execution_steps_figures/03b_placement_decision.svg){width=100%}
-
-
-The OS loader decides automatically during `exec`; the app does not choose
-its load address. The loader code is `proc_spawn()` and the `cache_*`
-functions in `tests/rp2350-unix-lite/main.cpp`. The app has only one optional
-vote: `UNIX_CODE_IN_SRAM` in `UNIX_APP_NEEDS`.
+Always in flash (XIP). The OS loader decides the address during `exec`;
+the app does not choose it and has no vote about placement.
 
 There are two separate decisions:
 
 1. **Which CPU/ISA runs the app** — from the ELF header `e_machine`:
    - matches the root ISA → native µOS++ thread;
    - other ISA → guest on Core 1 under `arm_sup` / `rv_sup`.
-2. **Where the app's code runs** — decided by the loader from available
-   memory, Flash cache state, and the app's optional flag.
-
-## Decision order
-
-```text
-exec APP.elf
-  │
-  ├─ 1. UNIX_CODE_IN_SRAM requested?
-  │       YES → whole app in one SRAM pool block
-  │              (code + globals + heap + stack; no libraries, no Flash cache)
-  │
-  ├─ 2. PSRAM usable and a free PSRAM app-area gap exists?
-  │       NO → whole app in one SRAM pool block
-  │              (also the no-PSRAM fallback)
-  │
-  ├─ 3. Flash app store ready and cache enabled?
-  │       NO → link app + libraries in the PSRAM app-area gap
-  │              (code runs from PSRAM; globals in SRAM pool)
-  │
-  └─ 4. Try the Flash code cache:
-          ├─ cache_lookup hit + enough RAM → code runs from Flash XIP
-          └─ cache_lookup miss → cache_build links app + per-app libs
-                for Flash, links per-slot shared units or global fixed-VA
-                FK_LIBSHARE units, writes them to Flash
-                → success: code runs from Flash XIP
-                → failure: fall back to PSRAM app area (case 3)
-```
-
-## Why each choice
-
-- **Flash XIP (preferred):** code/constants use zero SRAM/PSRAM; later `exec`
-  on a cache hit needs no relocation; many apps coexist in the 12 MB store;
-  both native and guest code fetch through the same XIP cache. Globals go to
-  PSRAM Cache Data, heap+stack to the SRAM pool, per-slot shared library
-  globals to the slot's 64 KB PSRAM window; `.unix_share` fixed-VA data is
-  mapped privately in `0x6F000000`–`0x6FEFFFFF`.
-- **PSRAM app area (fallback):** used when the Flash cache is off/not ready,
-  the store is full, linking/cache build fails, the same app is already
-  running from its single cached globals block, or a benchmark forces it.
-  Code runs from cached PSRAM; globals+heap use one SRAM pool block and the
-  main stack another. Code is linked again on every `exec`; blocks freed on
-  exit.
-- **SRAM pool (only when required/requested):** used for `UNIX_CODE_IN_SRAM`
-  or when no PSRAM gap exists (including no-PSRAM boards). Fastest code, but
-  scarce shared SRAM; whole file + placed code + globals + heap + stack must
-  fit in one pool block, and such a program cannot use libraries or the Flash
-  cache.
+2. **Where the app's code goes in flash** — a cache hit reuses its copy;
+   a miss (or a second instance of a running app) links a new copy into a
+   free extent of the store, dropping copies that are not running when
+   room is needed. If there is still no room, `exec` refuses the app.
 
 ## What decides the other pieces
 
-- **Globals:** cached app → its PSRAM Cache Data block; uncached app → its
-  SRAM pool block; per-slot shared library globals → the slot's PSRAM library
-  window; `.unix_share` fixed-VA library globals → private CoW VRAM pages in
-  `0x6F001000+`; per-app library globals → with the app's globals block.
-- **Heap and stacks:** from the SRAM pool; cached path uses separate heap
-  and main-stack blocks (globals are in PSRAM Cache Data); fallback with
-  PSRAM uses globals+heap block plus stack block; without PSRAM everything
-  is in one block. Native heaps may grow into the ARM-only 1 MB PSRAM heap
-  area; RISC-V native and guest heaps grow from the SRAM pool, guests up to
-  4 extra regions via `RV_RPC_HEAP_GROW`.
+- **Globals:** cached app → its PSRAM Cache Data block; per-slot shared
+  library globals → the slot's PSRAM library window; `.unix_share` fixed-VA
+  library globals → private CoW VRAM pages in `0x6F001000+`; per-app library
+  globals → with the app's globals block.
+- **Heap and stacks:** separate SRAM pool blocks. Native heaps may grow into
+  the ARM-only 1 MB PSRAM heap area; RISC-V native and guest heaps grow from
+  the SRAM pool, guests up to 4 extra regions via `RV_RPC_HEAP_GROW`.
 - **Library code:** Flash XIP with a cached app/unit (`FK_APP`/`FK_LIBUNIT`/
-  `FK_LIBSHARE`), or PSRAM without the store.
-
-**Code arena is an opt-in paged-native path.** With `code_arena_kb > 0`
-(default 0) the PSRAM layout reserves the executable arena after the
-heap/library area. A native single-module app declaring `UNIX_CODE_PAGED`
-and using a page-separated layout (fixtures `tests/rp2350-unix-mixt/paged/`: `paged.c`, normal libunix `paged_main.c`)
-goes through `proc_spawn`'s code-arena branch: first `exec` stream-links
-directly into a persistent `FK_APP` Flash extent, later runs reuse the cached
-arena `code_base` span (`code_vmem_alloc_span_at`), globals persist in PSRAM
-`Cache Data`, fixed RO pages stay resident, RX pages are demand-paged from
-Flash through 4 KB SRAM `s_code_stage`, and the live span/backing map is
-freed on exit (older PSRAM-backed `paged_load` remains the no-Flash
-fallback). Other apps still use the Flash XIP, PSRAM app-area or SRAM paths
-above; general page-aware/arbitrary-layout SCL loading, PSRAM/SD code stores,
-eviction/shootdown, guest/multi-core paging and dynamic process admission
-remain pending (`code-vmem-smmu.md` §3.1.3.1/§11).
+  `FK_LIBSHARE`).
 
 ## Who can influence it
 
-- Programmer: `UNIX_APP_NEEDS(.flags = UNIX_CODE_IN_SRAM)` and stack/heap
-  sizes (`UNIX_APP_NEEDS`).
-- User: `flash clear` / `lib rm`, number of running apps, free PSRAM/SRAM/
-  Flash.
+- Programmer: stack/heap sizes (`UNIX_APP_NEEDS`).
+- User: `flash clear` / `flash rm` / `lib rm`, number of running apps.
 - OS loader: makes the actual placement; apps never ask for an address.
 
 Codebase / docs involved: `tests/rp2350-unix-lite/main.cpp` (`proc_spawn`,
-`cache_lookup`, `cache_build`, `cache_start`, `cache_setup`, `elf_load`),
-`docs/psram_flash_apps_design.md`, `docs/elf_combinations.md` §§3.2, 9.2,
-`os_config.json` (`app_area_kb`, `sram_pool_kb_*`, `max_procs`,
-`code_arena_kb`), `tlb_smmu/code_vmem.c`, `code-vmem-smmu.md`.
+`cache_lookup`, `cache_build`, `cache_start`, `cache_setup`),
+`docs/psram_flash_apps_design.md`, `docs/big_code_and_data.md`,
+`os_config.json` (`app_area_kb`, `sram_pool_kb_*`, `max_procs`).
 
-# Step 4 — Flash code cache: lookup, first-time build, or PSRAM fallback
+# Step 4 — Flash code cache: lookup or first-time build
 
-![Step 4 — Cache lookup, cache build for Flash, and PSRAM fallback](execution_steps_figures/04_cache_flow.svg){width=100%}
+![Step 4 — Cache lookup and cache build for Flash](execution_steps_figures/04_cache_flow.svg){width=100%}
 
 
 ## 4.1 What is stored in the app store
@@ -955,12 +798,12 @@ fixed-VA unit while any active process references it.
   The streamed code has no `code_b ≤ code_top` staging bound any more.
 - Allocate the process's SRAM blocks for `heap` and `main stack` (`proc_take_sram`).
 - Allocate its PSRAM Cache Data globals block (`blk_alloc(s_cdata, data_mem)`)
-  — evicting old cached apps if needed. If none: fallback.
+  — evicting old cached apps if needed. If none: `exec` refuses the app.
 - Allocate a Flash extent (`extent_alloc()`) for header (4 KB sector) + code
   (including alignment/exidx) + initial globals. If the store is full, evict
   oldest non-running cached apps, then library-file copies, then shared units
   (dropping a unit drops entries linked against it). If still no room:
-  fallback.
+  `exec` refuses the app (`no room in the app store`).
 
 ### 4.4.3 Link the app and its per-app libraries for Flash addresses
 
@@ -1018,32 +861,12 @@ transaction then:
 Then `cache_setup()` fills runtime pointers and `proc_launch()` starts the
 app from Flash XIP.
 
-## 4.5 Fallback when the cache cannot be used
+## 4.5 When the app cannot be placed in flash
 
-If `cache_lookup` returns -1, or `cache_start` returns 1, or `cache_build`
-returns 1, `proc_spawn` continues with the classic loader in the PSRAM app
-area (or SRAM pool if no PSRAM):
-
-1. **`lib_scan`** finds libraries in the PSRAM app area (below the file).
-2. Compute app + per-app library code/data sizes. The code must fit below
-   `files_lo`; allocate the SRAM blocks for globals + heap and for the stack.
-3. **Shared libraries:** without a usable store, the `.unix_share` marker
-   is ignored and `lib_link_shared()` links all shared libraries as one
-   per-slot group into the PSRAM app area after the app's code space, with
-   globals in the slot's library window after the 528-byte `lib_hdr_t`.
-   Code run address is the PSRAM address itself; fill constructors/unwind
-   ranges into the header.
-4. **`elf_load()` / `app_link()`** links the app + per-app libraries with
-   `reloc::load_split_set_no_init` (code in the PSRAM gap, globals in the
-   SRAM pool block), applies relocations, finds `app_entry`, sets
-   `__unix_sys`, and initializes heap pointers.
-5. Shrink the PSRAM gap to just the linked code (`p->code_blk = gap`) and the
-   globals + heap block to what it holds. The raw ELF file is gone.
-6. `proc_launch()` starts the process.
-
-Without PSRAM or for `UNIX_CODE_IN_SRAM`, `elf_load()` instead uses
-`reloc::load_no_init`, placing everything (code + globals + heap + stack)
-inside the single SRAM pool block.
+If `cache_lookup`, `cache_start` or `cache_build` cannot give the app a
+flash copy, `proc_spawn` prints `exec: cannot run 'X' from flash: <reason>`
+(the reason recorded by `cache_note`) and frees what it took. There is no
+RAM loader.
 
 ## 4.6 Cache lifetime and eviction
 
@@ -1055,8 +878,8 @@ inside the single SRAM pool block.
   library file copies, then units (and apps linked against dropped units).
 - **Slot library window full:** evict the slot's oldest non-running unit and
   what was linked against it.
-- **Concurrent same app:** only one instance can run from a cached entry
-  (single globals block); a second exec falls back to PSRAM loading.
+- **Concurrent same app:** a cached copy is linked for its own globals
+  block, so a second instance gets its own copy in flash.
 - **Flash writes:** `flash_txn_begin` / SRAM Flash writer `/ `flash_op`
   parks Core 1, disables interrupts on Core 0, erases/programs sectors, then
   restores QMI/XIP state; the directory entry is written last with its CRC.
@@ -1065,7 +888,7 @@ inside the single SRAM pool block.
 
 - Cache lookup/start/build:
   `tests/rp2350-unix-lite/main.cpp` (`cache_lookup`, `cache_start`,
-  `cache_setup`, `cache_build`, `unit_get`, `app_link`, `elf_load`,
+  `cache_setup`, `cache_build`, `unit_get`,
   `flash_store_init`, `build_id_compute`, `cache_evict_one`,
   `store_drop_cascade`).
 - Flash store entries and writing: `tests/rp2350-unix-lite/main.cpp`
@@ -1173,7 +996,7 @@ When µOS++ schedules the app thread on either core:
    - `app_entry` comes from libunix `crt0`; it calls
      `main (argc, argv)` with the arguments from `p->arg`;
    - `__unix_sys` was already set to `&g_unix_api` in the app's globals
-     (during `elf_load` or `cache_setup`), so libunix functions
+     (during `cache_setup`), so libunix functions
      (`printf`, `mmap`, `sys_*`) work even inside constructors.
 6. On return from `main`/`app_entry`:
    - `elf_run_fini(p)` — run the app's `atexit` list and `.fini_array`
@@ -1223,7 +1046,7 @@ For this process, `proc_launch` allocates a free mailbox task ID
 (`p->guest_task`, independent of the process slot index) and fills
 `GUEST_BRIDGE->tasks[p->guest_task]` (`rv_task_slot_t`):
 
-- `code_addr = p->code_base` (Flash XIP, PSRAM, SRAM, or code-arena span);
+- `code_addr = p->code_base` (Flash XIP);
 - `entry_off = p->entry_off`;
 - `arg = p->arg` (command line in the slot);
 - `stack_top = p->stack_lo + p->stack_sz`;
@@ -1342,7 +1165,7 @@ Flash (kernel/app store/FAT32 .elf/.lib)
   → validates ELF + ISA + UNIX_APP_NEEDS
   → lib_scan discovers libraries, groups shared/per-app/cycles
   → cache_lookup / cache_build links for Flash (XIP), writes extent+directory
-     (or fallback: links in PSRAM, globals+heap+stack in SRAM pool)
+     (or exec refuses the app with the reason)
   → proc_launch creates ASID space, starts native thread or guest Core 1 task
   → constructors → app_entry/main → syscalls/VRAM traps
   → return/exit → destructors → reap frees pool/address space; cache remains
@@ -1510,16 +1333,6 @@ still load the app via the non-cached path rather than corrupting Flash.
 - **Native app fault:** `libtlb_smmu` handler resolves or calls the fault
   hook/panic; an uncaught native exception ends the app thread (not the
   kernel) through the C++ runtime.
-- **Opt-in code-VMEM faults (`CODE_ARENA_PAGES > 0`, i.e. `code_arena_kb >
-  0`):** ARM UsageFault calls `tlb_usagefault_hook(frame)`, which runs
-  `code_vmem_fault()` on the faulting PC, retries the same PC after page-in
-  and clears UNDEFINSTR; RISC-V `tlb_code_fault_rv(pc, mcause)` is called
-  from `tlb_emulate_rv.c` before the data-SMMU emulator for mcause 2/3.
-  `tlb_mpu_install` enables `SHCSR.USGFAULTENA` on every ARM core so an app
-  migrated to Core 1 is caught too. The same hooks page in `UNIX_CODE_PAGED`
-  apps' RX pages from Flash through 4 KB SRAM staging (PSRAM fallback), while
-  `codetest` probes the path directly; with `code_arena_kb = 0` (arena off),
-  `codetest` prints disabled.
 - **`exit(code)` in app:** libc's `__unix_exit` → `app_unix_exit` runs
   destructors/libraries cleanup and sets `done`, same as returning from
   `main`.
@@ -1563,10 +1376,6 @@ If a process is truly stuck and SWD/board reset is required:
   `tests/rp2350-unix-mixt/shared/guest_bridge.h`.
 - Flash transaction/park behavior: `docs/psram_flash_apps_design.md` §6,
   `tlb_smmu/src/ports/flash_rp2350.cpp`.
-- Code-VMEM fault hooks/config: `tests/rp2350-unix-lite/main.cpp`
-  (`tlb_usagefault_hook`, `tlb_code_fault_rv`, `cmd_codetest`),
-  `tlb_smmu/src/tlb_emulate_rv.c`, `tlb_smmu/include/tlb_smmu/code_vmem.h`,
-  `tlb_smmu/code_vmem.c`, `code-vmem-smmu.md` §11.
 - App exit/cleanup and `kill` shell semantics: `README.md` §7.3,
   `docs/elf_combinations.md`, `docs/libraries.md` (“Running”, limits).
 
@@ -1667,8 +1476,6 @@ Rules:
   thread stack 4 KB). It writes a 28-byte `unix_needs_t` version-2 record in section
   `.unix_needs` (magic/version checked by `exec`). `exec` rounds to 32 B and
   caps stacks at 64 KB.
-  - `.flags = UNIX_CODE_IN_SRAM` asks for the whole app in one SRAM pool
-    block: no libraries, no Flash cache, must fit one pool block.
   - Native ARM heaps can grow from the pool then the 1 MB PSRAM heap area;
     RISC-V native heaps grow from the SRAM pool only; guest heaps grow
     through Core 0 (`RV_RPC_HEAP_GROW`) from the same areas.
@@ -1700,8 +1507,7 @@ What each flag group means:
 
 **Common (`ELF_COMMON`):**
 
-- `-Os` — small code (cached apps stream from FAT into flash; fallback RAM
-  loads still fit the 256 KB PSRAM app-area code part);
+- `-Os` — small code (apps stream from FAT into flash);
 - `-ffreestanding -nostdlib` — no libc/startup files; libunix supplies
   `printf`, memory/string, OS calls;
 - `-fno-pic` — plain code; the loader applies absolute/PC-relative
@@ -1841,7 +1647,7 @@ strip with `--localize-symbols=loc-riscv.txt --localize-symbol=__dso_handle`.
     data pages live at fixed VAs in `0x6F000000`–`0x6FEFFFFF`);
   - app + per-app library code and each unit's code stream to a flash
     extent (patch 0007) and are limited by the 12 MB app store, not by the
-    256 KB PSRAM code part (only the fallback uses that part);
+    256 KB PSRAM area;
   - library file size built into image (`--app`/`--all`) up to **1 MB**
     (linked from Flash copy); `--push` limited to **216 KB** (221,184 B);
   - root library files of one ISA are listed dynamically (no fixed
@@ -2002,14 +1808,13 @@ constructor calls `__register_frame_info`, crtend places the zero terminator.
 - **App + libraries at `exec`**: the `.lib` files are not linked at build
   time. At `exec` the loader links them **together** using SCL's streamed
   `measure_split_set_no_init` / `load_split_set_stream_no_init` on the
-  cache path, or `load_split_set_no_init` for fallback RAM loads (or
-  `app_link`):
+  cache path:
   - per-app libraries first, **app last** in one module set;
   - each module is placed into the same two arenas:
     - **code arena**: `.text` + `.rodata` (+ ARM unwind or RV `.eh_frame`)
       of all modules, aligned sequentially; the cache path streams each
       chunk to a run-address sink (Flash extent XIP) with no full RAM code
-      buffer, while the fallback places into PSRAM;
+      buffer;
     - **data arena**: `.data` initial images + zeroed `.bss` of all modules;
       run address is the PSRAM Cache Data globals block (cached app), the
       SRAM pool block (uncached), the slot's 64 KB PSRAM library window for
@@ -2071,7 +1876,7 @@ exec-time (OS loader):
 ```text
 ET_REL section      Placement in runtime arenas
 ------------------  ----------------------------------------------
-.text               code arena (Flash XIP / PSRAM / SRAM)
+.text               code arena (Flash XIP)
 .rodata             code arena (read-only)
 .ARM.extab/.exidx   code arena (loader merges/sorts exidx at end)
 .eh_frame (RV EH)   code arena (kept by app_elf_eh.ld)
@@ -2109,8 +1914,7 @@ not used; if a section is absent after load, it was discarded (e.g.
   `tests/rp2350-unix-lite/libunix/unix.h`, `libunix/Makefile`,
   `libunix/crt0.c`, `libunix/sys.c`.
 - OS symbol resolution/loader limits: `tests/rp2350-unix-lite/main.cpp`
-  (`lib_scan`, `link_resolve`, `app_link`, `elf_load`, `elf_split_bytes`,
-  `cache_build`), `os_config.json`.
+  (`lib_scan`, `link_resolve`, `cache_build`), `os_config.json`.
 - Firmware embedding/deployment: `shell.sh`, `cmake/guest-apps.cmake`,
   `cmake/seed-apps.py`.
 
@@ -2158,8 +1962,7 @@ loading, while `scl::static` and the dynamic loaders assume a different model.
 |---|---|
 | Arbitrary run address | caller gives arena buffer + run address; loader places sections and applies absolute/PC-relative relocations |
 | Split code/data | project patches add `load_split_no_init` / `load_split_set_no_init`; streamed patch 0007 adds `measure_split_set_no_init` / `load_split_set_stream_no_init` — code to a flash run-address sink, globals to RAM |
-| Flash XIP cache | streams code/exports into a Flash extent (or links into RAM buffer on fallback), runs there |
-| PSRAM/SRAM fallback | links into PSRAM app-area gap or SRAM pool block |
+| Flash XIP cache | streams code/exports into a Flash extent, runs there |
 | Custom symbol source | caller supplies resolver: OS export table, `arm_sup`/`rv_sup` export table, shared unit export tables, app/library group |
 | Libraries and cycles | `load_split_set_no_init` loads a set of modules together, resolving imports between them |
 | Multi-process | loader keeps no global state; explicit `scl_loader_lock/unlock` |

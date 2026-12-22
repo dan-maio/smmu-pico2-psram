@@ -23,7 +23,7 @@ copying on read; writable views must be private per process. This fixture
 checks sizes, contents, guard behavior and that writes do not alter the
 stored file. The flash app store can expose data without copying on read while preserving per-process writable state; this fixture verifies size/offset handling and guard behavior for both mapping styles.
 
-Isolated app fixtures let loader, runtime, MMU/swap, SMP and code-VMEM features be tested without making the kernel test code huge. Deterministic workloads and generated large fixtures cover both ordinary and edge-case sizes while keeping the test markers stable for automation and documentation.
+Isolated app fixtures let loader, runtime, MMU/swap and SMP features be tested without making the kernel test code huge. Deterministic workloads and generated large fixtures cover both ordinary and edge-case sizes while keeping the test markers stable for automation and documentation.
 
 ## How to use it
 

@@ -22,7 +22,7 @@ It proves the SCL streamed loader can link a large app directly into a flash
 extent/XIP without first copying the whole app into RAM, and exercises the
 loader's scratch/exidx handling for large inputs. It is the stress test for the streamed loader path, scratch/exidx sizing and large binary handling that the normal seed set cannot cover, and the host gate compares it byte-for-byte against the RAM loader.
 
-Isolated app fixtures let loader, runtime, MMU/swap, SMP and code-VMEM features be tested without making the kernel test code huge. Deterministic workloads and generated large fixtures cover both ordinary and edge-case sizes while keeping the test markers stable for automation and documentation.
+Isolated app fixtures let loader, runtime, MMU/swap and SMP features be tested without making the kernel test code huge. Deterministic workloads and generated large fixtures cover both ordinary and edge-case sizes while keeping the test markers stable for automation and documentation.
 
 ## How to use it
 

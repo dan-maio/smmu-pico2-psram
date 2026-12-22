@@ -22,7 +22,7 @@ It verifies named SHM visibility across processes and ISAs, atomic flag
 handshakes through the global SHM window, and guest execution/RPC paths when
 one side is the opposite ISA on Core 1. This tests cross-process named SHM, atomic flags across the global window and guest RPC paths in a scenario that mirrors real multi-app IPC rather than a single-process thread test.
 
-Isolated app fixtures let loader, runtime, MMU/swap, SMP and code-VMEM features be tested without making the kernel test code huge. Deterministic workloads and generated large fixtures cover both ordinary and edge-case sizes while keeping the test markers stable for automation and documentation.
+Isolated app fixtures let loader, runtime, MMU/swap and SMP features be tested without making the kernel test code huge. Deterministic workloads and generated large fixtures cover both ordinary and edge-case sizes while keeping the test markers stable for automation and documentation.
 
 ## How to use it
 

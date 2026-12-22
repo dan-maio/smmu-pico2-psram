@@ -973,13 +973,6 @@ extern "C"
                       ".align 2\n\t");
   }
 
-  __attribute__ ((weak)) int
-  tlb_usagefault_hook (unsigned long* frame)
-  {
-    (void)frame;
-    return 0;
-  }
-
   __attribute__ ((naked)) void
   UsageFault_Handler (void)
   {
@@ -987,18 +980,10 @@ extern "C"
                       "ite eq\n\t"
                       "mrseq r0, msp\n\t"
                       "mrsne r0, psp\n\t"
-                      "push {r4, lr}\n\t"
-                      "mov r4, r0\n\t"
-                      "bl tlb_usagefault_hook\n\t"
-                      "cmp r0, #0\n\t"
-                      "mov r0, r4\n\t"
-                      "pop {r4, lr}\n\t"
-                      "bne 1f\n\t"
-                      "ldr r1, =2f\n\t"
+                      "ldr r1, =1f\n\t"
                       "b fault_report\n\t"
-                      "2: .asciz \"USAGEFAULT\"\n\t"
-                      ".align 2\n\t"
-                      "1: bx lr\n\t");
+                      "1: .asciz \"USAGEFAULT\"\n\t"
+                      ".align 2\n\t");
   }
 
   __attribute__ ((naked)) void

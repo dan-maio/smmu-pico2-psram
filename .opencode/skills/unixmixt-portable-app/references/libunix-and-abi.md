@@ -42,10 +42,7 @@ shim `host/unix_host.h`.
   `sys_atomic_add(addr,delta)`, `sys_vread(va,dst,len)`,
   `sys_vwrite(va,src,len)`, `sys_flash_map(name,size)` (XIP pointer),
   `sys_flash_mmap(name,size)` (read-only private VRAM view),
-  `sys_flash_mmap_rw(name,size)` (copy-on-write writable VRAM view),
-  `sys_overlay_load(name)` (Level-2A: swap the calling paged app's reserved
-  overlay window to overlay ELF `name`, return its `overlay_entry`/
-  `app_entry`, or NULL on error; old overlay pointers become invalid).
+  `sys_flash_mmap_rw(name,size)` (copy-on-write writable VRAM view).
 - Raw `unix_api_t` table includes all above; extend table only by appending
   entries (older apps unaffected).
 
@@ -53,14 +50,12 @@ shim `host/unix_host.h`.
 
 - Process gets dynamic blocks from one SRAM arena shared with TLB frames:
   on the cached path globals are in PSRAM `Cache Data` (or library window/
-  fixed VA), with heap and main stack as separate pool blocks; on PSRAM
-  fallback globals+first heap share one block and main stack is separate;
-  without PSRAM (not this board's default path) code+globals+heap+stack one
-  block. PSRAM app area holds fallback RAM code/temp buffers (first 256 KB)
-  and cached app globals (`Cache Data`, last 256 KB); cached code streams
+  fixed VA), with heap and main stack as separate pool blocks. Code runs
+  only from flash. PSRAM app area holds temporary link buffers (first
+  256 KB) and cached app globals (`Cache Data`, last 256 KB); cached code streams
   to flash.
-- ARM root: globals+heap may fall back to 1 MB PSRAM heap area if pool
-  can't fit; stacks always SRAM. Native heap grows by pool regions (then
+- ARM root: a grown heap may use the 1 MB PSRAM heap area if the pool
+  can't fit it; stacks always SRAM. Native heap grows by pool regions (then
   PSRAM heap on ARM), up to 7 extra blocks (`min 8 KB`, doubling), freed
   when empty. Guest heap grows via `RV_RPC_HEAP_GROW` up to 4 regions
   (pool then PSRAM heap on ARM), shared with allocator.
@@ -99,10 +94,7 @@ shim `host/unix_host.h`.
   missing; no directories/seek in libunix API.
 - **Guest RPC:** every guest syscall/VRAM trap is synchronous mailbox round
   trip to Core 0 `guest-proxy`; keep blocks large, avoid per-element traps
-  or printf in hot loops; check stop/progress. Paged/overlay guests also use
-  `RV_RPC_CODE_FAULT` and `RV_RPC_OVERLAY_LOAD = 31`; an overlay load that
-  needs a Flash write parks the supervisor in its RPC wait loop on
-  `sup_halt_req` while Core 0 programs Flash.
+  or printf in hot loops; check stop/progress.
 - **Host Linux shim differences:** `mmap` strips `MAP_FIXED` (hint),
   adds `MAP_PRIVATE`; threads are pthreads; SHM uses
   `/dev/shm/unixmixt_*`; `sys_vread/vwrite` memcpy; `sys_should_stop`
@@ -112,28 +104,12 @@ shim `host/unix_host.h`.
 ## 3. `UNIX_APP_NEEDS` / `.unix_needs`
 
 Macro in `unix.h` emits static `used` `unix_needs_t` in `.unix_needs`:
-magic `0x4E58554E` (`NUXN`), version 2 (`overlay_pages` field; version 1
-accepted), fields in order `stack`, `heap`, `thread_stack`, `flags`,
-`overlay_pages` (bytes). Missing/zero field takes defaults from
+magic `0x4E58554E` (`NUXN`), version 2, fields in order `stack`, `heap`,
+`thread_stack` (bytes), `flags` and `reserved` (both 0: code always runs
+from flash). Missing/zero field takes defaults from
 `os_config.json` (16 KB stack / 8 KB heap / 4 KB thread stack). Stacks
 capped 64 KB; sizes rounded 32 B; heap first region may grow (native) or
 guest asks extra regions.
-
-`UNIX_CODE_IN_SRAM` (`flags` bit 0) asks for whole app in SRAM pool block,
-never PSRAM/flash cache, **no libraries** (they need app area), and pool
-must hold file while loading.
-
-`UNIX_CODE_PAGED` (`flags` bit 1) opts a single-module app into the
-code-VMEM arena when `code_arena_kb > 0` (current `os_config.json`: 512);
-`.overlay_pages` reserves that many trailing arena pages as a fixed Level-2A
-overlay window (`span_pages + overlay_pages <= CODE_ARENA_PAGES`, 128 pages
-at 512 KB). Overlay ELFs set `UNIX_CODE_OVERLAY` (`flags` bit 2), export
-`overlay_entry`, and must be self-contained read-only code/rodata (no
-`.data`/`.bss`, no `.lib` imports) linked for the parent window; they are
-loaded/cached in Flash `FK_APP` entries (`overlay=1`, format
-`dyn-share-objhdr-v5`, per-page CRC) via `sys_overlay_load(name)` (guest
-RPC `RV_RPC_OVERLAY_LOAD = 31`). Switching invalidates all previous overlay
-pointers.
 
 Guard macro with `#ifndef __linux__` in portable sources. Inspect with
 `readelf -x .unix_needs`.

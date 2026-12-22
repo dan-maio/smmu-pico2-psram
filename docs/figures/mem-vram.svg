@@ -23,12 +23,12 @@
 <text x="650.0" y="82.0" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="13" text-anchor="middle" font-weight="bold" fill="#222">where a page lives</text>
 <rect x="540.0" y="100.0" width="220.0" height="50.0" rx="4" fill="#fbe5cc" stroke="#c07a24" stroke-width="1.2"/>
 <text x="650.0" y="121.8" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="11.5" text-anchor="middle" font-weight="bold" fill="#222">SRAM frames</text>
-<text x="650.0" y="136.2" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="11.5" text-anchor="middle" font-weight="normal" fill="#222">64-384 KB (16-96; 388/97 arena off)</text>
+<text x="650.0" y="136.2" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="11.5" text-anchor="middle" font-weight="normal" fill="#222">64-388 KB (16-97)</text>
 <line x1="650.0" y1="150.0" x2="650.0" y2="178.0" stroke="#666" stroke-width="1" marker-end="url(#arr)"/>
 <text x="658.0" y="168.0" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="10.5" text-anchor="start" font-weight="normal" fill="#555">evict</text>
 <rect x="540.0" y="180.0" width="220.0" height="50.0" rx="4" fill="#fbe5cc" stroke="#c07a24" stroke-width="1.2"/>
 <text x="650.0" y="201.8" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="11.5" text-anchor="middle" font-weight="bold" fill="#222">PSRAM swap tier</text>
-<text x="650.0" y="216.2" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="11.5" text-anchor="middle" font-weight="normal" fill="#222">5.0 / 6.0 MB at 512 KB arena, DMA ~71-89 µs</text>
+<text x="650.0" y="216.2" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="11.5" text-anchor="middle" font-weight="normal" fill="#222">5.5 / 6.5 MB, DMA ~71-89 µs</text>
 <line x1="650.0" y1="230.0" x2="650.0" y2="258.0" stroke="#666" stroke-width="1" marker-end="url(#arr)"/>
 <text x="658.0" y="248.0" font-family="DejaVu Sans, Helvetica, Arial, sans-serif" font-size="10.5" text-anchor="start" font-weight="normal" fill="#555">spill</text>
 <rect x="540.0" y="260.0" width="220.0" height="50.0" rx="4" fill="#f6dede" stroke="#a84a4a" stroke-width="1.2"/>

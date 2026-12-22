@@ -18,7 +18,7 @@ date: "21 December 2026"
   spills to microSD when it is full; automatically falls back to SD-only on
   no-PSRAM profiles. Backends implement the storage abstraction for direct memory/PSRAM, SPI microSD raw swap, optional PIO 4-bit SDIO and the tiered PSRAM-fast/SD-cold policy with automatic SD-only fallback.
 
-The current implementation files in this folder are `backend_memory.c`, `backend_sdcard.cpp`, `backend_sdio_pio.cpp`, `backend_tiered.c`. The files implement or expose parts of `libtlb_smmu`: page tables and Soft-TLB, VMA/SHM management, ARM/RISC-V trap emulation, MPU/PMP window programming, storage backends, flash writing and the portable code-VMEM core. The library is compiled into the kernel as an INTERFACE target so it shares the kernel's flags and linking model.
+The current implementation files in this folder are `backend_memory.c`, `backend_sdcard.cpp`, `backend_sdio_pio.cpp`, `backend_tiered.c`. The files implement or expose parts of `libtlb_smmu`: page tables and Soft-TLB, VMA/SHM management, ARM/RISC-V trap emulation, MPU/PMP window programming, storage backends and flash writing. The library is compiled into the kernel as an INTERFACE target so it shares the kernel's flags and linking model.
 
 ## Why it exists
 
@@ -38,4 +38,4 @@ backend, verify `free`/swap counters, `SD err`/`Frame chk` output in the
 shell and run the board suites; on no-PSRAM profiles the PSRAM tier is
 compiled out/unused and tiered mode reduces to SD cold swap. Select behavior through generated config and CMake options, and validate via `free`/swap/error counters plus board tests; remember no-PSRAM profiles compile out/ignore the PSRAM tier and run SD-only cold swap.
 
-Configure through `os_config.json`/CMake, run `make -C tests/code-vmem test` for portable code-VMEM logic, then the host portability gate and both-root board tests for real integration. Check `free`, frame-check counters, `flash check` and `code stats` output when touching paging, swap or code-VMEM, and keep architecture docs/maps synchronized.
+Configure through `os_config.json`/CMake, then run the host portability gate and both-root board tests for real integration. Check `free`, frame-check counters and `flash check` output when touching paging or swap, and keep architecture docs/maps synchronized.

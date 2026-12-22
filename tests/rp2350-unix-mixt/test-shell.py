@@ -237,7 +237,6 @@ def main() -> int:
         passed = 0
         failed = 0
         has_huge = False
-        have = set()
         for cmd, expect, desc in tests:
             if cmd.startswith("kill") or cmd == "shm":
                 time.sleep(0.35)
@@ -256,13 +255,6 @@ def main() -> int:
                 if cmd == "ls":
                     if "huge-arm.elf" in out:
                         has_huge = True
-                    for name in ("paged-arm.elf", "paged-riscv.elf",
-                                 "paged-main-arm.elf", "paged-main-riscv.elf",
-                                 "paged-overlay-arm.elf", "paged-overlay-riscv.elf",
-                                 "paged-ovl-a-arm.elf", "paged-ovl-b-arm.elf",
-                                 "paged-ovl-a-riscv.elf", "paged-ovl-b-riscv.elf"):
-                        if name in out:
-                            have.add(name)
                 # Strip trailing prompt for clean display
                 body = out[: out.rfind("\n") + 1] if out.endswith(PROMPT) else out
                 # "re:..." is a regular expression; else a substring.
@@ -385,78 +377,6 @@ def main() -> int:
             else:
                 failed += 1
             print(f"[{'PASS' if ok else 'FAIL'}] exec {app:28s} -> huge app (>256 KB code/file, streamed relocation to flash XIP)")
-            if not ok:
-                for ln in out.replace("\r", "").strip().splitlines():
-                    print(f"       {ln}")
-
-        # Optional code-VMEM paged fixtures (seed with --app): native and
-        # cross-ISA guest runs, cached reuse, eviction limit/refill.
-        paged_apps = [
-            ("paged-arm.elf", "PAGED OK"),
-            ("paged-riscv.elf", "PAGED OK"),
-            ("paged-main-arm.elf", "PAGED MAIN OK"),
-            ("paged-main-riscv.elf", "PAGED MAIN OK"),
-        ]
-        for app, expect in paged_apps:
-            if app not in have:
-                continue
-            out = run_finite_app(fd, f"exec {app}", expect, timeout=30.0)
-            ok = (expect in out) and ("[FAIL]" not in out)
-            if ok:
-                passed += 1
-            else:
-                failed += 1
-            print(f"[{'PASS' if ok else 'FAIL'}] exec {app:28s} -> code-VMEM paged fixture ({expect})")
-            if not ok:
-                for ln in out.replace("\r", "").strip().splitlines():
-                    print(f"       {ln}")
-        # Optional Level-2A overlay fixtures: base app + two interchange-
-        # able overlay images (logical code > the 16-page no-PSRAM arena / 128-page PSRAM arena).
-        for arch, main_app, ovl_a, ovl_b in [
-            ("arm", "paged-overlay-arm.elf", "paged-ovl-a-arm.elf", "paged-ovl-b-arm.elf"),
-            ("riscv", "paged-overlay-riscv.elf", "paged-ovl-a-riscv.elf", "paged-ovl-b-riscv.elf"),
-        ]:
-            if not (main_app in have and ovl_a in have and ovl_b in have):
-                continue
-            out = run_finite_app(fd, f"exec {main_app}", "PAGED OVERLAY OK", timeout=30.0)
-            ok = ("PAGED OVERLAY OK" in out) and ("[FAIL]" not in out)
-            if ok:
-                passed += 1
-            else:
-                failed += 1
-            print(f"[{'PASS' if ok else 'FAIL'}] exec {main_app:28s} -> code-VMEM overlay window ({arch}: load A,B,reload A)")
-            if not ok:
-                for ln in out.replace("\r", "").strip().splitlines():
-                    print(f"       {ln}")
-        if "paged-main-arm.elf" in have or "paged-main-riscv.elf" in have:
-            # Force LRU evictions on a multi-page app, then restore.
-            send_cmd(fd, "code limit 4", timeout=8.0)
-            app = "paged-main-arm.elf" if "paged-main-arm.elf" in have else "paged-main-riscv.elf"
-            out = run_finite_app(fd, f"exec {app}", "PAGED MAIN OK", timeout=30.0)
-            st = send_cmd(fd, "code", timeout=8.0)
-            ok = ("PAGED MAIN OK" in out and "evictions 0" not in st
-                  and "evictions" in st)
-            send_cmd(fd, "code limit 0", timeout=8.0)
-            if ok:
-                passed += 1
-            else:
-                failed += 1
-            print(f"[{'PASS' if ok else 'FAIL'}] code limit 4                -> code-VMEM LRU eviction/refill")
-            # A running paged app can be killed cleanly; its arena span and
-            # backing are released (the fixture's 'wait' mode sleeps until
-            # sys_should_stop()).
-            app = "paged-main-arm.elf" if "paged-main-arm.elf" in have else "paged-main-riscv.elf"
-            out = send_cmd_until(fd, f"exec {app} wait", "PAGED WAIT", timeout=10.0)
-            out += send_cmd(fd, f"kill {app}", timeout=12.0)
-            ok = ("PAGED WAIT" in out and "killed" in out and "[FAIL]" not in out)
-            st = send_cmd(fd, "code", timeout=8.0)
-            m = re.search(r"Code Arena : (\d+) pages.*?free (\d+) stubbed 0 resident 0", st)
-            ok = ok and m is not None and m.group(1) == m.group(2)
-            if ok:
-                passed += 1
-            else:
-                failed += 1
-            print(f"[{'PASS' if ok else 'FAIL'}] paged kill/exit             -> code-VMEM kill frees span/backing")
             if not ok:
                 for ln in out.replace("\r", "").strip().splitlines():
                     print(f"       {ln}")

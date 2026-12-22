@@ -24,22 +24,8 @@ test bookkeeping). Read `unixmixt-dyn-dev` first for build/config rules.
   files/store/libraries (see implemented §9 notes).
 - `PIC.md` — shared-code PIC constraints/two-version analysis; do not
   switch the loader to PIC/Scl static as a side effect.
-- `code-vmem-smmu.md` — root code-VMEM analysis/design + §11 implementation
-  status; current `os_config.json` sets `code_arena_kb = 512` (0 disables)
-  and has a portable core `tlb_smmu/code_vmem.c` +
-  `tlb_smmu/include/tlb_smmu/code_vmem.h`, 191-check host test
-  `tests/code-vmem` (incl. overlay remap), runtime hooks/`codetest`/`code`,
-  and the `UNIX_CODE_PAGED` single-module native/guest path/fixtures
-  (`tests/rp2350-unix-mixt/paged/`: page-separated `paged.c`, normal libunix
-  `paged_main.c`, Level-2A base `overlay_main.c` + read-only `overlay_a.c`/
-  `overlay_b.c`, persistent Flash-backed page images with per-page CRC
-  manifests, cached `code_base` reuse, SRAM staging, LRU eviction/refill,
-  guest `RV_RPC_CODE_FAULT`, `RV_RPC_OVERLAY_LOAD = 31`,
-  `sys_overlay_load`/`code_vmem_remap_pages`, PSRAM `Cache Data` globals);
-  dynamic OS-decided process admission (`MAX_PROC_SLOTS = 16`, `max_procs`
-  optional cap default 0) is implemented. Remaining future work: general
-  arbitrary-layout SCL page-aware loading, PSRAM/SD code stores, libraries
-  inside paged apps.
+- `docs/big_code_and_data.md` — code and libraries only in flash (linked
+  from the SD card at `exec`), big data in VMEM; the `bigcpp` test.
 - `tests/rp2350-unix-mixt/host/README.md`, `host/unix_host.h` — Linux
   portability shim and gate.
 - Skill references in this directory:
@@ -59,7 +45,7 @@ Reference sources in the tree:
   `tests/rp2350-unix-mixt/shm_cpp/{prod.cpp,cons.cpp,shm_cpp.h,README.md}`
   (built-in `shm_cpp_prod-arm`, `shm_cpp_cons-riscv`);
 - portable C++/C examples: `oper/`, `tpc/`, `calc/`, `tpc-split/`,
-  `cppdemo/`, `cppeh/`, `fmap/`, `insram/`, `big/`, `uosapi/`;
+  `cppdemo/`, `cppeh/`, `fmap/`, `big/`, `bigcpp/`, `uosapi/`;
 - libraries/test apps: `tests/rp2350-unix-mixt/libs/` and its `Makefile`;
 - `tests/rp2350-unix-mixt/host/{Makefile,run_host_tests.py,unix_host.h}`.
 
@@ -105,7 +91,7 @@ Reference sources in the tree:
    - Shared headers guard `unix_abi.h` inclusion with `#ifndef __linux__`
      / `#else #include <stdint.h>`.
    - Keep target-only checks/behavior in small `#ifdef __linux__` blocks
-     (`insram`/`fmap` address checks, `uosapi` RTOS vs std::thread, newlib
+     (`fmap` address checks, `uosapi` RTOS vs std::thread, newlib
      `libc/sys.c` empty host branch); platform helpers (threads, barrier,
      mmap flags, `sys_vread/vwrite`, stop, timing) must have same names on
      both sides. Host `mmap` treats `MAP_FIXED` as hint, `sys_getasid()`
@@ -118,8 +104,8 @@ Reference sources in the tree:
 5. **Memory / needs / placement (PSRAM dyn):**
    - Defaults 16 KB main stack, 8 KB heap, 4 KB second-thread stack;
      `UNIX_APP_NEEDS` fields order `stack, heap, thread_stack, flags,
-     overlay_pages` (ABI v2, 28-byte `.unix_needs`; v1 accepted with
-     `overlay_pages = 0`; magic/version emitted by macro), all sizes rounded 32 B, stacks
+     reserved` (ABI v2, 28-byte `.unix_needs`; `flags` and `reserved` 0;
+     magic/version emitted by macro), all sizes rounded 32 B, stacks
      capped 64 KB; macro is guarded on Linux.
    - `UNIX_APP_NEEDS` is now a minimum/hint: `memstat` learns actual
      stack/heap use in RAM and gives next runs learned sizes (+50 % stack
@@ -129,38 +115,19 @@ Reference sources in the tree:
    - With PSRAM and the flash cache, the app file is opened as a FAT
      `byte_source` and code/exports stream into the 12 MB flash store (SCL
      patch 0007); globals stay in PSRAM `Cache Data`. The first 256 KB of
-     the PSRAM app area (`0x11080000`) is fallback RAM code/temp workspace,
-     not a code-size cap. With PSRAM fallback, globals+heap and main stack
-     are separate dynamic SRAM pool blocks; without PSRAM code+globals+heap+
-     stack share one block. ARM root can fall back to the 1 MB PSRAM heap
-     area for the globals+heap block or a grown heap region. `free` shows
+     the PSRAM app area (`0x11080000`) is temporary link workspace, not a
+     code-size cap. Heap and main stack are separate dynamic SRAM pool
+     blocks; the ARM root can grow a heap into the 1 MB PSRAM heap area.
+     There is no RAM code path. `free` shows
      current gaps/pool/app area/store.
-   - `UNIX_CODE_IN_SRAM` forces full app into one SRAM block, never
-     cached and cannot use libraries; use for SRAM-speed checks.
-   - Paged/overlay apps are opt-in (`UNIX_CODE_PAGED`/`UNIX_CODE_OVERLAY`)
-     and use the page-separated fixture Makefile
-     (`tests/rp2350-unix-mixt/paged/`): a paged parent reserves
-     `.overlay_pages` trailing arena pages as a fixed window; overlay ELFs
-     export `overlay_entry`, are self-contained read-only code/rodata (no
-     `.data`/`.bss`, no `.lib` imports), and all link for the same window.
-     Load with `sys_overlay_load(name)`/`sys->overlay_load`; old overlay
-     pointers become invalid after switching. Build all ten fixture ELFs
-     with `make -C tests/rp2350-unix-mixt/paged all` and seed with `--app`
-     (not in the 92-file default `--all`).
    - Big working sets belong in VRAM (`mmap`, `sys_vmalloc`,
      `.vram_bss`) and copies are bulk `sys_vread`/`sys_vwrite`; direct
      PSRAM globals/heap are allowed (cached alias, slower, shares XIP
      cache). Keep local arrays/stacks modest and declare `.stack` /
      `.thread_stack` for deep paths; no automatic stack-overflow trap.
-   - `code_arena_kb` in current `os_config.json` is `512` (`0` disables),
-     carving an executable arena + metadata from the swap tier (128 × 4 KB
-     pages at 512; shifts PSRAM swap and shrinks the shared SRAM arena by
-     4 KB) and enabling `UNIX_CODE_PAGED` paged apps, Level-2A overlays and
-     the runtime `codetest`/`code` shell commands (compiled only when
-     `CODE_ARENA_PAGES > 0`). Process admission is OS-decided dynamically up
-     to `MAX_PROC_SLOTS = 16` (`max_procs = 0` optional cap, pool descriptors,
-     runtime library windows, decoupled guest tasks; `code-vmem-smmu.md`
-     §3.1.3.1/§11).
+   - Process admission is OS-decided dynamically up to
+     `MAX_PROC_SLOTS = 16` (`max_procs = 0` optional cap, pool descriptors,
+     runtime library windows, decoupled guest tasks).
    - Guest heap grows via `RV_RPC_HEAP_GROW` up to 4 extra regions, but
      guest stack is fixed per run; guest `malloc`/`new` may still fail if
      pool+PSRAM heap full.
@@ -237,10 +204,7 @@ Reference sources in the tree:
 
 1. **Host gate:** `make -C tests/rp2350-unix-mixt/host test` (must
    compile with warnings and pass markers; add new app/library to host
-   Makefile/run_host_tests.py if created). For code-VMEM core changes also
-   run `make -C tests/code-vmem test` (191 checks incl. overlay remap) and
-   `make -C tests/rp2350-unix-mixt/paged all` for the ten paged/overlay
-   fixtures.
+   Makefile/run_host_tests.py if created).
 2. **Both target roots build:**
    ```sh
    cmake --preset arm && cmake --build --preset arm -j4
@@ -252,25 +216,20 @@ Reference sources in the tree:
    library imports; section count under 64; file size vs limits; for
    libraries `nm` uppercase own exports, localized libunix/libgcc.
 4. **Placement/memory:** check `free` conditions in docs; cached app code
-   streams from FAT into the flash app store (fallback code must fit the
-   PSRAM app area gap or SRAM pool); globals+heap+stack fit pool (ARM
-   fallback PSRAM heap); libraries fit 64 KB slot window; seed limit is
+   streams from FAT into the flash app store; heap+stack fit the pool (ARM
+   PSRAM heap growth); libraries fit 64 KB slot window; seed limit is
    the 12 MB app store; `--push` remains 216 KB.
 5. **Guest fallback:** no-thread fallback tested, progress lines present,
    `sys_should_stop()` polled, block VRAM copies, no raw huge stack.
 6. **Docs/counts:** if seeded set/counts/image end changes, use
-   `unixmixt-docs-and-tests` skill; update docs/figures/PDFs
-   (`code-vmem-smmu.md` is in the root `docs/build-pdf.sh` loop).
+   `unixmixt-docs-and-tests` skill; update docs/figures/PDFs.
 7. **Python host tools:** `python3 -m py_compile tests/rp2350-unix-mixt/*.py`
    for edited scripts; `git diff --check` on text files only.
 8. **Board (user-run unless explicitly authorized):** provide
    `./shell.sh --root arm --test`, `./shell.sh --root riscv --test`, or
    `--mux` + `exec app.elf`; close other serial readers; focus pane in
    `--mux` for key input; when explicitly authorized run and report actual
-   output/logs, otherwise don't claim board pass without user output. For
-   paged+overlay coverage seed all ten fixture ELFs with repeated
-   `--app /abs/.../paged/<name>.elf`; with `code_arena_kb = 512`,
-   `test-shell.py` reports 54/54 (52/52 with only four paged fixtures).
+   output/logs, otherwise don't claim board pass without user output.
 
 ## 6. Known traps
 
@@ -293,15 +252,8 @@ Reference sources in the tree:
 - Seeded app/library names/counts affect `SEED_NAPPS` and image ends;
   rebuilding without updating docs/figures leaves stale addresses.
 - `lib`/`flash` cache behavior is build-id/path-dependent: `flash rm`,
-  `lib rm`, or changed file/OS rebuilds units/apps; second same-app
-  instance while cached runs from PSRAM instead.
+  `lib rm`, or changed file/OS rebuilds units/apps; a second instance of a
+  running app gets its own flash copy.
 - Host gate compiles every fixture as `.so`; target-only constructs must
   be under `#ifndef __linux__`, and host `sys_flash_map` reads files from
   current run directory (e.g. `FMAP.DAT`).
-- Paged apps need page-separated layout (`-O2 -falign-functions=4096
-  -ffunction-sections`, page-aligned `.rodata`) and no `.lib` imports;
-  overlays additionally must be read-only/self-contained (no
-  `.data`/`.bss`, no `.lib`), linked for the parent's reserved
-  `.overlay_pages` window, and old overlay pointers are invalid after
-  `sys_overlay_load` switches the window; `span_pages + overlay_pages`
-  must fit `CODE_ARENA_PAGES` (128 at 512 KB).

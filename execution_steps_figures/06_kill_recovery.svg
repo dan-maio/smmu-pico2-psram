@@ -41,7 +41,7 @@
 <text x="205.0" y="298" font-family="DejaVu Sans,sans-serif" font-size="15" font-weight="bold" fill="#C98A1B" text-anchor="middle">flash park timeouts</text>
 <text x="205.0" y="322" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1F2937" text-anchor="middle">guest: 500 ms sup_halted</text>
 <text x="205.0" y="339" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1F2937" text-anchor="middle">native: 40 ms idle + 5000 ms park</text>
-<text x="205.0" y="356" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1F2937" text-anchor="middle">abandon write / fallback loader</text>
+<text x="205.0" y="356" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1F2937" text-anchor="middle">abandon write; exec refuses the app</text>
 <rect x="40" y="420" width="330" height="100" rx="12" ry="12" fill="#FDECEC" stroke="#C94A46" stroke-width="2"/>
 <text x="205.0" y="448" font-family="DejaVu Sans,sans-serif" font-size="15" font-weight="bold" fill="#C94A46" text-anchor="middle">uncooperative hang</text>
 <text x="205.0" y="472" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1F2937" text-anchor="middle">tight loop without should_stop/yield</text>

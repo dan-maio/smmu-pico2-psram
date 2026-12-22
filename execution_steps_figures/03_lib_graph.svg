@@ -49,5 +49,5 @@
 <text x="814" y="358" font-family="DejaVu Sans,sans-serif" font-size="13" font-weight="normal" fill="#334155" text-anchor="start">- dep[q][d], reach[q][d]</text>
 <text x="814" y="376" font-family="DejaVu Sans,sans-serif" font-size="13" font-weight="normal" fill="#334155" text-anchor="start">- app_dep[], shared[], share[], unit_share[], napp</text>
 <text x="814" y="394" font-family="DejaVu Sans,sans-serif" font-size="13" font-weight="normal" fill="#334155" text-anchor="start">- unit[], nunits, uorder[]</text>
-<text x="814" y="412" font-family="DejaVu Sans,sans-serif" font-size="13" font-weight="normal" fill="#334155" text-anchor="start">- files_lo (fallback only)</text>
+<text x="814" y="412" font-family="DejaVu Sans,sans-serif" font-size="13" font-weight="normal" fill="#334155" text-anchor="start">- flash copies of the chosen libraries only</text>
 </svg>

@@ -140,9 +140,3 @@ sys_flash_mmap_rw (const char* name, uint32_t* size)
 {
   return SYS->flash_mmap_rw (name, size);
 }
-
-void*
-sys_overlay_load (const char* name)
-{
-  return SYS->overlay_load (name);
-}

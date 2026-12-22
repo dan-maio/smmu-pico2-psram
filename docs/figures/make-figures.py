@@ -113,7 +113,7 @@ def mem_sram():
     s.text(410, 24, "SRAM (520 KB at 0x20000000; lower 512 KB used, top 8 KB untouched): OS data, supervisors, arena", 13, weight="bold")
     arm = [
         ("0x20000000", 30, "os", [".data + hot MMU + flash writer + pad: 28 KB"]),
-        ("0x20007000", 200, "vm", ["SRAM arena s_sram: 384 KB (96 x 4 KB) at 512 KB arena",
+        ("0x20007000", 200, "vm", ["SRAM arena s_sram: 388 KB (97 x 4 KB)",
                                    "TLB frames (min 64 KB / 16 frames) + process pool",
                                    "(up to 324 KB ARM): blocks for globals,",
                                    "heap, main stack, 2nd-thread stack, rx/tx"]),
@@ -129,7 +129,7 @@ def mem_sram():
         ("0x20000000", 40, "os", [".psram_ram + .data/hot MMU + pad"]),
         ("0x20007000", 30, "os", ["other .bss + s_procs[16] pointers",
                                   "pool descriptors, tables/stacks"]),
-        ("0x2000C000", 190, "vm", ["SRAM arena s_sram: 340 KB (85 x 4 KB) at 512 KB arena",
+        ("0x2000C000", 190, "vm", ["SRAM arena s_sram: 344 KB (86 x 4 KB)",
                                    "TLB frames (min 64 KB / 16 frames) + process pool",
                                    "(up to 280 KB RISC-V): blocks for globals,",
                                    "heap, main stack, 2nd-thread stack, rx/tx"]),
@@ -142,8 +142,6 @@ def mem_sram():
     column(s, 530, 70, 270, "RISC-V root", rv, "0x20080000")
     s.text(410, 655, "The OS's code runs from flash; TLB frames and the process pool share one SRAM arena "
            "(dynamic OS-decided admission, MAX_PROC_SLOTS = 16).", 11, fill="#555")
-    s.text(410, 672, "With code_arena_kb > 0, 4 KB of the arena is the SRAM s_code_stage buffer "
-           "(384/340 KB at 512 KB; arena off keeps 388/344 KB).", 11, fill="#555")
     legend(s, 150, 704, ["os", "app", "vm", "guest", "free"])
     s.save("mem-sram")
 
@@ -153,7 +151,7 @@ def mem_psram():
     s.text(410, 24, "PSRAM (8 MB): 0x11000000 cached, 0x15000000 uncached (offsets below)", 14, weight="bold")
     arm = [
         ("0 KB", 50, "vm", ["L2 page tables 512 KB", "256 x 2 KB: the 256 MB window"]),
-        ("512 KB", 50, "app", ["app area 512 KB (cached): 256 KB", "fallback/temp code, 256 KB Cache Data"]),
+        ("512 KB", 50, "app", ["app area 512 KB (cached): 256 KB", "temp link workspace, 256 KB Cache Data"]),
         ("1 MB", 50, "app", ["library data windows (cached)", "8 x 64 KB runtime pool, 512 KB"]),
         ("1.5 MB", 60, "app", ["apps' heap area 1 MB (cached)", "heaps grow here when the", "SRAM pool is full"]),
         ("2.5 MB", 200, "vm", ["swap tier 5.5 MB nominal (uncached, DMA)", "1,400 usable slots after 32 KB bitmap",
@@ -170,8 +168,6 @@ def mem_psram():
     column(s, 520, 70, 270, "RISC-V root", rv, "8 MB")
     s.text(410, 530, "os_config.json: lib_area_kb and psram_heap_kb; the swap starts after them "
            "(libtlb_smmu: TLB_PSRAM_SWAP_OFF).", 11, fill="#555")
-    s.text(410, 547, "A non-zero code_arena_kb inserts the executable arena plus its metadata here and "
-           "reduces swap (active staging is SRAM s_code_stage).", 11, fill="#555")
     legend(s, 250, 580, ["app", "vm"])
     s.save("mem-psram")
 
@@ -218,7 +214,7 @@ def mem_vram():
     # backing chain
     bx = 540
     s.text(bx + 110, 82, "where a page lives", 13, weight="bold")
-    boxes = [("vm", ["SRAM frames", "64-384 KB (16-96; 388/97 arena off)"]), ("vm", ["PSRAM swap tier", "5.0 / 6.0 MB at 512 KB arena, DMA ~71-89 µs"]),
+    boxes = [("vm", ["SRAM frames", "64-388 KB (16-97)"]), ("vm", ["PSRAM swap tier", "5.5 / 6.5 MB, DMA ~71-89 µs"]),
              ("store", ["SD card partition 2", "1 GB, ~1-2 ms a page"])]
     y = 100
     for i, (k, l) in enumerate(boxes):
@@ -295,52 +291,32 @@ def sd_layout():
 
 
 def slot_layout():
-    s = Svg(820, 330)
+    s = Svg(820, 190)
     s.text(410, 24, "Where an app lives (one process)", 14, weight="bold")
-    # with PSRAM
-    s.text(40, 62, "With PSRAM (the usual case)", 12.5, "start", "bold")
-    y = 74
+    y = 50
     s.rect(40, y, 230, 54, "app")
-    s.lines(155, y + 27, ["Flash code extent (XIP)", ".text .rodata + sorted exidx", "streamed from FAT; fallback PSRAM"], 10.5)
-    s.rect(300, y, 90, 54, "app", fill="#cfe6c4")
+    s.lines(155, y + 27, ["Flash code extent (XIP)", ".text .rodata + sorted exidx", "linked from the SD card at exec"], 10.5)
+    s.rect(290, y, 110, 54, "app", fill="#cfe6c4")
     s.lines(345, y + 27, ["globals", ".data .bss"], 10.5)
-    s.rect(390, y, 150, 54, "app", fill="#eef7ea")
-    s.lines(465, y + 27, ["heap  ->", "8 KB (ARM apps)"], 10.5)
-    s.rect(550, y, 140, 54, "os")
+    s.rect(420, y, 120, 54, "app", fill="#eef7ea")
+    s.lines(480, y + 27, ["heap  ->", "8 KB"], 10.5)
+    s.rect(560, y, 120, 54, "os")
     s.lines(620, y + 27, ["main stack", "16 KB"], 10.5)
-    s.rect(710, y, 70, 54, "os")
-    s.lines(745, y + 27, ["2nd stack", "4 KB"], 10.5)
-    s.text(495, y + 72, "one block of the SRAM pool (sizes: UNIX_APP_NEEDS or the defaults)", 10.5, fill="#555")
-    s.path(f"M300,{y + 62} L690,{y + 62}", stroke="#888")
-    s.text(155, y + 72, "code: one flash extent per app (cached)", 10.5, fill="#555")
-    s.text(745, y + 72, "own block", 10.5, fill="#555")
-    s.text(410, y + 94, "cached code streams from FAT to flash; fallback loads code in the 256 KB PSRAM part/temp workspace",
-           10.5, fill="#555", italic=True)
-    # without PSRAM
-    y = 210
-    s.text(40, y - 12, "Without PSRAM", 12.5, "start", "bold")
-    s.rect(40, y, 330, 54, "app")
-    s.lines(205, y + 27, ["everything the loader places", ".text .rodata .data .bss .init/.fini, exidx"], 10.5)
-    s.rect(370, y, 170, 54, "app", fill="#eef7ea")
-    s.lines(455, y + 27, ["heap  ->", "8 KB (ARM apps)"], 10.5)
-    s.rect(550, y, 140, 54, "os")
-    s.lines(620, y + 27, ["main stack", "16 KB"], 10.5)
-    s.rect(710, y, 70, 54, "os")
-    s.lines(745, y + 27, ["2nd stack", "4 KB"], 10.5)
-    s.path(f"M40,{y + 62} L690,{y + 62}", stroke="#888")
-    s.text(365, y + 76, "one block of the SRAM pool", 10.5, fill="#555")
-    s.path(f"M40,{y + 88} L780,{y + 88}", stroke="#a84a4a", dash=True)
-    s.text(410, y + 102, "the file is read into the pool's largest free block at exec, then dropped: the block shrinks", 10.5,
-           fill="#a84a4a", italic=True)
+    s.rect(700, y, 80, 54, "os")
+    s.lines(740, y + 27, ["2nd stack", "4 KB"], 10.5)
+    s.text(155, y + 72, "one flash copy per running app", 10.5, fill="#555")
+    s.text(345, y + 72, "PSRAM Cache Data", 10.5, fill="#555")
+    s.text(610, y + 72, "SRAM pool blocks (UNIX_APP_NEEDS or the defaults)", 10.5, fill="#555")
+    s.text(410, y + 104, "code runs only from flash; big data goes to VMEM (0x60000000)", 10.5, fill="#555", italic=True)
     s.save("slot-layout")
 
 
 def pool_block():
     s = Svg(820, 120)
-    s.text(410, 22, "Step 2: one contiguous block of the SRAM pool per process, sized from its needs", 13, weight="bold")
+    s.text(410, 22, "SRAM pool blocks per process, sized from its needs (globals are in PSRAM)", 13, weight="bold")
     y = 40
     s.rect(40, y, 330, 50, "app", fill="#cfe6c4")
-    s.lines(205, y + 25, [".data .bss", "(+ the code, without PSRAM)"], 11)
+    s.lines(205, y + 25, [".data .bss", "(PSRAM Cache Data block)"], 11)
     s.rect(370, y, 230, 50, "app", fill="#eef7ea")
     s.lines(485, y + 25, ["heap", "(UNIX_APP_NEEDS .heap)"], 11)
     s.rect(600, y, 180, 50, "os")

@@ -27,7 +27,7 @@ swap behavior, soft-float vs FPU performance, and SMP/multi-layer library
 execution. They are also used by `mux.py`/`test-shell.py` `--mat` modes and
 the host portability gate. The working set is deliberately larger than SRAM so runs exercise swap/DMA/interrupt behavior as well as arithmetic and compiler code generation; the two-thread variants also stress SMP and VRAM atomics.
 
-Isolated app fixtures let loader, runtime, MMU/swap, SMP and code-VMEM features be tested without making the kernel test code huge. Deterministic workloads and generated large fixtures cover both ordinary and edge-case sizes while keeping the test markers stable for automation and documentation.
+Isolated app fixtures let loader, runtime, MMU/swap and SMP features be tested without making the kernel test code huge. Deterministic workloads and generated large fixtures cover both ordinary and edge-case sizes while keeping the test markers stable for automation and documentation.
 
 ## How to use it
 

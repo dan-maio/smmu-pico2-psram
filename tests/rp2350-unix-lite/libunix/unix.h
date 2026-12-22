@@ -19,13 +19,7 @@
  *   UNIX_APP_NEEDS (.stack = 8192, .heap = 32768, .thread_stack = 4096);
  * (in C++, the fields in this order). A field left out takes the OS's
  * default from os_config.json (16 KB stack, 8 KB heap, 4 KB second-thread
- * stack). Without it, the app gets the defaults. `.flags = UNIX_CODE_IN_SRAM`
- * asks for its code in SRAM (its pool block), never in PSRAM or the flash
- * cache; `.flags = UNIX_CODE_PAGED` opts into the code-VMEM arena when
- * `code_arena_kb > 0` (native or guest, single-module page-separated
- * layout; see `tests/rp2350-unix-mixt/paged/`). `.overlay_pages = N`
- * reserves a trailing overlay window, and `.flags = UNIX_CODE_OVERLAY`
- * marks a read-only overlay image loaded with `sys_overlay_load()`. */
+ * stack). Without it, the app gets the defaults. */
 #define UNIX_APP_NEEDS(...)                                                    \
   _Pragma ("GCC diagnostic push")                                              \
   _Pragma ("GCC diagnostic ignored \"-Wmissing-field-initializers\"")          \
@@ -119,11 +113,6 @@ int      sys_vwrite (void* va, const void* src, uint32_t len);
 const void* sys_flash_map (const char* name, uint32_t* size);
 void*       sys_flash_mmap (const char* name, uint32_t* size);
 void*       sys_flash_mmap_rw (const char* name, uint32_t* size); /* copy-on-write */
-/* Code-VMEM overlay (UNIX_CODE_PAGED app with .overlay_pages): replace the
- * app's overlay window with overlay ELF NAME and return its entry point, or
- * NULL on error. The returned entry has the overlay_entry/app_entry ABI
- * (const unix_api_t*, uint32_t); old overlay pointers become invalid. */
-void*       sys_overlay_load (const char* name);
 
 #ifdef __cplusplus
 }

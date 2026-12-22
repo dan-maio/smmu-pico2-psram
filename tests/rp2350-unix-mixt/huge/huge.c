@@ -1,7 +1,7 @@
 /*
  * huge.c - an app larger than the 256 KB PSRAM app area (HUGE): 8,000
  * functions and a 128 KB constant table (huge_gen.c, written by gen.py).
- * Its loaded code arena is over 300 KB and its ELF file over 500 KB, so it
+ * Its linked code is over 300 KB and its ELF file over 500 KB, so it
  * can only run through SCL's streamed relocation into flash XIP.
  * Returns its number of failed checks.
  */

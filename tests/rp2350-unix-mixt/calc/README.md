@@ -21,7 +21,7 @@ The current implementation files in this folder are `Makefile`, `calc.c`. The so
 It is an easy-to-push app used to verify FPU support, VRAM mapping, FAT32
 file writes and dynamic app loading without rebuilding the OS image. It provides a quick user-level check of FPU/soft-float compilation, VRAM allocation, swap interaction and FAT32 writes without needing to reflash the kernel.
 
-Isolated app fixtures let loader, runtime, MMU/swap, SMP and code-VMEM features be tested without making the kernel test code huge. Deterministic workloads and generated large fixtures cover both ordinary and edge-case sizes while keeping the test markers stable for automation and documentation.
+Isolated app fixtures let loader, runtime, MMU/swap and SMP features be tested without making the kernel test code huge. Deterministic workloads and generated large fixtures cover both ordinary and edge-case sizes while keeping the test markers stable for automation and documentation.
 
 ## How to use it
 

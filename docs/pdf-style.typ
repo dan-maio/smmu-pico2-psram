@@ -70,7 +70,7 @@
         ..(
           ("256 MB", "VRAM virtual window", "Software-emulated via Soft-TLB and two-level page tables"),
           ("12 MB", "Flash app store", "Relocatable apps streamed once, then executed natively in place"),
-          ("512 KB", "PSRAM code arena", "Demand-paged executable pages with per-page CRC manifests"),
+          ("XIP", "Code in flash", "Apps and libraries wait on the SD card; linked into flash at exec"),
           ("2-tier", "PSRAM + microSD swap", "Hot pages in PSRAM first; cold pages spill to raw microSD"),
         ).map(((head, label, desc)) => {
           block(width: 100%, height: 38mm, fill: rgb("#FFFFFF").transparentize(93%), stroke: 0.5pt + rgb("#7FD2D7").transparentize(68%), radius: 2.5mm, inset: 6mm)[

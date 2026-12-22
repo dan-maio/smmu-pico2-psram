@@ -51,7 +51,6 @@
 
 /* App metadata macros from unix.h (ignored on the host). */
 #define UNIX_APP_NEEDS(...)
-#define UNIX_CODE_IN_SRAM 1u
 
 /* SHM flags from unix_abi.h. */
 #ifndef SHM_CREAT

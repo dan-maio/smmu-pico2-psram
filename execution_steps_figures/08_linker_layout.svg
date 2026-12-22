@@ -30,7 +30,7 @@
 <text x="300.0" y="294" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1f2937" text-anchor="middle">.text + .rodata + .ARM.exidx sorted (ARM) or .eh_frame (RV EH)</text>
 <text x="300.0" y="310" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1f2937" text-anchor="middle">module order: per-app libs, then APP last</text>
 <text x="300.0" y="326" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1f2937" text-anchor="middle">shared unit: its libs together + export table after code</text>
-<text x="300.0" y="342" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1f2937" text-anchor="middle">chunked sink to flash XIP (patch 0007); fallback link buffer</text>
+<text x="300.0" y="342" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1f2937" text-anchor="middle">chunked sink to flash XIP (patch 0007)</text>
 <rect x="610" y="235" width="540" height="180" rx="10" fill="#F2ECFB" stroke="#7A4FB5" stroke-width="2"/>
 <text x="880.0" y="259" font-family="DejaVu Sans,sans-serif" font-size="15" font-weight="bold" fill="#7A4FB5" text-anchor="middle">DATA arena (SHF_ALLOC + SHF_WRITE)</text>
 <text x="880.0" y="278" font-family="DejaVu Sans,sans-serif" font-size="12" font-weight="normal" fill="#1f2937" text-anchor="middle">PLACED BY loader / cache:</text>

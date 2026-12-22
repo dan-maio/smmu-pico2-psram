@@ -11,4 +11,4 @@ tests/rp2350-unix-mixt/*/*.lib
 tests/rp2350-unix-mixt/*/*.ELF
 tests/rp2350-unix-mixt/*/*.BIN
 tests/rp2350-unix-mixt/*/*.full
-tests/rp2350-unix-mixt/libs/loc-*.txt
+tests/rp2350-unix-mixt/*/loc-*.txt

@@ -34,7 +34,7 @@ BUILTIN_RV_C := case_rv cons_rv hello_rv prod_rv quiet_rv smpapp_rv vmem_rv
 APP_BINS := \
   $(addprefix $(BIN)/,$(BUILTIN_C) $(BUILTIN_RV_C)) \
   $(BIN)/big $(BIN)/huge $(BIN)/calc $(BIN)/cppdemo $(BIN)/cppeh $(BIN)/fmap \
-  $(BIN)/insram $(BIN)/oper $(BIN)/tpc $(BIN)/tsnd $(BIN)/trcv \
+  $(BIN)/bigcpp $(BIN)/oper $(BIN)/tpc $(BIN)/tsnd $(BIN)/trcv \
   $(BIN)/mat_arm $(BIN)/mat_rv $(BIN)/smp_mat_cpp \
   $(BIN)/shm_cpp_prod_arm $(BIN)/shm_cpp_cons_riscv $(BIN)/uosapi
 
@@ -92,8 +92,16 @@ $(BIN)/cppeh: $(M)/cppeh/cppeh.cpp $(M)/host/unix_host.h | $(BIN)
 $(BIN)/fmap: $(M)/fmap/fmap.c $(M)/host/unix_host.h | $(BIN)
 	$(CC) $(CFLAGS) $(LDFLAGS) $< $(LDLIBS) -o $@
 
-$(BIN)/insram: $(M)/insram/insram.c $(M)/host/unix_host.h | $(BIN)
-	$(CC) $(CFLAGS) $(LDFLAGS) $< $(LDLIBS) -o $@
+# bigcpp: the C++ app and its three shared libraries (.so here, .lib on
+# the board).
+BC     := $(M)/bigcpp
+BC_APP := $(addprefix $(BC)/,main.cpp scripts.cpp interp.cpp data.cpp text.cpp num.cpp)
+$(LIB)/libbc%.so: $(BC)/lib/bc%.cpp $(BC)/bc.h | $(LIB)
+	$(CXX) $(CXXFLAGS) -fPIC -shared $< -o $@
+
+$(BIN)/bigcpp: $(BC_APP) $(BC)/bc.h $(BC)/bigcpp.h $(BC)/containers.h $(M)/host/unix_host.h \
+  $(LIB)/libbcsha.so $(LIB)/libbclz.so $(LIB)/libbcmath.so | $(BIN)
+	$(CXX) $(CXXFLAGS) $(LDFLAGS) $(BC_APP) -L$(LIB) $(HOST_RPATH) -lbcsha -lbclz -lbcmath $(LDLIBS) -o $@
 
 $(BIN)/oper: $(M)/oper/oper.cpp $(M)/host/unix_host.h | $(BIN)
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $< $(LDLIBS) -o $@

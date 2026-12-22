@@ -23,7 +23,7 @@ Real applications exceed the small smoke-test sizes. This deterministic
 fixture stresses relocation tables, large `.text` placement and cache/flash
 extent handling without hand-writing thousands of lines. Large apps exercise linker/cache limits that tiny hello/vmem probes never reach; generation keeps the source reproducible and makes the size adjustable without hand-maintaining thousands of functions.
 
-Isolated app fixtures let loader, runtime, MMU/swap, SMP and code-VMEM features be tested without making the kernel test code huge. Deterministic workloads and generated large fixtures cover both ordinary and edge-case sizes while keeping the test markers stable for automation and documentation.
+Isolated app fixtures let loader, runtime, MMU/swap and SMP features be tested without making the kernel test code huge. Deterministic workloads and generated large fixtures cover both ordinary and edge-case sizes while keeping the test markers stable for automation and documentation.
 
 ## How to use it
 

@@ -60,7 +60,7 @@ rv_rpc (uint32_t op, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3,
   while (b->rpc_ack_seq != seq)
     {
       /* A flash write on Core 0 parks Core 1 while XIP is off. If the RPC
-       * itself needs that write (overlay_load, flash put), this task is
+       * itself needs that write (flash_map of a new data file), this task is
        * waiting inside the supervisor's SRAM loop, not in rv_sup_main: park
        * here until Core 0 clears the request, then resume waiting for ack. */
       if (b->sup_halt_req)
@@ -132,17 +132,6 @@ rv_trap_handler (uint32_t* regs)
 {
   uint32_t mepc   = regs[32];
   uint32_t mcause = regs[33];
-
-  /* Code-VMEM page fault: a guest PSRAM code page was left as trap stubs
-   * (0x0000/0x0001 illegal instruction) by the paged loader. Ask Core 0 to
-   * page it in; if loaded, return to the same PC and retry the instruction. */
-  if (mcause == 2u || mcause == 3u)
-    {
-      if (rv_rpc (RV_RPC_CODE_FAULT, mepc, 0u, 0u, 0u, NULL) == 1)
-        return;
-      rv_abort_task (regs, mcause, 0u, 0u);
-      return;
-    }
 
   /* Only emulate synchronous Load Access Fault (5) and Store/AMO Fault (7). */
   if (mcause != 5u && mcause != 7u)
@@ -594,17 +583,6 @@ rv_sys_flash_mmap_rw (const char* name, uint32_t* size)
   return rv_sys_flash_mmap_w (name, size, 1u);
 }
 
-static void*
-rv_sys_overlay_load (const char* name)
-{
-  uint32_t out = 0u;
-  if (name == 0 || rv_rpc (RV_RPC_OVERLAY_LOAD, (uint32_t)(uintptr_t)name,
-                           0u, 0u, 0u, &out)
-                       != 0)
-    return 0;
-  return (void*)(uintptr_t)out;
-}
-
 const unix_api_t g_rv_api = {
   rv_sys_puts,          rv_sys_put_hex,       rv_sys_put_dec,
   rv_sys_mmap,          rv_sys_munmap,        rv_sys_mprotect,
@@ -615,8 +593,7 @@ const unix_api_t g_rv_api = {
   rv_sys_should_stop,   rv_sys_shm_open,      rv_sys_shm_close,
   rv_sys_shm_unlink,    rv_sys_getc,          rv_sys_getc_nonblock,
   rv_sys_atomic_add,    rv_sys_vread,         rv_sys_vwrite,
-  rv_sys_flash_map,     rv_sys_flash_mmap,    rv_sys_flash_mmap_rw,
-  rv_sys_overlay_load
+  rv_sys_flash_map,     rv_sys_flash_mmap,    rv_sys_flash_mmap_rw
 };
 
 /* Called from rv_task_trampoline when a RISC-V PIC app returns! */
@@ -656,6 +633,7 @@ rv_sup_main (void)
 {
   rv_bridge_t* b = RV_BRIDGE;
   rv_rt_init (); /* its own frame tables and constructors */
+  __asm__ volatile ("csrw mcountinhibit, zero"); /* mcycle counts (sys_cycles) */
   for (unsigned i = 0u; i < RV_MAX_TASKS; ++i)
     {
       g_task_live[i]     = 0u;
