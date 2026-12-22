@@ -1,13 +1,13 @@
 ---
 name: "UnixMixt Dyn Development (PSRAM, Flash Store, Dynamic Memory)"
-description: "Work safely in RP2350-UnixMixt dyn (cortex-m33-pico2, branch big-code-banks): two ARM/RISC-V roots, PSRAM app area/library windows/heap/swap, 16 MB flash and 12 MB app store/code cache/data files, dynamic SRAM arena and process memory learning, SCL reloc loader, guest supervisors, os_config.json, CMake presets, host portability gate, docs/figures/address bookkeeping and board tests. Use for any OS/kernel/loader/memory/flash/PSRAM/supervisor/build/script/doc change in this repository."
+description: "Work safely in RP2350-UnixMixt dyn (cortex-m33-pico2, branch code-in-flash): two ARM/RISC-V roots, PSRAM app area/library windows/heap/swap, 16 MB flash and 12 MB app store/code cache/data files, dynamic SRAM arena and process memory learning, SCL reloc loader, guest supervisors, os_config.json, CMake presets, host portability gate, docs/figures/address bookkeeping and board tests. Use for any OS/kernel/loader/memory/flash/PSRAM/supervisor/build/script/doc change in this repository."
 ---
 
 # UnixMixt Dyn Development
 
 Use this skill for every change in
 `/home/dan/Downloads/cortex-m33/cortex-m33-pico2`
-(branch `big-code-banks`: code and libraries only in flash, linked from
+(branch `code-in-flash`: code and libraries only in flash, linked from
 the SD card at `exec`; big data in VMEM; `docs/big_code_and_data.md`). For new apps/libraries also load
 `unixmixt-portable-app`; for docs/counts/PDFs/tests load
 `unixmixt-docs-and-tests`.
@@ -259,7 +259,7 @@ maps and `main.cpp` before updating docs.
   counts from `gen/seed_apps*.h`/README, `rv_sup_xip` size/address, then
   update all affected docs/figures/PDFs and grep old values.
 - Do not run `git diff --check` across binary PDFs; restrict to text.
-- Commit and push on branch `big-code-banks` (remote `origin`) when the
+- Commit and push on branch `code-in-flash` (remote `origin`) when the
   task changes repo; preserve unrelated work and never delete stale backup
   dirs (e.g. `(copy 1)`).
 

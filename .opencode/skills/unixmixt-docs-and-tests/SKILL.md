@@ -7,7 +7,7 @@ description: "Keep RP2350-UnixMixt dyn documentation, figures, PDFs, seed/app/li
 
 Repository:
 `/home/dan/Downloads/cortex-m33/cortex-m33-pico2`
-(branch `big-code-banks`: code and libraries only in flash, big data in
+(branch `code-in-flash`: code and libraries only in flash, big data in
 VMEM, `docs/big_code_and_data.md`). For OS/app
 changes also load
 `unixmixt-dyn-dev` (and `unixmixt-portable-app` for apps/libraries).
@@ -194,7 +194,7 @@ cmake --preset riscv && cmake --build --preset riscv -j4
 
 ## 5. Commit / release checks
 
-- Branch `big-code-banks`, remote `origin`; commit/push
+- Branch `code-in-flash`, remote `origin`; commit/push
   when task changes repo (follow user scope; do not push unrelated work).
 - Preserve unrelated modified files; never delete stale backup dirs like
   `tests/.../solver (copy 1)`.

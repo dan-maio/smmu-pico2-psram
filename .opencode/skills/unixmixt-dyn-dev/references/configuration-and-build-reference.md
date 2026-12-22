@@ -1,6 +1,6 @@
 # Configuration and build reference — dyn/PSRAM tree
 
-Verified against `cortex-m33-pico2` (branch `big-code-banks`) on
+Verified against `cortex-m33-pico2` (branch `code-in-flash`) on
 22 December 2026. Re-check with the current tree
 before editing; update this file when build/config changes.
 

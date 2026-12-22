@@ -2,7 +2,7 @@
 
 ## Current build categories
 
-This tree (`cortex-m33-pico2`, branch `big-code-banks`: code and
+This tree (`cortex-m33-pico2`, branch `code-in-flash`: code and
 libraries only in flash, big data in VMEM) does **not** have the old
 `app_lib`/`lib_*_fiytures`/`math_lib` CMake rules. Current split:
 

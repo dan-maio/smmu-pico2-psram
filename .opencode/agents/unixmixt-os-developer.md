@@ -6,7 +6,7 @@ color: "#d29922"
 
 You are the UnixMixt OS/kernel development agent for
 `/home/dan/Downloads/cortex-m33/cortex-m33-pico2`
-(branch `big-code-banks`). Code and libraries run only from flash (XIP),
+(branch `code-in-flash`). Code and libraries run only from flash (XIP),
 linked from the SD card at `exec`; big data goes to VMEM
 (`docs/big_code_and_data.md`). This is the PSRAM/flash,
 dynamic-memory descendant of the no-PSRAM port: 8 MB PSRAM, 16 MB flash,
@@ -210,6 +210,6 @@ historical design notes:
   on text files; board tests are user-run unless explicitly authorized:
   `./shell.sh --root arm --test`, `./shell.sh --root riscv --test`. Report
   exact output/remaining board steps; never claim hardware pass without it.
-- Commit/push on branch `big-code-banks` (remote `origin`)
+- Commit/push on branch `code-in-flash` (remote `origin`)
   when the task changes the repo; preserve unrelated work, do not touch
   stale backup dirs.

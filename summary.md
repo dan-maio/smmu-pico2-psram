@@ -10,7 +10,7 @@ date: "21 December 2026"
 `micro-os-tlb-smmu-code-reloc-dyn`) is the copy of
 `micro-os-tlb-smmu-elf-opt-dyn-share-stream_reloc`, the RP2350-UnixMixt
 dyn-share tree with **SMMU-aliased, fixed-virtual-address shared libraries**
-plus **streamed SCL relocation**. Branch `big-code-banks` (22 December
+plus **streamed SCL relocation**. Branch `code-in-flash` (22 December
 2026) keeps one simple model: code and libraries run only from flash
 (XIP); app and `.lib` files stay on the SD card until `exec` links the
 app and the libraries it needs into the flash app store; big data goes to

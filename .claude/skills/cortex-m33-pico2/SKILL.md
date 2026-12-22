@@ -19,8 +19,8 @@ One repository, one project tree at the root. Each development stage is a
 | `micro-os-tlb-smmu-elf-opt-dyn` | dynamic memory: one SRAM arena for pool + TLB frames, learned sizes, frame checks |
 | `micro-os-tlb-smmu-elf-opt-dyn-share` | fixed-VA libraries shared by every app slot |
 | `micro-os-tlb-smmu-elf-opt-dyn-share-stream_reloc` | SCL streamed relocation (link from the card straight to flash) |
-| `micro-os-tlb-smmu-code-reloc-dyn` | code paging (code-VMEM arena, overlays): removed again in `big-code-banks` |
-| `big-code-banks` | code and libraries only in flash, linked from the SD card at `exec`; big data in VMEM; `bigcpp` test |
+| `micro-os-tlb-smmu-code-reloc-dyn` | code paging (code-VMEM arena, overlays): removed again in `code-in-flash` |
+| `code-in-flash` | code and libraries only in flash, linked from the SD card at `exec`; big data in VMEM; `bigcpp` test |
 | `main` | the latest stage (same as the last branch) |
 
 New work: branch from `main` (or the stage it belongs to). Tags mark board-

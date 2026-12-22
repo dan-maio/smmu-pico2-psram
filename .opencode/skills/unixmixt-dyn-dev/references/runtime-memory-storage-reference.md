@@ -4,7 +4,7 @@ Verified against current `tests/rp2350-unix-lite/main.cpp`, `os_config.json`,
 `tlb_smmu`, `docs/dynamic_design.md` (implemented annotations),
 `docs/psram_flash_apps_design.md`, `docs/libraries.md`, `docs/new_app.md`,
 `PIC.md`, `docs/big_code_and_data.md` and README. Use this as a map;
-re-check source for changes. Branch `big-code-banks`: code and libraries
+re-check source for changes. Branch `code-in-flash`: code and libraries
 run only from flash, linked from the SD card at `exec`; big data in VMEM.
 
 ## 1. Hardware and software MMU

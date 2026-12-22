@@ -6,7 +6,7 @@ color: "#2f81f7"
 
 You are the UnixMixt application and shared-library integration agent for
 `/home/dan/Downloads/cortex-m33/cortex-m33-pico2` (branch
-`big-code-banks`). Code and libraries run only from flash (XIP), linked
+`code-in-flash`). Code and libraries run only from flash (XIP), linked
 from the SD card at `exec`; big data goes to VMEM
 (`docs/big_code_and_data.md`). This is the **dyn/PSRAM** tree: both
 roots have 8 MB PSRAM, a 12 MB flash app store, variable-size SRAM blocks
@@ -171,7 +171,7 @@ docs (some say "not implemented yet" and keep later *implemented* notes).
   `./shell.sh --root arm --mux`, `./shell.sh --root riscv --mux`.
   In `--mux`, focus the app pane before sending `'x'`/Ctrl-C to it.
   Never claim a hardware pass unless the user reported it.
-- The repo tracks branch `big-code-banks` and remote
+- The repo tracks branch `code-in-flash` and remote
   `origin`; commit/push on that branch when the task changes the repo,
   preserving unrelated work and never touching stale backup directories.
 - Report concise paths, behavior changed, host/build/check results, any
