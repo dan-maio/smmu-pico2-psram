@@ -1,0 +1,114 @@
+---
+name: cortex-m33-pico2
+description: Facts, layout, build/test commands and working rules for the cortex-m33-pico2 project (RP2350 software MMU libtlb_smmu + the RP2350-UnixMixt µOS++ OS, ARM and RISC-V roots, Waveshare RP2350-PiZero with 8 MB PSRAM). Load before building, testing, changing code or docs, or doing git work in this repository.
+---
+
+# cortex-m33-pico2
+
+One repository, one project tree at the root. Each development stage is a
+**branch**, not a folder: there is no copied code.
+
+## Branches (each built on the previous one)
+
+| Branch | What it adds |
+|---|---|
+| `mux`, `hetero`, `hetero-mixt` | first OS: libtlb_smmu, RP2350-UnixLite, split-screen mux, ARM+RISC-V roots |
+| `micro-os-tlb-smmu` | the µOS++ IIIe SMP based OS |
+| `micro-os-tlb-smmu-elf` | `.ELF` apps loaded by the OS (side branch: its last doc commits stay there) |
+| `micro-os-tlb-smmu-elf-opt` | PSRAM app area, flash code cache, app store, shared libraries |
+| `micro-os-tlb-smmu-elf-opt-dyn` | dynamic memory: one SRAM arena for pool + TLB frames, learned sizes, frame checks |
+| `micro-os-tlb-smmu-elf-opt-dyn-share` | fixed-VA libraries shared by every app slot |
+| `micro-os-tlb-smmu-elf-opt-dyn-share-stream_reloc` | SCL streamed relocation (link from the card straight to flash) |
+| `micro-os-tlb-smmu-code-reloc-dyn` | code paging (code-VMEM arena, overlays) |
+| `main` | the latest stage (same as the last branch) |
+
+New work: branch from `main` (or the stage it belongs to). Tags mark board-
+verified points (`first_dyn_version`, `near_full_dyn`, ...).
+
+Remote: `origin` = `/home/dan/Downloads/GIT/cortex-m33-pico2.git` (local,
+bare). Never push anywhere else (no GitHub). Ask before `push` unless the
+user just asked for it.
+
+## Layout
+
+- `tlb_smmu/` — the software MMU library (Soft-TLB, VMAs, swap tiers,
+  MPU/PMP trap + instruction emulation, ports, `code_vmem.c`).
+- `tests/rp2350-unix-lite/main.cpp` — the OS kernel/shell/loader/self-test
+  (very large; search, don't read whole).
+- `tests/rp2350-unix-mixt/` — apps, libraries (`libs/`), guest supervisors
+  (`arm_sup/`, `rv_sup` is in unix-lite), board test scripts (`mux.py`,
+  `test-shell.py`), host tests (`host/`).
+- `tests/code-vmem/` — host test of the code-VMEM core.
+- `os_config.json` → `gen/os_config.h` (memory map and limits; checked in
+  `cmake/os-config.cmake`).
+- `patches/` — local patches applied to the dependencies by
+  `scripts/clone-deps.sh`.
+- `docs/`, top-level `*.md` — design notes and handbooks, each with a PDF.
+
+## Build
+
+```sh
+export PATH="$PWD/xpacks/.bin:$PATH"
+# once: dependencies (µOS++ IIIe SMP, SCL) into build/xpacks
+[ -f build/xpacks/@micro-os-plus/micro-os-plus-iii/CMakeLists.txt ] || scripts/clone-deps.sh
+cmake --preset arm   && cmake --build --preset arm     # build/arm/rp2350-unix-lite.elf
+cmake --preset riscv && cmake --build --preset riscv   # build/riscv/rp2350-unix-mixt-rv.elf
+```
+
+Always build **both roots** after a change to shared code. Watch for
+`region RAM overflowed`: SRAM is tight (ARM ~4 KB spare); prefer moving
+data to PSRAM or into existing buffers over new static arrays.
+
+All apps, as `shell.sh --all` builds them (without flashing):
+
+```sh
+for d in calc oper tpc tpc-split cppdemo cppeh uosapi fmap insram big libs; do
+  make -s -C tests/rp2350-unix-mixt/$d; done
+```
+
+## Host tests (no board)
+
+```sh
+make -C tests/code-vmem test                 # code-VMEM core
+make -C tests/rp2350-unix-mixt/host test     # apps/libraries on Linux
+```
+
+## Board tests: the user runs them
+
+- Never open `/dev/ttyACM0` or any serial port; the terminal is the user's.
+- Never flash or run `shell.sh`, `mux.py`, `test-shell.py`, `xfer.py`,
+  `term.py` against the board. Ask the user to run, e.g.
+  `./shell.sh --root arm --all` and `./shell.sh --root riscv --all`
+  (and `--test`), and to paste the output.
+- Take the user's reported results as given; don't ask for numbers again.
+- The OS must work without a probe attached: no design may depend on SWD.
+
+## Tests to write
+
+Smart tests: deterministic, faults injected in software, every case swept
+(the boot self-test in `main.cpp` uses `check(cond, "text")`). No manual
+hardware procedures. When checks are added, update the counts in the docs
+(`README.md`, `docs/ABSTRACT*.md`, `docs/TLB-SMMU-MIXT.md`,
+`docs/elf_combinations.md`, `docs/cpp_apps_design.md`).
+
+## Docs
+
+After changing a `.md`, rebuild PDFs with `sh docs/build-pdf.sh`, then keep
+only the PDFs whose source changed (the script rewrites every PDF):
+
+```sh
+git status --short | awk '$2 ~ /\.pdf$/ {print $2}' | grep -vx <changed.pdf ...> | xargs git checkout --
+git checkout -- docs/figures
+```
+
+Docs describe what is implemented; design notes mark implemented parts
+with *Implemented ...*.
+
+## Working rules
+
+- Analyse before changing; don't guess. If something is unclear, ask.
+- Explain plainly and briefly.
+- Commits end with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
+- Stop only processes you started. Temporary files go in the session
+  scratchpad, not in the tree.
+- `build/`, `xpacks/`, app outputs and `__pycache__` are not tracked.
