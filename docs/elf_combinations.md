@@ -1,7 +1,7 @@
 ---
 title: "Four ISA/root combinations: native and guest execution on the PSRAM dyn board"
 subtitle: "Scheduling, supervisor, library and memory rules for every ARM/RISC-V native/guest combination"
-date: "21 December 2026"
+date: "22 December 2026"
 ---
 
 # .ELF apps: the four ARM / RISC-V combinations
@@ -136,6 +136,59 @@ Without PSRAM (`reloc::load_no_init`):
 4. Place the sections from the start of the block and apply the
    relocations.
 5. The file is then dead: the block shrinks to placed + heap + stack.
+
+### 3.2.1 Paged and overlay loading in all four combinations
+
+The code-treatment layer works across all four native/guest combinations
+when `code_arena_kb > 0` (current `512` = 128 PSRAM arena pages; `0`
+disables it and makes paged apps use the normal cache/PSRAM path):
+
+- **Native AND guest apps use the same loader.** Core 0 always reads the
+  FAT file, measures the page-separated layout (`paged_elf_layout()`), and
+  either reuses a cached `FK_APP` Flash entry or stream-links the app with
+  SCL patch 0007 into a new extent plus fixed `code_base` span. Native ARM
+  apps on the ARM root, native RISC-V apps on the RISC-V root, RISC-V guests
+  on the ARM root and ARM guests on the RISC-V root all follow this path.
+- **Layout rules are identical for all four:** single module only (no
+  `.lib` imports), page-separated `.text`/`.rodata`, every retained function
+  starting on a 4 KB boundary (`-O2 -falign-functions=4096`,
+  `app_elf_paged.ld` with `SUBALIGN(4096)` and kept `.rodata.paged_align`).
+  Fixed `.rodata`/`.unix_needs`/exidx pages are `RESIDENT` + `PINNED`;
+  executable-only pages are `STUBBED` RX pages that fault in from the
+  persistent Flash extent (per-page CRC-32 manifest) via 4 KB SRAM staging
+  into the cached PSRAM arena. A page mixing executable and fixed bytes is
+  kept resident rather than risk splitting fixed data.
+- **Faults differ only in transport:** native ARM uses the UsageFault hook
+  (`tlb_usagefault_hook`), native RISC-V the illegal-instruction hook in
+  `tlb_emulate_rv.c`; a guest traps on Core 1 and forwards the stacked
+  PC/mepc with `RV_RPC_CODE_FAULT` (mailbox opcode 30) to Core 0, which
+  handles the page-in in the shared arena and returns success so the
+  supervisor retries the same instruction. One arena can hold mixed
+  ARM/RISC-V spans because each span records its trap-stub ISA.
+- **Overlays are explicit in all four:** the ABI v2 `.unix_needs` adds
+  `.overlay_pages` (28-byte record; v1 accepted with 0). A paged app
+  reserves a trailing fixed window, and calls `sys_overlay_load(name)`
+  (guest RPC `RV_RPC_OVERLAY_LOAD = 31`) to load/link a read-only
+  `UNIX_CODE_OVERLAY` image into its own Flash `FK_APP` entry (`overlay =
+  1`, per-page CRCs), remap the window with `code_vmem_remap_pages()` and
+  install/pin its fixed pages. Old overlay pointers become invalid; loading
+  the active overlay again returns its existing entry without relinking.
+  Guest Flash writes/overlay loads park in the supervisor wait loop on
+  `sup_halt_req` while Core 0 performs the XIP-off transaction. Direct
+  `exec` of an overlay image is rejected.
+- **Lifecycle/cleanup:** on exit or kill the live arena span, backing token
+  and descriptors are freed; the persistent Flash extent and PSRAM `Cache
+  Data` globals remain cached for reuse (stale build/root entries are
+  dropped at boot). `code limit N`/`code evict` exercise LRU refill;
+  `flash check` verifies paged/overlay bounds and every page CRC. On a
+  no-Flash/unavailable-cache fallback the older PSRAM-backed `paged_load()`
+  loads the same layout into the app area.
+
+This adds a third code-placement option beyond the normal cached/fallback
+paths in §3.2: `UNIX_CODE_PAGED` gives a bounded demand-paged executable
+working set (and overlays extend logical code beyond it), while ordinary
+apps with libraries/C++ runtime stay on the cached path. See
+`code-vmem-smmu.md` §11 and `docs/new_app.md` §7.3 for the full contract.
 
 ### 3.3 Relocations: they depend on the app's ISA, not on the root
 
@@ -374,6 +427,13 @@ is slower. `sys_vread` / `sys_vwrite` (one call per block) help most there.
 | Slot heap (`new`, `malloc`) | yes, grows (SRAM pool, then PSRAM) | yes, grows (SRAM pool) | yes, grows (SRAM pool, then ARM PSRAM, up to 4 regions via RPC) | yes, grows (SRAM pool, up to 4 regions via RPC) |
 | OS calls | direct | direct | mailbox `0x2007F000` | mailbox `0x2007F000` |
 | VRAM traps | MPU, local | PMP, local | PMP on Core 1, served by Core 0 | MPU on Core 1, served by Core 0 |
+
+All four combinations can use the normal streamed Flash cache and the
+`UNIX_CODE_IN_SRAM` whole-app SRAM block; native and guest apps alike can
+opt into `UNIX_CODE_PAGED` plus `.overlay_pages`/`UNIX_CODE_OVERLAY` when
+`code_arena_kb > 0`. The main differences remain the runtime (OS vs
+supervisor), fault transport (local hook vs mailbox RPC), scheduling/thread
+availability and the missing `.lib` support inside paged apps.
 
 ## 6. Building an app for each ISA
 
@@ -835,6 +895,37 @@ area, and globals, heap and stack use the pool.
   fixture passed host and ARM board tests; the normal RISC-V image was
   confirmed working with the final streaming fix (user report), with a slow
   boot self-test/test run.
+
+### 9.21 Code-VMEM paged/overlay limits
+
+- **What:** `UNIX_CODE_PAGED` requires a single-module page-separated ELF
+  (no `.lib` imports, every retained function on a 4 KB boundary, fixed
+  `.rodata`/metadata pages resident/pinned); the whole base span
+  (`span_pages + overlay_pages`) must fit in `CODE_ARENA_PAGES` (128 pages
+  at current `code_arena_kb = 512`). Overlay images must be read-only
+  self-contained code/rodata with no writable `.data`/`.bss` or imports;
+  old overlay pointers become invalid after a switch. Paged apps run from a
+  fixed 512 KB PSRAM arena plus 8 KB rounded metadata (4 KB reserved PSRAM
+  staging slot + 16 B/page descriptors; active page-in staging is 4 KB SRAM
+  `s_code_stage`, shrinking the shared SRAM arena by 4 KB), reducing the
+  PSRAM swap tier from 5.5/6.5 MB to 5.0/6.0 MB. Flash backing is only the
+  app-store extent; no PSRAM/SD code backing tiers exist yet. Native apps
+  remain privileged (no hardware W^X/per-app code isolation).
+- **Why:** the explicit fixture layout proves demand paging without needing
+  full SCL arbitrary-layout page splitting; single-module keeps one
+  contiguous backing extent and per-page CRC manifest simple; overlays
+  reuse a fixed window so total logical code can exceed the arena while
+  only base + one overlay occupies the span; the arena/metadata budget is
+  taken from swap because L2 tables/app heap/library windows are fixed
+  regions.
+- **How to relax:** general SCL page-aware splitting/padding and page
+  manifests for `.lib` modules (including per-slot/fixed-VA `.unix_share`
+  rules), PSRAM/SD code backing tiers, dynamic unification/reclamation of
+  the reserved PSRAM staging slot and code arena, and hardware W^X/unprivileged
+  app execution (MPU/PMP per-app policy) remain future work in
+  `code-vmem-smmu.md` §11. Users needing full 12 MB code capacity should
+  keep ordinary Flash-XIP apps; overlays can be added to a paged app to
+  trade one fixed window for many read-only images.
 
 ## 10. Open questions
 

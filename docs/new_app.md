@@ -1,7 +1,7 @@
 ---
 title: "Writing a new app for RP2350-UnixMixt"
 subtitle: "Step by step: oper-arm (add/prod templates, C++), tpc-arm (producer/consumer between two threads), TPC-SPLIT (sender/receiver between two apps), calc-arm, and C++ with new and exceptions; each a normal C/C++ program with main (argc, argv), built on its own as an .ELF file for ARM and RISC-V and put on the SD card"
-date: "21 December 2026"
+date: "22 December 2026"
 ---
 
 # 1. What we build
@@ -714,6 +714,112 @@ Free either with `munmap (view, size)`. Example:
 `tests/rp2350-unix-mixt/fmap/fmap.c` (`fmap-arm.elf`, `fmap-riscv.elf`),
 which the boot self-test runs on a 10,000-byte `FMAP.DAT`.
 
+## 7.3 Code placement modes: `UNIX_CODE_PAGED` and `UNIX_CODE_OVERLAY`
+
+The OS supports four ways to place an app's executable code (see
+`code-vmem-smmu.md` §11 and `docs/code_vmem_plain_english.md`):
+
+| Mode | How to select it | Where code runs / limits |
+|---|---|---|
+| Normal cached app (default) | no code flag; optionally `.flags = UNIX_CODE_IN_SRAM` for whole-app SRAM | streamed into a Flash `FK_APP` extent (`dyn-share-objhdr-v5`) and executed XIP, or loaded whole into one SRAM pool block with `UNIX_CODE_IN_SRAM` (no libraries, small apps) |
+| Paged app (`UNIX_CODE_PAGED`) | `.flags = UNIX_CODE_PAGED` in `UNIX_APP_NEEDS`, when `code_arena_kb > 0` (current `512` = 128 pages); with arena off it falls back to the normal cache/PSRAM path | single-module page-separated native/guest app; first `exec` stream-links page images into a persistent Flash extent with per-page CRC-32 manifest and persistent PSRAM `Cache Data` globals; fixed `.rodata`/metadata pages stay `RESIDENT`+`PINNED`, RX `.text` pages start as trap stubs and page in from Flash → 4 KB SRAM `s_code_stage` → cached PSRAM code arena; whole span must fit the arena (128 pages currently); no `.lib` imports yet |
+| Paged app + overlay window | `.flags = UNIX_CODE_PAGED, .overlay_pages = N` on the base app | reserves the trailing N pages of the base span as a fixed overlay window; base + one overlay must fit the span, but any number of read-only overlay files can be loaded sequentially |
+| Overlay image (`UNIX_CODE_OVERLAY`) | `.flags = UNIX_CODE_OVERLAY`, no `.overlay_pages` | self-contained read-only page-separated code/rodata linked for the parent's window address and exporting `overlay_entry`; no writable `.data`/`.bss`, no `.lib` imports; loaded by `sys_overlay_load()` (or `sys->overlay_load` through the raw API table), never by direct `exec` |
+
+### 7.3.1 What a paged app needs
+
+1. **Declare the treatment** with the version-2 `UNIX_APP_NEEDS` record:
+   `.flags = UNIX_CODE_PAGED` (and `.overlay_pages = N` for an overlay
+   window). `UNIX_APP_NEEDS` writes a 28-byte `unix_needs_t` version-2 record
+   (`magic`, `version`, `stack`, `heap`, `thread_stack`, `flags`,
+   `overlay_pages`); v1 records are accepted with `overlay_pages = 0`.
+2. **Link page-separated:** every retained function must start on a 4 KB
+   boundary, no function may straddle a page, and `.rodata` must start on a
+   fresh page. The fixture recipe is `-O2 -ffunction-sections
+   -falign-functions=4096` (GCC ignores the alignment flag at `-Os`),
+   `--gc-sections -u app_entry`, and `tests/rp2350-unix-mixt/paged/
+   app_elf_paged.ld` (`SUBALIGN(4096)` for `.text` sections/wrappers and a
+   kept `.rodata.paged_align` section). See `tests/rp2350-unix-mixt/paged/
+   Makefile` for both direct-entry (`paged.c`) and normal libunix
+   `main(argc, argv)` (`paged_main.c`) builds.
+3. **Stay single-module:** paged apps cannot import `.lib` files yet, and
+   their code must be position-independent in the same `-fno-pic`/`-r` ELF
+   sense as normal apps; globals still follow the ordinary paged-process
+   placement (persistent PSRAM `Cache Data` block, heap/stack from SRAM
+   pool). A page shared by executable and fixed non-writable bytes is kept
+   resident; fixed pages are pinned, RX-only pages are demand-paged. The
+   loader rejects non-page-separated layouts with a clear error.
+4. **First/cached `exec`:** first run prints `paging NAME in flash (N pages,
+   RX ..., overlay-window pages, 1 KB globals)`, stream-links and writes the
+   persistent Flash extent + per-page CRC manifest and creates the Cache
+   Data globals block. Later runs reuse the entry and fixed `code_base` span
+   via `code_vmem_alloc_span_at_isa()` (or allocate a new span/extent if
+   that span is busy). Every page-in verifies the CRC before install and
+   the OS verifies installed bytes; corruption is reported instead of
+   executing bad code. `code limit N` bounds resident RX pages per arena
+   (LRU eviction/refill), while pinned/fixed pages and unsafe owners are
+   never evicted. Exit/kill frees the live arena span/backing/descriptor
+   but leaves the Flash entry and Cache Data block cached. With
+   `code_arena_kb = 0` or no usable Flash cache, the app uses the normal
+   cache/PSRAM fallback path.
+
+### 7.3.2 Building and loading an overlay image
+
+An overlay is a separate ELF built with `.flags = UNIX_CODE_OVERLAY` (no
+`.overlay_pages`), page-separated read-only code/rodata, no writable
+`.data`/`.bss` and no imports; its exported entry is `overlay_entry` (the
+loader also accepts `app_entry`) with the same
+`int overlay_entry(const unix_api_t* sys, uint32_t arg)` ABI. All overlays
+for a parent app are linked for the **same overlay-window address** (the
+base app's `code_base + code_main_pages * 4096`). At run time:
+
+```c
+typedef int (*ovl_entry_fn) (const unix_api_t* sys, uint32_t arg);
+
+UNIX_APP_NEEDS (.stack = 4096, .heap = 1024, .thread_stack = 1024,
+                .flags = UNIX_CODE_PAGED, .overlay_pages = 8);
+
+ovl_entry_fn fn = (ovl_entry_fn) sys->overlay_load ("my-overlay.elf");
+if (fn == nullptr)
+  return 1;                 /* missing, wrong ISA/flags, too many pages or bad layout */
+int r = fn (sys, 0);        /* code in the reserved window */
+/* Loading another overlay later replaces the window: all old overlay
+ * entry/function pointers become invalid immediately. */
+```
+
+`sys_overlay_load()` (libunix wrapper for `sys->overlay_load`, guest RPC
+`RV_RPC_OVERLAY_LOAD = 31`) validates the image layout/ISA/flags and window
+size, looks up or stream-links the overlay into its own persistent Flash
+`FK_APP` extent (`paged = 1`, `overlay = 1`, same per-page CRC-32 manifest),
+remaps the parent window with `code_vmem_remap_pages()` (old window pages
+are stubbed/replaced; old overlay backing is released), installs the
+overlay's fixed pages resident/pinned, and returns its entry pointer.
+Reloading the currently active overlay returns its existing entry without
+relinking or duplicating the directory entry; overlay loads and shell Flash
+store operations are serialized by a code-store mutex, active extents are
+protected from eviction, and a guest overlay load that must write Flash
+parks in the supervisor RPC wait loop (`sup_halt_req`) while Core 0 does the
+XIP-off write and resumes. The fixtures `paged-overlay-{arm,riscv}.elf`
+with `paged-ovl-{a,b}-{arm,riscv}.elf` demonstrate A→B→A switching and
+cached reload (`PAGED OVERLAY OK`). Direct `exec` of an overlay is refused
+(use `sys_overlay_load()`).
+
+### 7.3.3 Diagnostics and tests
+
+`codetest` runs a quick allocate/fault/page-in/free probe; `code info`
+shows arena base/pages/owner spans; `code stats` shows faults, loads,
+failures, evictions, BUSY retries and timing; `code limit <n>` sets the LRU
+resident limit; `code evict <pid> [page]` forces a page back to a trap stub;
+`code reset` clears stats; `free` reports code arena used/resident/stubbed
+and fault/eviction counters; `flash check` validates paged/overlay entries
+and every per-page CRC. Build the fixture family with
+`make -C tests/rp2350-unix-mixt/paged all` and seed all ten ELFs via ten
+`--app` options (see §14 and `README.md` §7.5.1); expected board results are
+19/19 mux and 54/54 shell on both roots (RISC-V boot self-test 351 pass / 0
+fail / 4 skipped with all ten fixtures; 52/52 shell and RISC-V 341–342 with
+the four base paged fixtures; arena-off RISC-V 321). Host core test
+`make -C tests/code-vmem test` reports 191 checks / 0 failed.
+
 # 8. How the OS runs TPC's threads, and why `main.cpp` knows nothing about it
 
 `main.cpp` is the OS; TPC is a separate program. A search for "tpc" in
@@ -1229,3 +1335,11 @@ normal libunix `main()`/crt0, `app_elf_paged.ld`, `Makefile`), run with
 | `[tpc-arm] received 0/10 FAIL`, exit negative | a side gave up after 2 s |
 | `tpc-arm.elf` replaced after a reboot | it was built into the firmware (`--app`); the flash copy is written at every boot |
 | `--push` says the port is busy | another program has the serial port: quit `--mux`, `screen`, ... |
+| `exec: 'X': is an overlay image (load it with sys_overlay_load, not exec)` | tried to `exec` a `UNIX_CODE_OVERLAY` image directly | call `sys_overlay_load("X")` from its paged parent app; overlays are not standalone processes |
+| `overlay: 'X': caller is not a paged app` / `app has no overlay window (.overlay_pages = 0)` | base app did not declare `.flags = UNIX_CODE_PAGED` and `.overlay_pages = N` | add both to `UNIX_APP_NEEDS` and rebuild |
+| `overlay: 'X': needs N pages, app overlay window is M pages` | overlay code/rodata span is larger than `.overlay_pages` | increase `.overlay_pages` in the base app (check `span_pages + overlay_pages <= CODE_ARENA_PAGES`) or shrink the overlay |
+| `overlay: 'X': needs page-separated read-only code/rodata with no writable data` / `not built with UNIX_CODE_OVERLAY` | overlay has writable `.data`/`.bss`, mixed sections, or lacks the overlay flag | build read-only page-separated ELF with `UNIX_CODE_OVERLAY`, no libraries; keep fixed data in aligned `.rodata` |
+| `exec: 'X': UNIX_CODE_PAGED needs page-separated .text/.rodata and no libraries` / `needs ... pages exceed the ... arena` | paged layout not page-separated, imports libraries, or base+window exceeds `CODE_ARENA_PAGES` | follow `app_elf_paged.ld`/`Makefile` flags, drop `.lib` imports, or lower `.overlay_pages`/raise `code_arena_kb` (remember it reduces PSRAM swap) |
+| `code: code arena disabled (set code_arena_kb > 0 in os_config.json)` / paged app fell back to normal path | `code_arena_kb = 0` (arena off) | enable `code_arena_kb` (e.g. `512`) in `os_config.json` and rebuild |
+| `code arena has no N-page span` / `page-in failed` / `FAULTED` | arena full with other paged apps, or corrupt/missing Flash page CRC | `ps`, `kill` unused paged apps, check `free`/`code info`, run `flash check`, reflash/rebuild image |
+| `overlay window remap failed` / `fixed-page install failed` | invalid window/state, I/O failure, or concurrent tab/error | check overlay size/layout and `flash check`; retry after killing other paged apps; old overlay pointers remain invalid after a switch |

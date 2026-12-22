@@ -1,7 +1,7 @@
 ---
 title: "Shared libraries (.lib), fixed-VA libraries and the Flash app store (PSRAM dyn)"
 subtitle: "Build rules, symbols, loading, shared units, tests and limits for the Waveshare RP2350-PiZero board"
-date: "21 December 2026"
+date: "22 December 2026"
 ---
 
 # Libraries (.lib files)
@@ -712,6 +712,57 @@ reducing nominal swap; the derived size string `PSRAM_SWAP_MB_STR` follows
 at exit, independent of the process-slot index (`code-vmem-smmu.md`
 §3.1.3.1). Process admission is dynamic up to `MAX_PROC_SLOTS = 16`
 (`max_procs` optional cap, default 0).
+
+## Code-VMEM paged apps and libraries
+
+The new code-treatment layer and the library system deliberately remain
+separate in the current implementation. Normal cached apps and
+`UNIX_CODE_IN_SRAM` apps keep full `.lib` support: symbol-driven discovery
+(up to 15 libraries per app), per-slot `FK_LIBUNIT` copies, globally shared
+fixed-VA `.unix_share` (`FK_LIBSHARE`) entries with private CoW data, C++
+exceptions across libraries, and newlib (`libc-arm.lib`/`libc-riscv.lib`).
+Library code runs from the Flash app store (or the fallback PSRAM app-area
+block) and its globals from per-process library windows/fixed VA, exactly as
+described above.
+
+A paged app (`UNIX_CODE_PAGED`, `code_arena_kb > 0`) is currently
+**single-module and cannot import `.lib` files**. Its linked page images are
+stored in one persistent Flash `FK_APP` extent with a per-page CRC-32
+manifest, and its executable pages live in the PSRAM code arena; that
+design currently assumes one page-separated module with no library scan or
+per-unit globals window. Overlay images (`UNIX_CODE_OVERLAY`) are even more
+restricted: read-only self-contained code/rodata, no writable data and no
+library imports. Attempts to link a library with a paged app fail at load
+with a clear loader error rather than silently mixing the paths.
+
+The PSRAM layout reflects this: the library-window pool occupies 512 KB
+(8 × 64 KB runtime-allocated windows) *before* the executable code arena
+(current `code_arena_kb = 512` = 128 pages plus 8 KB rounded metadata: a
+reserved 4 KB PSRAM staging slot and 16 B/page descriptors; active page-in
+staging uses a separate 4 KB SRAM `s_code_stage` that reduces the shared
+SRAM arena by 4 KB). Both are taken from the PSRAM swap tier: current
+configuration leaves 5.0 MB ARM / 6.0 MB RISC-V PSRAM swap versus 5.5/6.5 MB
+with the arena off. Library windows remain allocated only for processes that
+actually use `.lib` files and are freed at exit; paged apps do not hold a
+library window.
+
+Diagnostics cover both systems: `lib ls`/`lib rm` inspect/drop library units
+and their users; `code info|stats|limit|evict|reset` and `codetest` inspect
+the code arena; `free` reports arena/resident/stubbed/faulted pages and
+library-window use; `flash check` validates library entries, ordinary
+cached apps *and* paged/overlay entries with their bounds and per-page CRC
+manifests. `flash rm`/`lib rm` refuse to drop entries whose extents are
+currently in use, including active overlay/backing extents. Host tests
+(`tests/rp2350-unix-mixt/host`) compile libraries as `.so`; `tests/code-vmem`
+covers the code-arena core; board tests seed all ten paged/overlay fixtures
+and exercise both systems together.
+
+Future work is to extend page-aware code manifests/loading to `.lib`
+modules inside paged apps while preserving library sharing, per-slot versus
+fixed-VA placement and per-process globals rules; until then ordinary apps
+with libraries should stay on the cached path, and paged/overlay apps should
+remain self-contained. See `code-vmem-smmu.md` §11 and `docs/new_app.md`
+§7.3 for the code-VMEM app rules and limits.
 
 ## The fixtures (tests/rp2350-unix-mixt/libs)
 

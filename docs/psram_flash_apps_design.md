@@ -1,7 +1,7 @@
 ---
 title: "Bigger and more apps: code in PSRAM and flash, variable-size slots (design)"
 subtitle: "Flash writer, streamed cache, data files and app-store layout (PSRAM dyn)"
-date: "21 December 2026"
+date: "22 December 2026"
 ---
 
 # 1. Goal
@@ -172,6 +172,82 @@ that needs SRAM speed could ask for it (`UNIX_CODE_IN_SRAM`, Section 5.2): it
 would then be loaded entirely into the pool, as today, and never cached.
 *Implemented: `UNIX_APP_NEEDS (.flags = UNIX_CODE_IN_SRAM)`; such an app
 has no libraries (they need the app area).*
+
+## 4.4 Code-VMEM paged apps and overlays
+
+The code-treatment layer extends the app store and PSRAM layout described
+above without replacing the normal Flash code cache. A normal app still
+streams into one `FK_APP` extent and executes XIP; `UNIX_CODE_IN_SRAM`
+remains the whole-app SRAM block. A paged app (`UNIX_CODE_PAGED`) is a
+single-module, page-separated native or guest app whose code is linked into
+a persistent `FK_APP` extent in the same app store, but with the
+`flash_obj_hdr` marked `paged = 1` and additional metadata:
+
+- `code_off` points at the linked page images (4 KB-page aligned images
+  placed for a fixed `code_base` inside the executable arena);
+- `data_off`/initial globals are copied into a persistent PSRAM `Cache
+  Data` block (`data_blk`/`data_bytes_mem`), exactly like other cached apps;
+- `page_crc_off`/`page_crc_count` hold a persistent **per-page CRC-32
+  manifest** (`page_crc_count = span_pages`), verified on every Flash
+  page-in and by `flash check`;
+- `code_base`, `rx_pages`, `span_pages`, `overlay_pages` and needs describe
+  the arena span and fixed/RX page layout. `cache_lookup()`/`cache_current()`
+  skip paged entries for normal app loading; `flash_check()` validates all
+  paged bounds and every page CRC. Stale paged entries from another
+  build/root/layout are dropped at boot before validation.
+
+The first `exec` of a paged app stream-links it directly from the FAT
+`byte_source` with SCL patch 0007 (same `measure_split_set_no_init()` /
+`load_split_set_stream_no_init()` path as cached apps), allocates its
+persistent extent and `Cache Data` globals block, and reserves a contiguous
+span in the PSRAM executable code arena. Later runs reuse the entry and
+fixed `code_base` span via `code_vmem_alloc_span_at_isa()` (or allocate a
+new span/extent if the span is busy). On page-in, the OS validates the
+page's CRC manifest, copies the page from the XIP view through the 4 KB SRAM
+`s_code_stage` into the cached PSRAM arena (clean/invalidate + barriers),
+verifies the installed bytes, and marks the page resident; the FPU/CPU then
+executes it normally from cached PSRAM. Fixed `.rodata`/`.unix_needs`/exidx
+pages stay resident and pinned; RX pages start as trap stubs and can be
+reclaimed back to stubs under `code limit N` LRU pressure and refilled on
+the next fetch. Exit/kill frees the live arena span/backing token/
+descriptors while the persistent Flash entry and `Cache Data` block remain
+cached for later runs. `code_arena_kb = 0` disables the runtime; the old
+PSRAM-backed `paged_load()` remains the fallback when the Flash cache is
+unavailable.
+
+Overlays use the same store machinery per image: the base paged app reserves
+trailing window pages with ABI v2 `.overlay_pages`; each `UNIX_CODE_OVERLAY`
+image is a self-contained read-only page-separated ELF (no writable data,
+no `.lib` imports) looked up or stream-linked by `sys_overlay_load()` (guest
+RPC `RV_RPC_OVERLAY_LOAD = 31`) into its **own** `FK_APP` extent marked
+`overlay = 1` with the same per-page CRC manifest and `code_base` equal to
+the parent's window address. `code_vmem_remap_pages()` replaces the window
+with stubs/new backing, fixed overlay pages are installed/pinned, and its
+entry (`overlay_entry`, fallback `app_entry`) is returned. Switching
+releases the old overlay backing token; old pointers become invalid;
+reloading the active overlay returns the same entry without relinking or
+duplicate directory entries; overlay loads and shell Flash-store mutations
+are serialized; active extents are protected from eviction. A guest overlay
+load that needs a Flash write parks in its supervisor wait loop on
+`sup_halt_req` while Core 0 handles the XIP-off write. The overlay family
+`paged-overlay-{arm,riscv}` + `paged-ovl-{a,b}-{arm,riscv}` runs A→B→A with
+cached reload and prints `PAGED OVERLAY OK`.
+
+Memory/storage accounting: the paged code arena (current `code_arena_kb =
+512` = 128 pages, plus `CODE_ARENA_META_KB = 8 KB` rounded for a reserved
+4 KB PSRAM staging slot + 16 B/page `code_page_t` descriptors) is inserted
+after the library windows and ARM heap area and before the PSRAM swap tier,
+shifting `TLB_PSRAM_SWAP_OFF` and reducing nominal swap from 5.5/6.5 MB to
+5.0/6.0 MB. Active page-in staging is the separate 4 KB SRAM `s_code_stage`,
+which reduces the shared SRAM arena by 4 KB (384/340 KB, 96/85 frames at
+current configuration; 388/344 KB, 97/86 frames arena off). Paged/overlay
+entries share the 12 MB app store and 255-entry directory with ordinary
+apps/libraries and are reused across reboots of the same build; `flash
+check`, `codetest`, `code info|stats|limit|evict|reset` and `free` expose
+their state. The reserved 4 KB PSRAM staging slot is currently unused;
+general arbitrary-layout SCL paging, `.lib` modules in paged apps, PSRAM/SD
+code backing tiers and dynamic reclamation remain future work
+(`code-vmem-smmu.md` §11).
 
 # 5. Variable-size slots
 
@@ -641,6 +717,16 @@ RISC-V 150 pass / 0 fail):
   added an entry, until the 48-app limit turned the cache off.*
 - **A second instance** of an app that runs from flash is loaded the usual
   way, and adds no entry.
+- **Paged and overlay entries:** `UNIX_CODE_PAGED` base apps and
+  `UNIX_CODE_OVERLAY` images also live in the app store as `FK_APP`
+  extents, distinguished by header fields `paged = 1`, `overlay = 1`
+  (overlays only), `overlay_pages` (base window) and `page_crc_off`/
+  `page_crc_count` per-page CRC manifests. Normal `cache_lookup()`/
+  `cache_current()` skip paged entries; paged/overlay loads use their own
+  layout/CRC validation and reuse entries by file key/ISA/build/window
+  address. `flash check` validates their bounds and every page CRC, and
+  stale build/root/layout entries are dropped at boot. See §4.4 for the
+  full code-VMEM lifecycle.
 - **The self-test** (`--all`) checks, after the writer: a hit for
   `calc-arm.elf` cached by an earlier boot of the same image (skipped on
   the first boot after a flash); a miss then a hit; a changed app file
@@ -663,7 +749,8 @@ RISC-V 150 pass / 0 fail):
   grow from the SRAM pool (up to 7 regions; ARM can also use the 1 MB PSRAM
   heap area). A guest's heap grows too: `rv_sup` / `arm_sup` ask Core 0 for
   up to 4 regions (`RV_RPC_HEAP_GROW`), taken the same way.
-- Code can never run from VRAM (the opt-in executable code arena is ordinary PSRAM, outside VRAM; `code-vmem-smmu.md` §11).
+- Code can never run from VRAM (the opt-in executable code arena is ordinary PSRAM, outside VRAM; `code-vmem-smmu.md` §11). Native apps remain privileged and can write their own physical SRAM/PSRAM; hardware W^X/per-app code isolation and a per-app MPU/PMP policy are not enforced yet.
+- **Paged/overlay limits:** paged apps are single-module with page-separated `.text`/`.rodata` (every function on a 4 KB boundary), no `.lib` imports, and the whole `span_pages + overlay_pages` must fit `CODE_ARENA_PAGES` (128 pages at current 512 KB arena); overlays are read-only self-contained code/rodata, old overlay pointers become invalid after switching, and only the Flash app-store extent is implemented as code backing (no PSRAM/SD code tiers yet). `code_arena_kb = 0` disables the runtime and restores non-paged paths; the reserved 4 KB PSRAM staging slot is unused and can be reclaimed. See §4.4 and `code-vmem-smmu.md` §11.
 - Dynamic process admission is implemented up to `MAX_PROC_SLOTS = 16` (pool descriptors, runtime library windows, decoupled guest tasks, optional `max_procs` cap default 0; `code-vmem-smmu.md` §3.1.3.1/§11).
 - The PSRAM swap sizes above are the arena-off baseline (`code_arena_kb = 0`); the current tree enables `code_arena_kb = 512` (5.0 MB ARM / 6.0 MB RISC-V swap), and enabling the code arena plus its metadata reduces the swap tier.
 - The writer uses the standard 4 KB erase and 256 B program commands
@@ -706,6 +793,7 @@ image. Everything `flash_op` needs, the OS reads on the board itself:
 | Default needs of an app | **decided:** main stack 16 KB, heap 8 KB, second-thread stack 4 KB |
 | Pool size | **decided history:** 184 KB on ARM, 164 KB on RISC-V, then 204 KB and 212 KB on 18 December 2026; current as-implemented form is the shared SRAM arena 388/344 KB (97/86 frames) with arena off, or 384/340 KB (96/85 frames) with current `code_arena_kb = 512`, and a pool up to 324/280 KB (`docs/dynamic_design.md` §10.5, `os_config.json` `sram_pool_kb_*`) |
 | Max processes | **implementation:** dynamic up to `MAX_PROC_SLOTS = 16` (`max_procs = 0` optional cap; pool-allocated descriptors, runtime library windows and dynamic guest tasks; `code-vmem-smmu.md` §3.1.3.1/§11) |
+| Code treatment | **implemented:** normal streamed Flash XIP cache; `UNIX_CODE_IN_SRAM` whole-app SRAM block; `UNIX_CODE_PAGED` 512 KB PSRAM executable arena backed by persistent Flash extents with per-page CRC-32 manifests, SRAM staging, LRU eviction/refill, cached `code_base` reuse and guest `RV_RPC_CODE_FAULT`; Level-2A overlays (`UNIX_CODE_OVERLAY`, `.overlay_pages`, `sys_overlay_load`, `RV_RPC_OVERLAY_LOAD`, `code_vmem_remap_pages`, A/B/A fixtures). Remaining: arbitrary-layout SCL paging, `.lib` modules in paged apps, PSRAM/SD code backings and privileged-app W^X (`code-vmem-smmu.md` §11) |
 
 
 # Before step 2: libraries in flash, the µOS++ API, newlib (agreed design; the µOS++ API and stage A of the libraries are implemented)

@@ -1,7 +1,7 @@
 ---
 title: "How code runs now, in plain English (big apps, paging and overlays)"
 subtitle: "PSRAM board: 12 MB Flash XIP, 512 KB PSRAM code arena, Level-2A overlays and test workflows"
-date: "21 December 2026"
+date: "22 December 2026"
 ---
 
 # How code runs now, in plain English (including big code, paging and overlays)
@@ -98,6 +98,68 @@ On the ARM root, the RISC-V guest runs on the other processor. On the RISC-V
 root, the ARM guest does the same. When a guest hits an unloaded code piece,
 it sends a small request to the main processor. The main processor loads the
 piece into the shared workbench, and the guest continues.
+
+## Inside the OS: how the pieces work together
+
+This section maps the plain-English ideas to the actual implementation so
+you can find and reason about each part:
+
+- **The portable core** is `tlb_smmu/code_vmem.c` with its public header
+  `tlb_smmu/include/tlb_smmu/code_vmem.h`. It manages a fixed arena base and
+  page count, contiguous per-app spans, 16-byte page descriptors and page
+  states `FREE → STUBBED → LOADING → RESIDENT` (plus `FAULTED` when a
+  backing read/install/verify fails). Each page records its owner, span
+  index, backing reference, per-span ARM/RISC-V ISA, pinned flag and LRU
+  stamp. A stub page contains repeated faulting halfwords (ARM `0xDE00`
+  UDF or RISC-V `0x0000`); fetching it raises an exception, the core
+  decides whether to load/retry (`LOADED`), report a real app fault
+  (`REAL`), retry a concurrent load (`BUSY`) or fail safely
+  (`NOT_OWNED`/`FAULTED`). `make -C tests/code-vmem test` exercises the core
+  without hardware (191 checks / 0 failed).
+- **The OS callbacks** live in `tests/rp2350-unix-lite/main.cpp`. ARM
+  reaches the manager through the UsageFault hook
+  (`tlb_usagefault_hook`); RISC-V through its illegal-instruction hook in
+  `tlb_emulate_rv.c`. A page read comes from the app's persistent Flash
+  extent, is checked against the per-page CRC-32 manifest (and the
+  installed bytes are verified), passes through the 4 KB SRAM
+  `s_code_stage`, and is installed into the cached PSRAM arena with cache
+  clean/invalidate and barriers. A global code lock serializes
+  staging/install/span/eviction across both cores. Guest apps on Core 1
+  send `RV_RPC_CODE_FAULT` to Core 0, which loads the page into the same
+  arena; the guest then retries the instruction.
+- **The memory budget** is configured by `code_arena_kb` in `os_config.json`
+  (current `512` = 128 pages; `0` disables). CMake derives the arena base
+  (`0x11280000` ARM / `0x11180000` RISC-V in the current layout), page
+  count, a reserved 4 KB PSRAM staging slot plus 16-byte-per-page
+  descriptors rounded into `CODE_ARENA_META_KB = 8 KB`, and shifts the
+  PSRAM swap base (`PSRAM_SWAP_MB_STR`). The active page-in staging buffer
+  is the separate 4 KB SRAM `s_code_stage`, which reduces the shared SRAM
+  arena by 4 KB. Current board figures are 384 KB/96 SRAM frames ARM and
+  340 KB/85 RISC-V, PSRAM swap 5.0/6.0 MB (arena off: 388/344 KB, 97/86
+  frames, 5.5/6.5 MB swap). The reserved PSRAM staging slot is currently
+  unused.
+- **Persistent entries and integrity:** a paged app's first run stream-links
+  it into a Flash `FK_APP` extent (`dyn-share-objhdr-v5`) marked `paged=1`
+  with linked page images, initial globals copied to persistent PSRAM
+  `Cache Data`, and a per-page CRC-32 table. Later runs reuse the entry and
+  fixed `code_base` span (or allocate a new span/extent if busy). Overlay
+  images get their own Flash entries (`overlay=1`, same CRC manifest) and
+  the base app's ABI v2 `.overlay_pages` reserves their fixed window;
+  `sys_overlay_load()` remaps that window with `code_vmem_remap_pages()`,
+  installs/pins fixed overlay pages and returns its entry. Switching
+  invalidates old overlay pointers; reloading the active overlay is a
+  no-op; active extents are protected from eviction and overlay loads/Flash
+  shell mutations are serialized. Guests requesting a Flash write park on
+  `sup_halt_req` while Core 0 performs it.
+- **Diagnostics and limits:** `codetest`, `code info|stats|limit|evict|reset`,
+  `free` and `flash check` show/verify arena spans, page states, page-ins,
+  evictions, failures and per-page CRCs. `code limit 4` forces LRU
+  eviction/refill; fixed/pinned pages and unsafe owners are never evicted.
+  The current implementation is complete for single-module page-separated
+  fixtures and read-only overlays; general arbitrary-layout SCL paging,
+  `.lib` modules in paged apps, PSRAM/SD code backings and privileged-app
+  hardware W^X remain future work. Native apps still run privileged, so
+  this is an integrity/managed-working-set feature, not a security sandbox.
 
 ## Using it with big code
 

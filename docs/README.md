@@ -1,7 +1,7 @@
 ---
 title: "Documentation sources and PDF build tooling"
 subtitle: "Markdown documentation, figure generators, style template and PDF pipeline"
-date: "21 December 2026"
+date: "22 December 2026"
 ---
 
 
@@ -12,9 +12,16 @@ date: "21 December 2026"
 This directory holds the long-form Markdown reference documents
 (`ABSTRACT.md`, `ABSTRACT_explained.md`, `TLB-SMMU-MIXT.md`, `new_app.md`,
 `dynamic_design.md`, `libraries.md`, `psram_flash_apps_design.md`,
-`code_vmem_plain_english.md`, and profile/build references), the shared PDF
-style template `pdf-style.typ`, the figure generators under `figures/`, and
-the build script `build-pdf.sh`. The directory contains the human-facing design documents, the shared Typst style template, figure-generation entry points and the PDF pipeline; each PDF is rendered from Markdown rather than maintained separately.
+`code_vmem_plain_english.md`, and profile/build references), plus the
+authoritative code-VMEM design/status in the root `code-vmem-smmu.md` and
+the per-code-folder `README.md` guides. Every document describing memory,
+loading, libraries or app development includes the current code-treatment
+implementation: normal Flash-XIP streamed code, `UNIX_CODE_IN_SRAM`
+whole-app SRAM execution, `UNIX_CODE_PAGED` demand-paged code in the 512 KB
+PSRAM arena with Flash-backed CRC manifests/LRU eviction, and Level-2A
+`UNIX_CODE_OVERLAY` swapping through a fixed window. The directory also
+contains the shared PDF style template `pdf-style.typ`, the figure
+generators under `figures/`, and the build script `build-pdf.sh`. The directory contains the human-facing design documents, the shared Typst style template, figure-generation entry points and the PDF pipeline; each PDF is rendered from Markdown rather than maintained separately.
 
 The current implementation files in this folder are `build-pdf.sh`. These are host-side build, documentation and provisioning helpers rather than code linked into the RP2350 firmware. They run during configure/build, documentation generation or card preparation, so a change here can affect every image or rendered page even though it never appears in a symbol table.
 

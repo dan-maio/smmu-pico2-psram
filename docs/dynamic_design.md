@@ -1,7 +1,7 @@
 ---
 title: "A really dynamic version: no fixed partitions, no fixed counts (analysis)"
 subtitle: "Dynamic SRAM arena, process memory learning, library windows and guest tasks"
-date: "21 December 2026"
+date: "22 December 2026"
 ---
 
 # 1. Goal
@@ -361,6 +361,65 @@ No compaction is possible (§4), so:
 - **Overflow to PSRAM**, as heaps do today.
 - `free` shows the largest free block of each manager (it does for the pool).
 
+## 5.10 Code-VMEM pages as a managed resource
+
+The code-treatment layer adds a third resource manager alongside the SRAM
+and PSRAM managers above: the executable **code arena**. Its configuration
+is `code_arena_kb` (current `512` = 128 pages; `0` disables the runtime),
+placed after the library windows and (ARM) PSRAM heap, before the swap
+tier. CMake derives `CODE_ARENA_BASE` (ARM `0x11280000`, RISC-V
+`0x11180000` in the current layout), `CODE_ARENA_PAGES`,
+`CODE_ARENA_META_KB = 8 KB` (a reserved 4 KB PSRAM staging slot plus a
+16-byte-per-page `code_page_t` descriptor block rounded to 4 KB),
+`CODE_ARENA_STAGING_BASE` and `CODE_ARENA_DESC_BASE`, and shifts
+`TLB_PSRAM_SWAP_OFF` / `PSRAM_SWAP_MB_STR`. The active page-in staging
+buffer is the separate 4 KB SRAM `s_code_stage`, which reduces the shared
+SRAM arena by 4 KB when enabled: current `code_arena_kb = 512` therefore
+gives 384 KB/96 frames ARM and 340 KB/85 RISC-V (arena off: 388/344 KB,
+97/86 frames) and PSRAM swap 5.0/6.0 MB (arena off: 5.5/6.5 MB). The
+reserved 4 KB PSRAM staging slot is currently unused and can be reclaimed
+later.
+
+The portable `tlb_smmu/code_vmem.c` core allocates contiguous spans from
+that fixed arena per process (`code_vmem_alloc_span[_isa]`, or
+`code_vmem_alloc_span_at_isa` when a cached paged app reuses its Flash entry's
+fixed `code_base`). Each page has a 16-byte descriptor and a state
+(`FREE`/`STUBBED`/`LOADING`/`RESIDENT`/`FAULTED`); a span's pages are
+filled with the ISA-specific trap stub. The OS `main.cpp` keeps a small
+backing map (`s_code_backings`, static SRAM) mapping a 32-bit token to
+either a PSRAM-area fallback range or a persistent Flash extent; a paged
+app's first `exec` checks admission resources (process descriptor, SRAM
+pool blocks for globals/heap/stack, TLB binds, guest task if needed, and a
+free code-arena span) and then stream-links the page-separated image into
+its `FK_APP` extent with per-page CRC-32 manifest and persistent `Cache
+Data` globals. The Flash entry and globals survive exits; only the live
+arena span/backing token/descriptors are freed on kill/exit.
+
+Fault handling allocates/reclaims pages on demand inside the code manager:
+`code_vmem_fault()` transitions `STUBBED → LOADING → RESIDENT` (or
+`FAULTED`), using the Flash XIP page image, SRAM `s_code_stage`, cache
+maintenance/install callbacks and CRC verification. `code_vmem_evict_lru`
+(and `code limit N`) reclaims resident RX pages back to trap stubs under a
+per-arena resident limit, while `code_vm_can_evict` skips pinned pages and
+owners that cannot be safely evicted (actively running multi-thread native
+apps, guests not blocked in their fault RPC). A global code lock serializes
+staging, installs, span allocation/free and eviction across both cores;
+guest code faults arrive as `RV_RPC_CODE_FAULT` and are serviced by Core 0.
+Level-2A overlays reserve trailing pages in a paged app's span and remap
+them with `code_vmem_remap_pages()` when the app calls
+`sys_overlay_load()`; each overlay has its own Flash entry/backing token and
+the old token/extent is released/protected under the same code lock.
+
+This is a bounded, explainable partition today, not yet merged into the
+proposed unified dynamic PSRAM manager of §5.2: the arena size is fixed in
+`os_config.json` and its descriptors live in PSRAM metadata. Future work
+(`code-vmem-smmu.md` §11) remains general arbitrary-layout page-aware
+loading, library modules in paged apps, PSRAM/SD code backings and dynamic
+reclamation/unification of the arena + reserved staging slot. The current
+mechanism is exercised by `make -C tests/code-vmem test` (191 checks, 0
+failed) and the board paged/overlay fixtures/self-tests; see §8 and the
+`code-vmem` status in `code-vmem-smmu.md` §11.
+
 # 6. What it costs
 
 | Area | Cost |
@@ -400,6 +459,13 @@ tests, and can be stopped after.
   both roots, natively and as guests.
 - **Learned sizes:** an app with a known stack depth; the second run gets
   the measured size; a forced overflow ends the app and raises it.
+- **Code-VMEM / code arena:** `make -C tests/code-vmem test` covers
+  allocator/fault/eviction/remap state-machine edge cases; board self-tests
+  with paged and overlay fixtures cover Flash-backed load/reload, CRC
+  verification, LRU eviction/refill (`code limit 4`), guest fault forwarding,
+  kill/arena-full cleanup, overlay A/B/A switching, and `flash check`; the
+  current full runs report 19/19 mux and 54/54 shell on both roots (RISC-V
+  boot self-test 351 pass / 0 fail / 4 skipped with all ten fixtures).
 
 # 9. Decisions that are yours
 

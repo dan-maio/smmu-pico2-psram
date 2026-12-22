@@ -1,7 +1,7 @@
 ---
 title: "RP2350-UnixMixt: One OS, Two Roots (ARM or RISC-V)"
 subtitle: "A plain-English guide to the ARM root, the RISC-V root, building, flashing, OpenOCD, and writing apps for the virtual environment"
-date: "21 December 2026"
+date: "22 December 2026"
 ---
 
 *This copy belongs to `micro-os-tlb-smmu-code-reloc-dyn`: paths are relative to that folder, and the OS is built with CMake on µOS++ IIIe SMP, fetched by `scripts/clone-deps.sh` (Section 6.1).*
@@ -1162,6 +1162,16 @@ from `exec NAME args`).
   is linked with `-lgcc`, which adds the software float routines; libunix's
   `printf` (with `%f`) needs them, so every RISC-V app that prints carries
   them (about 7 KB placed).
+- **Code treatment:** normal apps stream into the Flash cache; optionally
+  `UNIX_CODE_IN_SRAM` loads the whole app into one SRAM pool block, while
+  `UNIX_CODE_PAGED` (with `code_arena_kb > 0`) runs page-separated
+  single-module native/guest code from the 512 KB PSRAM executable arena
+  backed by a persistent Flash extent and per-page CRC manifests. Fixed
+  `.rodata` pages stay resident/pinned, RX pages fault in on demand, and
+  `code limit`/`code evict` can reclaim them. A paged app may reserve
+  `.overlay_pages` and call `sys_overlay_load()` for read-only
+  `UNIX_CODE_OVERLAY` images. See §8.10; paged apps cannot import `.lib`
+  files yet.
 - **File names** for `sys_write_file` / `sys_read_file` are file names
   (`"hello.log"`, long names too). An 11-character name without a dot is
   the padded 8.3 form, which older apps use: `"hello-arm   LOG"` is
@@ -1231,6 +1241,7 @@ memory, the same ASID and the same swap.
 | `tpc/` | `tpc-arm.elf`, `tpc-riscv.elf` | two threads of one process, a mailbox in `mmap` memory |
 | `tpc-split/` | `tsnd-arm.elf`, `trcv-arm.elf`, `tsnd-riscv.elf`, `trcv-riscv.elf` | two apps, any ISA pair, two mailboxes in named shared memory |
 | `calc/` | `calc-arm.elf` | ARM build only: a C program with `main` and `printf` (libunix); an FPU sum over 8 MB of virtual memory |
+| `paged/` | `paged-{arm,riscv}.elf`, `paged-main-{arm,riscv}.elf`, `paged-overlay-{arm,riscv}.elf`, `paged-ovl-{a,b}-{arm,riscv}.elf` | code-VMEM demand paging (`UNIX_CODE_PAGED`) and Level-2A overlays (`UNIX_CODE_OVERLAY`/`.overlay_pages`); direct-entry + libunix + A/B/A switching fixtures (§8.10) |
 | `cppdemo/`, `cppeh/` | `cppdemo-arm.elf`, `cppeh-arm.elf` | ARM C++ with a runtime: global objects, `new` / `delete`; exceptions and RTTI (both roots) |
 | `libs/` | 17 libraries per ISA (`*-arm.lib`, `*-riscv.lib`) and 10 test apps per ISA | shared libraries (per-slot and `.unix_share` fixed-VA), C++ with exceptions on both ISAs, newlib (`docs/libraries.md`) |
 
@@ -1405,6 +1416,87 @@ from source (one entry in `BUILTIN_APPS` of `cmake/guest-apps.cmake`), added
 prebuilt with `--app FILE.ELF`, or simply copied to a running board with
 `./shell.sh --push FILE.ELF`. `main.cpp` needs no change.
 
+## 8.10 Code treatment: cached, in-SRAM, demand-paged and overlays
+
+An app's `.unix_needs` record (version 2, 28 bytes, written by
+`UNIX_APP_NEEDS`) now selects how its executable code is stored and run.
+This is separate from the VRAM data SMMU: code pages are managed by the
+Code-VMEM subsystem in `tlb_smmu/code_vmem.c`, while data pages continue to
+use the MPU/PMP-trapped VRAM window and SRAM frames/swap.
+
+| Treatment | How to select | Behavior and trade-offs |
+|---|---|---|
+| **Normal cached** (default) | no code flag | first `exec` stream-links the app and its `.lib` files into a 12 MB Flash `FK_APP` extent (`dyn-share-objhdr-v5`) and runs code XIP; globals live in PSRAM `Cache Data` or library windows/fixed VA; full newlib/C++/library support; limit is the Flash app store/cache capacity |
+| **SRAM whole app** | `.flags = UNIX_CODE_IN_SRAM` | the whole app (code + globals + heap + stack) loads into one SRAM pool block, never cached; fastest for small self-contained apps; no libraries; limited by the pool block (`insram-arm/riscv`) |
+| **Demand-paged** | `.flags = UNIX_CODE_PAGED` with `code_arena_kb > 0` (current `512` = 128 pages; `0` disables/falls back) | single-module page-separated native/guest app; first `exec` stream-links linked 4 KB page images into a persistent Flash extent with per-page CRC-32 manifest and persistent PSRAM `Cache Data` globals; fixed `.rodata`/metadata pages are resident/pinned, RX `.text` pages start as repeat-trap stubs and fault in from Flash XIP → 4 KB SRAM `s_code_stage` → cached PSRAM arena; whole span must fit 128 pages; no `.lib` imports yet |
+| **Paged + overlays** | base paged app adds `.overlay_pages = N`; overlay images use `.flags = UNIX_CODE_OVERLAY` | base reserves trailing N pages as a fixed window; any number of self-contained read-only overlay ELFs (no writable data/imports, linked for the same window address, exporting `overlay_entry`) are loaded via `sys_overlay_load(name)` / `sys->overlay_load`; old pointers become invalid when switched; total logical code can exceed the arena |
+
+**How the paged mechanism works.** `tlb_smmu/code_vmem.c` (portable, host
+tested by `make -C tests/code-vmem test`, 191 checks / 0 failed) manages a
+fixed executable PSRAM arena base/page-count, contiguous per-app spans,
+16-byte page descriptors and states `FREE → STUBBED → LOADING → RESIDENT`
+(with `FAULTED` on failed read/install/verify). Each page stores its owner/
+span index, backing reference, ISA, pinned flag and wrap-aware LRU
+generation. ARM fills unused pages with Thumb UDF `0xDE00`; RISC-V with
+illegal `0x0000`. An instruction fetch in a stub traps into the OS hook
+(ARM UsageFault `tlb_usagefault_hook` with `USGFAULTENA`, or RISC-V
+illegal-instruction hook in `tlb_emulate_rv.c`), which calls
+`code_vmem_fault(pc)`: `NOT_OWNED`/`FAULTED` become clean app faults,
+`REAL` is a genuine resident-page fault, `BUSY` is retried, and `LOADED`
+returns so the same instruction retries after the page is installed.
+
+The OS callbacks (`main.cpp`) read a page from its Flash extent, verify its
+CRC-32 manifest, copy into `s_code_stage`, install into cached PSRAM with
+XIP/cache clean-invalidate and barriers, verify installed bytes, and mark it
+resident. A global code lock serializes staging/install/span/eviction across
+cores. `code_vmem_mark_resident()` pins fixed pages; `code limit N` sets an
+LRU resident limit and explicit eviction (`code evict`) turns RX pages back
+into stubs for later refill; `code_vm_can_evict()` refuses to evict pages of
+an active multi-threaded native app or a guest not parked in its fault RPC.
+On reboot, cached paged entries from the same build/root are reused (stale
+entries dropped); first `exec` prints `paging NAME in flash (...)`; later
+runs reuse the fixed `code_base` span or allocate a new span/extent if busy.
+`code_arena_kb = 512` sits after the PSRAM library windows and ARM heap and
+before swap: PSRAM swap becomes 5.0 MB ARM / 6.0 MB RISC-V (5.5/6.5 MB with
+arena off), and active SRAM staging shrinks the shared SRAM arena by 4 KB
+(384/340 KB = 96/85 frames current; 388/344 KB = 97/86 arena off). The
+reserved 4 KB PSRAM staging slot plus 16 B/page descriptors are accounted
+as `CODE_ARENA_META_KB = 8 KB` rounded; the PSRAM staging slot is currently
+unused.
+
+**Guest paging and overlay details.** A guest paged app faults on Core 1;
+its supervisor sends `RV_RPC_CODE_FAULT` (mailbox opcode 30) to Core 0's
+proxy, which loads the page in the shared arena and returns success so the
+supervisor retries the same PC. One arena can mix ARM and RISC-V spans
+using per-span trap stubs. Overlays use ABI v2 `.overlay_pages`: a base app
+reserves a trailing fixed window; `sys_overlay_load()` (guest RPC
+`RV_RPC_OVERLAY_LOAD = 31`) looks up or stream-links the overlay into its own
+Flash `FK_APP` entry marked `overlay = 1` with the same CRC manifest, calls
+`code_vmem_remap_pages()` to stub/replace the window, installs/pins fixed
+overlay pages and returns `overlay_entry` (fallback `app_entry`). Reloading
+the active overlay returns the same entry without relinking; loads and
+shell Flash-store mutations are serialized; a guest overlay load that needs
+a Flash write parks on `sup_halt_req` during the XIP-off write. Direct
+`exec` of an overlay image is rejected. Old overlay pointers become invalid
+after a switch.
+
+**Using and checking it.** Enable with `code_arena_kb` in `os_config.json`
+(current `512`; `0` disables `codetest`/`code` and restores non-paged
+paths). Board commands: `codetest` (allocate/page-in/free probe),
+`code info`, `code stats`, `code limit 4`, `code evict <pid> [page]`,
+`code reset`, `free` (arena resident/stubbed/faulted, faults/evictions/
+timings), and `flash check` (validates paged/overlay entries and all page
+CRCs). Build paged/overlay fixtures with `make -C tests/rp2350-unix-mixt/
+paged all`; seed all ten with `--app` on `./shell.sh --root arm|riscv --test`
+as in §8.5 and README §7.5.1. Both roots pass **19/19** mux and **54/54**
+shell; RISC-V boot self-test reports **351 pass / 0 fail / 4 skipped** with
+all ten fixtures (ARM four-fixture 348 / 0 / 1; arena-off RISC-V 321 / 0 / 4).
+Limits: arbitrary-layout SCL page-aware loading, `.lib` modules inside paged
+apps, PSRAM/SD code backings and hardware W^X/per-app isolation remain
+future work; paged/overlay apps are single-module/read-only as described
+above. Details: `code-vmem-smmu.md` §11, `docs/new_app.md` §7.3,
+`docs/code_vmem_plain_english.md`, `docs/psram_flash_apps_design.md` §4.4.
+
 # 9. Troubleshooting
 
 | Symptom | Likely cause | What to do |
@@ -1425,6 +1517,11 @@ prebuilt with `--app FILE.ELF`, or simply copied to a running board with
 | UART output lags by ~1 KB or stops mid-line until Enter is pressed | XV-Link (`0416:5951`) internal 1 KB CDC-ACM ring buffer overflowed while `/dev/ttyACMx` was closed (Section 6.5.8) | fixed automatically in `mux.py`, `term.py`, and `xfer.py` (`9600 -> 115200` `SET_LINE_CODING` bounce on open + 2 s startup pause in `main.cpp`); for external tools like `tio`, run `stty -F /dev/ttyACMx 9600 && stty -F /dev/ttyACMx 115200` |
 | `/dev/ttyACM0` changed to `ttyACM1`/`ttyACM2` after replug | previous terminal suspended (`Ctrl-Z`) or USB re-enumerated (Section 6.5.8) | quit terminals with `Ctrl-C`/`Ctrl-]` (never `Ctrl-Z`); `shell.sh` auto-detects `/dev/serial/by-id/*XV-Link*` automatically |
 | App prints `cpu=0` only | light app, or Core 1 is a guest right now | `arch` shows whether Core 1 is online |
+| `exec: '...' is an overlay image (load it with sys_overlay_load, not exec)` | tried to run a `UNIX_CODE_OVERLAY` image directly | load it from its paged parent via `sys_overlay_load()`; overlays are not standalone apps |
+| `overlay: ... caller is not a paged app` / `app has no overlay window (.overlay_pages = 0)` / `needs N pages, app overlay window is M pages` | base app lacks `UNIX_CODE_PAGED` + sufficient `.overlay_pages` | add/fix `UNIX_APP_NEEDS` flags and window size; total span must fit `CODE_ARENA_PAGES` (128 at current 512 KB) |
+| `overlay: ... needs page-separated read-only code/rodata...` / `not built with UNIX_CODE_OVERLAY` / `writeable data` | overlay has writable sections, wrong layout/flags, or libraries | build a self-contained read-only page-separated `UNIX_CODE_OVERLAY` image (see `docs/new_app.md` §7.3) |
+| `code: code arena disabled (set code_arena_kb > 0 in os_config.json)` | `code_arena_kb = 0` (arena off) | enable `code_arena_kb` (e.g. `512`) in `os_config.json`, rebuild/flash; paged apps otherwise use the normal cache/PSRAM path |
+| `code arena has no N-page span` / `page-in failed` / `FAULTED` / overlay remap failed | arena full of paged apps, corrupt Flash page CRC, or concurrent state | `ps`/`kill` extra paged apps, `free`/`code info`, `flash check`, rebuild/reflash the image; `code limit` only affects evictable RX pages |
 
 # 10. Where Everything Is
 
@@ -1451,7 +1548,7 @@ prebuilt with `--app FILE.ELF`, or simply copied to a running board with
 | `tlb_smmu/src/backends/backend_tiered.c` | 2-tier swap backend (PSRAM fast tier, nominal 5.5/6.5 MiB = 1,400/1,656 usable 4 KB slots with `code_arena_kb = 0` (arena off), + 1 GB microSD cold spill) |
 | `tlb_smmu/code_vmem.c`, `tlb_smmu/include/tlb_smmu/code_vmem.h` | portable executable-code arena core for the opt-in code-VMEM slice (`code-vmem-smmu.md` §11) |
 | `tests/code-vmem/` | host test of the code-VMEM core (`make -C tests/code-vmem test`, 191 checks) |
-| `tests/rp2350-unix-mixt/paged/` | `UNIX_CODE_PAGED` native/guest fixtures (`paged.c` direct entry and `paged_main.c` normal libunix `main()`/crt0; `app_elf_paged.ld`, `Makefile`; builds `paged-{arm,riscv}.elf` and `paged-main-{arm,riscv}.elf`) |
+| `tests/rp2350-unix-mixt/paged/` | `UNIX_CODE_PAGED` native/guest fixtures (`paged.c` direct entry and `paged_main.c` normal libunix `main()`/crt0; overlay base `overlay_main.c` + read-only `overlay_a.c`/`overlay_b.c`; `app_elf_paged.ld`, `Makefile`; builds all ten `paged-*`, `paged-main-*`, `paged-overlay-*`, `paged-ovl-{a,b}-*` ELFs) |
 | `tlb_smmu/src/tlb_emulate_rv.c`, `tlb_smmu/src/ports/rp2350_uos_smp.cpp` | RISC-V / ARM fault hooks calling the opt-in code-VMEM manager (`CODE_ARENA_PAGES > 0`) |
 | `code-vmem-smmu.md` | code-VMEM-SMMU analysis/design and implementation status (§11); Flash-backed persistent `UNIX_CODE_PAGED` path/fixtures (CRC, eviction, guest); dynamic process admission (§3.1.3.1) |
 | `tlb_smmu/src/backends/backend_sdcard.cpp`, `backend_sdio_pio.cpp` | microSD backends: `SPI1` (25–41.66 MHz) and native RP2350 `PIO0` 4-bit SDIO (25–41.66 MHz) |
