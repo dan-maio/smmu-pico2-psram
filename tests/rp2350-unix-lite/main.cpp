@@ -2306,6 +2306,17 @@ lib_list_cb (const fat32_dirent_info_t* e, void* ctx)
 
 static const char* scl_error_name (loader::error e);
 
+/* exec -l LIB ...: the library files lib_scan tries first, in this order,
+ * and their key in the flash copy's entry (0: none). Set by exec for one
+ * spawn (the shell thread). */
+struct lib_pick_t
+{
+  unsigned n;
+  char     name[kMaxLibs][FAT32_NAME_MAX];
+  uint32_t key;
+};
+static lib_pick_t s_pick;
+
 /* The libraries an app needs (lib_scan), read from the card into the app
  * area, and how they are linked:
  *   - a unit is a library, or the libraries of a cycle (they import from
@@ -2402,6 +2413,23 @@ lib_scan (const char* filename, const elf_view& app, uint8_t* area, uint32_t top
   s_fs_mtx.lock ();
   (void)fat32_list_root (&g_fs, lib_list_cb, &ll);
   s_fs_mtx.unlock ();
+  /* exec -l: the chosen files first, so they answer before the others. */
+  for (unsigned p = 0u; p < s_pick.n; ++p)
+    {
+      unsigned i = p;
+      while (i < ll.n && strcasecmp (files[i].name, s_pick.name[p]) != 0)
+        i++;
+      if (i == ll.n)
+        {
+          shprintf ("exec: -l '%s': no such %s library on the card\n", s_pick.name[p],
+                    rv_app ? "RISC-V" : "ARM");
+          pins_clear ();
+          return -1;
+        }
+      const lib_file_t t = files[p];
+      files[p]           = files[i];
+      files[i]           = t;
+    }
   struct hashes_guard_t
   {
     lib_file_t* v;
@@ -2476,8 +2504,12 @@ lib_scan (const char* filename, const elf_view& app, uint8_t* area, uint32_t top
   if (full)
     {
       shprintf ("exec: '%s' needs more than %u libraries\n", filename, kMaxLibs - 1u);
+      pins_clear ();
       return -1;
     }
+  for (unsigned p = 0u; p < s_pick.n; ++p)
+    if (!files[p].taken)
+      shprintf ("exec: -l '%s': '%s' does not use it\n", files[p].name, filename);
   s->n = n;
   for (unsigned q = 0u; q < n; ++q)
     {
@@ -3313,7 +3345,8 @@ constexpr uint32_t kObjMagic = 0x314A424Fu; /* "OBJ1" */
  * one slot: its code in the extent, its globals at a fixed place of the
  * slot's library window (data_blk/data_bytes: that range), reserved[0]:
  * the slot + 1. An FK_APP linked against such units has the same
- * reserved[0]; 0: any slot. FK_LIBFILE: a library file of the card, as
+ * reserved[0]; 0: any slot. An FK_APP's reserved[1]: the key of the
+ * libraries exec -l chose for it (0: none chosen). FK_LIBFILE: a library file of the card, as
  * it is (exec links from it). FK_LIBSHARE: a globally shared library
  * (SMMU-aliased fixed-VA data): one code copy and one data template in
  * the extent for every slot, fixed data VA recorded in the header,
@@ -4467,7 +4500,8 @@ cache_lookup (unsigned slot, const char* filename, uint32_t flen, uint32_t crc,
       std::memcpy (&e, dir_ent_at (s_dir_copy, i), sizeof (e));
       if (!ent_valid (e) || e.kind != FK_APP || e.isa != machine
           || e.key_size != flen || e.key_crc != crc || e.key_build != g_build_id
-          || e.name_hash != nh || (e.reserved[0] != 0u && e.reserved[0] != slot + 1u))
+          || e.name_hash != nh || (e.reserved[0] != 0u && e.reserved[0] != slot + 1u)
+          || e.reserved[1] != s_pick.key)
         continue;
       pool_tmp<flash_obj_hdr> ht;
       if (ht.p == nullptr)
@@ -6364,6 +6398,7 @@ cache_build (unsigned slot, const char* filename, const elf_view& app, uint32_t 
   e.data_blk     = h.data_blk;
   e.data_bytes   = data_mem;
   e.reserved[0]  = h.slot;
+  e.reserved[1]  = s_pick.key;
   unsigned      old_idx[4];
   flash_dir_ent old_ent[4];
   while (!dir_has_free () && (cache_evict_one () || libfile_evict_one () || unit_evict_one ()))
@@ -9611,10 +9646,11 @@ static int run_shell_cmd (const char* line, bool echo_prompt = true);
 
 /* Run an app to its end; its exit code (-999: it did not start). */
 static int
-app_run_rc (const char* app, const char* args = nullptr)
+app_run_rc (const char* app, const char* args = nullptr, const char* opts = nullptr)
 {
-  char cmd[96];
-  std::snprintf (cmd, sizeof cmd, "exec %s%s%s", app, args ? " " : "", args ? args : "");
+  char cmd[128];
+  std::snprintf (cmd, sizeof cmd, "exec %s%s%s%s%s", opts ? opts : "", opts ? " " : "", app,
+                 args ? " " : "", args ? args : "");
   if (run_shell_cmd (cmd) != 0)
     return -999;
   proc_slot_t* lp = nullptr; /* the running one of that name */
@@ -10544,7 +10580,7 @@ run_shell_cmd (const char* line, bool echo_prompt)
       shprintf ("    free\n");
       shprintf ("    ps\n");
       shprintf ("    shm [rm <n>|clear]\n");
-      shprintf ("    exec <bin>\n");
+      shprintf ("    exec [-l lib]... <bin> [args]\n");
       shprintf ("    spawn <b1> [b2..]\n");
       shprintf ("    kill <pid|name|all> [...]\n");
       shprintf ("    wait\n");
@@ -10690,13 +10726,37 @@ run_shell_cmd (const char* line, bool echo_prompt)
                     kMaxProcSlots);
           return -1;
         }
-      /* exec NAME [args...]: they become argv[1..] of main (argc, argv). */
-      if (proc_spawn (static_cast<unsigned> (slot), argv[1], argc - 2, argv + 2) != 0)
+      /* exec [-l LIB]... NAME [args...]: each -l names a library file to
+       * use before the others (the first that defines a name answers);
+       * args become argv[1..] of main (argc, argv). */
+      int a = 1;
+      s_pick.n = 0u;
+      uint32_t key = 2166136261u;
+      for (; a + 1 < argc && std::strcmp (argv[a], "-l") == 0; a += 2)
+        {
+          if (s_pick.n == kMaxLibs)
+            {
+              shprintf ("  exec: more than %u -l\n", kMaxLibs);
+              return -1;
+            }
+          std::snprintf (s_pick.name[s_pick.n++], FAT32_NAME_MAX, "%s", argv[a + 1]);
+          key = (key ^ name_hash_ci (argv[a + 1])) * 16777619u;
+        }
+      if (a >= argc)
+        {
+          shprintf ("  usage: exec [-l lib]... <bin> [args]\n");
+          return -1;
+        }
+      s_pick.key = s_pick.n == 0u ? 0u : (key != 0u ? key : 1u);
+      const int rc = proc_spawn (static_cast<unsigned> (slot), argv[a], argc - a - 1, argv + a + 1);
+      s_pick.n   = 0u;
+      s_pick.key = 0u;
+      if (rc != 0)
         return -1;
       shprintf ("  started [pid=%lu arch=%s asid=%u] '%s' (running in background; 'kill %lu' to stop)\n",
                 static_cast<unsigned long> (proc_at (slot)->pid),
                 proc_at (slot)->is_guest ? GUEST_ARCH : NATIVE_ARCH,
-                static_cast<unsigned> (proc_at (slot)->space.asid), argv[1],
+                static_cast<unsigned> (proc_at (slot)->space.asid), argv[a],
                 static_cast<unsigned long> (proc_at (slot)->pid));
       return 0;
     }
@@ -11483,6 +11543,43 @@ os_main (int argc, char* argv[])
 #undef CHG_APP
 #undef CHG_LIB
 #undef CHG_LIB2
+  /* exec -l: alt1 and alt2 define the same alt_id (); alt returns it. The
+   * chosen library answers; the flash copy is keyed on the choice. */
+#if ROOT_RV
+#define ALT_N "riscv"
+#define ALT_G "arm"
+#else
+#define ALT_N "arm"
+#define ALT_G "riscv"
+#endif
+  if (need (7, "exec -l: the chosen library",
+            { "alt-arm.elf", "alt-riscv.elf", "alt1-arm.lib", "alt2-arm.lib", "alt1-riscv.lib",
+              "alt2-riscv.lib" }))
+    {
+      (void)run_shell_cmd ("flash rm alt-" ALT_N ".elf");
+      check (app_run_rc ("alt-" ALT_N ".elf", nullptr, "-l alt1-" ALT_N ".lib") == 1,
+             "exec -l alt1: alt-" ALT_N ".elf is linked with alt1 (returns 1)");
+      uint32_t m0 = g_cache_misses;
+      check (app_run_rc ("alt-" ALT_N ".elf", nullptr, "-l alt2-" ALT_N ".lib") == 2
+                 && g_cache_misses > m0,
+             "exec -l alt2: linked with alt2 (returns 2), another flash copy");
+      const uint32_t h0 = g_cache_hits;
+      check (app_run_rc ("alt-" ALT_N ".elf", nullptr, "-l alt2-" ALT_N ".lib") == 2
+                 && g_cache_hits > h0,
+             "exec -l alt2 again: its flash copy is a hit");
+      check (app_run_rc ("alt-" ALT_N ".elf", nullptr, "-l nosuch-" ALT_N ".lib") == -999,
+             "exec -l of a library not on the card: refused");
+      check (app_run_rc ("alt-" ALT_N ".elf", nullptr, "-l alt2-" ALT_G ".lib") == -999,
+             "exec -l of a library of the other ISA: refused");
+      m0 = g_cache_misses;
+      const int rc = app_run_rc ("alt-" ALT_N ".elf");
+      check ((rc == 1 || rc == 2) && g_cache_misses > m0,
+             "exec without -l: the first file on the card answers; not the -l copy");
+      check (app_run_rc ("alt-" ALT_G ".elf", nullptr, "-l alt2-" ALT_G ".lib") == 2,
+             "exec -l alt2: alt-" ALT_G ".elf, a guest, is linked with alt2");
+    }
+#undef ALT_N
+#undef ALT_G
   /* A big app: code over 24 KB, file over 40 KB (big/: 1,000 functions
    * and a 16 KB table), native and as a guest, from the flash cache. */
 #if ROOT_RV

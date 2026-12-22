@@ -43,11 +43,11 @@ LIB_SOS := \
   $(LIB)/libprov.so $(LIB)/libcons.so $(LIB)/libshc.so $(LIB)/libcbk.so \
   $(LIB)/libc1.so $(LIB)/libc2.so $(LIB)/libcpp3.so $(LIB)/libcppeh.so \
   $(LIB)/libehx.so $(LIB)/libcppsh.so $(LIB)/libshp.so $(LIB)/libshq.so \
-  $(LIB)/libm_guest.so $(LIB)/libunixmixt_libc_host.so
+  $(LIB)/libm_guest.so $(LIB)/libunixmixt_libc_host.so $(LIB)/libalt1.so $(LIB)/libalt2.so
 
 LIB_TEST_APPS := \
   $(BIN)/myl $(BIN)/pc $(BIN)/cyc $(BIN)/eh $(BIN)/sh \
-  $(BIN)/sa $(BIN)/sb $(BIN)/cb $(BIN)/shx $(BIN)/nl
+  $(BIN)/sa $(BIN)/sb $(BIN)/cb $(BIN)/shx $(BIN)/nl $(BIN)/alt
 
 .PHONY: all test clean
 all: $(APP_BINS) $(LIB_SOS) $(LIB_TEST_APPS)
@@ -194,6 +194,13 @@ $(BIN)/myl: $(LIBS)/myl.c $(LIBS)/check.h $(M)/host/unix_host.h \
   $(LIB)/libfmiface.so $(LIB)/libmylib1.so $(LIB)/libmylib2.so | $(BIN)
 	$(CC) $(CFLAGS) -I$(LIBS) $(LDFLAGS) $(LIBS)/myl.c -L$(LIB) $(HOST_RPATH) \
 	  -lfmiface -lmylib1 -lmylib2 -lm $(LDLIBS) -o $@
+
+$(LIB)/libalt%.so: $(LIBS)/alt/alt%.c | $(LIB)
+	$(CC) $(CFLAGS) -fPIC -shared $< -o $@
+
+# alt: linked with alt1 (on the board, exec -l chooses alt1 or alt2).
+$(BIN)/alt: $(LIBS)/alt.c $(M)/host/unix_host.h $(LIB)/libalt1.so | $(BIN)
+	$(CC) $(CFLAGS) $(LDFLAGS) $(LIBS)/alt.c -L$(LIB) $(HOST_RPATH) -lalt1 $(LDLIBS) -o $@
 
 $(BIN)/pc: $(LIBS)/pc.c $(LIBS)/check.h $(M)/host/unix_host.h \
   $(LIB)/libcons.so $(LIB)/libprov.so | $(BIN)

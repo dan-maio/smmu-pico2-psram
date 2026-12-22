@@ -397,6 +397,30 @@ looked up: a call inside a library stays inside it.
    file defines is left to the linker, which names it (`unresolved
    import: ...`).
 
+### Choosing a library at exec: `exec -l`
+
+`exec -l LIB [-l LIB2]... APP [args]` puts the named library files first:
+when two files define the same name, the one given with `-l` answers (the
+first `-l` before the second). The other imports are found as usual. For
+example, with `alt1-arm.lib` and `alt2-arm.lib` on the card (both define
+`alt_id`):
+
+```text
+exec -l alt2-arm.lib alt-arm.elf     # linked with alt2: returns 2
+exec -l alt1-arm.lib alt-arm.elf     # linked with alt1: returns 1
+exec alt-arm.elf                     # the first file on the card answers
+```
+
+- `LIB` is a library file of the app's ISA on the card; it is used from
+  its flash copy when there is one. A name that is not there (or of the
+  other ISA) refuses the exec; a file the app does not need is reported
+  (`-l 'X': 'APP' does not use it`) and the exec goes on.
+- The flash copy of the app is keyed on the `-l` list: `exec -l alt2 ...`
+  again is a hit, while `exec` without `-l` (or with another list) links
+  a new copy, which replaces the old one of that app.
+- The choice is made at exec, nothing is rebuilt: the app and the
+  libraries are the same files.
+
 ### Shared or per app
 
 The closure is a graph: library A → B when A imports a name B defines.
@@ -724,6 +748,7 @@ The shared-library tests (`libs/shared`, `libs/cbk`, this project's):
 | `shq` | both | C++, imports from `shp` (shared → shared) |
 | `shc` | both | C, a global initialised to 7 (fresh in each process); carries `.unix_share`, so one global fixed-VA entry per ISA |
 | `cbk` | both | imports `app_cb`, `app_tag` from the app and `shc_sum` from `shc`: linked with its app |
+| `alt1`, `alt2` | both | the same function `alt_id`, returning 1 and 2: `exec -l` chooses one |
 | `libc-arm.lib`, `libc-riscv.lib` | both | newlib-nano ("newlib: libc-arm.lib, libc-riscv.lib") |
 
 The test apps (`check.h`: each returns its number of failed checks):
@@ -740,6 +765,7 @@ The test apps (`check.h`: each returns its number of failed checks):
 | `cb-arm.elf`, `-riscv.elf` | `cb.c` (cbk, shc) | 4 |
 | `shx-arm.elf`, `-riscv.elf` | `shx.c` (fixed-VA shc address, per-process state) | 4 |
 | `nl-arm.elf`, `-riscv.elf` | `nl.c` (libc-ISA.lib) | 8 |
+| `alt-arm.elf`, `-riscv.elf` | `alt.c` (alt1 or alt2): returns `alt_id ()`, not a check count | 7 in the self-test ("exec -l") |
 
 The expected values come from the sources, in each app's call order: they
 were checked by building the same sources for the PC and running them. The

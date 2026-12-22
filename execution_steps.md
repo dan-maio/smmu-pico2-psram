@@ -443,7 +443,9 @@ Starting from the app's missing imports, `lib_scan()` builds a **closure**
 graph:
 
 1. For each missing symbol name, search the candidate library files in
-   the **order they appear in the SD directory**.
+   the **order they appear in the SD directory**, after the files named
+   with `exec -l LIB` (in the order given; the flash copy of the app is
+   keyed on that list, `docs/libraries.md`).
 2. The first library file that defines the symbol is selected:
    - add it to the ordered list `order[]` if not already taken;
    - record an edge `dep[importer][dependency] = true` when the importer

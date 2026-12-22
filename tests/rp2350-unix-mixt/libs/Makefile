@@ -31,6 +31,7 @@
 #   shc    shared/shc.c      C, an initialised global
 #   cbk    cbk/cbk.c         imports from the app and from shc: linked
 #                            with the app (the others are shared)
+#   alt1, alt2  alt/         the same function, two answers (exec -l)
 #
 # The test apps (check.h: each returns its failed checks):
 #   myl-fmif-myl1-myl2-{arm,riscv}.elf   myl.c
@@ -43,6 +44,7 @@
 #   cb-{arm,riscv}.elf           cb.c    (a library importing from the app)
 #   shx-{arm,riscv}.elf          shx.c   (SMMU fixed-VA shared shc, per-process state)
 #   nl-{arm,riscv}.elf           nl.c    (newlib, without libunix)
+#   alt-{arm,riscv}.elf          alt.c   (returns 1 or 2: alt1 or alt2 linked)
 #
 # Every library and test app is built for both ISAs. The C++ runtime is the
 # OS's (native apps) or the guest supervisor's (arm_sup, rv_sup). RISC-V
@@ -80,7 +82,7 @@ ARM_LIB_STRIP = $(ARM_STRIP) --localize-symbols=loc-arm.txt
 # crtbegin-rv.o's __dso_handle is the library's own (each module has one).
 RV_LIB_STRIP  = $(RV_STRIP) --localize-symbols=loc-riscv.txt --localize-symbol=__dso_handle
 
-C_LIBS       = fmif myl1 myl2 prov cons shc cbk c1 c2
+C_LIBS       = fmif myl1 myl2 prov cons shc cbk c1 c2 alt1 alt2
 ARM_C_LIBS   = $(addsuffix -arm.lib,$(C_LIBS))
 M_LIBS       = m-arm.lib m-riscv.lib
 M_SYMS       = -u sinf -u cosf -u logf -u sqrtf -u log
@@ -90,7 +92,7 @@ ARM_CXX_LIBS = $(addsuffix -arm.lib,$(CXX_LIBS) $(EH_LIBS))
 RV_C_LIBS    = $(addsuffix -riscv.lib,$(C_LIBS))
 RV_CXX_LIBS_ = $(addsuffix -riscv.lib,$(CXX_LIBS))
 RV_EH_LIBS   = $(addsuffix -riscv.lib,$(EH_LIBS))
-C_TESTS      = myl-fmif-myl1-myl2 pc-prov-cons cyc-fmif-c1-c2-cpp3 eh-cppeh-ehx sh-cppsh cb shx
+C_TESTS      = myl-fmif-myl1-myl2 pc-prov-cons cyc-fmif-c1-c2-cpp3 eh-cppeh-ehx sh-cppsh cb shx alt
 CXX_TESTS    = sa sb
 ARM_TESTS    = $(addsuffix -arm.elf,$(C_TESTS))
 ARM_CXX_TESTS = $(addsuffix -arm.elf,$(CXX_TESTS))
@@ -110,6 +112,8 @@ SRC_c1   = c1/c1.c
 SRC_c2   = c2/c2.c
 SRC_shc  = shared/shc.c
 SRC_cbk  = cbk/cbk.c
+SRC_alt1 = alt/alt1.c
+SRC_alt2 = alt/alt2.c
 
 # The names the support code defines (ARM_LIB_STRIP, RV_LIB_STRIP).
 loc-arm.txt: libunix
