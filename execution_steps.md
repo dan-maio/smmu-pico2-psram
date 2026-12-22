@@ -691,8 +691,7 @@ Results:
 - **`0` — cache miss:** `g_cache_misses++`; `proc_spawn` will call
   `cache_build`.
 - **`-1` — cannot use cache:** cache off/disabled, directory invalid, not
-  ready, or the app is already running from Flash; caller uses the normal
-  PSRAM/SRAM loader.
+  ready, or no SRAM for the lookup; `exec` refuses the app.
 
 ## 4.3 Cache hit — `cache_start`
 

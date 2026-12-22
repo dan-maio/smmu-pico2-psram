@@ -14,7 +14,9 @@
  */
 #include "bigcpp.h"
 
-UNIX_APP_NEEDS (.stack = 16384, .heap = 98304);
+/* 16 KB of stack; 64 KB of heap to start with: it grows from the SRAM pool
+ * as the interpreter and the sort need it. */
+UNIX_APP_NEEDS (.stack = 16384, .heap = 65536);
 
 int
 check (const char* what, uint32_t got, uint32_t want, unsigned* checks)

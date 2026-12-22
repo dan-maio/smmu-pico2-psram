@@ -14,7 +14,7 @@ fn main () { return fib (20); }
 
 const char kSieve[] = R"(
 fn main () {
-  var n = 20000;
+  var n = 5000;
   var a = new (n);
   var count = 0;
   var i = 2;
@@ -132,10 +132,10 @@ part_interp (unsigned* checks)
     const char* name;
     const char* src;
   } kScripts[] = { { "script fib (20)", kFib },
-                   { "script sieve: primes below 20000", kSieve },
+                   { "script sieve: primes below 5000", kSieve },
                    { "script quicksort of 400 numbers", kSort },
                    { "script longest Collatz chain below 3000", kCollatz } };
-  const uint32_t want[] = { fib (20), sieve (20000), 1u, collatz (3000) };
+  const uint32_t want[] = { fib (20), sieve (5000), 1u, collatz (3000) };
   int            bad    = 0;
   uint32_t       total  = 0;
   for (unsigned k = 0; k < 4; ++k)

@@ -4448,8 +4448,8 @@ cache_note (const char* what)
   std::snprintf (g_cache_debug, sizeof g_cache_debug, "%s", what);
 }
 
-/* 1: a hit (*hit filled); 0: a miss (cache it); -1: neither (the cache is
- * off, or this app runs from flash already: load it the usual way). An
+/* 1: a hit (*hit filled); 0: a miss (cache it); -1: neither (the store is
+ * off or not ready, or no SRAM for the lookup: exec refuses the app). An
  * entry linked against shared libraries is for one slot: it is used there
  * only, and only while those units and their files are the same. */
 /* Out of line: called on the shell thread before cache_build; keeping its

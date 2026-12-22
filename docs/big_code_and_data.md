@@ -92,33 +92,34 @@ the app's own time; "exec" adds loading.
 
 | Root | App | Cold run | Cold exec | Cached run | Cached exec | Checks |
 |---|---|---|---|---|---|---|
-| ARM | `bigcpp-arm.elf` (native) | 2.63 s | 7.22 s | 2.63 s | 2.72 s | 24 / 0 |
-| ARM | `bigcpp-riscv.elf` (guest, Core 1) | 5.60 s | 12.16 s | 5.60 s | 5.74 s | 24 / 0 |
-| RISC-V | `bigcpp-riscv.elf` (native) | 7.80 s | 14.34 s | 7.75 s | 7.89 s | 24 / 0 |
-| RISC-V | `bigcpp-arm.elf` (guest, Core 1) | 3.71 s | 8.38 s | 3.70 s | 3.77 s | 24 / 0 |
+| ARM | `bigcpp-arm.elf` (native) | 2.55 s | 7.19 s | 2.56 s | 2.64 s | 24 / 0 |
+| ARM | `bigcpp-riscv.elf` (guest, Core 1) | 5.46 s | 11.99 s | 5.44 s | 5.58 s | 24 / 0 |
+| RISC-V | `bigcpp-riscv.elf` (native) | 7.27 s | 13.89 s | 7.38 s | 7.52 s | 24 / 0 |
+| RISC-V | `bigcpp-arm.elf` (guest, Core 1) | 3.73 s | 8.36 s | 3.71 s | 3.79 s | 24 / 0 |
 
 The app's parts, in millions of cycles (250 MHz):
 
 | Instance | Interpreter | VMEM data | Text | Numbers (FFT, LU) | All |
 |---|---|---|---|---|---|
-| ARM native | 212 | 296 | 111 | 12 | 633 |
-| RISC-V guest on the ARM root | 350 | 373 | 192 | 422 | 1,340 |
-| RISC-V native | 327 | 799 | 252 | 534 | 1,915 |
-| ARM guest on the RISC-V root | 241 | 522 | 120 | 13 | 897 |
+| ARM native | 193 | 296 | 111 | 12 | 614 |
+| RISC-V guest on the ARM root | 344 | 374 | 175 | 405 | 1,300 |
+| RISC-V native | 440 | 754 | 196 | 430 | 1,822 |
+| ARM guest on the RISC-V root | 215 | 551 | 120 | 13 | 901 |
 
 What the numbers say:
 
 - A cached exec costs about 0.1 s more than the run: the app starts from
   its flash copy at once.
-- A cold exec adds 4.5 to 6.5 s: reading the app and its three libraries
+- A cold exec adds 4.6 to 6.6 s: reading the app and its three libraries
   from the card, linking them and writing them to flash. Only the
   libraries the app uses are read and copied (chosen from the symbol
   tables on the card); copying every library on the card took 29 s.
-- Running from flash costs nothing visible: the cached run equals the
-  first run.
-- The RISC-V core has no FPU: its number part takes 40 times as long.
+- Running from flash costs nothing visible: the cached run is within 2 %
+  of the first run.
+- The RISC-V core has no FPU: its number part takes about 35 times as long.
 - The VMEM part (2 MB of records, in 4 KB blocks) is the biggest part on
-  every instance: it runs at memory speed once the pages are in.
+  three of the four instances (on the RISC-V guest the soft-float number
+  part is bigger): it runs at memory speed once the pages are in.
 
 ## Limits
 

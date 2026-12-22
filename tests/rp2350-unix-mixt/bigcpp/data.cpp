@@ -83,29 +83,31 @@ part_data (unsigned* checks)
           sys_vwrite (va (recs, b * 4096), blk, 4096);
         }
 
-      /* 2. scan */
-      HashMap<uint32_t, Agg> agg;
-      uint32_t               crc2 = 0;
-      for (uint32_t b = 0; b < kRecs / kPerBlk; ++b)
-        {
-          sys_vread (va (recs, b * 4096), blk, 4096);
-          crc2 = bc::crc32 (blk, 4096, crc2);
-          for (uint32_t k = 0; k < kPerBlk; ++k)
-            {
-              Agg& a = agg[blk[k].key];
-              a.count++;
-              a.sum += blk[k].cents;
-            }
-        }
-      bad += check ("data: the records read back from VMEM (CRC-32 of 2 MB)", crc2, crc, checks);
-      uint32_t wrong = 0;
-      for (uint32_t k = 0; k < kKeys; ++k)
-        {
-          const Agg* a = agg.find (k);
-          if (cnt[k] != 0 && (a == nullptr || a->count != cnt[k] || a->sum != sum[k]))
-            wrong++;
-        }
-      bad += check ("data: per-key totals in a hash map = the reference", wrong, 0, checks);
+      /* 2. scan (the hash map is freed before the sort) */
+      {
+        HashMap<uint32_t, Agg> agg;
+        uint32_t               crc2 = 0;
+        for (uint32_t b = 0; b < kRecs / kPerBlk; ++b)
+          {
+            sys_vread (va (recs, b * 4096), blk, 4096);
+            crc2 = bc::crc32 (blk, 4096, crc2);
+            for (uint32_t k = 0; k < kPerBlk; ++k)
+              {
+                Agg& a = agg[blk[k].key];
+                a.count++;
+                a.sum += blk[k].cents;
+              }
+          }
+        bad += check ("data: the records read back from VMEM (CRC-32 of 2 MB)", crc2, crc, checks);
+        uint32_t wrong = 0;
+        for (uint32_t k = 0; k < kKeys; ++k)
+          {
+            const Agg* a = agg.find (k);
+            if (cnt[k] != 0 && (a == nullptr || a->count != cnt[k] || a->sum != sum[k]))
+              wrong++;
+          }
+        bad += check ("data: per-key totals in a hash map = the reference", wrong, 0, checks);
+      }
 
       /* 3. external sort: runs */
       Pair* run = new Pair[kRun];
