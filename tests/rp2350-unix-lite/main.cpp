@@ -456,6 +456,11 @@ struct proc_slot_t
    * elf_release(). */
   bool           code_paged;
   uint16_t       code_owner;
+  /* `code evict` from the shell: the request (0 none, 1 + span page, or
+   * kCodeEvictLru) and its result, done by the app itself at a safe point
+   * (code_evict_safe_point), never while it may execute its code. */
+  volatile uint32_t code_evict_req;
+  volatile int32_t  code_evict_rc;
   uint16_t       code_span_pages;   /* total reserved pages: main + overlay window */
   uint16_t       code_main_pages;   /* pages linked for the main ELF */
   uint16_t       code_overlay_pages; /* reserved trailing overlay-window pages */
@@ -3636,15 +3641,28 @@ code_vm_verify_page (void*, uintptr_t dst_addr, const void* src, uint32_t len)
              : -1;
 }
 
-/* LRU eviction safety: only RX pages of a single-threaded native paged app
- * (the main thread can execute on only one core; the fault handler runs on
- * that core), or a guest task blocked in a supervisor fault RPC, may be
- * evicted. Fixed/rodata pages are pinned (mark_resident); multi-threaded or
- * actively-worker apps keep all resident pages. */
+/* Eviction safety: a page goes back to trap stubs only while its app
+ * cannot be executing it:
+ *   - during a code fault (s_code_in_fault): the LRU evicts only pages of
+ *     the faulting app, which is stopped at the faulting PC (a native app
+ *     on its own core; a guest task blocked in the fault RPC);
+ *   - at the app's safe point (s_code_safe_owner): its own thread in a
+ *     system call (native), or Core 0 serving its RPC (guest).
+ * Anything else -- the shell writing stubs while the app runs on the other
+ * core -- could leave the app a half-old, half-stub instruction; refused.
+ * Only RX pages of a single-threaded native paged app, or of a guest task,
+ * qualify; fixed/rodata pages are pinned (mark_resident). Both flags are
+ * read and written under tlb_port_lock. */
+static bool     s_code_in_fault;
+static uint16_t s_code_safe_owner;
+constexpr uint32_t kCodeEvictLru = 0xFFFFFFFFu;
+
 static int
 code_vm_can_evict (void*, uint16_t owner, uint32_t span_page)
 {
   if (owner == 0u || owner > kMaxProcSlots)
+    return 0;
+  if (!s_code_in_fault && owner != s_code_safe_owner)
     return 0;
   const proc_slot_t* p = proc_at (owner - 1u);
   if (!p->active || !p->code_paged || span_page >= p->code_span_pages)
@@ -3699,7 +3717,9 @@ code_handle_fault_pc (uintptr_t pc)
   for (unsigned tries = 0u; tries < 100000u; ++tries)
     {
       const uint32_t s = tlb_port_lock ();
+      s_code_in_fault  = true;
       r                = code_vmem_fault (&s_code_vm, pc);
+      s_code_in_fault  = false;
       tlb_port_unlock (s);
       if (r != CODE_FAULT_BUSY)
         break;
@@ -3719,6 +3739,30 @@ code_handle_fault_pc (uintptr_t pc)
       s_code_last_fault_result = static_cast<uint8_t> (r);
     }
   return r == CODE_FAULT_LOADED ? 1 : 0;
+}
+
+/* Carry out a pending `code evict` for p: called where p cannot be running
+ * its own code (its thread in sleep / yield / should_stop, or Core 0 serving
+ * its guest RPC). */
+static void
+code_evict_safe_point (proc_slot_t* p)
+{
+  if (p == nullptr || p->code_evict_req == 0u || !s_code_vm_ready)
+    return;
+  const uint32_t s   = tlb_port_lock ();
+  const uint32_t req = p->code_evict_req;
+  if (req != 0u && p->code_paged && p->code_owner != 0u)
+    {
+      s_code_safe_owner = p->code_owner;
+      const int r = (req == kCodeEvictLru)
+                        ? code_vmem_evict_lru (&s_code_vm, p->code_owner, 0xFFFFFFFFu)
+                        : code_vmem_evict_page (&s_code_vm, p->code_owner, req - 1u);
+      s_code_safe_owner = 0u;
+      p->code_evict_rc  = r;
+      cpu_mb ();
+      p->code_evict_req = 0u;
+    }
+  tlb_port_unlock (s);
 }
 
 static bool
@@ -3863,10 +3907,12 @@ cmd_code (int argc, char* argv[])
     {
       const uint32_t pid = static_cast<uint32_t> (std::strtoul (argv[2], nullptr, 10));
       uint16_t       owner = 0u;
+      proc_slot_t*   tp    = nullptr;
       for (unsigned i = 0u; i < kMaxProcSlots; ++i)
         if (proc_at (i)->active && proc_at (i)->pid == pid && proc_at (i)->code_paged)
           {
-            owner = proc_at (i)->code_owner;
+            tp    = proc_at (i);
+            owner = tp->code_owner;
             break;
           }
       if (owner == 0u)
@@ -3875,20 +3921,36 @@ cmd_code (int argc, char* argv[])
                     static_cast<unsigned long> (pid));
           return -1;
         }
-      uint32_t lk = tlb_port_lock ();
-      int      r;
-      if (argc >= 4)
-        r = code_vmem_evict_page (
-            &s_code_vm, owner,
-            static_cast<uint32_t> (std::strtoul (argv[3], nullptr, 10)));
-      else
-        r = code_vmem_evict_lru (&s_code_vm, owner, 0xFFFFFFFFu);
-      tlb_port_unlock (lk);
+      /* The app evicts at its next safe point (a system call, or its next
+       * guest RPC): the shell never writes stubs into code it may run. */
+      {
+        const uint32_t lk = tlb_port_lock ();
+        tp->code_evict_rc  = CODE_VMEM_E_BUSY;
+        tp->code_evict_req = (argc >= 4)
+                                 ? 1u + static_cast<uint32_t> (std::strtoul (argv[3], nullptr, 10))
+                                 : kCodeEvictLru;
+        tlb_port_unlock (lk);
+      }
+      for (unsigned t = 0u; t < 100u && tp->code_evict_req != 0u; ++t)
+        sysclock.sleep_for (5);
+      int r;
+      {
+        const uint32_t lk = tlb_port_lock ();
+        if (tp->code_evict_req != 0u)
+          {
+            tp->code_evict_req = 0u; /* no safe point in 500 ms: withdrawn */
+            r                  = CODE_VMEM_E_BUSY;
+          }
+        else
+          r = tp->code_evict_rc;
+        tlb_port_unlock (lk);
+      }
       shprintf ("  code evict: pid %lu owner %u -> %s (%d)\n",
                 static_cast<unsigned long> (pid), static_cast<unsigned> (owner),
                 r == CODE_VMEM_OK ? "evicted"
-                                  : r == CODE_VMEM_E_NOTFOUND ? "not evictable"
-                                                              : "error",
+                : r == CODE_VMEM_E_NOTFOUND ? "not evictable"
+                : r == CODE_VMEM_E_BUSY ? "busy (no system call in 500 ms)"
+                                        : "error",
                 r);
       return r == CODE_VMEM_OK ? 0 : -1;
     }
@@ -6985,6 +7047,7 @@ cache_setup (unsigned slot, const flash_dir_ent& e, const flash_obj_hdr& h, uint
   p->code_blk      = nullptr;
   p->code_paged    = false;
   p->code_owner    = 0u;
+  p->code_evict_req = 0u;
   p->code_span_pages = 0u;
   p->code_main_pages = 0u;
   p->code_overlay_pages = 0u;
@@ -7942,15 +8005,24 @@ sys_read_file (const char* name, void* dst, uint32_t max_len, uint32_t* out_len)
   return r;
 }
 
+#if CODE_ARENA_PAGES > 0
+static void code_evict_safe_point (proc_slot_t* p);
+#define CODE_SAFE_POINT() code_evict_safe_point (current_proc ())
+#else
+#define CODE_SAFE_POINT() ((void)0)
+#endif
+
 static void
 sys_yield (void)
 {
+  CODE_SAFE_POINT ();
   this_thread::yield ();
 }
 
 static void
 sys_sleep_ms (uint32_t ms)
 {
+  CODE_SAFE_POINT ();
   sysclock.sleep_for (ms);
 }
 
@@ -7958,6 +8030,7 @@ static int
 sys_should_stop (void)
 {
   proc_slot_t* p = current_proc ();
+  CODE_SAFE_POINT ();
   return (p && p->stop_req) ? 1 : 0;
 }
 
@@ -8532,6 +8605,10 @@ guest_proxy_func (void*)
           proc_slot_t* p    = proc_for_guest_task (slot);
           int32_t      ret  = -1;
           uint32_t     out  = 0u;
+#if CODE_ARENA_PAGES > 0
+          /* The guest task is blocked until this RPC is answered. */
+          code_evict_safe_point (p);
+#endif
 
           if (p)
             {
@@ -10123,6 +10200,7 @@ proc_spawn_inner (unsigned slot, const char* filename, int nargs, char* const* a
   p->code_blk      = nullptr;
   p->code_paged    = false;
   p->code_owner    = 0u;
+  p->code_evict_req = 0u;
   p->code_span_pages = 0u;
   p->code_main_pages = 0u;
   p->code_overlay_pages = 0u;

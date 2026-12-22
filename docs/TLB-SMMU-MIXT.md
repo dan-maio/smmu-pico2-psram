@@ -1452,7 +1452,7 @@ resident. A global code lock serializes staging/install/span/eviction across
 cores. `code_vmem_mark_resident()` pins fixed pages; `code limit N` sets an
 LRU resident limit and explicit eviction (`code evict`) turns RX pages back
 into stubs for later refill; `code_vm_can_evict()` refuses to evict pages of
-an active multi-threaded native app or a guest not parked in its fault RPC.
+an active multi-threaded native app or a guest not parked in its fault RPC. The eviction is never done by the shell itself: the app does it at its next safe point (its own `sleep`/`yield`/`should_stop` call, or Core 0 serving its next guest RPC), so no core can execute a page while it is turned into stubs; with no such call in 500 ms the command answers `busy`.
 On reboot, cached paged entries from the same build/root are reused (stale
 entries dropped); first `exec` prints `paging NAME in flash (...)`; later
 runs reuse the fixed `code_base` span or allocate a new span/extent if busy.

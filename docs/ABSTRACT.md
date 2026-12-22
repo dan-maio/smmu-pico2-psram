@@ -306,7 +306,7 @@ entry and `Cache Data` block cached for reuse. `codetest` exercises
 allocate/read/install/verify/free; `code info|stats|limit|evict|reset` and
 `free` expose spans, page states, fault timings, evictions and failures;
 `flash check` validates all paged/overlay entries and every page CRC;
-stale entries from another build or layout are dropped at boot.
+stale entries from another build or layout are dropped at boot. The eviction is never done by the shell itself: the app does it at its next safe point (its own `sleep`/`yield`/`should_stop` call, or Core 0 serving its next guest RPC), so no core can execute a page while it is turned into stubs; with no such call in 500 ms the command answers `busy`.
 
 Level-2A overlays extend the paged model rather than changing the loader:
 the ABI is `.unix_needs` version 2 (28 bytes: `magic`, `version`, `stack`,

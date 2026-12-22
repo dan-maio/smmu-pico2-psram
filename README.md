@@ -1191,7 +1191,8 @@ Expected paged fixture behaviour:
   pages fault; the fixed page stays resident/pinned).
 - `free` after exit shows `Code Arena` used `0 KB`, `resident=0 stubbed=0`
   and the arena at 512 KB; `flash check` verifies all page CRCs and reports
-  `OK`. `code limit 4`, `code evict <pid> [page]`, `code stats/info/reset`
+  `OK`. `code limit 4`, `code evict <pid> [page]` (done by the app at its next
+  system call or guest RPC), `code stats/info/reset`
   exercise LRU eviction/refill and diagnostics; `code_vmem_fault` retries
   BUSY rather than reporting an app fault.
 - The persistent Flash entry keeps its PSRAM `Cache Data` globals block and
