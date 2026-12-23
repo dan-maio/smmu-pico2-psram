@@ -486,7 +486,7 @@ slots per copy, slot 0 a superblock, 255 usable entries; per-sector CRC32;
 Prerequisites (once):
 
 ```sh
-cd /home/dan/Downloads/cortex-m33/mmu/micro-os-tlb-smmu-code-reloc-dyn
+cd /home/dan/Downloads/cortex-m33/cortex-m33-pico2
 xpm install                # pinned ARM GCC, RISC-V GCC, OpenOCD in xpacks/.bin
 scripts/clone-deps.sh      # fetch µOS++ IIIe SMP and SCL clones into build/xpacks
 ```
