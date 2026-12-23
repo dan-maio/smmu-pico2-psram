@@ -1012,7 +1012,7 @@ The existing app store is closely tied to per-slot units:
 - the unit's export table stores absolute `{hash, address, name offset}`
   for each export;
 - `unit_get()` links a unit for a slot when missing and allocates a window
-  range; `win_alloc()`/`win_free` manage ranges; `unit_evict_one()` drops
+  range; `win_alloc()` manages ranges; `unit_evict_one()` drops
   slots' oldest unused units;
 - `exec` pins units and files while running; an app/unit mismatch causes
   the app to be relinked;
@@ -1646,7 +1646,7 @@ in toolchain scope than, the PIC global-code design:
 |---|---|
 | Linker/loader | Link a shared library once at fixed flash code address and fixed VRAM data run addresses (`scl::reloc` extension or a new loader path); store relocated code + data template + fixed layout metadata in the global flash store entry; leave app-importing libs on per-app/per-slot path |
 | Store/cache | Global library code kind keyed without slot (files/CRCs/deps/OS build/ISA); initial data template in flash; pin while any slot process uses it; eviction/`lib rm` drops bound apps; `lib ls` lists fixed VA/data size; legacy `FK_LIBUNIT` remains for fallback/app-importing libs |
-| Process setup | Create/allocate `p->space` before mapping libraries (`proc_launch` currently calls `tlb_space_init` after `elf_load` linking); map fixed VMAs with `tlb_mmap_in(&p->space, fixed_va, ..., TLB_MAP_FIXED|... )`; patch `__unix_sys`/GOT words via `tlb_write`; reserve fixed VA range and reject/collide-check `MAP_FIXED`; update guest bridge/API initialization |
+| Process setup | Create/allocate `p->space` before mapping libraries (`proc_launch` currently calls `tlb_space_init` after linking); map fixed VMAs with `tlb_mmap_in(&p->space, fixed_va, ..., TLB_MAP_FIXED|... )`; patch `__unix_sys`/GOT words via `tlb_write`; reserve fixed VA range and reject/collide-check `MAP_FIXED`; update guest bridge/API initialization |
 | App linking | Resolve global library exports to fixed code/data VAs (same values in every slot); app's own code/data remain per slot; per-app libraries/app-importing libraries remain as today; C++ metadata fixed and shared |
 | Cleanup/unwind | `tlb_space_destroy` frees private pages; shared ARM exidx table registration/refcount (or per-process registration) and RISC-V frame-table registration lifetime for shared code; `lib_hdr` constructor/unwind/API header updates |
 | Validation/tests | Verify all relocation types for real libc/C++ objects; verify Thumb/RV instr emulator coverage; measure trap cost/page-in/swap on native and guest; keep all existing `--all`, host gate, `mux.py`, `test-shell.py` behavior; check SMMU frame checks/poison stats |

@@ -112,11 +112,11 @@ editing the JSON triggers reconfigure. Missing/non-numeric values fail.
     heap `.heap` `0x20071180` +`0x8000` (32 KB) to `0x20079180`, boot stack
     `0x20079180` +`0x2000` to `0x2007B180`; `rv_sup` 8 KB at `0x2007C000`;
     mailbox `0x2007F000`; stack top `0x20080000`; 114-file `--all` image
-    `__flash_image_end = 0x1025b4e0`; `.rv_sup_xip` at `0x103F0000`.
+    `__flash_image_end = 0x1025b490`; `.rv_sup_xip` at `0x103F0000`.
   - RISC-V root: RAM ends `0x2007A000`; `arm_sup` 20 KB at
     `0x2007A000`; 12 KB OS main-thread stack from the heap; µOS++ heap
     from `0x2006CD30` to limit `0x2007A000` (53,968 B);
-    `__flash_image_end = 0x1026d160`.
+    `__flash_image_end = 0x1026d0d0`.
   - Seeded files `--all`: `SEED_NAPPS = 114` = 62 `.elf` (20 built-in +
     18 standalone examples + 24 library test apps) + 52 `.lib` (26 per
     ISA). Boot self-test `--all`: ARM 358 pass / 0 fail; RISC-V 351 pass / 0 fail. Always record
@@ -187,10 +187,9 @@ ELF/toolchain flags:
 | `cmake/guest-apps.cmake` | both compiler lookup, libunix/libgcc-app build, `sup_bin`, `app_elf`, `BUILTIN_APPS`, `EXTRA_APPS`, seed header |
 | `cmake/seed-apps.py` | embeds supervisor/XIP + seeded files, validates names/sizes/duplicates; `SEED_NAPPS` |
 | `cmake/gen-uos-exports.py` | generates sorted µOS++ export table (`g_uos_exports[]`) for ARM native apps |
-| `cmake/gen-lib-loc.py` | localize-symbol lists for library builds (used by standalone/CMake? check when editing) |
 | `tlb_smmu/CMakeLists.txt` | `tlb-smmu::tlb-smmu` INTERFACE: core/vma/shm/backends/flash/ports + ARM/RV specific files |
 | `tests/rp2350-unix-lite/main.cpp` | OS: boot/seeds, shell/PTY/mux, dynamic process admission (MAX_PROC_SLOTS=16, pool descriptors, runtime library windows, decoupled guest tasks), process/arena/pool, loader/flash store, guest switch/proxy, syscalls, self-test |
-| `tlb_smmu/src/tlb_emulate_rv.c` | RISC-V trap emulation; calls `tlb_code_fault_rv` before handling an illegal-instruction/guest trap |
+| `tlb_smmu/src/tlb_emulate_rv.c` | RISC-V trap emulation (loads/stores to VMEM, guest traps) |
 | `tests/rp2350-unix-lite/fat32.cpp/.h` | FAT32 partition 1 driver (LFN ≤63 chars) |
 | `tests/rp2350-unix-lite/unix.ld`, `root-rv/unix_rv.ld` | memory maps/asserts |
 | `tests/rp2350-unix-lite/unix_abi.h`, `libunix/` | app ABI + libunix; built by both CMake and standalone Makefile |

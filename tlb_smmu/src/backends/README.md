@@ -32,7 +32,7 @@ RP2350 has no hardware MMU; virtual memory is created by trapping accesses with 
 ## How to use it
 
 Generated configuration (`os_config.h`) and CMake options select the active
-backend/tier (`TLB_SWAP_KIND`, `SD_PIO_SDIO`, PSRAM sizes). Backends are
+backend/tier (`swap_kind`, `SD_PIO_SDIO`, PSRAM sizes). Backends are
 called via the ops table in `include/tlb_smmu/backend.h`. When changing a
 backend, verify `free`/swap counters, `SD err`/`Frame chk` output in the
 shell and run the board suites; on no-PSRAM profiles the PSRAM tier is

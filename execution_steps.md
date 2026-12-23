@@ -572,19 +572,18 @@ The next decisions are:
 ## Codebase / docs involved
 
 - `lib_scan()`, `lib_os_has()`, `lib_list_cb()`, `libfile_get()`,
-  `elf_defines()`, `elf_exidx_bytes()`, `lib_ctor_order()`:
+  `elf_defines()`, `lib_ctor_order()`:
   `tests/rp2350-unix-lite/main.cpp`.
 - Library file format and symbol rules: `docs/libraries.md` (“What a
   library is”, “Who exports what”, “Finding the libraries”, “Shared or per
   app”).
-- Guest supervisor export tables: `tests/rp2350-unix-lite/rv_sup/`
-  (`rv_sup_exports.h`), `tests/rp2350-unix-mixt/arm_sup/`
-  (`arm_sup_exports.h`), `tests/rp2350-unix-mixt/shared/guest_bridge.h`.
+- Guest supervisor export tables: `tests/rp2350-unix-mixt/shared/`
+  (`rv_sup_exports.h`, `arm_sup_exports.h`, `guest_bridge.h`).
 - ABI and ELF/machine constants: `tests/rp2350-unix-lite/unix_abi.h`,
   `docs/elf_combinations.md` §3.1.
 - Store entry kinds and pinning: `docs/libraries.md` (“The store”),
   `docs/psram_flash_apps_design.md` §6, `tests/rp2350-unix-lite/main.cpp`
-  (`libfile_store_ok`, `libfile_get`, `pin_extent`).
+  (`libfile_get`, `pin_extent`).
 - Build rules for libraries (`-r`, strip/localize exports):
   `tests/rp2350-unix-mixt/elf-app.mk`, `tests/rp2350-unix-mixt/libs/`.
 
@@ -737,7 +736,8 @@ fetches now go through the RP2350 XIP cache from Flash.
 ## 4.4 Cache miss — `cache_build` links for Flash and writes the store
 
 If `cache_build` returns 0, the app runs from Flash. If it returns 1 (cannot
-cache), `proc_spawn` falls back to the PSRAM loader.
+cache), `exec` refuses the app with the reason
+(`exec: cannot run 'X' from flash: ...`): there is no RAM loader.
 
 ### 4.4.1 Scan libraries and link shared units (per-slot or global fixed-VA)
 
@@ -1300,8 +1300,8 @@ Guests are cooperative on Core 1:
   supervisor loop do not run;
 - the supervisor's flash-park handshake needs the supervisor loop. If it
   does not reach the loop in time, the Core 0 flash transaction prints
-  `flash park timed out` and gives up the write (the app load then falls
-  back to the usual PSRAM/SRAM loader);
+  `flash park timed out` and gives up the write (the exec then fails with
+  the reason);
 - `guest_bridge_dump` (printed by `kill` after 3 s, or by
   `flash_parked`/wait timeouts) shows task states, `stop_req`, exit codes,
   last fault (`bad_mcause`, `bad_mepc`, `bad_va`, `bad_insn`), and whether
@@ -1840,9 +1840,9 @@ constructor calls `__register_frame_info`, crtend places the zero terminator.
 
 Suppose:
 
-- `cb-arm.elf` exports `app_cb` / `app_tag` and imports `shc_value`;
+- `cb-arm.elf` exports `app_cb` / `app_tag`;
 - library `cbk-arm.lib` imports `app_cb` / `app_tag` (defined by the app) and
-  `shc_value` (defined by `shc`);
+  `shc_sum` (defined by `shc`);
 - library `shc-arm.lib` is imported by both `cb` and `cbk`.
 
 Then:

@@ -104,7 +104,7 @@ fixed-VA SMMU-aliased library per ISA (Section 6).
 
 *Codebase involved:*
 
-- `tests/rp2350-unix-lite/main.cpp` (`exec`, `elf_load`, `app_link`, the C++ runtime)
+- `tests/rp2350-unix-lite/main.cpp` (`exec`, `proc_spawn`, `app_link_stream`, the C++ runtime)
 - `tests/rp2350-unix-lite/libunix/`, `tests/rp2350-unix-mixt/libs/`
 
 *Explanation: An app is never linked to fixed addresses on the PC: the board does the final link when it starts the app, which is also when it finds and connects the shared libraries the app uses.*
@@ -248,7 +248,7 @@ table into two levels:
 
 *Codebase involved:*
 
-- `tlb_space_t.l1[TLB_L1_ENTRIES]` in `tlb_smmu.h`
+- `tlb_space_t.l1t` (a `tlb_l1_t`: `l2[TLB_L1_ENTRIES]`, `valid[]`) in `tlb_smmu.h`
 - L1 lookup inside `tlb_core.c`
 
 *Explanation: Each process has a small top-level directory of 256 pointers. Each entry covers a 1 MB slice of the address space (256 pages × 4 KB).*
@@ -260,7 +260,7 @@ table into two levels:
 
 *Codebase involved:*
 
-- `tlb_l2_table_t`, `tlb_space_t.l1_valid[]` — `tlb_smmu/include/tlb_smmu/tlb_smmu.h`
+- `tlb_l2_table_t`, `tlb_space_t.l1t->valid[]` — `tlb_smmu/include/tlb_smmu/tlb_smmu.h`
 - `TLB_MAX_L2_TABLES`, `l2_bitmap` (L2 pool state) — `tlb_smmu/src/tlb_internal.h` and `tlb_smmu/src/tlb_core.c`
 - pool placement — `tests/rp2350-unix-lite/main.cpp`, `tlb_smmu/include/tlb_smmu/uos_smp.h`
 - `tlb_mmap()` — `tlb_smmu/src/tlb_vma.c`
@@ -731,7 +731,7 @@ Arm apps (`.ELF`, `e_machine` = ARM) run natively as unpinned SMP threads
 
 *Codebase involved:*
 
-- `main.cpp` (`proc_spawn`, `elf_load`: `e_machine` decides native or guest; process threads and affinity)
+- `main.cpp` (`proc_spawn`, `elf_needs`: `e_machine` decides native or guest; process threads and affinity)
 - `rp2350_uos_smp.cpp` SMP port
 - apps in `tests/rp2350-unix-lite/apps/`
 
@@ -815,7 +815,7 @@ descriptors are allocated from the SRAM pool.
 
 *Codebase involved:*
 
-- shell implementation in `tests/rp2350-unix-lite/main.cpp` (`kMaxProcs`, the process table and SRAM pool, line-editor/parser)
+- shell implementation in `tests/rp2350-unix-lite/main.cpp` (`kMaxProcSlots`, the process table and SRAM pool, line-editor/parser)
 - terminal scripts under `rp2350-unix-mixt/`
 
 *Explanation: The shell reads/edit commands interactively with history and control keys, and it can keep many processes active simultaneously without blocking the prompt on one app. Admission is OS-decided at run time up to `MAX_PROC_SLOTS = 16` (descriptors from the SRAM pool, runtime library windows, dynamic guest tasks; `max_procs = 0` default).*
@@ -844,7 +844,7 @@ descriptors are allocated from the SRAM pool.
 
 *Codebase involved:*
 
-- process launcher/guest dispatch in `main.cpp` (`proc_slot_t`, `kMaxProcs`, native/guest runners)
+- process launcher/guest dispatch in `main.cpp` (`proc_slot_t`, `kMaxProcSlots`, native/guest runners)
 - shared syscall ABI `unix_abi.h`
 - `fat32.cpp` loader
 
@@ -2117,9 +2117,9 @@ optimized step by step:
 
 *Codebase involved:*
 
-- `tlb_space_t.l1[]`, `tlb_l2_table_t`, `tlb_pte_t` — `tlb_smmu/include/tlb_smmu/tlb_smmu.h`
+- `tlb_space_t.l1t->l2[]`, `tlb_l2_table_t`, `tlb_pte_t` — `tlb_smmu/include/tlb_smmu/tlb_smmu.h`
 - L2 pool/bitmap and page-table lookup — `tlb_smmu/src/tlb_core.c`
-- `l1_valid` bookkeeping — `tlb_smmu/src/tlb_core.c` (field in `tlb_smmu.h` type)
+- the L1 entries (`tlb_l1_t`, `l1t`) — `tlb_smmu/src/tlb_core.c`, `tlb_smmu.h`
 
 *Explanation: L1 stores pointers for 256 MB in 1 MB chunks; the L2 table for a chunk holds 256 8-byte PTEs for its 1 MB. L2 tables are created only when a page in that chunk is touched and come from PSRAM.*
 
@@ -2182,7 +2182,7 @@ optimized step by step:
 *Codebase involved:*
 
 - `-r` in `tests/rp2350-unix-mixt/elf-app.mk` and `cmake/guest-apps.cmake`
-- the loader: `elf_load` in `main.cpp`, SCL `scl::reloc`
+- the loader: `app_link_stream` in `main.cpp`, SCL `scl::reloc`
 
 *Explanation: A relocatable object lists every place in it that holds an address. The loader writes the real address there once it knows where the app sits, so the same file runs in any slot.*
 

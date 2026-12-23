@@ -52,8 +52,8 @@ undefined symbols.
 | Code | runs only from flash (XIP): one copy per running app in the app store, linked from the SD card at `exec` with only the libraries it needs |
 | Flash app store | 12 MB at `0x10400000`–`0x10FFFFFF` |
 | Seeded files (`--all`) | 114 files: 62 `.elf` + 52 `.lib` (26 libraries per ISA) |
-| ARM kernel image end | `0x1025b4e0` (114 seeded files) |
-| RISC-V kernel image end | `0x1026d160` (114 seeded files) |
+| ARM kernel image end | `0x1025b490` (114 seeded files) |
+| RISC-V kernel image end | `0x1026d0d0` (114 seeded files) |
 | `rv_sup` | 5,796 B SRAM at `0x2007C000`; 33,864 B `rv_sup_xip` at `0x103F0000` |
 | `arm_sup` | 19,144 B SRAM at `0x2007A000` (20 KB slot) |
 | Host portability gate | 42 passed, 0 failed (includes the `huge` fixture) |
@@ -275,9 +275,8 @@ in its own address space and fresh `s_base = 7`.
 The `FK_APP` cache entry for an app whose shared units are all
 `FK_LIBSHARE` is global (`slot = 0`) because the library entry is not tied
 to a slot; the app's own globals still live in the app's `Cache Data`
-block. As before, only one instance of the same cached app runs from its
-flash entry at a time; a second concurrent instance falls back to the
-normal PSRAM loader. The shared library entry itself remains common. The
+block. Only one instance of the same cached app runs from its flash entry
+at a time; a second concurrent instance gets its own flash copy. The shared library entry itself remains common. The
 `FK_LIBSHARE` entry stays pinned while any live process references it, so
 `lib rm` or eviction does not remove the code/template while an app still
 maps it.

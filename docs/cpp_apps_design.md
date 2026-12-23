@@ -210,7 +210,7 @@ relocation and a local symbol, which stripping must keep. Every RISC-V app
 that prints carries libgcc's soft float (about 7 KB placed) for `printf`'s
 `%f`.
 
-# 6. Loading, step by step (`proc_spawn`, `elf_load`)
+# 6. Loading, step by step (`proc_spawn`, `cache_build`)
 
 1. **Open** the file as a FAT `byte_source` (no whole-file RAM copy).
    Seeded files (`seed-apps.py --max`) may be up to the app store size;
@@ -380,7 +380,7 @@ only when room is needed. Big data goes to VMEM. See
   - `arm_sup/arm_exports.c` builds the table: the number of entries, then
     the addresses in that order. Word 7 of `arm_sup`'s vector table points
     at it; word 8 is `&g_arm_api`, the `sys` table of the guests;
-  - Core 0 (`main.cpp`, `arm_sup_resolve`) has the names and reads the
+  - Core 0 (`main.cpp`, `guest_sup_resolve`) has the names and reads the
     addresses from the `arm_sup` image in its own flash
     (`g_seed_arm_sup_bin`), so linking needs no running Core 1.
 - Core 0 writes word 8 into the app's `__unix_sys`.

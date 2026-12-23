@@ -2308,12 +2308,13 @@ static const char* scl_error_name (loader::error e);
 
 /* exec -l LIB ...: the library files lib_scan tries first, in this order,
  * and their key in the flash copy's entry (0: none). Set by exec for one
- * spawn (the shell thread). */
+ * spawn (the shell thread; the names are its argv, valid until the spawn
+ * returns). */
 struct lib_pick_t
 {
-  unsigned n;
-  char     name[kMaxLibs][FAT32_NAME_MAX];
-  uint32_t key;
+  unsigned    n;
+  const char* name[kMaxLibs];
+  uint32_t    key;
 };
 static lib_pick_t s_pick;
 
@@ -10739,7 +10740,7 @@ run_shell_cmd (const char* line, bool echo_prompt)
               shprintf ("  exec: more than %u -l\n", kMaxLibs);
               return -1;
             }
-          std::snprintf (s_pick.name[s_pick.n++], FAT32_NAME_MAX, "%s", argv[a + 1]);
+          s_pick.name[s_pick.n++] = argv[a + 1];
           key = (key ^ name_hash_ci (argv[a + 1])) * 16777619u;
         }
       if (a >= argc)

@@ -131,8 +131,8 @@ The CMake images of this folder were flashed and used on the board with
 **SRAM use** (the CMake builds, `--all`). ARM root: RAM is 496 KB
 (`0x20000000`–`0x2007C000`; the top 16 KB are for the RISC-V guest
 supervisor, 8 KB, the mailbox and its stack). `.data` + `.bss` end at
-`0x2007162C`, then the 32 KB µOS++ heap (`0x20071630`–`0x20079630`) and
-the 8 KB stack (to `0x2007B630`): 2,512 B (~2.5 KB) stay free. RISC-V root: RAM is 488 KB
+`0x200711C8`, then the 32 KB µOS++ heap (`0x200711C8`–`0x200791C8`) and
+the 8 KB stack (to `0x2007B1C8`): 3,640 B (~3.6 KB) stay free. RISC-V root: RAM is 488 KB
 (`0x20000000`–`0x2007A000`; the top 24 KB are `arm_sup`, 20 KB with the C++
 runtime of ARM guests, the mailbox and its stack). `.data` + `.bss` end,
 then the irq and boot stacks (16 KB), and the rest is the

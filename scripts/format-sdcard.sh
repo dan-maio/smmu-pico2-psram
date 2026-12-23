@@ -5,7 +5,7 @@
 #   Partition 1: FAT32 (type 0x0c), 32 KB clusters, PC-readable data volume
 #                (all remaining space from 4 MiB up to -1024 MiB)
 #   Partition 2: Raw smmu swap (type 0x82), 1024 MiB (1 GB) exact
-#                auto-discovered by tests/rp2350-pizero-sdswap from MBR sector 0
+#                found at boot by the OS (tests/rp2350-unix-lite) from MBR sector 0
 #
 # Usage:
 #   sudo ./format-sdcard.sh /dev/sdj

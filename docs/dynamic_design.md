@@ -63,7 +63,7 @@ the decisions that were open at the time.
 | other `.bss` after `s_procs` (`tlb_g` 7,932 B, core1/shell stacks, SHM, cache/store state) | 24,328 B | source, `TLB_MAX_FRAMES`, `TLB_MAX_SPACES` |
 | µOS++ heap | 32 KB (peak use ~28.4 KB) | `unix.ld` |
 | boot stack | 8 KB | `unix.ld` |
-| spare | ~2.5 KB (2,512 B) | |
+| spare | ~3.6 KB (3,640 B) | |
 | top: `rv_sup` 8 KB slot (uses 5,796 B), 4 KB gap, mailbox 1 KB, guest stack 3 KB | 16 KB | `unix.ld`, `guest_bridge.h` |
 
 The swap bitmap (32 KB for a 1 GB swap, 1 bit per 4 KB) is no longer in SRAM:

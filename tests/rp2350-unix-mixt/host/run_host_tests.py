@@ -6,7 +6,6 @@ Exit status is 0 only when all checks pass.
 """
 
 import argparse
-import os
 import pathlib
 import shutil
 import signal

@@ -34,7 +34,7 @@ Isolated app fixtures let loader, runtime, MMU/swap and SMP features be tested w
 Build the host variants with `make -C tests/rp2350-unix-mixt/host` (or
 `make -C tests/rp2350-unix-mixt/solver` where supported), and run the ELFs
 on board with `exec mat-arm.elf`, `exec mat-riscv.elf`, or
-`./shell.sh --mat`-style test flows. Expect long run times on hardware; the
+`test-shell.py --mat`. Expect long run times on hardware; the
 1000×1000 problem intentionally stresses swap and memory throughput. Build host variants through the host Makefile, run board ELFs via shell/self-test or test scripts, and allow long runtimes; changes to matrix layout must keep host and target checks identical.
 
 Build with the folder Makefile or the image CMake flow, then run via `exec`/`spawn` on the relevant root (and as a guest where applicable), or through `./shell.sh --root arm|riscv --test` with the fixture seeded. After code/runtime changes, rerun the host gate and both board roots; update expected markers/counts only when behavior changes intentionally.

@@ -119,9 +119,9 @@ def mem_sram():
                                    "heap, main stack, 2nd-thread stack, rx/tx"]),
         ("0x20068000", 40, "os", ["other .bss + s_procs[16] pointers",
                                   "pool-allocated descriptors, tlb_g"]),
-        ("0x20071630", 34, "os", ["µOS++ heap 32 KB (.heap)"]),
-        ("0x20079630", 26, "os", ["boot stack 8 KB (.stack)"]),
-        ("0x2007B630", 20, "free", ["spare 2,512 B"]),
+        ("0x200711C8", 34, "os", ["µOS++ heap 32 KB (.heap)"]),
+        ("0x200791C8", 26, "os", ["boot stack 8 KB (.stack)"]),
+        ("0x2007B1C8", 20, "free", ["spare 3,640 B"]),
         ("0x2007C000", 34, "guest", ["rv_sup 8 KB (uses 5,796 B)"]),
         ("0x2007F000", 30, "guest", ["mailbox 1 KB + guest stack 3 KB"]),
     ]
@@ -176,7 +176,7 @@ def mem_flash():
     s = Svg(820, 560)
     s.text(410, 24, "Flash (16 MB at 0x10000000, executed in place through the 16 KB XIP cache)", 14, weight="bold")
     flash = [
-        ("0x10000000", 60, "os", ["kernel image (OpenOCD)", "~2.11 MB ARM / ~2.18 MB RISC-V (--all)"]),
+        ("0x10000000", 60, "os", ["kernel image (OpenOCD)", "~2.36 MB ARM / ~2.43 MB RISC-V (--all)"]),
         ("", 90, "free", ["free: room for the", "kernel to grow (~1.8 MB)"]),
         ("0x10400000", 290, "store", ["app store 12 MB", "(steps 3-5: code cache, data files)"]),
     ]

@@ -9,7 +9,8 @@
 # ::soc-rp2350, ::riscv). Only the packages the two roots need are cloned.
 #
 # Then the kernel gets the local patches in patches/micro-os-plus-iii/
-# (scheduler::cpu_online() CPU hot-plug, SMP wake placement, two PSRAM fixes), applied with
+# (scheduler::cpu_online() CPU hot-plug, SMP wake placement, two PSRAM fixes,
+# a multicore volatile fix, no kernel lock in a mutex before the scheduler), applied with
 # `git am` on a local branch, so `git log` in the clone shows them.
 #
 # It also clones SCL, the Shared-Code Loader (its scl::reloc loads the .ELF

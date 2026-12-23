@@ -34,7 +34,7 @@ RP2350 has no hardware MMU; virtual memory is created by trapping accesses with 
 CMake compiles the appropriate port for each root ISA. Implement new
 `port.h` hooks here when adding a board feature, keeping critical-section
 rules documented. Flash writes must execute from SRAM with Core 1 parked;
-change them cautiously and rerun `flash check`, app-store/paged/overlay tests
-and both-root board suites. CMake selects the port per root ISA; changes to flash/XIP-off code or MPU/PMP setup are high risk, so rerun `flash check`, paged/overlay/Flash-store tests and both-root board suites.
+change them cautiously and rerun `flash check`, the app-store tests
+and both-root board suites. CMake selects the port per root ISA; changes to flash/XIP-off code or MPU/PMP setup are high risk, so rerun `flash check`, the flash-store tests and both-root board suites.
 
 Configure through `os_config.json`/CMake, then run the host portability gate and both-root board tests for real integration. Check `free`, frame-check counters and `flash check` output when touching paging or swap, and keep architecture docs/maps synchronized.

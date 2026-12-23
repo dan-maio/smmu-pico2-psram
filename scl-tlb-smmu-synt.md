@@ -157,9 +157,9 @@ build artifacts win; the main reconciliations are listed at the end.
 | other `.bss` before process table | 9,072 B | included in `.bss` | guest-proxy stack 4 KB, spin stack 2 KB, scan/area tables |
 | `s_procs[MAX_PROC_SLOTS]` pointer table + pool descriptors | 64 B table at `0x2006A370`; descriptors (`~900 B` each) allocated from `s_sram` pool per live process | 64 B table at `0x2000B94C`; descriptors from pool | Descriptor pool: ~912 B ARM / ~864 B RISC-V each, freed on reap; VRAM tables in PSRAM allocated lazily |
 | other `.bss` after process table | ~28.1 KB (incl. pool/area block tables, `tlb_g`, stacks, cache/store state) | included in `.bss` | `tlb_g` ~7.9 KB, Core 1/shell stacks, SHM table, block tables, cache/store state, loader state |
-| µOS++ heap | 32,768 B at `0x20071630`–`0x20079630` (peak ~28.4 KB) | 53,968 B (`0x2006CD30`–`0x2007A000`, 12 KB main-thread stack from it; peak 45,696 B) | Thread stacks and kernel `new`; RISC-V link asserts ≥ 46 KB |
-| boot stack / irq stack | 8,192 B boot stack (`0x20079630`–`0x2007B170`) | 8 KB irq + 8 KB boot = 16 KB (`0x20068D30`–`0x2006CD30`) | Fixed stacks |
-| spare before top reserve | ~3,728 B to `0x2007C000` | none separately; heap is the remainder | Limited room for enlarging pool/frames |
+| µOS++ heap | 32,768 B at `0x200711C8`–`0x200791C8` (peak ~28.4 KB) | 53,968 B (`0x2006CD30`–`0x2007A000`, 12 KB main-thread stack from it; peak 45,696 B) | Thread stacks and kernel `new`; RISC-V link asserts ≥ 46 KB |
+| boot stack / irq stack | 8,192 B boot stack (`0x200791C8`–`0x2007B1C8`) | 8 KB irq + 8 KB boot = 16 KB (`0x20068D30`–`0x2006CD30`) | Fixed stacks |
+| spare before top reserve | ~3,640 B to `0x2007C000` | none separately; heap is the remainder | Limited room for enlarging pool/frames |
 | top reserve | 16 KB `0x2007C000`–`0x20080000`: `rv_sup` 8 KB slot (uses 5,796 B), 4 KB gap, mailbox 1 KB at `0x2007F000`, 3 KB guest stack | 24 KB `0x2007A000`–`0x20080000`: `arm_sup` 20 KB slot (uses 19,144 B), mailbox 1 KB, 3 KB guest stack | Guest supervisor and Core 0↔Core 1 RPC |
 | top 8 KB | `0x20080000`–`0x20081FFF` unused | same | untouched |
 
@@ -233,7 +233,7 @@ exact code result for the current full-size card.
 
 | Flash range | Size / end | Use |
 |---|---|---|
-| `0x10000000`–`0x1025b4e0` (ARM) / `0x1026d160` (RISC-V) | ~2.36 MB ARM with the 114-file `--all` build | Kernel image: vectors, `IMAGE_DEF`, OS text/rodata, µOS++ export table, embedded seed arrays for built-in apps/libraries |
+| `0x10000000`–`0x1025b490` (ARM) / `0x1026d0d0` (RISC-V) | ~2.36 MB ARM with the 114-file `--all` build | Kernel image: vectors, `IMAGE_DEF`, OS text/rodata, µOS++ export table, embedded seed arrays for built-in apps/libraries |
 | up to `0x103F0000` | 64 KB slot | ARM root: `rv_sup_xip` = RISC-V guest C++ runtime (libsupc++ + DWARF unwinder), **33,864 B used** |
 | `0x10400000`–`0x10404000` | 16 KB | App-store directory copy 0 (256 × 64 B slots; slot 0 is the superblock, 255 usable entries) |
 | `0x10404000`–`0x10408000` | 16 KB | App-store directory copy 1 (alternate copy; newer valid generation wins) |
@@ -1120,7 +1120,7 @@ gets its own flash copy.
 | Extent header | `flash_obj_hdr` ≤ 4 KB inside the first sector: names/keys/offsets/code/data/runtime metadata/needs/libfiles/units/exports/share VA/CRC |
 | Cache keys | App/name hash, file size + CRC32, ISA, build ID (FNV-1a of OS exports + supervisor + object-header format tag), library CRCs and unit extents/generations |
 | Cached apps cap | `kMaxCachedApps = 48` PSRAM `Cache Data` blocks; fixed 256 KB `Cache Data` region |
-| Concurrent instance rule | One running instance per cached `FK_APP` entry; a second concurrent copy falls back to the PSRAM/SRAM loader |
+| Concurrent instance rule | One running instance per cached `FK_APP` entry; a second concurrent instance gets its own flash copy (another `FK_APP` entry) |
 | Eviction/invalidation | Changed file/library CRC or build ID misses; old same-name non-running entries replaced; oldest unused entries evicted when store/dir full; `lib rm`/`flash rm`/`flash clear`; stale object-header format entries dropped at boot |
 | Persistence | Cache entries and data files survive reset/power cycle while firmware build ID and SD files match; flash `put` data files live until erased/removed |
 | Flash writer | SRAM-resident `.text.ramfunc`; cleans 16 KB XIP cache; saves QMI Flash+PSRAM settings; ROM erase/program/flush; restores; Core 1 parked per XIP-off section; SRAM 4 KB staging from pool; up to ~81 ms sector erase |
