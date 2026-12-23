@@ -21,7 +21,7 @@ One repository, one project tree at the root. Each development stage is a
 | `micro-os-tlb-smmu-elf-opt-dyn-share-stream_reloc` | SCL streamed relocation (link from the card straight to flash) |
 | `micro-os-tlb-smmu-code-reloc-dyn` | code paging (code-VMEM arena, overlays): removed again in `code-in-flash` |
 | `code-in-flash` | code and libraries only in flash, linked from the SD card at `exec`; big data in VMEM; `bigcpp` test |
-| `exec-lib-select` | `exec -l LIB ... APP`: the library chosen at exec (fixture `libs/alt`) |
+| `exec-lib-select` | `exec -l LIB ... APP`: the library chosen at exec (fixture `libs/alt`); merged into `code-in-flash` |
 | `main` | the latest stage (same as the last branch) |
 
 New work: branch from `main` (or the stage it belongs to). Tags mark board-
