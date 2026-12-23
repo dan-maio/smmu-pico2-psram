@@ -6,9 +6,8 @@
   section .rv_sup_xip;
 - `g_seed_apps[]` / `g_seed_napps`: the apps written to the SD card at
   boot, name + bytes, in the order given.
---max: the largest seeded app file (CMake passes the 12 MB app store size;
-cached code streams from FAT to flash, while the fallback without PSRAM
-still needs the file in the SRAM pool); default 40959.
+--max: the largest seeded app file (CMake passes the app store size: the
+app streams from FAT into it); default 40959.
 A library (.lib) is linked from its copy in the flash app store (made at
 the first exec that looks at it) with streamed code/exports: at most
 LIB_MAX bytes, as a seeded file is also in the OS image."""
@@ -16,7 +15,7 @@ import pathlib
 import re
 import sys
 
-APP_MAX = 40959  # CMake passes --max: the 12 MB app store size (os_config.json)
+APP_MAX = 40959  # CMake passes --max: the app store size (os_config.json)
 LIB_MAX = 1048576  # 1 MB: linked from its flash copy; code/exports stream to a flash extent
 
 def c_array(var, data):

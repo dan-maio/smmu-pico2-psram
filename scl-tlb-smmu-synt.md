@@ -233,7 +233,7 @@ exact code result for the current full-size card.
 
 | Flash range | Size / end | Use |
 |---|---|---|
-| `0x10000000`–`0x1025b480` (ARM) / `0x1026d0b0` (RISC-V) | ~2.36 MB ARM with the 114-file `--all` build | Kernel image: vectors, `IMAGE_DEF`, OS text/rodata, µOS++ export table, embedded seed arrays for built-in apps/libraries |
+| `0x10000000`–`0x1025b310` (ARM) / `0x1026cf80` (RISC-V) | ~2.36 MB ARM with the 114-file `--all` build | Kernel image: vectors, `IMAGE_DEF`, OS text/rodata, µOS++ export table, embedded seed arrays for built-in apps/libraries |
 | up to `0x103F0000` | 64 KB slot | ARM root: `rv_sup_xip` = RISC-V guest C++ runtime (libsupc++ + DWARF unwinder), **33,864 B used** |
 | `0x10400000`–`0x10404000` | 16 KB | App-store directory copy 0 (256 × 64 B slots; slot 0 is the superblock, 255 usable entries) |
 | `0x10404000`–`0x10408000` | 16 KB | App-store directory copy 1 (alternate copy; newer valid generation wins) |

@@ -10,7 +10,7 @@ dual-core concurrent spawn, 16 MiB new[]/delete[], backspace editing,
 and unknown-command handling.
 
 Usage:
-  ./test-shell.py [/dev/ttyACM0]
+  ./test-shell.py [/dev/ttyACM0] [--mat]
 """
 
 import os
