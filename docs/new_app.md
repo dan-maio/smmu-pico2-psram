@@ -555,7 +555,9 @@ rp2350-arm:/# wait
 c` (at most 8 words in 128 bytes; more is cut, with a warning); the prompt
 comes back at once. `spawn A B ...` starts several at once, each with only
 its name. `wait` waits until they end and prints their exit lines. In
-`--mux` mode, each app's output goes to its own window.
+`--mux` mode, each app's output goes to its own window. `exec -l LIB
+NAME ...` links the app with the library file `LIB` where two files define
+the same name (`docs/libraries.md`, "Choosing a library at exec").
 
 What to expect (from the source; TPC-RV's single-thread path also from the
 RISC-V QEMU harness):

@@ -154,9 +154,9 @@ docs (some say "not implemented yet" and keep later *implemented* notes).
   section count ≤64 (`scl::reloc` limit). `app_elf.ld` merges C/C++
   sections; do not omit it.
 - **Seeded files/counts/addresses**: `--all` currently seeds 20 built-in
-  apps plus 40 standalone/library-test apps and 48 libraries = 108 files
-  (60 `.elf` + 48 `.lib`). The kernel image ends are link-time facts
-  (ARM `0x10254d80`, RISC-V `0x10266850`;
+  apps plus 42 standalone/library-test apps and 52 libraries = 114 files
+  (62 `.elf` + 52 `.lib`). The kernel image ends are link-time facts
+  (ARM `0x1025b4e0`, RISC-V `0x1026d160`;
   see `references/configuration-and-build-reference.md`, with `rv_sup_xip`
   at `0x103F0000`); the optional `huge` fixture (>300 KB code,
   >500 KB file) is built separately and added with `--app`, not in

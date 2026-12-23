@@ -233,7 +233,7 @@ exact code result for the current full-size card.
 
 | Flash range | Size / end | Use |
 |---|---|---|
-| `0x10000000`–`0x10254d80` (ARM) / `0x10266850` (RISC-V) | ~2.33 MB ARM with the 108-file `--all` build | Kernel image: vectors, `IMAGE_DEF`, OS text/rodata, µOS++ export table, embedded seed arrays for built-in apps/libraries |
+| `0x10000000`–`0x1025b4e0` (ARM) / `0x1026d160` (RISC-V) | ~2.36 MB ARM with the 114-file `--all` build | Kernel image: vectors, `IMAGE_DEF`, OS text/rodata, µOS++ export table, embedded seed arrays for built-in apps/libraries |
 | up to `0x103F0000` | 64 KB slot | ARM root: `rv_sup_xip` = RISC-V guest C++ runtime (libsupc++ + DWARF unwinder), **33,864 B used** |
 | `0x10400000`–`0x10404000` | 16 KB | App-store directory copy 0 (256 × 64 B slots; slot 0 is the superblock, 255 usable entries) |
 | `0x10404000`–`0x10408000` | 16 KB | App-store directory copy 1 (alternate copy; newer valid generation wins) |
@@ -922,7 +922,7 @@ mailbox round trip (use `sys_vread`/`sys_vwrite` for bulk data).
 | Shared memory | 16 named segments, 1 MB total region, names < 24 chars |
 | FAT32 names / transfer | 63-char long names; push limit 216 KB (221,184 B) per file; seeded `.lib` ≤ 1 MB; seeded app ≤ 12 MB |
 | UART | 115200 8N1; one line; 8 app windows; 64 B input ring per app |
-| Boot self-test `--all` (108 seeded files) | ARM: 345 pass / 0 fail; RISC-V: 338 pass / 0 fail |
+| Boot self-test `--all` (114 seeded files) | ARM: 358 pass / 0 fail; RISC-V: 351 pass / 0 fail |
 | Host portability gate | **42 passed / 0 failed**, including stream-reloc and `huge` fixture |
 | `bigcpp` (native + guest, cold + cached) | 24 checks, 0 failed on host and on both roots; timings in `docs/big_code_and_data.md` |
 
@@ -1165,7 +1165,7 @@ gets its own flash copy.
 | Max libraries cached per app group | 16 entries (15 libraries + app); dynamic library files on card (no fixed 24-file cap) |
 | `huge` fixture | Optional, not in `--all`: 8,000 functions + 32,768-word table; loaded ~306,944 B ARM / ~363,614 B RISC-V; files **587,388 B / 687,192 B**; can be added with `--app`; not default-seeded |
 | Small app size examples | `oper` 4,808/20,976 B file, 3,068/7,940 B placed; `tpc` 6,888/24,048, 3,336/8,912; `mat` 9,060/29,740, 5,464/10,880; `cppdemo` 6,268/3,000; `cppeh` 7,608/3,592 |
-| Validation | Host gate **42 passed/0 failed** (includes host `huge` and stream-reloc byte-for-byte tests); `bigcpp` 24/0 on host and both roots; board `--all` self-test ARM 345 pass / 0 fail, RISC-V 338 pass / 0 fail |
+| Validation | Host gate **43 passed/0 failed** (includes host `huge` and stream-reloc byte-for-byte tests); `bigcpp` 24/0 on host and both roots; board `--all` self-test ARM 358 pass / 0 fail, RISC-V 351 pass / 0 fail |
 
 # 6. How the four modules cooperate during one `exec`
 
@@ -1265,7 +1265,7 @@ guarantees for every workload.
 | `mat-riscv` solo 1000×1000, 4.0 MB working set, guest on ARM root | **13.44 s** (was 15.23 s); **0 SD wear** fits 5.5/6.5 MB PSRAM tier |
 | `spawn mat-arm mat-riscv` concurrent 10.4 MB | `mat-riscv` ~35.87 s (measured at 62.5 MHz while mat-arm ran); automatic SD spill **8,090 reads / 809 writes, 0 errors** |
 | Flash sector erase | up to **~81 ms** per sector (Board spin/park cost) |
-| Boot self-test `--all` (108 seeded files) | ARM 345 pass / 0 fail; RISC-V 338 pass / 0 fail |
+| Boot self-test `--all` (114 seeded files) | ARM 358 pass / 0 fail; RISC-V 351 pass / 0 fail |
 | Host portability + stream-reloc gate | **42 passed / 0 failed** |
 
 # 10. Why the design is shaped this way
@@ -1392,8 +1392,8 @@ the code/build values:
    descriptors, runtime library windows, decoupled guest tasks),
    85 VMAs, 16 tables/SHM/process spaces, 15 libraries/app, 64 sections,
    64 KB stack cap, 12 MB app store, 48 cached apps, 1 GB swap total.
-10. The system is verified by a 42-test host gate, the `bigcpp` suite and
-    board self-tests (ARM 345 pass / 0 fail, RISC-V 338 pass / 0 fail with `--all`);
+10. The system is verified by a 43-test host gate, the `bigcpp` suite and
+    board self-tests (ARM 358 pass / 0 fail, RISC-V 351 pass / 0 fail with `--all`);
     measured PSRAM DMA is ~71–92 µs per 4 KB page and SD SPI1 ~1.2–2.1 ms,
     which explains why the fast tier is PSRAM and SD is only the cold safety
     net.

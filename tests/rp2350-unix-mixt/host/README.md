@@ -18,7 +18,7 @@ The gate also enforces the project rule that every app and library must remain h
 
 ## How to use it
 
-Use `make -C tests/rp2350-unix-mixt/host` to build the host artifacts and `make -C tests/rp2350-unix-mixt/host test` to run the complete gate (currently 42 passed / 0 failed). Add new portable sources to the Makefile/runner, keep target and host check values identical, and document any board-only exception rather than silently weakening the host build.
+Use `make -C tests/rp2350-unix-mixt/host` to build the host artifacts and `make -C tests/rp2350-unix-mixt/host test` to run the complete gate (currently 43 passed / 0 failed). Add new portable sources to the Makefile/runner, keep target and host check values identical, and document any board-only exception rather than silently weakening the host build.
 Host output lives under `build/host/{bin,lib,obj,run}`; clean it with the normal build-directory cleanup, and remember the host gate is a portability/logic test, not a substitute for the real board `mux.py`/`test-shell.py` suites.
 
 Every C/C++ app and library in this project must build and run on a hosted

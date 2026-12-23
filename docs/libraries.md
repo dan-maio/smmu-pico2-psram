@@ -776,8 +776,8 @@ a hit); the other library test apps run once. Checks count `shp`'s per-slot
 copies (at most one per slot) and
 `shc`'s global fixed-VA entries (one per ISA, fixed VA in the window, and
 a two-address-space test proving private pages and an unchanged flash
-template). The library test apps are 20 (`shx` added for the fixed-VA
-flavor), so `--all` seeds 108 files (60 `.elf` + 48 `.lib`). The self-test
+template). The library test apps are 24 (`shx` for the fixed-VA flavor,
+`alt` for `exec -l`), so `--all` seeds 114 files (62 `.elf` + 52 `.lib`). The self-test
 and `test-shell.py` also spawn two different apps concurrently on the same
 global `shc` entry (`cb-arm.elf` + `shx-arm.elf`, and
 `cb-riscv.elf` + `shx-riscv.elf`), checking both see fresh private state

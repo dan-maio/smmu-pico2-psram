@@ -144,8 +144,8 @@ grep -n 'SEED_NAPPS' build/arm/gen/seed_apps.h build/riscv/gen/seed_apps_rv.h
   `exec shm_cpp_cons-riscv.elf 150` then `kill`; optional huge fixture:
   `make -C tests/rp2350-unix-mixt/huge`, add with `--app` (not `--all`).
 - `--all` current baseline: 20 built-in apps + standalone/library files
-  = 60 `.elf` + 48 `.lib` = 108 seeded (`SEED_NAPPS 108u`); image ends
-  ARM `0x10254d80`, RISC-V `0x10266850`; always update from actual builds after
+  = 62 `.elf` + 52 `.lib` = 114 seeded (`SEED_NAPPS 114u`); image ends
+  ARM `0x1025b4e0`, RISC-V `0x1026d160`; always update from actual builds after
   changes and sweep docs/figures/PDFs.
 - `--app` optional `huge` fixture is built by `make -C
   tests/rp2350-unix-mixt/huge` (8,000 functions / 32,768-word table;

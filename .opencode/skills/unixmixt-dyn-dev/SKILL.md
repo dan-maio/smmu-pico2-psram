@@ -223,8 +223,8 @@ maps and `main.cpp` before updating docs.
 - Source changes alter embedded seed arrays and can move image ends.
   Rebuild both presets; update every current address/count doc figure
   (see `unixmixt-docs-and-tests`).
-- Current `--all` baseline: 20 built-in apps, 60 `.elf` + 48 `.lib` = 108
-  seeded files, 22 library test apps, 48 libraries. Built-in list comes
+- Current `--all` baseline: 20 built-in apps, 62 `.elf` + 52 `.lib` = 114
+  seeded files, 24 library test apps, 52 libraries. Built-in list comes
   from `BUILTIN_APPS` in `cmake/guest-apps.cmake`; `--all` also builds
   standalone examples and `libs/`. Verify counts if adding/removing any.
 - `EXTRA_APPS`/seeded file max from `seed-apps.py --max` is now the app

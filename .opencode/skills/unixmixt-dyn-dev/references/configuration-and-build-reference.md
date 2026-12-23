@@ -111,16 +111,16 @@ editing the JSON triggers reconfigure. Missing/non-numeric values fail.
   - ARM root: RAM ends `0x2007C000`; `.bss` ends `0x20071180`; µOS++
     heap `.heap` `0x20071180` +`0x8000` (32 KB) to `0x20079180`, boot stack
     `0x20079180` +`0x2000` to `0x2007B180`; `rv_sup` 8 KB at `0x2007C000`;
-    mailbox `0x2007F000`; stack top `0x20080000`; 108-file `--all` image
-    `__flash_image_end = 0x10254d80`; `.rv_sup_xip` at `0x103F0000`.
+    mailbox `0x2007F000`; stack top `0x20080000`; 114-file `--all` image
+    `__flash_image_end = 0x1025b4e0`; `.rv_sup_xip` at `0x103F0000`.
   - RISC-V root: RAM ends `0x2007A000`; `arm_sup` 20 KB at
     `0x2007A000`; 12 KB OS main-thread stack from the heap; µOS++ heap
     from `0x2006CD30` to limit `0x2007A000` (53,968 B);
-    `__flash_image_end = 0x10266850`.
-  - Seeded files `--all`: `SEED_NAPPS = 108` = 60 `.elf` (20 built-in +
-    18 standalone examples + 22 library test apps) + 48 `.lib` (24 per
-    ISA). Boot self-test `--all`: ARM 345 pass / 0 fail; RISC-V 338 pass / 0 fail. Always record
-    actual board output. Host gate `tests/rp2350-unix-mixt/host` 42/42.
+    `__flash_image_end = 0x1026d160`.
+  - Seeded files `--all`: `SEED_NAPPS = 114` = 62 `.elf` (20 built-in +
+    18 standalone examples + 24 library test apps) + 52 `.lib` (26 per
+    ISA). Boot self-test `--all`: ARM 358 pass / 0 fail; RISC-V 351 pass / 0 fail. Always record
+    actual board output. Host gate `tests/rp2350-unix-mixt/host` 43/43.
     Optional `huge` fixture is built separately and added with `--app`,
     not in `--all`.
 
@@ -284,8 +284,8 @@ less.
   - Test apps: 11 per ISA (22 total): `myl-fmif-myl1-myl2`, `pc-prov-cons`,
     `cyc-fmif-c1-c2-cpp3`, `eh-cppeh-ehx`, `sh-cppsh`, `sa`, `sb`, `cb`,
     `shx`, `nl`, `t6g`.
-- Total `--all`: **60 `.elf` + 48 `.lib` = 108 seeded files**
-  (`SEED_NAPPS 108u` in generated headers), matching README.
+- Total `--all`: **62 `.elf` + 52 `.lib` = 114 seeded files**
+  (`SEED_NAPPS 114u` in generated headers), matching README.
 - `--all` standalone/library files are built by Makefiles only; CMake
   embeds them via `EXTRA_APPS` as data arrays, not CMake source targets.
 - `README.md` sections 6.4/7.7/8 are the primary current counts/tree

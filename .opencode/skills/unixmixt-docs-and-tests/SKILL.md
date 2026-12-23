@@ -67,10 +67,10 @@ headers, `main.cpp`) before copying them.
    - app/library lists from `tests/rp2350-unix-mixt/libs/Makefile`,
      `cmake/guest-apps.cmake`, `shell.sh --all` list and README §7.7.
 3. Current baseline (verified 22 Dec 2026):
-   - 20 built-in apps; 18 standalone examples; 22 library test apps;
-     48 libraries (24 per ISA, 3 of them `bigcpp`'s); `--all` seeds
-     **60 `.elf` + 48 `.lib` = 108 files** (`SEED_NAPPS 108u`).
-   - `--all` image ends: ARM `0x10254d80`; RISC-V `0x10266850` (rebuild and
+   - 20 built-in apps; 18 standalone examples; 24 library test apps;
+     52 libraries (26 per ISA, 3 of them `bigcpp`'s); `--all` seeds
+     **62 `.elf` + 52 `.lib` = 114 files** (`SEED_NAPPS 114u`).
+   - `--all` image ends: ARM `0x1025b4e0`; RISC-V `0x1026d160` (rebuild and
      read maps after changes). `rv_sup_xip` at `0x103F0000` size `0x8448`.
    - SRAM arena ARM 388 KB (97 frames) / RV 344 KB (86), floor 64 KB (16),
      max pool 324/280 KB; dynamic process admission up to
@@ -83,7 +83,7 @@ headers, `main.cpp`) before copying them.
    - ARM `.bss` ends `0x20071180`, heap `0x20071180`–`0x20079180`, boot
      stack 8 KB to `0x2007b180`; RISC-V heap `0x2006cd30`–`0x2007a000`
      = 53,968 B.
-   - Board boot self-test with `--all`: ARM 345 pass / 0 fail; RISC-V 338 pass / 0 fail.
+   - Board boot self-test with `--all`: ARM 358 pass / 0 fail; RISC-V 351 pass / 0 fail.
      Always record actual board output.
    - Host gate currently 42 checks (includes `huge` and `bigcpp`). Run and
      report actual summary lines.

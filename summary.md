@@ -51,9 +51,9 @@ undefined symbols.
 | PSRAM layout | L2 tables 512 KB; app area 512 KB; library-window pool 512 KB (8 × 64 KB runtime bitmap); ARM heap area 1 MB; then swap: **5.5 / 6.5 MB** nominal (top 32 KiB bitmap, 1,400 / 1,656 usable slots) |
 | Code | runs only from flash (XIP): one copy per running app in the app store, linked from the SD card at `exec` with only the libraries it needs |
 | Flash app store | 12 MB at `0x10400000`–`0x10FFFFFF` |
-| Seeded files (`--all`) | 108 files: 60 `.elf` + 48 `.lib` (24 libraries per ISA) |
-| ARM kernel image end | `0x10254d80` (108 seeded files) |
-| RISC-V kernel image end | `0x10266850` (108 seeded files) |
+| Seeded files (`--all`) | 114 files: 62 `.elf` + 52 `.lib` (26 libraries per ISA) |
+| ARM kernel image end | `0x1025b4e0` (114 seeded files) |
+| RISC-V kernel image end | `0x1026d160` (114 seeded files) |
 | `rv_sup` | 5,796 B SRAM at `0x2007C000`; 33,864 B `rv_sup_xip` at `0x103F0000` |
 | `arm_sup` | 19,144 B SRAM at `0x2007A000` (20 KB slot) |
 | Host portability gate | 42 passed, 0 failed (includes the `huge` fixture) |
@@ -442,7 +442,8 @@ slots per copy, slot 0 a superblock, 255 usable entries; per-sector CRC32;
 
 ![exec and shared-library flow](docs/figures/shlib-flow.svg){width=100%}
 
-1. **`exec APP.ELF [args]`** (shell command or `spawn`): choose a free
+1. **`exec [-l LIB]... APP.ELF [args]`** (shell command or `spawn`; `-l`:
+   the library files searched first, `docs/libraries.md`): choose a free
    process slot (OS-decided admission up to `MAX_PROC_SLOTS = 16`,
    `max_procs` optional cap default 0); open the `.elf` as a FAT stream source
    (no whole-file RAM copy on the cache path); read `.unix_needs`
@@ -546,7 +547,7 @@ app area 512 KB at `0x11080000`, library windows 512 KB at `0x11100000`
 # Attach tests to an already-running board without reflashing
 ./shell.sh --test
 
-# Flash/run with all apps, standalone examples and libs seeded (108 files)
+# Flash/run with all apps, standalone examples and libs seeded (114 files)
 ./shell.sh --root arm --all
 ./shell.sh --root riscv --all
 
@@ -616,8 +617,8 @@ The next `exec` prints the fixed-VA link line and creates a new global
   0 failed; also clean under ASan/UBSan); host stream test compares the
   streamed loader byte-for-byte with the RAM split loader on ARM/RISC-V,
   ARM exidx, data and `huge` fixtures.
-- Board (Waveshare RP2350-PiZero, `--all`, 108 seeded files): ARM root
-  345 pass / 0 fail; RISC-V root 338 pass / 0 fail. `bigcpp` runs native and as a guest on both
+- Board (Waveshare RP2350-PiZero, `--all`, 114 seeded files): ARM root
+  358 pass / 0 fail; RISC-V root 351 pass / 0 fail. `bigcpp` runs native and as a guest on both
   roots, cold and cached (`docs/big_code_and_data.md`).
 - Dynamic process admission: the `--all` self-test spawns 12 concurrent
   `case` apps on both roots (6 native + 6 guests) with `max_procs = 0`;
