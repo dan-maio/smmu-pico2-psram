@@ -145,7 +145,7 @@ grep -n 'SEED_NAPPS' build/arm/gen/seed_apps.h build/riscv/gen/seed_apps_rv.h
   `make -C tests/rp2350-unix-mixt/huge`, add with `--app` (not `--all`).
 - `--all` current baseline: 20 built-in apps + standalone/library files
   = 62 `.elf` + 52 `.lib` = 114 seeded (`SEED_NAPPS 114u`); image ends
-  ARM `0x1025b490`, RISC-V `0x1026d0d0`; always update from actual builds after
+  ARM `0x1025b480`, RISC-V `0x1026d0b0`; always update from actual builds after
   changes and sweep docs/figures/PDFs.
 - `--app` optional `huge` fixture is built by `make -C
   tests/rp2350-unix-mixt/huge` (8,000 functions / 32,768-word table;

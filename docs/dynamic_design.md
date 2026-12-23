@@ -188,7 +188,7 @@ windows, heaps that grow, and the swap tier.
 ## 5.3 No fixed number of processes
 
 - `s_procs[kMaxProcs]` becomes entries allocated from the SRAM manager
-  (912 B each on ARM / 864 B on RISC-V today; it was 3,240 B before §5.5 moved the VRAM tables to PSRAM), found by pid in a small
+  (896 B each on ARM / 848 B on RISC-V today; it was 3,240 B before §5.5 moved the VRAM tables to PSRAM), found by pid in a small
   table that grows.
 - The other caps follow:
   - **address spaces** (`TLB_MAX_SPACES` 16): the ASID is a software tag
@@ -251,8 +251,8 @@ process and their binds (the guests' mailbox and the TLB port's table, now
 sized from `MAX_PROC_SLOTS` = 64 and checked on bind), libraries in one app's group
 (`LIB_HDR_MAX` = `scl::reloc`'s `MAX_SET`, the guests' library header),
 heap regions (the guest runtimes' `RT_HEAP_RGNS`), the command line
-(`unix_args_t`, the app ABI). A process-table entry is 912 B now on ARM
-(864 B on RISC-V): the `-share` copy's `.unix_share` reference array
+(`unix_args_t`, the app ABI). A process-table entry is 896 B now on ARM
+(848 B on RISC-V): the `-share` copy's `.unix_share` reference array
 (`shares[LIB_HDR_MAX]`) took it from 964/916 to 900/852 B.*
 
 ## 5.5 The TLB space on demand
@@ -271,7 +271,7 @@ path). Its VMA table is another, taken at its first mapping: up to 85
 VMAs instead of 32 (`TLB_MAX_VMAS` = what fits in one table), scanned only
 up to the highest one in use (`vma_hw`). `tlb_space_destroy` gives all of
 them back (and any L2 table left without a counted entry). A space costs
-16 B of SRAM, not 2.3 KB: a process-table entry is 912 B on ARM / 864 B on
+16 B of SRAM, not 2.3 KB: a process-table entry is 896 B on ARM / 848 B on
 RISC-V (it was 3,088 B on ARM / 3,040 B on RISC-V before the reductions;
 the `.unix_share` reference array is included), and the kernel's own space
 in `tlb_g` shrank too. A page walk now reads its L1 entry from PSRAM (cached,

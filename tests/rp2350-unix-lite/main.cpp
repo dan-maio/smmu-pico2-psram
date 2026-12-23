@@ -436,8 +436,7 @@ struct proc_slot_t
   uint8_t        guest_task; /* allocated mailbox task index (decoupled from slot), or 0xFF */
   uint32_t       code_len;
   uint32_t       entry_off;   /* app_entry, from code_base */
-  uint32_t       code_base;   /* where the app's code is: the PSRAM app area, or its pool block */
-  uint8_t*       code_blk;    /* its block in the PSRAM app area (freed at exit), or null */
+  uint32_t       code_base;   /* where the app's code is: its flash copy */
   /* A code-cache hit: the code runs from flash; its globals (and its
    * libraries') are in this fixed PSRAM app-area block, reserved for the
    * cache entry. */
@@ -474,7 +473,7 @@ struct proc_slot_t
   uint32_t       init_count;
   uint32_t       fini_base;   /* .fini_array */
   uint32_t       fini_count;
-  /* Its libraries (.lib): their code follows the app's in code_blk;
+  /* Its libraries (.lib): their code is in flash (units of the store);
    * their globals and their header (lib_hdr_t) are in the slot's PSRAM
    * library window (lib_hdr_of()). */
   uint32_t       lib_code_base; /* run address of their code, or 0 */
@@ -4705,14 +4704,6 @@ struct app_link_out_t
   } rt[kMaxLibs];
 };
 
-/* Load the .ELF app `file` (flen bytes) into [place, place + place_sz) of
- * its pool block, or, when `code_blk` is given (code_sz bytes in the PSRAM
- * app area), its code there (with the libraries that import from it, of
- * `libs`) and its globals at `place`. The heap is from what was placed to
- * `heap_hi`. Fills the slot's ELF fields, and appends its libraries'
- * arrays to `hdr`; *entry_off = offset of app_entry from the code.
- * `guest`: an app of the other ISA, run on Core 1 (its supervisor runs
- * the constructors); `sys`: the table libunix's __unix_sys gets. */
 /* -------------------------------------------------------------------------
  * The code cache (steps 4 and 5). A cache miss links the app for its
  * flash address (code) and a fixed PSRAM globals block (data), writes it
@@ -5983,7 +5974,6 @@ cache_setup (unsigned slot, const flash_dir_ent& e, const flash_obj_hdr& h, uint
   p->globals_blk   = data_blk;
   p->globals_len   = h.data_bytes_mem;
   p->code_base     = kAppStoreBase + e.extent + h.code_off;
-  p->code_blk      = nullptr;
   p->lib_code_base = 0u;
   p->entry_off     = h.entry_off;
   p->code_len      = h.file_size;
@@ -6464,7 +6454,7 @@ static void
 elf_release (proc_slot_t* p)
 {
   s_free_pid = static_cast<uint16_t> (p->pid);
-  if (p->is_elf || p->code_blk)
+  if (p->is_elf)
     dl_exidx_unregister (p->code_base);
   if (p->lib_code_base != 0u)
     dl_exidx_unregister (p->lib_code_base);
@@ -6475,8 +6465,6 @@ elf_release (proc_slot_t* p)
   p->lib_code_base = 0u;
   p->nlibs         = 0u;
   p->lib_hdr       = nullptr;
-  blk_free (s_area, p->code_blk);
-  p->code_blk = nullptr;
   /* A cached app's globals block is its entry's: it stays reserved. */
   p->globals_blk  = nullptr;
   p->globals_len  = 0u;
@@ -7808,7 +7796,6 @@ proc_spawn_inner (unsigned slot, const char* filename, int nargs, char* const* a
   share_unref_all (p);
   p->nshares = 0u;
 
-  p->code_blk      = nullptr;
   p->lib_code_base = 0u;
   p->nux           = 0u;
   p->nlibs         = 0u;

@@ -39,7 +39,7 @@ itself (no probe needed), and Section 12 the questions that were open.
 | Fact | Where |
 |---|---|
 | Both roots run the kernel from flash (XIP): `main` and `proc_spawn` are at `0x1000xxxx`; hot `libtlb_smmu` code, `.psram_ram` and the SRAM flash writer are copied to SRAM. (Earlier revisions said the ARM root runs from SRAM: only true of that hot code.) | `unix.ld`, `unix_rv.ld`; `nm` of both builds |
-| The kernel image takes about 2.36 MB of flash on the ARM root (`0x10000000`–`0x1025b490` for the 114-file `--all` image of 22 December 2026, 62 apps + 52 libraries and the µOS++ export table; 2.40 MB on the RISC-V root, ending at `0x1026d0d0`). OpenOCD's `program` erases only the sectors it writes, so flash above the image survives a reflash. | `objdump -h`; `shell.sh` (`program $ELF verify`) |
+| The kernel image takes about 2.36 MB of flash on the ARM root (`0x10000000`–`0x1025b480` for the 114-file `--all` image of 22 December 2026, 62 apps + 52 libraries and the µOS++ export table; 2.40 MB on the RISC-V root, ending at `0x1026d0b0`). OpenOCD's `program` erases only the sectors it writes, so flash above the image survives a reflash. | `objdump -h`; `shell.sh` (`program $ELF verify`) |
 | PSRAM (8 MB, QMI chip select 1) is mapped at `0x11000000` (cached) and `0x15000000` (uncached). Used today: 0–512 KB the L2 page tables (cached alias), 1–1.5 MB the library data windows (`docs/libraries.md`), on the ARM root 1.5–2.5 MB the apps' heap area, then the swap tier to 8 MB (nominal 5.5 MiB on ARM / 6.5 MiB on RISC-V; 1,400 / 1,656 usable 4 KB slots after the top 32 KiB bitmap, uncached alias, DMA; it was 1–8 MB, 7 MB, before the libraries). 512 KB–1 MB is the app area, which `sdbench` borrows a 64 KB block of. | `tlb_smmu/src/ports/rp2350_uos_smp.cpp`, `cmake/os-config.cmake` |
 | Apps run privileged (ARM: MPU with `PRIVDEFENA`; RISC-V: M-mode, PMP entry 1 is RWX for all memory). Code may run from PSRAM or flash without protection changes. | `tlb_mpu.c`, `tlb_pmp_rv.c` |
 | VRAM (`0x60000000`) is emulated: every load / store traps (about 2 µs). It can hold data but never code. | `tlb_emulate.c`, `tlb_emulate_rv.c` |
@@ -178,7 +178,7 @@ RAM loader. Measured times: `docs/big_code_and_data.md`.
   only: name, pid, threads, address space, input ring, C++ state; about
   0.6 KB per entry) and a **process pool**: one SRAM area of `POOL_KB`
   (CMake option; 184 KB on both roots to start with, the same SRAM as
-  today). *As implemented: 912 B per entry on ARM, 864 B on RISC-V (the
+  today). *As implemented: 896 B per entry on ARM, 848 B on RISC-V (the
   thread objects and the TLB space are most of it), and `os_config.json` keys
   `sram_pool_kb_arm` 260 / `sram_pool_kb_riscv` 216, in the shared `s_sram`
   arena (Section 9 and `dynamic_design.md` §10.5).*
@@ -464,7 +464,7 @@ the board, and committed on its own.
   `MAX_PROC_SLOTS × (2 + uos_threads_per_proc)` = 64 (configure refuses
   more than 64).
 - `main.cpp`: the process table entry is bookkeeping only (2,980 B on
-  ARM, 2,932 B on RISC-V at step 2; 912 / 864 B now; the threads'
+  ARM, 2,932 B on RISC-V at step 2; 896 / 848 B now; the threads'
   `os::rtos::thread` objects, the
   TLB space and the input ring are most of it). One allocator serves the
   PSRAM app area and the SRAM pool (`blk_area_t`: first fit, a sorted

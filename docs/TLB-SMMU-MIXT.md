@@ -140,10 +140,9 @@ then the irq and boot stacks (16 KB), and the rest is the
 flash on both. The apps' memory is the SRAM pool inside `.bss`: one arena with the TLB
 frames (`s_sram`, 388 KB on ARM, 344 KB on RISC-V), of which the pool may
 take all but the TLB's 64 KB floor; per process a globals + heap block and
-a main-stack block (one block with its code without PSRAM) and the
-second-thread stacks; the process
-table adds 6 entries of 912 B each on ARM (5,472 B) or 864 B on RISC-V
-(5,184 B) (`docs/cpp_apps_design.md` §8).
+a main-stack block and the second-thread stacks; each live process also
+takes its descriptor from the pool (896 B on ARM, 848 B on RISC-V;
+`s_procs` is 16 pointers).
 
 # 4. One Source File, Two Builds: What Actually Differs
 

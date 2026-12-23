@@ -730,7 +730,7 @@ On a hit, no relocation or linking happens:
    template, maps the `0x6F000000` page `ANON`, and patches `__unix_sys`
    with `tlb_write`.
 
-The code says `from_flash = true`, `code_blk = nullptr`; instruction
+The code says `from_flash = true`; instruction
 fetches now go through the RP2350 XIP cache from Flash.
 
 ## 4.4 Cache miss — `cache_build` links for Flash and writes the store
@@ -1127,8 +1127,7 @@ unpinned) which:
     object;
   - destroys the TLB address space (`tlb_space_destroy` → unmap pages, free
     swap slots, flush its ASID, mark space free);
-  - `elf_release(p)`: unregister unwind tables, free PSRAM `code_blk` if
-    code was loaded there (cached Flash code has no block), free heap-growth
+  - `elf_release(p)`: unregister unwind tables, free heap-growth
     regions and the SRAM pool block (`p->blk`), free `tstack`;
   - marks the slot inactive.
   - A cached app's PSRAM globals block is **not** freed by `elf_release`;
