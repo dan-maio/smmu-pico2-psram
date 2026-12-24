@@ -4,7 +4,7 @@
 
 This tree (`cortex-m33-pico2`, branch `code-in-flash`: code and
 libraries only in flash, big data in VMEM) does **not** have the old
-`app_lib`/`lib_*_fiytures`/`math_lib` CMake rules. Current split:
+`app_lib`/`lib_*_fixtures`/`math_lib` CMake rules. Current split:
 
 | Category | Built by | Output / use |
 |---|---|---|

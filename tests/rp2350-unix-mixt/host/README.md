@@ -14,7 +14,7 @@ The host shim is deliberately thin: VRAM becomes ordinary mmap memory, named SHM
 ## Why it exists
 
 Running portable fixtures on Linux catches compile errors, ABI mismatches, library-linking logic and algorithmic regressions in seconds, before spending minutes flashing and driving UART scripts on a board.
-The gate also enforces the project rule that every app and library must remain host-buildable: UnixLite-only headers/macros are guarded with `#ifndef __linux__`, and target-only features either have a documented shim or remain board-only fixtures such as `paged/`.
+The gate also enforces the project rule that every app and library must remain host-buildable: UnixLite-only headers/macros are guarded with `#ifndef __linux__`, and target-only features either have a documented shim or remain board-only fixtures.
 
 ## How to use it
 

@@ -177,7 +177,7 @@ RAM loader. Measured times: `docs/big_code_and_data.md`.
 - `s_procs[4]` (192,128 B on ARM) splits into a **process table** (bookkeeping
   only: name, pid, threads, address space, input ring, C++ state; about
   0.6 KB per entry) and a **process pool**: one SRAM area of `POOL_KB`
-  (CMake option; 184 KB on both roots to start with, the same SRAM as
+  (planned as a CMake option; 184 KB on both roots to start with, the same SRAM as
   today). *As implemented: 896 B per entry on ARM, 848 B on RISC-V (the
   thread objects and the TLB space are most of it), and `os_config.json` keys
   `sram_pool_kb_arm` 260 / `sram_pool_kb_riscv` 216, in the shared `s_sram`
@@ -198,7 +198,10 @@ RAM loader. Measured times: `docs/big_code_and_data.md`.
 - `kMaxProcs` rises from 4 to **8**: the 8 terminal channels and the 16
   address spaces already allow it; `guest_max_tasks` rises to 8 (the task
   slots grow from 320 B to 640 B: the mailbox becomes 712 B of its 1 KB);
-  `spawn` takes up to 8 names. *As implemented: 6 (Section 9).*
+  `spawn` takes up to 8 names. *As implemented first: 6 (Section 9).
+  Now there is no fixed count: the OS admits processes at run time
+  (`max_procs` 0) up to `MAX_PROC_SLOTS` = 16 (`kMaxProcSlots`), and
+  `guest_max_tasks` is 6.*
 
 ## 5.2 How an app says what it needs
 
@@ -241,8 +244,11 @@ One function group in SRAM (`.text.ramfunc`, with `.data.ramfunc.d` state), used
 1. Take the loader lock and the swap lock (no DMA to PSRAM in flight, no
    page fault being served).
 2. **Park Core 1** in an SRAM loop with its interrupts off:
-   - Core 1 running µOS++ (native): an inter-core FIFO message makes it
-     enter `park_in_sram()` and acknowledge;
+   - Core 1 running µOS++ (native): a flag (`g_flash_park_req`, then
+     `sev`) makes its idle thread, which runs from SRAM, spin in
+     `flash_park_poll()` with interrupts masked and acknowledge
+     (`g_flash_park_ack`; `tlb_uos_core1_park_request` / `_acked` /
+     `_release`, called by `flash_park_core1` in `main.cpp`);
    - Core 1 a guest (`rv_sup` / `arm_sup`, both in SRAM): the existing
      `sup_halt_req` / `sup_halted` handshake parks it; the guest's code in
      flash or PSRAM is not touched while it waits.

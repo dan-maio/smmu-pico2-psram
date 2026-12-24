@@ -1717,9 +1717,9 @@ on every writable-data access, not a lack of page-table functionality.
 
 ## 8.8 Implemented in this tree
 
-The technique above is implemented in this copy
-(`micro-os-tlb-smmu-code-reloc-dyn/`, branch
-`micro-os-tlb-smmu-code-reloc-dyn`) on top of the dyn branch:
+The technique above is implemented in this repo (`cortex-m33-pico2`;
+first on branch `micro-os-tlb-smmu-code-reloc-dyn`, kept on
+`code-in-flash`) on top of the dyn branch:
 
 - **SMMU fixed-VA window:** `tlb_smmu/include/tlb_smmu/posix.h` defines
   `TLB_LIB_FIXED_BASE = 0x6F000000`, `TLB_LIB_FIXED_SIZE = 15 MB`,

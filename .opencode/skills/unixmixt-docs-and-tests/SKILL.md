@@ -30,6 +30,7 @@ via `docs/build-pdf.sh`):
 | `docs/libraries.md` | `.lib` build/rules, shared units, flash store, newlib, PSRAM, fixtures/tests |
 | `docs/dynamic_design.md` | Dynamic SRAM/PSRAM/count analysis; paragraphs marked *Implemented/implemented* reflect current code (including dynamic process admission §5.3, descriptors/windows/guest tasks); §10.5 has latest implemented sizes/learning/arena/guest growth |
 | `PIC.md` | Shared-library PIC/GOT/PLT/`scl::static` analysis and ARM/RISC-V two-version strategies |
+| `scl-static.md` | `scl::static`/`scl::xip-static` instead of `scl::reloc` for apps and libraries in flash; GOT-in-`scl::reloc` alternative |
 | `docs/big_code_and_data.md` | Code only in flash (linked from the SD card at `exec`), big data in VMEM; the `bigcpp` test and benchmarks |
 | `example.md`, `execution_steps.md` | Worked examples, memory/address explanations, build/flash/setup steps |
 | `tests/rp2350-unix-mixt/host/README.md` | Host portability gate and shim rules |

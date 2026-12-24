@@ -26,6 +26,7 @@ planning paragraphs:
 | PSRAM app area, flash writer, code cache, data files, store, libraries, µOS++ API | `docs/psram_flash_apps_design.md` (read *as implemented* notes in §9; intro is historical) |
 | Dynamic memory/counts analysis and what is actually implemented | `docs/dynamic_design.md` (only `*Implemented...*` paragraphs apply; most of §5 is still design) |
 | Shared-code/PIC feasibility and two-version strategy | `PIC.md` |
+| SCL::static vs SCL::reloc for the exec path | `scl-static.md` |
 | Code in flash, data in VMEM; `bigcpp` benchmarks | `docs/big_code_and_data.md` |
 | Full OS shell, SMMU, guest switch, OpenOCD, app-writing handbook | `docs/TLB-SMMU-MIXT.md` |
 | High-level overview/memory/performance/counts | `docs/ABSTRACT.md`, `docs/ABSTRACT_explained.md`, `example.md`, `execution_steps.md` |

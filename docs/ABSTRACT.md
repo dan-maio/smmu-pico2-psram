@@ -375,8 +375,8 @@ openocd \
      cores to Hazard3 and drops the Arm DAP, so OpenOCD exits with status 1
      even though flashing succeeded; `shell.sh` checks for `Verified OK` in
      OpenOCD's log.
-3. **Automated semihosting run & live SWD inspection:** `run.sh` of the wider tree (`mmu/tlb_smmu/tests/rp2350-unix-lite/run.sh`)
-   (in the original `mmu/tlb_smmu/tests/` tree, not in this folder) replaces `-c "reset run"` with `-c "reset init" -c "targets rp2350.cm0"
+3. **Automated semihosting run & live SWD inspection:** `run.sh` of the old `mmu` tree (its working folder was removed on 23 December 2026; its history is in `~/Downloads/GIT/cortex-m33-mmu.git`) (`mmu/tlb_smmu/tests/rp2350-unix-lite/run.sh`;
+   not in this folder) replaces `-c "reset run"` with `-c "reset init" -c "targets rp2350.cm0"
    -c "arm semihosting enable" -c "resume"` for `INTERACTIVE_SHELL=OFF` ARM tests.
    Live status can also be read non-intrusively via `mdw` on `ARCHSEL_STATUS`
    (`0x4012015C`) or `UART0` registers (`0x40070018..30`).
@@ -709,6 +709,10 @@ optimized step by step:
   sets bigger than the PSRAM tier.
 
 # 8. Further Reading in `docs/`
+
+`mmu/...` paths name files of the old `mmu` tree. Its working folder was removed on
+23 December 2026; its history is in `~/Downloads/GIT/cortex-m33-mmu.git` (branch
+`micro-os-tlb-smmu-code-reloc-dyn`: `docs/`, `bench/`, `smmu/`, `tlb_smmu/tests/`).
 
 | Document | Focus |
 |---|---|

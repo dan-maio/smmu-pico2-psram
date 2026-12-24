@@ -37,7 +37,7 @@ RP2350 has no hardware MMU; virtual memory is created by trapping accesses with 
 
 Include the narrowest header you need from kernel/port/backend code. Add new
 public entry points here with clear documentation of locking, ownership and
-error returns; put private helpers in `../src/tlb_internal.h`. When changing
+error returns; put private helpers in `../../src/tlb_internal.h`. When changing
 ABIs or struct layouts, update host tests and board integration together. Prefer the narrowest header in callers, document locking/ownership/error behavior for new entry points, and update host tests and kernel/port implementations in lockstep with interface changes.
 
 Configure through `os_config.json`/CMake, then run the host portability gate and both-root board tests for real integration. Check `free`, frame-check counters and `flash check` output when touching paging or swap, and keep architecture docs/maps synchronized.

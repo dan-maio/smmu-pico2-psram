@@ -10,7 +10,7 @@ date: "21 December 2026"
 ## What this folder contains
 
 The top level holds library test applications built against the fixture
-libraries: `sa.cpp` (C++ shared libs), `sb.cpp` (C++ + C libs), `sh.cpp`
+libraries: `sa.cpp` (C++ shared libs), `sb.cpp` (C++ + C libs), `sh.c`
 (shared C library), `shx.c` (fixed-VA `.unix_share` shared data), `cb.c`
 (library callback into app), `nl.c` (newlib app), `pc.c` (lib chain),
 `myl.c` (constructor/interface chain), `cyc.c`, `eh.c`, plus `check.h` and

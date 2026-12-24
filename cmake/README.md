@@ -42,9 +42,8 @@ Keeping generation and validation in scripts avoids duplicating constants and fl
 
 ## How to use it
 
-Configure through a preset (`cmake --preset arm`, `riscv`, `weact-arm`,
-`weact-riscv`) or through `./shell.sh`. Edit `os_config.json` /
-`os_config-weact-rp2350.json` for resource changes rather than editing
+Configure through a preset (`cmake --preset arm` or `riscv`) or through
+`./shell.sh`. Edit `os_config.json` for resource changes rather than editing
 generated files under `build/`. Re-run configure after changing a JSON or
 CMake module; build outputs and generated headers are disposable under
 `build/`. When changing a key, edit the JSON and the matching validation in `os-config.cmake`, regenerate `build/*/gen/os_config.h`, and rebuild all affected presets before running the host and board gates.

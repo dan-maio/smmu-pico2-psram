@@ -632,6 +632,7 @@ The next `exec` prints the fixed-VA link line and creates a new global
 | `tests/rp2350-unix-mixt/libs/shared/shc.c`, `libs/libcppsh/src/widget.cpp`, `libs/shx.c` | `.unix_share` test libraries and fixed-VA test app |
 | `docs/libraries.md` | shared-library build rules, fixed-VA flavor, store/cache behavior, fixtures |
 | `PIC.md` | PIC/GOT/SCL analysis and §8.8 implementation notes for fixed-VA shared libraries |
+| `scl-static.md` | `scl::static` / `scl::xip-static` instead of `scl::reloc` for the whole exec path (apps and libraries in flash); recommends a GOT inside `scl::reloc` as the cheaper route |
 | `docs/figures/app-load-link-run-workflow.svg` | one-exec load/link/run workflow diagram |
 | `tests/rp2350-unix-mixt/bigcpp/`, `docs/big_code_and_data.md` | C++ app + 3 shared libraries + 2 MB of VMEM data; the code/data model and benchmarks |
 | `tests/rp2350-unix-mixt/huge/` | large-app fixture (>300 KB code, >500 KB file) for streamed relocation |

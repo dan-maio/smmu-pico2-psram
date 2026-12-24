@@ -20,7 +20,7 @@ date: "22 December 2026"
 
 *Explanation: This names a small Unix-like OS for the RP2350 microcontroller. Because the RP2350 has no hardware MMU, the OS implements virtual memory in software using a software TLB (“Soft-TLB”). “Dual-root” means the same OS can boot with either Arm Cortex-M33 or RISC-V Hazard3 as the main architecture, and “heterogeneous” means it can run apps from the other architecture too.*
 
-*Codebase involved:*
+*Codebase involved* (`mmu/...`: the old `mmu` tree, history in `cortex-m33-mmu.git`; see Section 8):
 
 - `mmu/docs/TLB-SMMU.md`
 - `docs/TLB-SMMU-MIXT.md`
@@ -1114,15 +1114,15 @@ openocd \
 
 *Explanation: If the programmed image boots RISC-V, the debug access port disappears when the cores change ISA, making OpenOCD report an error after the successful verify/run. The script therefore ignores OpenOCD’s exit status and greps the log for the Flash verification success message.*
 
-3. **Automated semihosting run & live SWD inspection:** `run.sh` of the wider tree (`mmu/tlb_smmu/tests/rp2350-unix-lite/run.sh`)
-   (in the original `mmu/tlb_smmu/tests/` tree, not in this folder) replaces `-c "reset run"` with `-c "reset init" -c "targets rp2350.cm0"
+3. **Automated semihosting run & live SWD inspection:** `run.sh` of the old `mmu` tree (its working folder was removed on 23 December 2026; its history is in `~/Downloads/GIT/cortex-m33-mmu.git`) (`mmu/tlb_smmu/tests/rp2350-unix-lite/run.sh`;
+   not in this folder) replaces `-c "reset run"` with `-c "reset init" -c "targets rp2350.cm0"
    -c "arm semihosting enable" -c "resume"` for `INTERACTIVE_SHELL=OFF` ARM tests.
    Live status can also be read non-intrusively via `mdw` on `ARCHSEL_STATUS`
    (`0x4012015C`) or `UART0` registers (`0x40070018..30`).
 
 *Codebase involved:*
 
-- `run.sh` of the wider tree (`mmu/tlb_smmu/tests/rp2350-unix-lite/run.sh`; OpenOCD scripts)
+- `run.sh` of the old `mmu` tree (`mmu/tlb_smmu/tests/rp2350-unix-lite/run.sh`, in `cortex-m33-mmu.git`; OpenOCD scripts)
 - test harness via semihosting
 - `ARCHSEL_STATUS`/UART mentions in docs and platform code
 - test shell `tests/rp2350-unix-mixt/test-shell.py`
@@ -1203,7 +1203,7 @@ folder, and CMake recompiles only what the change affects:
 
 - `INTERACTIVE_SHELL` option in `CMakeLists.txt`
 - `main.cpp` self-test and shell loop
-- `mmu/tlb_smmu/tests/rp2350-unix-lite/run.sh` (wider tree)
+- `mmu/tlb_smmu/tests/rp2350-unix-lite/run.sh` (old `mmu` tree, in `cortex-m33-mmu.git`)
 - `test-shell.py`
 
 *Explanation: In interactive mode the firmware runs its built-in self-test, prints results, then enters the command shell. In non-interactive mode it runs the automated test path and exits/reports via semihosting for regression runs.*
@@ -1846,7 +1846,7 @@ optimized step by step:
 - `mmu/docs/SOFTWARE-MMU.md` (earlier design/benchmarks)
 - `mmu/docs/TLB-SMMU.md`
 - `docs/TLB-SMMU-MIXT.md`
-- benchmark code: `tests/rp2350-unix-lite/main.cpp` `sdbench`/self-test (and `mmu/bench/rp2350-pizero/` in the wider tree)
+- benchmark code: `tests/rp2350-unix-lite/main.cpp` `sdbench`/self-test (and `mmu/bench/rp2350-pizero/` in the old `mmu` tree, in `cortex-m33-mmu.git`)
 
 *Explanation: The table records before/after measurements of concrete changes, showing the performance path from an early prototype to the current design.*
 
@@ -1979,6 +1979,10 @@ optimized step by step:
 
 # 8. Further Reading in `docs/`
 
+`mmu/...` paths name files of the old `mmu` tree. Its working folder was removed on
+23 December 2026; its history is in `~/Downloads/GIT/cortex-m33-mmu.git` (branch
+`micro-os-tlb-smmu-code-reloc-dyn`: `docs/`, `bench/`, `smmu/`, `tlb_smmu/tests/`).
+
 | Document | Focus |
 |-------------------------|---------------------------------------------------------------------------|
 | `mmu/docs/SOFTWARE-MMU.md` | Original Cortex-M33 fault-trap SMMU design, instruction decoder, and single-tier benchmarks |
@@ -1994,7 +1998,7 @@ optimized step by step:
 
 *Codebase involved:*
 
-- `mmu/smmu/` in the wider tree (older library: `src/smmu-core.c`, `smmu-emulate.c`, `smmu-mpu.c`; not part of this project)
+- `mmu/smmu/` in the old `mmu` tree (in `cortex-m33-mmu.git`; older library: `src/smmu-core.c`, `smmu-emulate.c`, `smmu-mpu.c`; not part of this project)
 - `tlb_smmu/src/tlb_emulate.c`
 - `mmu/docs/SOFTWARE-MMU.md`
 
@@ -2132,7 +2136,7 @@ optimized step by step:
 - `tlb_emulate.c`/`tlb_emulate_rv.c`
 - `tlb_mpu.c`/`tlb_pmp_rv.c`
 - `tlb_fault_m33.S`
-- older `smmu/` library
+- older `smmu/` library (old `mmu` tree, in `cortex-m33-mmu.git`)
 
 *Explanation: A normal MMU maps addresses in hardware; here the “SMMU” (software MMU) implements translation, permissions, paging, and caching through trap handlers and data structures in software.*
 
@@ -2173,7 +2177,7 @@ optimized step by step:
 *Codebase involved:*
 
 - `shell.sh` OpenOCD commands (`set RESCUE 1`, `mww` ARCHSEL/PROC1, `program`, `reset run`)
-- `mmu/tlb_smmu/tests/rp2350-unix-lite/run.sh` (wider tree) semihosting flow
+- `mmu/tlb_smmu/tests/rp2350-unix-lite/run.sh` (old `mmu` tree, in `cortex-m33-mmu.git`) semihosting flow
 
 *Explanation: OpenOCD programs/verifies Flash and can inspect the target over SWD. The rescue reset makes the chip halt in boot ROM before firmware can switch architectures, restoring debug access.*
 
@@ -2303,7 +2307,7 @@ optimized step by step:
 *Codebase involved:*
 
 - `shell.sh` OpenOCD pipeline
-- `mmu/tlb_smmu/tests/rp2350-unix-lite/run.sh` (wider tree) semihosting scripts
+- `mmu/tlb_smmu/tests/rp2350-unix-lite/run.sh` (old `mmu` tree, in `cortex-m33-mmu.git`) semihosting scripts
 - docs
 
 *Explanation: SWD is the physical JTAG-like debug link to the RP2350 used to halt, program/verify Flash, enable semihosting, and inspect registers/memory.*

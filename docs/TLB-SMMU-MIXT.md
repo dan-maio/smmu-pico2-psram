@@ -58,7 +58,7 @@ running:
   **125.0 MHz** with 32-bit RP2350 DMA: **56 MB/s wr / 45 MB/s rd**), and
   **1 GB of cold swap on the microSD card** (SPI1 @ 41.66 MHz default, or
   opt-in PIO0 4-bit SDIO @ 41.66 MHz), provided by the software MMU library
-  `libtlb_smmu` (see `mmu/docs/TLB-SMMU.md` in the wider tree);
+  `libtlb_smmu` (see `mmu/docs/TLB-SMMU.md` in the old `mmu` tree, in `cortex-m33-mmu.git`);
 - **1 MB of shared memory** at `0x6FF00000` for talking to other apps, even
   apps of the other ISA;
 - files on the **FAT32** partition of the SD card;
@@ -475,13 +475,16 @@ build the apps into the image, and `main.cpp` writes them at every boot:
 ```sh
 cmake --preset arm -DINTERACTIVE_SHELL=OFF -DAPPS=all -DEXTRA_APPS= \
   && cmake --build --preset arm                       # self-test build, 20 built-in apps
+git clone -q -b micro-os-tlb-smmu-code-reloc-dyn \
+  ~/Downloads/GIT/cortex-m33-mmu.git /tmp/mmu-old     # the old tree, once
 UOS_TESTS=$PWD/build/xpacks/@micro-os-plus/micro-os-plus-iii/tests \
 OPENOCD=$PWD/xpacks/.bin/openocd \
-  ../tlb_smmu/tests/rp2350-unix-lite/run.sh $PWD/build/arm/rp2350-unix-lite.elf
+  /tmp/mmu-old/tlb_smmu/tests/rp2350-unix-lite/run.sh $PWD/build/arm/rp2350-unix-lite.elf
 ```
 
-`run.sh` is not part of this folder. It stays in
-`mmu/tlb_smmu/tests/rp2350-unix-lite/` of the original tree. It takes the ELF
+`run.sh` is not part of this folder. It is in
+`tlb_smmu/tests/rp2350-unix-lite/` of the old `mmu` tree (its working folder was removed on 23 December 2026; its history is in `~/Downloads/GIT/cortex-m33-mmu.git`), so the commands
+above check that tree out first. It takes the ELF
 as its argument; give an absolute path, because the script changes to its own
 folder. Set its two variables for your machine:
 - `UOS_TESTS`: it reads the OpenOCD config
@@ -1259,7 +1262,7 @@ when the first one ends. Native apps do not need it (µOS++ switches them on
 its own), but the same binary is a guest on the other root.
 
 **The system.** Both apps build the same matrix, the one used by the
-300x300 solver of `mmu/tlb_smmu/tests/rp2350-smp-demo` (Stage 6, wider tree), scaled to 1000x1000:
+300x300 solver of `mmu/tlb_smmu/tests/rp2350-smp-demo` (Stage 6, old `mmu` tree, in `cortex-m33-mmu.git`), scaled to 1000x1000:
 
 - off-diagonal value `a(r,c)`: a pseudo-random number in [-5, +5],
   computed from a hash of `r` and `c` (no table needed);
@@ -1422,4 +1425,4 @@ benchmarks: `docs/big_code_and_data.md`.
 | `tlb_smmu/src/backends/backend_tiered.c` | 2-tier swap backend (PSRAM fast tier, nominal 5.5/6.5 MiB = 1,400/1,656 usable 4 KB slots, + 1 GB microSD cold spill) |
 | `tlb_smmu/src/backends/backend_sdcard.cpp`, `backend_sdio_pio.cpp` | microSD backends: `SPI1` (25–41.66 MHz) and native RP2350 `PIO0` 4-bit SDIO (25–41.66 MHz) |
 | µOS++ `src/rtos/os-core.cpp`, `os-thread.cpp`, `include/cmsis-plus/rtos/os-sched.h` (in `build/xpacks/@micro-os-plus/micro-os-plus-iii/`) | `cpu_online()` hot-plug and wake placement, from `patches/micro-os-plus-iii/` |
-| `mmu/docs/TLB-SMMU.md` (wider tree) | the MMU library in depth (§8.6 hetero, §8.7 two roots) |
+| `mmu/docs/TLB-SMMU.md` (old `mmu` tree, in `cortex-m33-mmu.git`) | the MMU library in depth (§8.6 hetero, §8.7 two roots) |

@@ -70,7 +70,7 @@ The 20 built-in apps (`tests/rp2350-unix-lite/apps/`, `apps_rv/`,
 `tests/rp2350-unix-mixt/solver/` and `shm_cpp/`, built by CMake) are `.ELF`
 apps the same way: every app is an `.ELF`.
 
-All commands below run from the project folder `micro-os-tlb-smmu-code-reloc-dyn/`,
+All commands below run from the project folder `cortex-m33-pico2/`,
 unless a step says otherwise.
 
 Code and libraries run only from flash: app and `.lib` files stay on the

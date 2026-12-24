@@ -65,7 +65,7 @@ virtual addresses mapped copy-on-write per process (`shc`, `cppsh` and
 library source file, see `docs/libraries.md`; `PIC.md` section 8.8). All of newlib is one
 library per ISA (`libc-arm.lib`, `libc-riscv.lib`; `docs/libraries.md`).
 It is a self-contained, portable copy of **RP2350-UnixMixt**, the OS of
-`mmu/tlb_smmu/tests/rp2350-unix-mixt` in the original tree. It runs on µOS++ IIIe SMP with
+`mmu/tlb_smmu/tests/rp2350-unix-mixt` in the old `mmu` tree (its working folder was removed on 23 December 2026; its history is in `~/Downloads/GIT/cortex-m33-mmu.git`). It runs on µOS++ IIIe SMP with
 the software MMU library `libtlb_smmu`, and is built with CMake. One set of
 sources gives two firmware images, called *roots*:
 
@@ -997,7 +997,7 @@ tests/rp2350-unix-mixt/     elf-app.mk, arm_sup/, shared/, solver/, shm_cpp/, ca
 shell.sh                    build + flash + terminal / board tests
 README.md, README.pdf       this document
 summary.md, summary.pdf     TLB/SMMU/shared-app/build/run summary
-PIC.md, example.md, execution_steps.md  shared-code analysis and worked examples
+PIC.md, scl-static.md, example.md, execution_steps.md  shared-code analysis (PIC, SCL::static vs SCL::reloc) and worked examples
 docs/                       ABSTRACT, ABSTRACT_explained, TLB-SMMU-MIXT, new_app,
                             cpp_apps_design, elf_combinations, psram_flash_apps_design,
                             libraries, dynamic_design, figures/
