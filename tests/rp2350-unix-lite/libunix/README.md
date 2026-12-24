@@ -17,7 +17,7 @@ date: "21 December 2026"
   apps so they do not need the full newlib library.
 - `unix.h` — the user-facing C API and the `UNIX_APP_NEEDS(...)` macro that
   emits the `.unix_needs` record (ABI v2).
-- `Makefile` — standalone build of the runtime objects for fixtures. The runtime supplies startup, syscall wrappers, minimal formatting/string routines and the public `unix.h` API; the macro-generated `.unix_needs` record tells the OS the app's resource and paging requirements.
+- `Makefile` — standalone build of the runtime objects for fixtures. The runtime supplies startup, syscall wrappers, minimal formatting/string routines and the public `unix.h` API; the macro-generated `.unix_needs` record tells the OS the app's stack, heap and thread-stack sizes.
 
 The current implementation files in this folder are `Makefile`, `crt0.c`, `stdio.c`, `string.c`, `sys.c`, `unix.h`. The files here form part of the kernel, portable test harness, app runtime, supervisor or board-automation layer and are built by CMake/Makefiles or the host compiler for the selected target/profile. Headers and mailbox/ABI definitions are shared across separately compiled ARM and RISC-V components, while host-only helpers obey the Linux shim rules.
 

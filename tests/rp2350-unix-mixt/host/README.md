@@ -8,7 +8,7 @@ date: "21 December 2026"
 
 ## What this folder contains
 
-This folder is the Linux portability layer for the UnixLite app/runtime sources: `unix_host.h` maps the small libunix syscall API onto ordinary POSIX/pthreads facilities, `run_host_tests.py` builds and drives every portable fixture, and the `Makefile` compiles the same C/C++ sources into host binaries, shared `.so` libraries and test artifacts under `build/host/`.
+This folder is the Linux portability layer for the UnixLite app/runtime sources: `unix_host.h` maps the small libunix syscall API onto ordinary POSIX/pthreads facilities, `run_host_tests.py` runs every portable fixture (after `make` built them), and the `Makefile` compiles the same C/C++ sources into host binaries, shared `.so` libraries and test artifacts under `build/host/`.
 The host shim is deliberately thin: VRAM becomes ordinary mmap memory, named SHM uses `shm_open`, atomics use GCC builtins, and flash data files are read from the current directory, so the algorithm and app-level checks can stay identical without pretending to emulate the RP2350 MMU or supervisors.
 
 ## Why it exists
@@ -48,7 +48,7 @@ finite apps plus signal-terminated long-running apps, two-process SHM tests
 example, its short-timeout reply, and exit on `'x'` sent or received), the 1000x1000 C/C++ solvers (including the
 portable C++ two-thread block solver built for ARM and RISC-V from the same
 source), all library fixtures and every library test app, plus the
-`huge` stream-reloc fixture (current gate: 42 passed, 0 failed).
+`huge` stream-reloc fixture (current gate: 43 passed, 0 failed).
 
 `host/unix_host.h` maps libunix on Linux:
 

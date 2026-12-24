@@ -27,7 +27,7 @@ Isolated app fixtures let loader, runtime, MMU/swap and SMP features be tested w
 ## How to use it
 
 Build with `make -C tests/rp2350-unix-mixt/cppdemo`; on hardware use
-`exec cppdemo-arm.elf` (or the RISC-V variant on the corresponding root) and
+`exec cppdemo-arm.elf` (ARM only: native on the ARM root, a guest on the RISC-V root) and
 check its PASS lines. It is also seeded by `--all` and covered by the boot
 self-test and host portability gate. Build via Makefile/CMake and run `cppdemo-arm.elf` or the matching board variant; update expected output only for intentional C++ runtime changes and run the exception fixture too.
 

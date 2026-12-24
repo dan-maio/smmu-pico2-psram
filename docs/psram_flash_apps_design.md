@@ -39,7 +39,7 @@ itself (no probe needed), and Section 12 the questions that were open.
 | Fact | Where |
 |---|---|
 | Both roots run the kernel from flash (XIP): `main` and `proc_spawn` are at `0x1000xxxx`; hot `libtlb_smmu` code, `.psram_ram` and the SRAM flash writer are copied to SRAM. (Earlier revisions said the ARM root runs from SRAM: only true of that hot code.) | `unix.ld`, `unix_rv.ld`; `nm` of both builds |
-| The kernel image takes about 2.36 MB of flash on the ARM root (`0x10000000`–`0x1025b310` for the 114-file `--all` image of 22 December 2026, 62 apps + 52 libraries and the µOS++ export table; 2.40 MB on the RISC-V root, ending at `0x1026cf80`). OpenOCD's `program` erases only the sectors it writes, so flash above the image survives a reflash. | `objdump -h`; `shell.sh` (`program $ELF verify`) |
+| The kernel image takes about 2.27 MB of flash on the ARM root (`0x10000000`–`0x1024608c` for the 104-file `--all` image of 24 December 2026, 60 apps + 44 libraries and the µOS++ export table; 2.34 MB on the RISC-V root, ending at `0x10257d00`). OpenOCD's `program` erases only the sectors it writes, so flash above the image survives a reflash. | `objdump -h`; `shell.sh` (`program $ELF verify`) |
 | PSRAM (8 MB, QMI chip select 1) is mapped at `0x11000000` (cached) and `0x15000000` (uncached). Used today: 0–512 KB the L2 page tables (cached alias), 1–1.5 MB the library data windows (`docs/libraries.md`), on the ARM root 1.5–2.5 MB the apps' heap area, then the swap tier to 8 MB (nominal 5.5 MiB on ARM / 6.5 MiB on RISC-V; 1,400 / 1,656 usable 4 KB slots after the top 32 KiB bitmap, uncached alias, DMA; it was 1–8 MB, 7 MB, before the libraries). 512 KB–1 MB is the app area, which `sdbench` borrows a 64 KB block of. | `tlb_smmu/src/ports/rp2350_uos_smp.cpp`, `cmake/os-config.cmake` |
 | Apps run privileged (ARM: MPU with `PRIVDEFENA`; RISC-V: M-mode, PMP entry 1 is RWX for all memory). Code may run from PSRAM or flash without protection changes. | `tlb_mpu.c`, `tlb_pmp_rv.c` |
 | VRAM (`0x60000000`) is emulated: every load / store traps (about 2 µs). It can hold data but never code. | `tlb_emulate.c`, `tlb_emulate_rv.c` |
@@ -98,7 +98,7 @@ and use* at the end of this document.
 
 Where each part of an app goes:
 
-| Part | app in the flash cache (normal case) | app loaded (not in flash) |
+| Part | app in the flash cache (normal case) | app loaded (not in flash; removed 22 December 2026) |
 |---|---|---|
 | code (`.text`), constants (`.rodata`), `.ARM.exidx` | flash, in place | PSRAM app area |
 | `.data`, `.bss`, `.init_array` / `.fini_array` | its own fixed block in the PSRAM app area (Section 6.2) | process pool (SRAM) |
@@ -214,9 +214,9 @@ UNIX_APP_NEEDS (.stack = 8192, .heap = 32768, .thread_stack = 4096);
 
 - It defines a small, read-only record `unix_needs_t` in a section of its
   own, `.unix_needs` (the loader reads it from the file, like the symbol
-  table; the compiler marks the section allocated, so its 24 bytes are
+  table; the compiler marks the section allocated, so its 28 bytes are
   also placed, unused). Fields: a magic and version, `stack`, `heap`,
-  `thread_stack`, and flags (0; the earlier `UNIX_CODE_IN_SRAM` was removed: code runs only from flash).
+  `thread_stack`, flags (0; the earlier `UNIX_CODE_IN_SRAM` was removed: code runs only from flash) and a reserved word (version 2).
 - **Defaults** (Section 12): main stack 16 KB (what every app has today),
   heap 8 KB, second-thread stack 4 KB.
 - The loader rounds each value up to 32 bytes and caps it (e.g. 64 KB for a
@@ -387,9 +387,10 @@ stale or not, free space); `flash rm NAME`; `flash clear`.
 
 # 7. Guests
 
-- Native or guest is still chosen by `e_machine`. A guest's code may be in
-  the PSRAM app area or in flash: `code_addr` in its task slot is just an
-  address, and Core 1 fetches through the same XIP cache.
+- Native or guest is still chosen by `e_machine`. A guest's code is in
+  flash, like a native app's (the PSRAM app area held it until the RAM
+  loader was removed): `code_addr` in its task slot is just an address,
+  and Core 1 fetches through the same XIP cache.
 - `arm_sup` and `rv_sup` stay in SRAM: they must keep running while
   `flash_op` parks Core 1.
 - The guest's stack and heap come from the pool, as for native apps.
@@ -562,7 +563,8 @@ RISC-V 150 pass / 0 fail):
     guest's RPC no longer fails when `sup_halt_req` is set: it used to, so a
     pause that came while a guest was in a trapped VRAM access killed it.
     If the guest does not reach its supervisor loop within 500 ms, the
-    write is not done and the app loads the usual way.
+    write is not done (and `exec` refuses the app: there is no RAM loader
+    any more).
   The swap needs no extra lock: a page-in or page-out, its DMA included,
   runs under `tlb_port_lock` with interrupts masked.
 - **The app store** (12 MB at `0x10400000`): besides `FK_APP`,
@@ -661,8 +663,8 @@ RISC-V 150 pass / 0 fail):
   is refused. Each running instance of an app takes its own copy.
 - The first `exec` of a new or changed app is slower (the flash write);
   after a kernel rebuild every cached app is written again once.
-- Writing flash freezes the board for up to about 45 ms per sector (more for
-  a slow erase); typed input during a cache fill can be lost.
+- Writing flash freezes the board for up to about 81 ms per sector (measured,
+  Section 2.1); typed input during a cache fill can be lost.
 - Code in flash is slower than in SRAM when it does not fit in the
   16 KB cache, which it shares with the kernel.
 - The SRAM pool still bounds the sum of all stacks (up to 324 KB on ARM,
@@ -692,9 +694,10 @@ image. Everything `flash_op` needs, the OS reads on the board itself:
    store that does not fit in the chip is refused.
 3. **The mailbox** (computed): 72 B + 80 B per task slot: 392 B with 4
    slots, 552 B with the 6 of step 2, within the 1 KB at `0x2007F000`.
-4. **Speed:** `bench APP` runs an app with its code in flash (the cache),
-   PSRAM and SRAM (best of N; run time, and exec time with loading).
-   Measured on the RISC-V root: `mat-riscv.elf` 21.98 s (flash), 20.80 s
+4. **Speed:** `bench APP [runs]` runs an app once with the flash store
+   cleared (SD card -> flash), then the best of `runs` cached runs (run
+   time, and exec time with loading). Measured earlier on the RISC-V root,
+   when code could also run from PSRAM and SRAM: `mat-riscv.elf` 21.98 s (flash), 20.80 s
    (PSRAM), 13.81 s (SRAM); `mat-arm.elf` 24.7 s from SRAM (ARM root).
    Flash and PSRAM code share the 16 KB XIP cache with MAT's PSRAM
    data. Small apps (`big-*`, `cppeh-arm`: 16-49 ms) show no difference:
@@ -718,9 +721,9 @@ image. Everything `flash_op` needs, the OS reads on the board itself:
 # Before step 2: libraries in flash, the µOS++ API, newlib (agreed design; the µOS++ API and stage A of the libraries are implemented)
 
 **Libraries, stage A (implemented, `libraries.md`):** `.lib` files on the
-SD card, loaded at each exec. Their code comes after the app's code in
-the PSRAM app-area block or, with the flash store, in their own per-slot
-extent; globals go in the slot's 64 KB PSRAM window. Stage B (the flash
+SD card, linked at exec. Their code comes after the app's code in its
+flash extent or in their own per-slot extent (the PSRAM app-area block
+went with the RAM loader); globals go in the process's 64 KB PSRAM window. Stage B (the flash
 writer) is done (step 3). Stage C is implemented too: `FK_LIBUNIT`
 per-slot units are cached in flash and a cached app carries its per-app
 libraries in its `FK_APP` extent; self-contained `.unix_share` libraries
@@ -814,8 +817,9 @@ clocks, `this_thread`) and its C API (`os_*`).
   address, sorted. That is 661 symbols on ARM. `exec` looks names up by
   binary search, after the OS's own table (`g_app_exports`) and the
   wrappers (below). The table keeps the whole API in the image: +72 KB
-  of flash on ARM. The RISC-V root builds the table but does not use it,
-  so the linker drops it.
+  of flash on ARM. The RISC-V root builds and links the table too (661
+  symbols): `app_export_resolve` looks names up in it on both roots, and
+  the build id hashes it.
 - **Building an app.** The app is compiled with the kernel's µOS++
   headers and the definitions that set its object layouts:
   `ARM_UOS_APP_FLAGS` in `tests/rp2350-unix-mixt/elf-app.mk`. That is

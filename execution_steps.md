@@ -44,8 +44,7 @@ That is why the same source tree produces two firmware images:
 
 ## 1.2 The kernel itself runs from Flash
 
-On this branch (`micro-os-tlb-smmu-code-reloc-dyn`, a copy of
-`micro-os-tlb-smmu-elf-opt-dyn-share-stream_reloc`), **the OS kernel is
+On this branch (`code-in-flash`), **the OS kernel is
 executed in place from Flash (XIP)**. It is not copied wholesale into SRAM.
 
 Only a few very hot pieces are copied into SRAM so they run without Flash wait
@@ -117,8 +116,9 @@ will place it in one of these places depending on the situation:
   (FAT cluster map, SCL sink/scratch, exidx); the last 256 KB is `Cache
   Data`, the cached apps' globals.
 - **SRAM pool:** the process's heap and main stack.
-- **PSRAM library window:** each process slot has a 64 KB window for
-  per-slot shared libraries' globals and headers.
+- **PSRAM library window:** a 64 KB window, allocated at exec only for a
+  process that uses `.lib` files (8 by default, freed at exit), for per-slot
+  shared libraries' globals and headers.
 - **Fixed-VA shared data (VRAM):** `0x6F000000`–`0x6FEFFFFF` (15 MB below
   the top 1 MB named SHM) holds the per-process `__unix_sys` word at
   `0x6F000000` and private CoW data mappings for `.unix_share` libraries
@@ -266,20 +266,9 @@ sections and must contain the symbol `app_entry`. Those structural checks and
 the relocation checks happen when SCL's loader (`scl::reloc`) actually links
 it (Step 4).
 
-## 2.4 Move the file to the end of the area and read `UNIX_APP_NEEDS`
+## 2.4 Read `UNIX_APP_NEEDS`
 
-The loader needs the **start** of the reserved area for the linked code (and,
-in some cases, globals). So the raw file is moved to the end of the area:
-
-```c
-file_at = (area_sz - flen) & ~3u;       // 4-byte aligned offset
-memmove (area + file_at, area, flen);
-```
-
-The file at `area + file_at` is now the "upper" part; the space below it is
-available for what the linker will build.
-
-Next `elf_needs()` scans the ELF section table for the section named
+`elf_needs()` scans the ELF section table for the section named
 `.unix_needs`, the record produced by the `UNIX_APP_NEEDS(...)` macro.
 
 If the section exists and has valid magic/version, it reads a
@@ -325,10 +314,10 @@ At this point:
 - the OS knows the app's requested stack, heap and second-thread stack;
 - the next decisions are:
 
-  1. find the libraries the app imports from its undefined symbols
-     (`lib_scan`) — Step 3;
-  2. check/build the Flash code cache (`cache_lookup` / `cache_build`) —
-     Step 4;
+  1. check the Flash code cache (`cache_lookup`) — Step 4; a hit needs no
+     library scan;
+  2. on a miss, `cache_build` finds the libraries the app imports from its
+     undefined symbols (`lib_scan`, Step 3) and builds the cache — Step 4;
   3. create the process and start it (`proc_launch`) — Step 5.
 
 ## Codebase / docs involved
@@ -413,12 +402,13 @@ Each candidate must be a real library of the app's ISA:
 
 Anything else is skipped with a message:
 
-- `exec: 'X' is not a library: not used` (too small);
-- `exec: 'X' is not a library of this ISA: not used` (wrong ELF type/ISA).
+- `exec: 'X' is not a library of this ISA: not used` (too small, or wrong
+  ELF type/ISA).
 
 ## 3.3 Where the library bytes come from: their Flash copy
 
-For each candidate library file, `libfile_get(name, size)`:
+For each library file that defines a needed symbol (by the symbol hashes
+read from the card), `libfile_get(name, size)`:
 
 1. computes the file's key from the card: name, size, CRC32;
 2. searches the Flash app store's directory for an `FK_LIBFILE` entry
@@ -549,8 +539,7 @@ Flash app store.
 At this point `lib_scan_t s_scan` knows:
 
 - the exact set of library files needed by this app, in discovery order;
-- each library's ELF bytes (in Flash store copy or PSRAM app area), name,
-  size, and CRC32;
+- each library's ELF bytes (its Flash store copy), name, size, and CRC32;
 - which libraries are **shared** (`shared[q] = true`) — candidates for a
   per-slot linked unit in Flash;
 - which libraries are **per-app** (`shared[q] = false`, count `napp`) —
@@ -681,8 +670,8 @@ directory:
    same extent and generation, and that its library files are unchanged.
 5. Require `s_blk_owned[i]` — the app's PSRAM Cache Data globals block was
    reserved at boot (or by an earlier `cache_build`).
-6. If the entry is already running from Flash (`extent_running`), return
-   `-1` — one cached instance per app (it has a single globals block).
+6. If the entry is already running from Flash (`extent_running`), skip it
+   — another instance gets its own flash copy (a miss).
 
 Results:
 
@@ -701,7 +690,7 @@ On a hit, no relocation or linking happens:
 1. Allocate the process's **SRAM** blocks, `heap` and `main stack`
    (`proc_take_sram`: below 8 KB from the top of the pool, bigger first
    fit from the bottom; the heap from the PSRAM heap area on the ARM root
-   when the pool has no gap). If it fails, fall back.
+   when the pool has no gap). If it fails, `exec` refuses the app.
 2. **Globals:** copy the app's initial `.data` image from the app-store
    extent (`data_off`, `data_bytes`) into its PSRAM Cache Data block;
    zero the remainder (`.bss` / metadata).
@@ -910,8 +899,7 @@ RAM loader.
 
 ## 5.1 `proc_launch` prepares the slot
 
-After the code and memory are ready (cached in Flash, loaded in PSRAM, or
-loaded in SRAM), `proc_launch(slot, filename, nargs, args, is_guest_app, flen)`
+After the code and memory are ready (code in Flash), `proc_launch(slot, filename, nargs, args, is_guest_app, flen)`
 starts the process.
 
 ### Slot metadata
@@ -952,8 +940,8 @@ When `is_guest_app == false`:
 1. Build a µOS++ `thread` object with:
    - entry function `proc_trampoline`;
    - argument `p`;
-   - stack = `p->stack_lo`, size = `p->stack_sz` (the main stack at the top
-     of the process's SRAM pool block).
+   - stack = `p->stack_lo`, size = `p->stack_sz` (the main stack, its own
+     SRAM pool block).
 2. Bind the thread to the process's TLB address space:
 
    ```c
@@ -975,7 +963,7 @@ When µOS++ schedules the app thread on either core:
 1. Wait until `p->ready` is true (the loader/launcher has bound the address
    space).
 2. Mark this core as seen (`seen_cpu`), call `cpu_sync_i()` to synchronize
-   the instruction stream before jumping into freshly loaded/SRAM code.
+   the instruction stream before jumping into the freshly written flash code.
 3. Compute the entry address:
 
    ```c
@@ -1069,7 +1057,8 @@ This wakes the supervisor's cooperative task scheduler.
 ### Guest supervisor execution (Core 1)
 
 The guest supervisor (`rv_sup` or `arm_sup`) owns a cooperative round-robin
-scheduler with up to `guest_max_tasks` (6) slots, one per process slot index.
+scheduler with up to `guest_max_tasks` (6) task slots, independent of the
+process slot index.
 
 For a new task it runs:
 
@@ -1105,7 +1094,8 @@ The OS creates a permanent `guest-proxy` thread on Core 0 (4 KB stack,
 unpinned) which:
 
 - harvests completed guest tasks: when `GUEST_BRIDGE->tasks[i].state ==
-  RV_TASK_DONE`, copies `exit_code` into `s_procs[i]`, sets `t_run1` and
+  RV_TASK_DONE`, copies `exit_code` into the process whose `guest_task` is
+  `i`, sets `t_run1` and
   `p->done = true` so `wait`/`ps`/`kill` see it;
 - processes up to 16 mailbox RPCs per burst, then yields so native Core 0
   apps share CPU;
@@ -1128,7 +1118,7 @@ unpinned) which:
   - destroys the TLB address space (`tlb_space_destroy` → unmap pages, free
     swap slots, flush its ASID, mark space free);
   - `elf_release(p)`: unregister unwind tables, free heap-growth
-    regions and the SRAM pool block (`p->blk`), free `tstack`;
+    regions and the SRAM pool blocks (`p->blk`, `p->stack_blk`), free `tstack`;
   - marks the slot inactive.
   - A cached app's PSRAM globals block is **not** freed by `elf_release`;
     it belongs to the cache entry and is reused on the next cache hit.
@@ -1152,7 +1142,7 @@ unpinned) which:
 ### `kill`
 
 `kill <pid|name|all>` sets `s_procs[i].stop_req = true` and (for a guest)
-`GUEST_BRIDGE->tasks[i].stop_req = 1`. The app is expected to check
+`GUEST_BRIDGE->tasks[p->guest_task].stop_req = 1`. The app is expected to check
 `sys_should_stop()` and return cleanly; the shell waits, then reaps it with
 the `killed` marker in the terminal close frame. Staying in a tight loop
 without checking `should_stop()` can make `kill` wait.
@@ -1161,7 +1151,7 @@ without checking `should_stop()` can make `kill` wait.
 
 ```text
 Flash (kernel/app store/FAT32 .elf/.lib)
-  → exec reads ELF into PSRAM app area
+  → exec opens the ELF on FAT32 as a byte_source (no RAM copy)
   → validates ELF + ISA + UNIX_APP_NEEDS
   → lib_scan discovers libraries, groups shared/per-app/cycles
   → cache_lookup / cache_build links for Flash (XIP), writes extent+directory
@@ -1218,9 +1208,9 @@ kill <pid|name|all> [pid2|name2 ...]
 flags:
 
 ```c
-s_procs[i].stop_req = true;
-if (s_procs[i].is_guest)
-  GUEST_BRIDGE->tasks[i].stop_req = 1u;
+proc_at (i)->stop_req = true;
+if (proc_at (i)->is_guest && proc_at (i)->guest_task < RV_MAX_TASKS)
+  GUEST_BRIDGE->tasks[proc_at (i)->guest_task].stop_req = 1u;
 ```
 
 - **Native app:** sees it through `sys_should_stop()` (reads
@@ -1255,8 +1245,8 @@ with `killed = true`:
   µOS++ SMP.
 - **Native:** waits for any second worker thread and frees its stack block,
   unbinds/deletes main thread, destroys address space (unmap pages/free
-  swap slots/flush ASID), `elf_release` frees pool block and PSRAM code
-  block (if loaded in PSRAM), frees heap-growth regions and thread stack.
+  swap slots/flush ASID), `elf_release` frees the heap and stack pool
+  blocks, heap-growth regions and thread stack.
 - Prints:
 
   ```text
@@ -1301,8 +1291,8 @@ Guests are cooperative on Core 1:
   does not reach the loop in time, the Core 0 flash transaction prints
   `flash park timed out` and gives up the write (the exec then fails with
   the reason);
-- `guest_bridge_dump` (printed by `kill` after 3 s, or by
-  `flash_parked`/wait timeouts) shows task states, `stop_req`, exit codes,
+- `guest_bridge_dump` (printed by `kill` after 3 s, or by a flash park
+  timeout) shows task states, `stop_req`, exit codes,
   last fault (`bad_mcause`, `bad_mepc`, `bad_va`, `bad_insn`), and whether
   the RPC request/ack is stuck.
 
@@ -1312,15 +1302,15 @@ Writing Flash disables XIP while the writer runs from SRAM and parks Core 1:
 
 - **Guest Core 1:** Core 0 sets `sup_halt_req`; waits up to 500 ms for
   `sup_halted`. On timeout: dumps guest bridge, clears request, abandons
-  the write (falls back to loading without caching).
+  the write (the exec then fails with the reason).
 - **Native Core 1:** takes Core 1 offline (`cpu_online(1,false)`), waits up
   to 40 ms for it to reach idle, then asks it to park in SRAM; waits up to
   5000 ms for ack; on timeout releases it and returns failure.
 - **Unpark:** waits up to 1000 ms for Core 1 to clear the halt/park marker
   before continuing.
 
-So a stuck guest can prevent a new Flash cache build, but the system should
-still load the app via the non-cached path rather than corrupting Flash.
+So a stuck guest can prevent a new Flash cache build: `exec` then refuses
+the app rather than corrupting Flash (there is no non-cached path).
 
 ### Faults, exceptions, `exit()`
 
@@ -1445,8 +1435,8 @@ Rules:
 
 - `#include "unix.h"` gives `printf`, strings, `malloc`/`new`, `mmap`,
   `sys_*`, `sys_should_stop()`, etc.
-- **Globals and statics are allowed** (`.data`/`.bss` live in the process's
-  SRAM pool block or PSRAM Cache Data block for cached apps). Big dynamic
+- **Globals and statics are allowed** (`.data`/`.bss` live in the app's
+  PSRAM Cache Data block). Big dynamic
   buffers should use `mmap`/`sys_vmalloc` (VRAM), not globals.
 - **No thread-local storage** (`thread_local`, `__thread`): the loader has
   no TLS.
@@ -1642,7 +1632,7 @@ strip with `--localize-symbols=loc-riscv.txt --localize-symbol=__dso_handle`.
   linked/stored together; units are ordered dependency-first.
 - **Size limits:**
   - per-slot shared library globals of a slot fit **64 KB** PSRAM library
-    window (minus 528-byte `lib_hdr_t`); fixed-VA initial data uses that
+    window (minus 524-byte `lib_hdr_t`); fixed-VA initial data uses that
     staging window when it fits, else a temporary PSRAM/SRAM block (runtime
     data pages live at fixed VAs in `0x6F000000`–`0x6FEFFFFF`);
   - app + per-app library code and each unit's code stream to a flash
@@ -1665,10 +1655,10 @@ After building, check with the xpacks tools:
 
 ```sh
 cd tests/rp2350-unix-mixt
-xpacks/.bin/arm-none-eabi-readelf -h x-arm.elf    # Type: REL, Machine: ARM
-xpacks/.bin/riscv-none-elf-readelf -h x-riscv.elf # Type: REL, Machine: RISC-V
-xpacks/.bin/arm-none-eabi-nm x-arm.lib            # T/D/B exports, U imports
-xpacks/.bin/arm-none-eabi-size x-arm.elf          # code/data size
+../../xpacks/.bin/arm-none-eabi-readelf -h x-arm.elf    # Type: REL, Machine: ARM
+../../xpacks/.bin/riscv-none-elf-readelf -h x-riscv.elf # Type: REL, Machine: RISC-V
+../../xpacks/.bin/arm-none-eabi-nm x-arm.lib            # T/D/B exports, U imports
+../../xpacks/.bin/arm-none-eabi-size x-arm.elf          # code/data size
 ```
 
 Then deploy and run:
@@ -1691,10 +1681,11 @@ Common build/link errors:
 - `an import the OS does not export` — using a newlib/libc function instead
   of libunix (or `libc-*.lib` if using newlib library);
 - `branch out of range` — ARM missing `-mlong-calls`;
-- `unsupported relocation type` / `bad section` — wrong `-march`, missing
-  `-mno-relax`, or section script wrong;
-- `needs N bytes of code/SRAM` — file/linked code/globals exceeds PSRAM code
-  part, pool block, Cache Data block, or slot library window.
+- `a relocation type the loader does not handle` / `bad section` — wrong
+  `-march`, missing `-mno-relax`, or section script wrong;
+- `cannot run 'X' from flash: no extent` / `no globals block` / `no SRAM
+  pool block` / `no library window` — no room in the app store, the Cache
+  Data area, the SRAM pool or the library windows.
 
 ## 7.7 Linker scripts in detail — app, library, and app + libraries
 
@@ -1704,8 +1695,8 @@ Common build/link errors:
 
 An app is not linked to a final load address on the PC. It is built with a
 **partial link** (`gcc/g++ -r`) into an ELF relocatable object (`ET_REL`),
-then the OS loader places it at an address only known at `exec` (PSRAM app
-area, Flash extent, or SRAM pool). The linker script does **not** give
+then the OS loader places it at an address only known at `exec` (a Flash
+extent of the app store). The linker script does **not** give
 addresses for app/library output: there is no `MEMORY` block and no fixed
 load address. Its job is to **merge and order sections** so:
 
@@ -1748,6 +1739,9 @@ SECTIONS {
     }
     .ARM.exidx : {
         *(.ARM.exidx .ARM.exidx.*)
+    }
+    .unix_share : {
+        KEEP(*(.unix_share))      /* fixed-VA shared library marker */
     }
     .init_array : {
         KEEP(*(SORT(.init_array.*)))  /* constructors, priority order */
@@ -1816,8 +1810,8 @@ constructor calls `__register_frame_info`, crtend places the zero terminator.
       chunk to a run-address sink (Flash extent XIP) with no full RAM code
       buffer;
     - **data arena**: `.data` initial images + zeroed `.bss` of all modules;
-      run address is the PSRAM Cache Data globals block (cached app), the
-      SRAM pool block (uncached), the slot's 64 KB PSRAM library window for
+      run address is the PSRAM Cache Data globals block (the app), a
+      64 KB PSRAM library window for
       per-slot units, or fixed VRAM VAs (`share_va` from `0x6F001000`) for
       global fixed-VA `.unix_share` units.
   - SCL reads each module's sections, copies `SHF_ALLOC` sections, zeroes
@@ -1854,7 +1848,7 @@ link-time (PC):
 
 exec-time (OS loader):
   lib_scan:
-    app imports shc_value -> finds shc-arm.lib
+    app imports shc_sum -> finds shc-arm.lib
     shc-arm.lib imports: none from app -> SHARED
     cbk-arm.lib: imports app_cb/app_tag -> app_dep -> PER-APP
   link groups:
@@ -1863,7 +1857,7 @@ exec-time (OS loader):
                                   data template -> page-aligned in extent; run data at share_va 0x6f001000
                                   export table -> after code in Flash (fixed addresses)
     app group [cbk-arm.lib, cb-arm.elf]  (app last)
-                                  code -> app FK_APP extent / PSRAM app gap
+                                  code -> app FK_APP extent (Flash)
                                   .data/.bss -> app PSRAM Cache Data block
                                   stack/heap -> SRAM pool block
   relocations:
@@ -1882,7 +1876,7 @@ ET_REL section      Placement in runtime arenas
 .eh_frame (RV EH)   code arena (kept by app_elf_eh.ld)
 .init_array         data arena (run before app_entry)
 .fini_array         data arena (run after app_entry, reverse)
-.data               data arena (initial bytes copied from extent/pool/file)
+.data               data arena (initial bytes copied from the extent)
 .bss                data arena (zeroed, no initial storage)
 symbols/relocs      consumed by loader at exec (not needed after relocation)
 ```
@@ -1891,10 +1885,10 @@ symbols/relocs      consumed by loader at exec (not needed after relocation)
 
 ```sh
 cd tests/rp2350-unix-mixt
-xpacks/.bin/arm-none-eabi-readelf -S myapp-arm.elf   # merged sections, <= 64
-xpacks/.bin/arm-none-eabi-readelf -h myapp-arm.elf   # ET_REL, EM_ARM
-xpacks/.bin/riscv-none-elf-readelf -h mylib-riscv.lib # ET_REL, EM_RISCV
-xpacks/.bin/arm-none-eabi-nm myapp-arm.elf           # app_entry imported? present
+../../xpacks/.bin/arm-none-eabi-readelf -S myapp-arm.elf   # merged sections, <= 64
+../../xpacks/.bin/arm-none-eabi-readelf -h myapp-arm.elf   # ET_REL, EM_ARM
+../../xpacks/.bin/riscv-none-elf-readelf -h mylib-riscv.lib # ET_REL, EM_RISCV
+../../xpacks/.bin/arm-none-eabi-nm myapp-arm.elf           # app_entry imported? present
 ```
 
 If the loader reports `not a relocatable object`, `-r` or `app_elf.ld` was
@@ -1929,13 +1923,11 @@ loading, while `scl::static` and the dynamic loaders assume a different model.
 
 ## What the project needs
 
-1. **Code placed into different memories at runtime**
-   - Flash app store (XIP);
-   - PSRAM app area;
-   - SRAM pool;
-   - library code in Flash or PSRAM;
-   - **code run address may differ from the temporary RAM link buffer**
-     (`load_split_no_init`).
+1. **Code placed at a run address chosen at runtime**
+   - Flash app store (XIP) for apps and library code (earlier stages also
+     used the PSRAM app area and the SRAM pool; removed in `code-in-flash`);
+   - **code run address differs from where it is assembled**: streamed
+     to a flash sink (`load_split_set_stream_no_init`).
 2. **Two ISAs and four run modes:** ARM native, RISC-V native, ARM guest on
    RISC-V root, RISC-V guest on ARM root — ARM `SHT_REL` and RISC-V
    `SHT_RELA`.
@@ -1964,7 +1956,7 @@ loading, while `scl::static` and the dynamic loaders assume a different model.
 | Split code/data | project patches add `load_split_no_init` / `load_split_set_no_init`; streamed patch 0007 adds `measure_split_set_no_init` / `load_split_set_stream_no_init` — code to a flash run-address sink, globals to RAM |
 | Flash XIP cache | streams code/exports into a Flash extent, runs there |
 | Custom symbol source | caller supplies resolver: OS export table, `arm_sup`/`rv_sup` export table, shared unit export tables, app/library group |
-| Libraries and cycles | `load_split_set_no_init` loads a set of modules together, resolving imports between them |
+| Libraries and cycles | `load_split_set_stream_no_init` (on top of `load_split_set_no_init`) loads a set of modules together, resolving imports between them |
 | Multi-process | loader keeps no global state; explicit `scl_loader_lock/unlock` |
 | No constructors during load | `load_no_init` / `load_split_no_init` defer constructors; app thread/supervisor runs them |
 | ARM + RISC-V | project added RISC-V relocation applier (patch 0003) |
@@ -1979,6 +1971,8 @@ Project extensions to `reloc`:
 - `0004` split code/data with separate run addresses;
 - `0005` module groups (libraries/cycles);
 - `0006` `ext_first` symbol lookup order;
+- `0007` streamed split set (`measure_split_set_no_init`,
+  `load_split_set_stream_no_init`);
 - plus a common-ELF-reader fix for Thumb `JUMP24`.
 
 ## Why not `scl::static`?
@@ -2053,14 +2047,13 @@ Using `scl::reloc` means:
   `-mno-relax`, etc.), and linked/relocated at `exec` (first cache miss
   costs Flash writes; no relocation is needed on a cache hit);
 - **benefit:** no GOT/PLT, direct code, arbitrary placement in
-  Flash/PSRAM/SRAM, two ISAs, guest apps, multi-process, symbol-resolved
+  Flash, two ISAs, guest apps, multi-process, symbol-resolved
   libraries, shared library units, cycles, and per-process globals — all
   with a small, patchable loader.
 
 In short: **`scl::static` is built for one main PIC firmware plus PIC `.so`
 libraries with GOT patching; this project needs a loader that can place
-ordinary relocatable code at a run-time-chosen address (Flash XIP, PSRAM,
-SRAM), resolve symbols per app/guest against custom OS/supervisor export
+ordinary relocatable code at a run-time-chosen address (Flash XIP), resolve symbols per app/guest against custom OS/supervisor export
 tables, load multiple modules with cycles, and defer constructors to the
 app’s own thread/core. `scl::reloc` is the loader whose design matches those
 needs with the fewest modifications.**

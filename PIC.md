@@ -110,15 +110,15 @@ flash at the unit's run address.
 
 Libraries are currently built as `ET_REL` with `-fno-pic` (`ELF_COMMON` in
 `tests/rp2350-unix-mixt/elf-app.mk`), partially linked with `-r`, and
-loaded by `scl::reloc`'s `load_split_set_no_init()` or, on the flash-cache
-path, the source-backed `measure_split_set_no_init()` /
-`load_split_set_stream_no_init()` (patch 0007). The split loader puts
+loaded by `scl::reloc`'s source-backed `measure_split_set_no_init()` /
+`load_split_set_stream_no_init()` (patch 0007), straight into flash. The split loader puts
 non-writable sections (code, constants, unwind tables) in the code area and
 writable sections (`.data`, `.bss`, `.init_array`, `.fini_array`) in the data
 area. It applies **absolute and PC-relative relocations** to both. The
 streaming variant fills and relocates code one scratch-sized chunk at a
 time and feeds a strict run-address-ordered sink, so the linked code never
-needs a contiguous RAM buffer (the 12 MB flash extent is the target).
+needs a contiguous RAM buffer (the target is a flash extent in the 12 MB
+app store).
 
 Consequently:
 
@@ -132,7 +132,7 @@ Consequently:
 The raw `.lib` file is already one flash copy; what is duplicated is the
 **linked unit**. For a library used in all live slots there can be one unit
 per live slot (up to 16), each with its own code and its own export table. In the built-in
-test set (`--all`: 62 apps, 52 libraries) this is still well inside the
+test set (`--all`: 60 apps, 44 libraries) this is still well inside the
 12 MB app store, but the duplication is real and grows with the number of
 slots and large libraries. (`libc-arm.lib` alone is 215,408 B = 210 KB
 as a file, about 122 KB of code and about 5 KB of globals.)
@@ -192,8 +192,8 @@ library windows or PIC.
 - Library code, if global, is read-only XIP in the flash app store
   (`0x10400000` and above); the 16 KB XIP cache is shared by both cores
   and by flash/PSRAM reads.
-- Per-slot data windows are direct cached PSRAM at
-  `0x11100000 + slot × 64 KB`. PSRAM has a cached alias (`0x11000000`
+- Per-process data windows are direct cached PSRAM at
+  `0x11100000 + win_id × 64 KB` (allocated at run time, 2.1). PSRAM has a cached alias (`0x11000000`
   region) and an uncached DMA alias; UnixMixt code uses the cached alias.
 - PSRAM layout: 512 KB L2 tables, 512 KB app
   area, 512 KB library windows, 1 MB ARM heap (kept as swap on RISC-V), then
@@ -348,7 +348,7 @@ code is important:
 | ARM link | External call lowering | `.plt` |
 |---|---|---|
 | `-fPIC -shared` (no `-mlong-calls`) | `bl ext@plt`; PLT stub loads the GOT slot | Yes: `.plt` and `.rel.plt` (`R_ARM_JUMP_SLOT`) |
-| `-fPIC -shared -mlong-calls` | load GOT slot with `[r10, offset]`, then `blx r3` | No `.plt`, only `R_ARM_GLOB_DAT`/`R_ARM_JMP_SLOT` as appropriate |
+| `-fPIC -shared -mlong-calls` | load GOT slot (GOT base from the PC; from `r10` with `-msingle-pic-base`), then `blx` | No `.plt`, only `R_ARM_GLOB_DAT`/`R_ARM_JMP_SLOT` as appropriate |
 
 A generated PLT stub without `-mlong-calls` looked like this:
 
@@ -561,7 +561,7 @@ Why it is not a solution here:
 | Arms only: `ET_DYN`, ARM relocation vocabulary, `.hash` | Must support both ISAs, especially RISC-V, where `ld` does not even support `-shared`/`-pie` |
 | Main is a single linked firmware with `_reloc`/GOT patchable by `patch_main()` | UnixMixt is an OS whose apps are `ET_REL` processes; the OS kernel is not a `-pie` main with a dynamic GOT, and apps are linked per process/slot |
 | Uses hosted C++ (`std::vector`, `std::string`, `std::unique_ptr`, `std::optional`, new/delete, TLS handling) | Kernel/guest code is freestanding with a small C++ runtime; current apps deliberately avoid libstdc++ containers. Pulling the hosted containers into every root/supervisor is a new runtime dependency and flash/RAM cost |
-| One `Module` per loaded object in a single global symbol table; `unload()` restores main | Needs per-slot symbol tables, six simultaneous slots, guest tasks on Core 1, flash-store pinning/eviction and shared code lifetime; no single main GOT exists |
+| One `Module` per loaded object in a single global symbol table; `unload()` restores main | Needs per-slot symbol tables, up to 16 simultaneous processes (`MAX_PROC_SLOTS`), guest tasks on Core 1, flash-store pinning/eviction and shared code lifetime; no single main GOT exists |
 
 Could `scl::static` be modified? Yes, but at that point its distinguishing
 pieces (whole-image RAM copy and main GOT patching) are exactly the parts
@@ -861,7 +861,7 @@ in the app's block) are filled into the shared library's per-slot GOT.
 - The code's `R_ARM_GOT_BREL` relocation values include `got_offset`; they
   are resolved once at provisioning of the global code entry.
 - Window cost: 4 bytes per distinct GOT entry × global offsets. For a
-  conservative 24-library ISA limit the GOT region may need 8–32 KB or
+  few dozen libraries per ISA the GOT region may need 8–32 KB or
   more depending on library mix; this reduces the current 64 KB data
   budget and may require raising `lib_window_kb` (and `lib_area_kb` or the
   PSRAM map). The offset allocator and `lib_window_kb` check must be
@@ -1408,7 +1408,7 @@ Source facts (not a hypothetical MMU):
   (ARM) only accepts data-access faults (`MMARVALID|DACCVIOL`); RISC-V
   `riscv_trap_exception_hook` only accepts load/store mcause 5/7.
   **Instruction fetch from VRAM is not handled; code cannot run there.**
-  Code must remain in flash XIP (or direct SRAM/PSRAM), as today.
+  Code must remain in flash XIP, as today.
 - **Per-process address spaces:** each process owns a `tlb_space_t`
   (`proc_slot_t::space`); `tlb_space_init` assigns a distinct 16-bit ASID
   and `tlb_uos_bind_thread` / guest RPC bind threads/tasks to it.
@@ -1524,8 +1524,8 @@ or a base register to indirect to per-slot addresses:
 
 ### What the code looks like and what is fast
 
-- **Code fetch, branches, calls and `.rodata`** stay in direct flash XIP
-  (or direct SRAM/PSRAM): **no trap** and no extra overhead compared with
+- **Code fetch, branches, calls and `.rodata`** stay in direct flash XIP:
+  **no trap** and no extra overhead compared with
   the current per-slot code. A library function with no global reads or
   writes runs at normal speed.
 - **Writable globals, `.data.rel.ro`, typeinfo, vtables, GOT** live at
@@ -1718,7 +1718,7 @@ on every writable-data access, not a lack of page-table functionality.
 ## 8.8 Implemented in this tree
 
 The technique above is implemented in this repo (`cortex-m33-pico2`;
-first on branch `micro-os-tlb-smmu-code-reloc-dyn`, kept on
+first on branch `micro-os-tlb-smmu-elf-opt-dyn-share`, kept on
 `code-in-flash`) on top of the dyn branch:
 
 - **SMMU fixed-VA window:** `tlb_smmu/include/tlb_smmu/posix.h` defines

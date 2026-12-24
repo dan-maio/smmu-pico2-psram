@@ -4,7 +4,7 @@ subtitle: "Plain-English Technical Abstract: Virtual Memory, POSIX Shell, Multip
 date: "22 December 2026"
 ---
 
-*This copy belongs to `micro-os-tlb-smmu-code-reloc-dyn`: paths are relative to that folder, and the OS is built with CMake on µOS++ IIIe SMP, fetched by `scripts/clone-deps.sh` (Section 5.3).*
+*Paths are relative to the repository root (branch `code-in-flash`), and the OS is built with CMake on µOS++ IIIe SMP, fetched by `scripts/clone-deps.sh` (Section 5.3).*
 
 *Branch `code-in-flash` (22 December 2026): code and libraries run only from flash (XIP); app and `.lib` files stay on the SD card until `exec` links them into the flash app store; big data goes to VMEM. The earlier code-VMEM paging, overlays and RAM code loader were removed (`docs/big_code_and_data.md`). OS-decided dynamic process admission is implemented up to `MAX_PROC_SLOTS = 16`: process descriptors come from the SRAM pool, library windows (`lib_area_kb / lib_window_kb`, 8 by default) are allocated per library-using process, guest mailbox task IDs are decoupled from slots, `max_procs` is an optional cap (default 0), and `exec` returns clean errors for exhausted resources.*
 
@@ -46,8 +46,8 @@ VMEM. Section 2.8 and `docs/big_code_and_data.md` explain it, with the
 |---|---|---|
 | Virtual address window | 256 MB (`0x60000000`–`0x6FFFFFFF`), 4 KB pages | 255 MB private / ASID + 1 MB global SHM |
 | Page tables & Soft-TLB | 2-level demand `L1 → L2` (PSRAM) + per-core 32-entry 2-way ASID TLB | `~2.12 µs` TLB hit (`2.13×` vs 1-entry cache), `0 B` SRAM for L2 |
-| 3-tier memory backing | 64–384 KB SRAM cache ARM / 64–340 KB RISC-V (97/86 frames idle) + **5.5 / 6.5 MiB PSRAM swap** (1,400/1,656 usable 4 KB slots after top bitmap) + **1 GB microSD** | PSRAM **56.3 / 44.9 MB/s** (ARM), **54.1 / 43.5 MB/s** (RV32); SD **3.44 MB/s** SPI1 (default) / **4.93 MB/s** opt-in PIO 4-bit SDIO |
-| Dual-root SMP + cross-ISA | Unpinned µOS++ IIIe SMP; live `ARCHSEL` Core 1 switch | boot self-test with all 62 apps and 52 libraries: 358 checks on ARM, 351 on RISC-V |
+| 3-tier memory backing | 64–388 KB SRAM cache ARM / 64–344 KB RISC-V (97/86 frames idle) + **5.5 / 6.5 MiB PSRAM swap** (1,400/1,656 usable 4 KB slots after top bitmap) + **1 GB microSD** | PSRAM **56.3 / 44.9 MB/s** (ARM), **54.1 / 43.5 MB/s** (RV32); SD **3.44 MB/s** SPI1 (default) / **4.93 MB/s** opt-in PIO 4-bit SDIO |
+| Dual-root SMP + cross-ISA | Unpinned µOS++ IIIe SMP; live `ARCHSEL` Core 1 switch | boot self-test with all 60 apps and 44 libraries: 348 checks on ARM, 341 on RISC-V |
 | Code in flash | Apps and libraries linked from the SD card into the 12 MB flash app store at the first `exec`, run XIP, one copy per running instance | `bigcpp` (C++ app + 3 shared libraries, 2 MB of data in VMEM): 24/24 checks native and guest on both roots; benchmarks in `docs/big_code_and_data.md` |
 | Real 1000×1000 float solvers | `mat-arm.elf` (6.4 MB, hw FPU) & `mat-riscv.elf` (4.0 MB, soft-float) | **23.6 s** (`mat-arm`) & **13.4 s** (`mat-riscv`), `max\|x-x_true\| < 5e-6 PASS`, `0` SD wear |
 
@@ -146,18 +146,18 @@ Clock-LRU eviction, zero-IPI shootdown, and 3-tier swapping:
    `L2 = 5`, `offset = 0x028` (byte 40), `tag = 0x00030205`,
    `set = (0x0205 ^ 0x0020 ^ 0x0003) & 0xF = 6`.
 2. **Fast path (TLB hit, `~2.12 µs`):** `G.tlb[0][6]` matches `0x00030205` →
-   SRAM frame #17 (`0x20017000`). The handler reads 4 bytes from
+   SRAM frame #16 (`0x20017000`). The handler reads 4 bytes from
    `0x20017028` into `s0`, advances `PC += 4`, and returns with zero PSRAM or
    SD traffic.
 3. **Cold swap path (TLB miss + all available SRAM arena frames full):**
    - Page walk reads `space->l1[2]` (SRAM) → L2 table at `0x11001800` (PSRAM)
      → `pte[5]` = `SWAPPED(slot 412)` (`412 < 1,400`, ARM root → PSRAM `0x1541C000`).
-   - Clock-LRU picks dirty victim frame #17 (`0x20017000`, `VPN = 0x0014`),
+   - Clock-LRU picks dirty victim frame #16 (`0x20017000`, `VPN = 0x0014`),
      shoots down `0x00030014` in both Core 0 and Core 1 TLBs, allocates free
-     fast-tier PSRAM slot #519 (`0x15387000`), and **DMA CH0** writes 4 KB at
+     fast-tier PSRAM slot #519 (`0x15487000`), and **DMA CH0** writes 4 KB at
      125 MHz in **`71 µs`** (or spills to microSD Partition 2 slot `>= 1,400`
      if more than 5.5 MB is swapped out).
-   - **DMA CH0** reads slot #412 (`0x1531C000 → 0x20017000`) in **`89 µs`**,
+   - **DMA CH0** reads slot #412 (`0x1541C000 → 0x20017000`) in **`89 µs`**,
      marks `pte[5]` resident, inserts `0x00030205` into `G.tlb[0][6]`, loads
      `s0` from `0x20017028`, and resumes (`~160 µs` total vs `~3.3 ms` on SD).
    - When `mat-arm.elf` calls `sys_vread (TILE (k, k), C, sizeof (tile_t))` for a tile at `0x60205000`, this
@@ -241,7 +241,7 @@ selects `ROOT_RV = 1`):
   threads across both cores (`AFF=0+1`). Launching a RISC-V app takes Core 1
   offline via
   `scheduler::cpu_online(1, false)`, loads the Hazard3 guest supervisor
-  (`rv_sup.bin`, 5,796 B at `0x2007C000`; its C++ runtime runs from flash at
+  (`rv_sup.bin`, 5,724 B at `0x2007C000`; its C++ runtime runs from flash at
   `0x103F0000`), sets `ARCHSEL = 0x2`, resets Core 1, and
   serves its syscalls/VRAM traps through the shared `0x2007F000` mailbox. When
   the last RISC-V app exits or is killed, Core 1 automatically switches back to
@@ -268,8 +268,8 @@ descriptors are allocated from the SRAM pool.
 |---|---|---|
 | Files (FAT32 Part 1) | `ls`, `cat <f>`, `write <f> <txt>`, `rm <f>` | Inspect and edit files on the SD card |
 | Host file transfer | `rx <f> <sz>`, `tx <f>` | CRC32-checked UART0 upload/download (`xfer.py`) |
-| Process control | `exec [-l lib]... <app> [args]`, `spawn <a1..a6>`, `ps`, `kill <id\|name\|all>`, `wait` | Launch any mix of ARM + RV32 `.ELF` apps; prompt returns immediately |
-| Memory & IPC | `free`, `shm [rm\|clear]`, `vtest`, `sdbench`, `flash [ls\|test\|check\|put <f> [name]\|rm <name>\|clear\|evtest\|pctest]`, `lib [ls\|rm <name.lib>]`, `bench <app> [runs]` | Live SRAM/PSRAM/SD/TLB counters, SHM segments, 16 MiB `new[]` test, 256 KB SD + PSRAM DMA benchmark, the flash app store (code cache, data files) |
+| Process control | `exec [-l lib]... <app> [args]`, `spawn <a1> [a2..]`, `ps`, `kill <id\|name\|all>`, `wait` | Launch any mix of ARM + RV32 `.ELF` apps; prompt returns immediately |
+| Memory & IPC | `free`, `shm [rm\|clear]`, `vtest`, `sdbench`, `flash [ls\|test\|check\|put <f> [name]\|rm <name>\|clear\|evtest\|pctest]`, `lib [ls\|rm <name.lib>]`, `bench <app> [runs]`, `memstat` | Live SRAM/PSRAM/SD/TLB counters, per-app stack/heap use (`memstat`), SHM segments, 16 MiB `new[]` test, 256 KB SD + PSRAM DMA benchmark, the flash app store (code cache, data files) |
 | System & terminals | `uname`, `arch`, `echo <txt>`, `mux [on\|off]`, `help`, `exit` | Root ISA/clocks, live `ARCHSEL_STATUS` & switch count, framed mux mode |
 
 # 4. Multiplexed Multi-Window Terminals (`mux.py`, `term.py`, `xfer.py`)
@@ -321,7 +321,7 @@ channels are completely decoupled from CPU count:
 ## 5.1 Everyday Launcher (`shell.sh`)
 
 ```sh
-cd micro-os-tlb-smmu-code-reloc-dyn
+cd cortex-m33-pico2
 xpm install                          # once: compilers + OpenOCD (Section 5.3)
 scripts/clone-deps.sh                # once: fetch µOS++ (Section 5.3)
 
@@ -387,8 +387,12 @@ Everything builds with CMake. µOS++ IIIe SMP comes from
 `scripts/clone-deps.sh`: it clones, once, only the packages the two roots use
 from `github.com/dan-maio` into `build/xpacks/@micro-os-plus/`:
 - the kernel `micro-os-plus-iii` (branch `smp-2026-11-27`), with the local
-  `cpu_online()` and wake-placement patches of `patches/micro-os-plus-iii/`;
-- `micro-os-plus-iii-cortexm`, `-riscv` and `-devices-rp2xxx` (branch `smp`).
+  patches of `patches/micro-os-plus-iii/` (`cpu_online()`, wake placement,
+  PSRAM, multicore and mutex fixes);
+- `micro-os-plus-iii-cortexm`, `-riscv` and `-devices-rp2xxx` (branch `smp`);
+- SCL (`SCL-shared-new`, branch `master`, the `.ELF` loader) into
+  `build/xpacks/@dan-maio/`, with `patches/SCL-shared-new/` and, for its
+  common-elf-reader submodule, `patches/elf32_read_parse-new/`.
 
 The compilers and OpenOCD are xPacks, pinned in `package.json`: Arm GCC
 `15.2.1-1.1.1`, RISC-V GCC `15.2.0-1.1` and OpenOCD `0.12.0-7.1`. `xpm
@@ -410,7 +414,7 @@ folder, and CMake recompiles only what the change affects:
 | `SYS_KHZ` | `250000` | RP2350 system clock (`250 MHz`); PSRAM QMI auto-tunes to `125 MHz` |
 | `SD_PIO_SDIO` | `OFF` (`--spi`) | `OFF` = hardware `SPI1` (default, zero power-cycle quirks); `ON` = opt-in `PIO0` 4-bit SDIO (`--sdio`) |
 | `SD_SPI_MHZ` | `42` (`41.66 MHz`) | microSD bus clock (`25`, `32`, or `42` MHz) |
-| `INTERACTIVE_SHELL` | `ON` (presets, `shell.sh`) | `ON` = run the boot self-test (358 checks on ARM, 351 on RISC-V) then open interactive board shell; `OFF` = automated exit via `run.sh` |
+| `INTERACTIVE_SHELL` | `ON` (presets, `shell.sh`) | `ON` = run the boot self-test (348 checks on ARM, 341 on RISC-V) then open interactive board shell; `OFF` = automated exit via `run.sh` |
 | `frames_kb` (`os_config.json`, not `-D`) | `128` | TLB frames; with the pool, one SRAM arena the TLB uses except what the pool holds (`frames_min_kb`, 64: the TLB's floor) |
 | `UNIX_SWAP_KIND` | `TLB_SWAP_TIERED` | PSRAM fast swap (nominal 5.5/6.5 MiB, 1,400/1,656 usable 4 KB slots) + 1 GB microSD cold spill (override with `-DEXTRA_DEFS=UNIX_SWAP_KIND=TLB_SWAP_SDCARD` or `TLB_SWAP_PSRAM`) |
 
@@ -438,12 +442,14 @@ folder, and CMake recompiles only what the change affects:
    `arm-none-eabi-gcc`, for RISC-V root) and embeds it as a C array.
 
 4. **The apps:** `cmake/guest-apps.cmake` (`app_elf()`) builds libunix for
-   both ISAs, then every app of `apps/`, `apps_rv/`, `solver/` and
-   `tests/rp2350-unix-mixt/` into a relocatable `.ELF` (at most the 12 MB app store size; the kernel image must fit below it).
+   both ISAs, then the 20 built-in apps of `apps/`, `apps_rv/`, `solver/` and
+   `shm_cpp/` into relocatable `.ELF`s (at most the 12 MB app store size; the kernel image must fit below it);
+   the other apps and libraries are built by their own Makefiles (`shell.sh --all`)
+   and added with `EXTRA_APPS`.
    Then `cmake/seed-apps.py` packs them into `build/<root>/gen/seed_apps.h`
    (`seed_apps_rv.h` for the RISC-V root), so the board seeds FAT32
    Partition 1 at boot. Only the apps chosen with `APPS` / `EXTRA_APPS` are
-   built in (`shell.sh`: none by default; `--all`: all 62 apps and 52 libraries).
+   built in (`shell.sh`: none by default; `--all`: all 60 apps and 44 libraries).
 
 5. **Board OS & shell ELF:** compiles `main.cpp` and `fat32.cpp` together
    with the libraries above. The result is `build/arm/rp2350-unix-lite.elf`
@@ -503,10 +509,10 @@ SECTIONS {
 - **`.embedded_block` in `FLASH`:** carries the RP2350 `IMAGE_DEF` block telling
   the boot ROM whether to start both cores as Arm Cortex-M33 or Hazard3 RISC-V.
 - **Top-of-SRAM reservation:** `RAM` stops at `496K` (`0x2007C000`) on the ARM
-  root (leaving 16 KB: 8 KB `rv_sup` slot (5,796 B; its C++ runtime is the
+  root (leaving 16 KB: 8 KB `rv_sup` slot (5,724 B; its C++ runtime is the
   separate `rv_sup_xip` in flash), 4 KB gap, mailbox, and guest stack) and at
   `488K` (`0x2007A000`) on the RISC-V root (leaving 24 KB: 20 KB `arm_sup`
-  slot (19,144 B), mailbox, and guest stack).
+  slot (19,064 B), mailbox, and guest stack).
 - **Hot `libtlb_smmu` & `.psram_ram` in `RAM AT > FLASH`:** `EXCLUDE_FILE`
   moves `libtlb_smmu`'s fault handler and Soft-TLB into zero-wait-state SRAM
   for `~2.12 µs` TLB hits, and keeps `psram::init()` in SRAM so QMI direct-mode
@@ -516,7 +522,7 @@ SECTIONS {
   zeroes; at boot `tlb_uos_smp_init()` registers `[__vram_bss_start__ ..
   __vram_bss_end__]` as demand-zero virtual memory (`0 B` SRAM until touched).
 - **Small `.heap`:** 32 KB on the ARM root and the rest of RAM above the boot
-  stacks (~50 KB) on the RISC-V root; serves small RTOS/C++ objects (`< 8 KB`).
+  stacks (~53 KB) on the RISC-V root; serves small RTOS/C++ objects (`< 8 KB`).
   Kernel allocations `>= 8 KB` from `new[]` are routed automatically to `VRAM`
   by the hybrid `pmr::memory_resource`; app allocations use the app heap,
   which grows from the SRAM pool (and, on ARM, the 1 MB PSRAM heap area).
@@ -588,7 +594,7 @@ ISAs; CMake builds the built-in apps the same way. The main points:
   exceptions.
 - **libunix** calls the OS only through `sys`, so a C app imports nothing.
 
-## 6.3 The 27-Entry System-Call ABI (`unix_abi.h`)
+## 6.3 The 30-Entry System-Call ABI (`unix_abi.h`)
 
 | Category | Calls | Highlights |
 |---|---|---|
@@ -597,13 +603,14 @@ ISAs; CMake builds the built-in apps the same way. The main points:
 | Bulk VRAM copy | `vread(va, dst, len)`, `vwrite(va, src, len)` | Copies whole 4 KB tiles/rows between VRAM and stack in one call (1 page lookup per page instead of 1 trap per float) |
 | Shared memory & atomics | `shm_open`, `shm_close`, `shm_unlink`, `atomic_add` | Coherent 1 MB `0x6FF00000` IPC between Arm and RISC-V apps (under SIO spinlock 31) |
 | Files, threads & control | `write_file`, `read_file`, `thread_create`/`join` (native), `getpid`/`getcpu`/`getasid`/`cycles`, `sleep_ms`, `yield`, `should_stop` | Check `should_stop()` for clean `kill`; yield/sleep in loops so guest apps share Core 1 cooperatively |
+| Flash data files | `flash_map`, `flash_mmap`, `flash_mmap_rw` | Data files of the flash app store: a direct XIP pointer, or a private read-only or copy-on-write VRAM view |
 
 ## 6.4 Build & Deploy a Custom App
 
 ```sh
 cd tests/rp2350-unix-mixt/oper     # an example: one C++ source, both ISAs
 make                               # oper-arm.elf (ARM) + oper-riscv.elf (RISC-V)
-cd ../../..                        # back to micro-os-tlb-smmu-code-reloc-dyn
+cd ../../..                        # back to the repository root
 ./shell.sh --push tests/rp2350-unix-mixt/oper/oper-arm.elf
 ./shell.sh --push tests/rp2350-unix-mixt/oper/oper-riscv.elf
 # rp2350-arm:/# spawn oper-arm.elf oper-riscv.elf
@@ -612,7 +619,7 @@ cd ../../..                        # back to micro-os-tlb-smmu-code-reloc-dyn
 A new app: copy the folder, rename, and change the source and the Makefile's
 names; step by step in `docs/new_app.md`.
 
-## 6.5 Built-In Apps and Libraries (62 `.elf` and 52 `.lib` files)
+## 6.5 Built-In Apps and Libraries (60 `.elf` and 44 `.lib` files)
 
 When built in (`shell.sh --all`, or `--apps`), every boot seeds these apps
 onto FAT32 Partition 1:
@@ -635,7 +642,7 @@ onto FAT32 Partition 1:
   VMEM, `docs/big_code_and_data.md`); the optional
   `huge` fixture (>300 KB code, >500 KB file) exercises streamed relocation
   and is added with `--app`;
-- the 24 library test apps and the 46 libraries of `libs/` (12 apps and 23
+- the 22 library test apps and the 38 libraries of `libs/` (11 apps and 19
   libraries per ISA, Section 6.6), plus the 6 `bigcpp` libraries.
 
 ## 6.6 Shared Libraries (`.lib` files)
@@ -735,7 +742,7 @@ optimized step by step:
 - **CMSIS-DAP / XV-Link:** The USB debug probe (`0416:5951`) providing both SWD flashing/debugging and a USB-to-UART serial bridge (`/dev/ttyACMx`).
 - **DMA (Direct Memory Access):** RP2350 hardware engine (`0x50000000`) that copies blocks of memory without CPU loops. Channel 0 copies 4 KB swap pages between SRAM and 125 MHz PSRAM at up to 56 MB/s.
 - **FAT32 (Partition 1):** Standard file-system partition on the microSD card storing the seeded `.ELF` apps, user files, and logs (`ls`, `cat`, `write`, `rm`, `--push`, `--pull`).
-- **Guest Supervisor:** A small resident monitor (`rv_sup.bin`, 5,796 B, or `arm_sup.bin`, 19,144 B with the C++ runtime of ARM guests) loaded into top SRAM when Core 1 switches to the opposite ISA; it runs guest apps cooperatively and forwards their syscalls and VRAM traps through the shared `0x2007F000` mailbox.
+- **Guest Supervisor:** A small resident monitor (`rv_sup.bin`, 5,724 B, or `arm_sup.bin`, 19,064 B with the C++ runtime of ARM guests) loaded into top SRAM when Core 1 switches to the opposite ISA; it runs guest apps cooperatively and forwards their syscalls and VRAM traps through the shared `0x2007F000` mailbox.
 - **ISA (Instruction Set Architecture):** The machine-language "vocabulary" a CPU understands (its instructions, registers, and binary encoding). The RP2350 supports two different ISAs on the same silicon: **Arm Thumb-2** (Cortex-M33) and **RISC-V RV32** (Hazard3).
 - **L1 / L2 Page Tables:** Two-level virtual-to-physical translation hierarchy: a 1 KB L1 directory per space points to 2 KB L2 tables (allocated lazily on first touch in PSRAM, `0 B` SRAM overhead), each mapping 1 MB (256 × 4 KB pages).
 - **MMU / SMMU:** Memory Management Unit / Software MMU. Because RP2350 lacks a hardware MMU, `libtlb_smmu` emulates one in software by trapping accesses to `0x60000000`–`0x6FFFFFFF` and translating them in software.
@@ -743,10 +750,10 @@ optimized step by step:
 - **`mux` / `RS` & `US`:** Framed serial multiplexing mode (`mux on`) wrapping per-app terminal traffic in ASCII Record Separator (`0x1E`) and Unit Separator (`0x1F`) bytes so up to 8 app windows plus the root shell share one 115200 UART line cleanly.
 - **`NOLOAD` / `.vram_bss`:** Linker-script section attribute placing multi-megabyte zero-initialized globals in the `0x60000000` virtual window without writing megabytes of zeroes into Flash or SRAM.
 - **OpenOCD & `RESCUE`:** Host flashing/debugging tool talking SWD through the probe. Passing `set RESCUE 1` triggers RP2350's hardware rescue reset so Arm debug ports are reachable even after running a RISC-V image.
-- **ET_REL (relocatable ELF object):** What `gcc -r` produces: sections, symbols and relocations, not yet at a fixed address. Every app is one; the OS places it (PSRAM app area or flash code cache, SRAM pool) and fixes its addresses at `exec`.
+- **ET_REL (relocatable ELF object):** What `gcc -r` produces: sections, symbols and relocations, not yet at a fixed address. Every app is one; the OS places it (code in the flash app store, globals in the PSRAM app area, heap and stack in the SRAM pool) and fixes its addresses at `exec`.
 - **PIO 4-bit SDIO:** Opt-in RP2350 `PIO0` (`GPIOBASE=16`) driver (`--sdio`) driving all 4 microSD data lines (`DAT0..3`) in parallel at up to 41.66 MHz (`4.93 MB/s` read); requires one board power cycle when switching from SPI mode.
 - **POSIX `mmap` / `shm`:** Unix-style virtual-memory API (`tlb_mmap`, `tlb_vmalloc`, `tlb_shm_open`) giving processes isolated 255 MB mappings plus a 1 MB named shared-memory region at `0x6FF00000` coherent across Arm and RISC-V.
-- **PSRAM & QMI:** External 8 MB Quad-SPI pseudo-static RAM (APS6404 on GP47) driven by RP2350's QMI controller (`M1`), auto-tuned at boot to 125 MHz for L2 page tables (512 KB), the app area, the library windows, the 1 MB app heap area (ARM) and the fast swap tier (5.5 MB ARM, 6.5 MB RISC-V, with `code_arena_kb = 0` (arena off); an opt-in code arena + reserved 4 KB PSRAM staging slot/16 B-per-page metadata is inserted before swap and reduces it (active page-in staging is a 4 KB SRAM buffer)).
+- **PSRAM & QMI:** External 8 MB Quad-SPI pseudo-static RAM (APS6404 on GP47) driven by RP2350's QMI controller (`M1`), auto-tuned at boot to 125 MHz for L2 page tables (512 KB), the app area, the library windows, the 1 MB app heap area (ARM) and the fast swap tier (5.5 MB ARM, 6.5 MB RISC-V).
 - **PTE (Page Table Entry):** An 8-byte record inside an L2 page table storing a 4 KB page's permissions, state (unmapped, resident in SRAM frame, or paged out to a swap slot), and backing location.
 - **PTY (Pseudo-Terminal):** A virtual Linux terminal device (`/tmp/rp2350-root`, `/tmp/rp2350-tty1..N`) created by `mux.py --pty` so standard Linux terminal programs (`screen`, `tio`, `cat`) can attach to individual RP2350 apps.
 - **`SET_LINE_CODING`:** USB CDC-ACM control request sent when serial baud/framing changes. Bouncing `9600 → 115200` on open forces Linux `cdc_acm` to send it, resetting XV-Link's internal 1 KB UART-RX ring buffer to 0-byte lag.

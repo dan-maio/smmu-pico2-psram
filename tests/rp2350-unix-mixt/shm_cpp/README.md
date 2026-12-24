@@ -18,7 +18,7 @@ Keeping the example host-buildable lets developers iterate on protocol/edge case
 
 ## How to use it
 
-On the board, build/seed the two apps and run `spawn shm_cpp_prod-arm.elf shm_cpp_cons-riscv.elf` from the `--mux` shell; pressing `x` in either window should terminate both, and `shm rm shmcpp` cleans up a manually killed run. The self-test and `test-shell.py` also exercise the success, short-timeout and `'x'` paths.
+On the board, build/seed the two apps and run `spawn shm_cpp_prod-arm.elf shm_cpp_cons-riscv.elf` from the `--mux` shell; pressing `x` in either window should terminate both, and `shm rm shmcpp` cleans up a manually killed run. `test-shell.py` also exercises the success and short-timeout paths (the host gate also the `'x'` paths).
 On Linux, run `make -C tests/rp2350-unix-mixt/host` and start `build/host/bin/shm_cpp_cons_riscv` plus `build/host/bin/shm_cpp_prod_arm` (optionally passing a timeout in milliseconds); type `x` on a real terminal to stop. After protocol changes, update both board scripts expectations and host tests together.
 
 A portable C++ example of cross-ISA communication through the named shared

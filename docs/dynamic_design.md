@@ -56,21 +56,21 @@ the decisions that were open at the time.
 
 | Part | Size | Fixed by |
 |---|---:|---|
-| `.data` + hot code (+ alignment to `0x20007000`) | 28,672 B (`.data` 26,736 B) | the image |
+| `.data` + hot code (+ alignment to `0x20007000`) | 28,672 B (`.data` 26,704 B) | the image |
 | `s_sram` (SRAM arena: TLB frames + process pool) | 388 KB (`0x20007000`–`0x20068000`) | `frames_kb` + `sram_pool_kb_arm` (128 + 260 KB) |
 | other `.bss` before `s_procs` (guest-proxy stack 4 KB, spin stack 2 KB, loader/scan tables) | 9,072 B | source |
 | `s_procs[16]` (process pointer table) | 64 B (descriptors ~0.9 KB each are allocated from the SRAM pool on admission and freed on reap) | `MAX_PROC_SLOTS` |
-| other `.bss` after `s_procs` (`tlb_g` 7,932 B, core1/shell stacks, SHM, cache/store state) | 24,328 B | source, `TLB_MAX_FRAMES`, `TLB_MAX_SPACES` |
+| other `.bss` after `s_procs` (`tlb_g` 7,932 B, core1/shell stacks, SHM, cache/store state) | 28,180 B | source, `TLB_MAX_FRAMES`, `TLB_MAX_SPACES` |
 | µOS++ heap | 32 KB (peak use ~28.4 KB) | `unix.ld` |
 | boot stack | 8 KB | `unix.ld` |
 | spare | ~3.6 KB (3,640 B) | |
-| top: `rv_sup` 8 KB slot (uses 5,796 B), 4 KB gap, mailbox 1 KB, guest stack 3 KB | 16 KB | `unix.ld`, `guest_bridge.h` |
+| top: `rv_sup` 8 KB slot (uses 5,724 B), 4 KB gap, mailbox 1 KB, guest stack 3 KB | 16 KB | `unix.ld`, `guest_bridge.h` |
 
 The swap bitmap (32 KB for a 1 GB swap, 1 bit per 4 KB) is no longer in SRAM:
 the port reserves it at the top of PSRAM at boot (§5.6). The RISC-V root is
 the same with a 216 KB pool (its `s_sram` arena is 344 KB), the µOS++ heap as
 the rest (53,968 B with the 12 KB main-thread stack, peak 45,696 B over the
-`--all` self-test), and `arm_sup` (19,144 B in a 20 KB slot) at the top.
+`--all` self-test), and `arm_sup` (19,064 B in a 20 KB slot) at the top.
 
 **So, of about 500 KB, the big allocations are**: the shared SRAM arena
 388 / 344 KB (`frames_kb` 128 + pool 260 / 216 KB; the TLB keeps a 64 KB
@@ -304,7 +304,7 @@ it is 324 / 280 KB (arena 388 / 344 KB, 97 / 86 frames).
 the arena (`sram_pool_kb_riscv` 216: 344 KB, 86 frames, pool up to
 280 KB), its µOS++ heap standing at 53,968 B with the 12 KB main-thread
 stack (peak use 45,696 B over the `--all` self-test); on ARM
-about 3.1 KB stay free above the heap limit (the 16 KB shell stack is
+about 3.6 KB stay free above the heap limit (the 16 KB shell stack is
 allocated from the 32 KB OS heap; RISC-V uses a 12 KB main-thread stack).
 
 ## 5.7 Guests
@@ -404,11 +404,12 @@ tests, and can be stopped after.
 
 ## 10.1 What a process takes today (measured)
 
-At `exec`, a process takes **one contiguous block** of the SRAM pool:
-globals (`.data` + `.bss`) + its first heap + its main stack. Its code is
-elsewhere (the PSRAM app area or the flash code cache). A native app's
-heap then grows by separate regions (up to 7, from the pool, then from
-the PSRAM heap on the ARM root: `heap_grow_take`); a guest's does not grow.
+At `exec`, a process took (at the time of this analysis) **one contiguous
+block** of the SRAM pool: globals (`.data` + `.bss`) + its first heap +
+its main stack (now separate blocks, §10.5 step 3). Its code is elsewhere
+(now only the flash app store). A native app's heap then grows by
+separate regions (up to 7, from the pool, then from the PSRAM heap on the
+ARM root: `heap_grow_take`); a guest's now grows too (§10.5 step 4).
 A second thread's stack is a separate pool block, taken at
 `thread_create`.
 

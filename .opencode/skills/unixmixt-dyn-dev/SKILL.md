@@ -45,7 +45,7 @@ Detailed verified references in this skill:
 
 **Current code/config is authoritative.** Design docs keep historical
 sections; use their *as implemented* / *Implemented* notes for current
-behavior. `shell.sh` header still says 18 built-in apps (current 20).
+behavior.
 Verify current values with `os_config.json`, `cmake/guest-apps.cmake`,
 maps and `main.cpp` before updating docs.
 
@@ -86,18 +86,17 @@ maps and `main.cpp` before updating docs.
 - **SRAM arena:** `frames_kb 128 + sram_pool_kb_root` = **388 KB ARM /
   344 KB RISC-V** (97/86 4 KB frames when pool empty). TLB frames can be
   lent to the process pool down to floor `frames_min_kb` 64 KB (16
-  frames); max pool **324 KB ARM / 280 KB RISC-V**. On the cached path
-  globals are in PSRAM `Cache Data` (or library window/fixed VA), with
-  heap and main stack as separate pool blocks; on PSRAM fallback globals +
-  heap share a block and main stack is separate; without PSRAM all share
-  one block. Blocks <8 KB allocate from top of pool, big blocks first-fit
-  from bottom. ARM root big globals+heap/fallback or grown heap may fall
+  frames); max pool **324 KB ARM / 280 KB RISC-V**. Globals are in PSRAM
+  `Cache Data` (or library window/fixed VA), with heap and main stack as
+  separate pool blocks (the cached path is the only one; without PSRAM
+  exec refuses the app). Blocks <8 KB allocate from top of pool, big blocks first-fit
+  from bottom. ARM root heap blocks (first or grown) may fall
   back to the 1 MB PSRAM heap area; stacks stay in SRAM.
 - **PSRAM 8 MB:** cached `0x11000000`, uncached `0x15000000`.
   - `0–512 KB`: L2 page tables (512 KB, 256 L2 tables).
   - `0x11080000` +512 KB (`app_area_kb`): last 256 KB `Cache Data`
-    (globals of cached apps); first 256 KB fallback RAM code + temporary
-    streaming buffers (`app_area_blocks 96`). Cached code streams into
+    (globals of cached apps); first 256 KB temporary workspace, no RAM
+    code (`app_area_blocks 96`). Cached code streams into
     flash (SCL patch 0007), not bounded by this 256 KB.
   - `0x11100000` +512 KB (`lib_area_kb`): runtime bitmap of
     `lib_area_kb / lib_window_kb` windows (8 × 64 KB default), allocated
@@ -121,8 +120,8 @@ maps and `main.cpp` before updating docs.
   256 × 64 B slots including slot-0 superblock (255 usable entries);
   extents 4 KB; kinds `FK_APP`, `FK_DATA`, `FK_LIBUNIT`,
   `FK_LIBFILE`, `FK_LIBSHARE`; keys include file CRC/size/ISA/dependency units/build-id
-  hash. Cached app runs XIP, one instance from flash at a time; another
-  `exec` uses the PSRAM fallback. Cache hit copies initial `.data` and
+  hash. Cached app runs XIP; a copy in use is skipped and another
+  instance gets its own flash copy. Cache hit copies initial `.data` and
   zeros `.bss`; miss opens the app as a FAT `byte_source`, measures and
   streams code/exports directly into the extent (patch 0007; only writable
   data + temp workspace in RAM); data files
@@ -158,11 +157,12 @@ maps and `main.cpp` before updating docs.
     task IDs decoupled from slots, `TLB_MAX_THREAD_BINDS = 64` checked on
     bind, `DL_EXIDX_MAX = 64`, partial-allocation cleanup;
   - process globals+heap and stack separate blocks, size-based placement
-    (small from top <8 KB, big from bottom), PSRAM fallback for ARM
-    globals+heap;
+    (small from top <8 KB, big from bottom), PSRAM heap area fallback for
+    ARM heap blocks;
   - `memstat` measures stack/heap high-water marks; next runs get learned
     RAM-only sizes (`UNIX_APP_NEEDS` remains minimum; +50 % stack margin,
-    ≥1 KB; killed runs learn with bigger margin);
+    ≥1 KB; killed/stopped runs do not learn; a run that used its whole stack
+    learns twice that stack);
   - guest heap grows via `RV_RPC_HEAP_GROW` up to 4 extra regions per
     task.
   - Not implemented: full unified SRAM manager with OS heap, unified
@@ -224,8 +224,8 @@ maps and `main.cpp` before updating docs.
 - Source changes alter embedded seed arrays and can move image ends.
   Rebuild both presets; update every current address/count doc figure
   (see `unixmixt-docs-and-tests`).
-- Current `--all` baseline: 20 built-in apps, 62 `.elf` + 52 `.lib` = 114
-  seeded files, 24 library test apps, 52 libraries. Built-in list comes
+- Current `--all` baseline: 20 built-in apps, 60 `.elf` + 44 `.lib` = 104
+  seeded files, 22 library test apps, 44 libraries. Built-in list comes
   from `BUILTIN_APPS` in `cmake/guest-apps.cmake`; `--all` also builds
   standalone examples and `libs/`. Verify counts if adding/removing any.
 - `EXTRA_APPS`/seeded file max from `seed-apps.py --max` is now the app
@@ -298,8 +298,7 @@ readers.
 | CMake: compiler not under `xpacks/.bin` | old build folder/missing xpm; `xpm install`, `cmake --fresh --preset arm|riscv` |
 | `micro-os-plus-iii is missing` | run `scripts/clone-deps.sh`; patches applied on branch `tlb-smmu-local` |
 | kernel link: image runs into app store / RAM overflow / RISC-V heap <46 KB | reduce `os_config` pools/stacks/frames/apps; check `unix.ld`/`unix_rv.ld` asserts |
-| `exec: ... needs N bytes of SRAM ...` | pool full/fragmented; `free`, `ps`, smaller needs, big data to VRAM/PSRAM heap; kill apps |
-| `exec: too big ... app area` | fallback RAM code/file does not fit the PSRAM app-area gap or SRAM pool; cached path streams from FAT instead (`free` for fallback) |
+| `cache: no SRAM pool block` | pool full/fragmented; `free`, `ps`, smaller needs, big data to VRAM/PSRAM heap; kill apps |
 | flash cache miss hangs/lost keys | flash erase up to ~81 ms; don't type during fill; park guest/Core1 failure; check flash log |
 | `exec: cannot run 'X' from flash: <reason>` | no room in the 12 MB store (copies of running apps can't be dropped), no SRAM for heap/stack, or a link error; free room with `flash rm`/`lib rm` or stop apps |
 | `lib rm` refused | unit/app in use by running process; kill first |

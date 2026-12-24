@@ -37,7 +37,8 @@ A single source tree must produce both root ISAs, guest execution on the other c
 
 The CMake guest-app rules build `rv_sup.bin` and `rv_sup_xip.bin` and embed
 them into ARM-root images; no manual build is normally needed. The mailbox
-layout is shared through `tests/rp2350-unix-mixt/shared/guest_bridge.h`.
+layout is `rv_bridge.h` here (the kernel includes it too; `arm_sup` uses the
+matching `tests/rp2350-unix-mixt/shared/guest_bridge.h`).
 When adding a guest syscall, update the kernel proxy in `main.cpp`,
 `rv_sup.c`, the shared header and the guest-side `RV_RPC_*` code together. CMake embeds the built binaries into ARM-root images; when adding a guest syscall or runtime symbol, update the supervisor proxy, kernel RPC handler, shared mailbox header and tests together.
 

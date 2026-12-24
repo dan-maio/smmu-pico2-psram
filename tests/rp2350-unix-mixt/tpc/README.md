@@ -27,8 +27,8 @@ Isolated app fixtures let loader, runtime, MMU/swap and SMP features be tested w
 ## How to use it
 
 Build with `make -C tests/rp2350-unix-mixt/tpc` and run on the matching
-native root (`tpc-arm.elf` on ARM, `tpc-riscv.elf` on RISC-V); the boot and
-shell tests also cover it. Host builds compile the portable version under
+native root (`tpc-arm.elf` on ARM, `tpc-riscv.elf` on RISC-V); the host gate also
+runs it (the boot self-test and `test-shell.py` do not). Host builds compile the portable version under
 `host/` where applicable. Build with the folder Makefile, run on the native root matching the ELF ISA, and keep guest behaviour (main thread only) documented; host builds cover the portable portion.
 
 Build with the folder Makefile or the image CMake flow, then run via `exec`/`spawn` on the relevant root (and as a guest where applicable), or through `./shell.sh --root arm|riscv --test` with the fixture seeded. After code/runtime changes, rerun the host gate and both board roots; update expected markers/counts only when behavior changes intentionally.

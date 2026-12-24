@@ -109,7 +109,7 @@ Reference sources in the tree:
      capped 64 KB; macro is guarded on Linux.
    - `UNIX_APP_NEEDS` is now a minimum/hint: `memstat` learns actual
      stack/heap use in RAM and gives next runs learned sizes (+50 % stack
-     margin ≥1 KB; killed runs learn with larger margin; stack magic
+     margin ≥1 KB; killed/stopped runs do not learn; stack magic
      damage warns and doubles next stack; learned values only grow). Ask
      for realistic minimums, especially guest/thread stacks.
    - With PSRAM and the flash cache, the app file is opened as a FAT
@@ -234,7 +234,7 @@ Reference sources in the tree:
 ## 6. Known traps
 
 - Missing `UNIX_APP_NEEDS` for deep stacks -> silent overflow/corruption;
-  learned sizing only adjusts after clean/killed runs and never traps
+  learned sizing only adjusts after runs that end by themselves and never traps
   overflow automatically.
 - `UNIX_APP_NEEDS` not guarded -> host Linux compile fails (`unix.h`
   absent / macro conflict); shared header including `unix_abi.h`

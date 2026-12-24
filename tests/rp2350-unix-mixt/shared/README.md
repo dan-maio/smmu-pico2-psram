@@ -9,8 +9,9 @@ date: "21 December 2026"
 
 ## What this folder contains
 
-- `guest_bridge.h` — the single-source mailbox definition shared by the root
-  kernel and both guest supervisors: supervisor base/entry/stack addresses,
+- `guest_bridge.h` — the mailbox definition used by `arm_sup` (the kernel
+  and `rv_sup` include the matching `../../rp2350-unix-lite/rv_sup/rv_bridge.h`;
+  both have static asserts): supervisor base/entry/stack addresses,
   RPC operation codes (`puts`, `mmap`,
   `heap grow`, etc.), task state and layout checks.
 - `arm_sup_exports.h` / `rv_sup_exports.h` — ordered symbol-export lists used
@@ -30,8 +31,8 @@ A single source tree must produce both root ISAs, guest execution on the other c
 
 ## How to use it
 
-Include these headers from kernel/supervisor code only; never duplicate the
-definitions. When adding a guest syscall/export, update the mailbox field or
+Include these headers from kernel/supervisor code only; the mailbox is
+defined in `guest_bridge.h` and `rv_bridge.h`: change both together. When adding a guest syscall/export, update the mailbox field or
 export list, both supervisors (as applicable), `main.cpp` proxy and tests
 together, and verify struct sizes with the existing static assertions. Include them from kernel/supervisor code, update all producers/consumers together when extending RPCs or exports, and keep the ABI checked by the boot tests and static asserts.
 

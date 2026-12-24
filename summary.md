@@ -51,12 +51,12 @@ undefined symbols.
 | PSRAM layout | L2 tables 512 KB; app area 512 KB; library-window pool 512 KB (8 × 64 KB runtime bitmap); ARM heap area 1 MB; then swap: **5.5 / 6.5 MB** nominal (top 32 KiB bitmap, 1,400 / 1,656 usable slots) |
 | Code | runs only from flash (XIP): one copy per running app in the app store, linked from the SD card at `exec` with only the libraries it needs |
 | Flash app store | 12 MB at `0x10400000`–`0x10FFFFFF` |
-| Seeded files (`--all`) | 114 files: 62 `.elf` + 52 `.lib` (26 libraries per ISA) |
-| ARM kernel image end | `0x1025b310` (114 seeded files) |
-| RISC-V kernel image end | `0x1026cf80` (114 seeded files) |
-| `rv_sup` | 5,796 B SRAM at `0x2007C000`; 33,864 B `rv_sup_xip` at `0x103F0000` |
-| `arm_sup` | 19,144 B SRAM at `0x2007A000` (20 KB slot) |
-| Host portability gate | 42 passed, 0 failed (includes the `huge` fixture) |
+| Seeded files (`--all`) | 104 files: 60 `.elf` + 44 `.lib` (22 libraries per ISA) |
+| ARM kernel image end | `0x1024608c` (104 seeded files) |
+| RISC-V kernel image end | `0x10257d00` (104 seeded files) |
+| `rv_sup` | 5,724 B SRAM at `0x2007C000`; 33,864 B `rv_sup_xip` at `0x103F0000` |
+| `arm_sup` | 19,064 B SRAM at `0x2007A000` (20 KB slot) |
+| Host portability gate | 43 passed, 0 failed (includes the `huge` fixture) |
 | Host stream-reloc test | byte-for-byte match with the RAM split loader on ARM/RISC-V, exidx, libraries and `huge` fixtures |
 | SCL stream patch | `patches/SCL-shared-new/0007-reloc-streamed-split-set.patch`; `MAX_SECTIONS` is now 64 |
 | Large-app fixture | `tests/rp2350-unix-mixt/huge/`: 8,000 functions, >300 KB loaded code, >500 KB `.elf`; not in `--all` (optional `--app`) |
@@ -164,8 +164,7 @@ static const char marker[] = "unix-smmu-share-1";
 The loader marks a unit for the fixed-VA path only when all its members
 are shared, marked, and every imported unit is also fixed-VA. An
 app-importing or mixed unit stays on the per-app/per-slot path. Without
-the flash app store, the marker is ignored and libraries link per slot
-in the PSRAM app area.
+the flash app store nothing runs: `exec` refuses the app.
 
 ### How a fixed-VA shared library runs
 
@@ -465,8 +464,8 @@ slots per copy, slot 0 a superblock, 255 usable entries; per-sector CRC32;
      through the flash transaction and keeping globals in the slot window,
      fixed-VA template or app `Cache Data`; commit the directory copy last.
 5. **Launch (`proc_launch`):** create `tlb_space_t` (ASID, L1/VMA tables
-   on demand in PSRAM), allocate process SRAM blocks for globals+heap and
-   main stack from the shared arena; for fixed-VA units call
+   on demand in PSRAM), allocate process SRAM pool blocks for the heap and
+   main stack from the shared arena (globals are in PSRAM `Cache Data`); for fixed-VA units call
    `share_map_process()` after `tlb_space_init`; set up `lib_hdr_t`
    (`__unix_sys`, constructors/destructors, ARM exidx ranges), patch the
    native or guest API table, and start:
@@ -511,7 +510,7 @@ Run the host-Linux portability/logic gate (apps, libraries, shims):
 
 ```sh
 make -C tests/rp2350-unix-mixt/host test
-# expected: Host tests: 42 passed, 0 failed
+# expected: Host tests: 43 passed, 0 failed
 ```
 
 Regenerate docs figures/PDFs if docs change:
@@ -546,7 +545,7 @@ app area 512 KB at `0x11080000`, library windows 512 KB at `0x11100000`
 # Attach tests to an already-running board without reflashing
 ./shell.sh --test
 
-# Flash/run with all apps, standalone examples and libs seeded (114 files)
+# Flash/run with all apps, standalone examples and libs seeded (104 files)
 ./shell.sh --root arm --all
 ./shell.sh --root riscv --all
 
@@ -559,7 +558,7 @@ app area 512 KB at `0x11080000`, library windows 512 KB at `0x11100000`
 ./shell.sh --cmd "lib ls"
 
 # Push a single file over the serial line (no reflash; `rx` buffers it in
-# the largest free SRAM-pool block: limit 216 KB = 221,184 B on RISC-V)
+# the largest free SRAM-pool block; xfer.py limit 216 KB = 221,184 B, the smaller root's pool)
 ./shell.sh --push tests/rp2350-unix-mixt/libs/shx-arm.elf
 
 # Huge stream-reloc fixture: build and seed it in the image with --app
@@ -612,12 +611,12 @@ The next `exec` prints the fixed-VA link line and creates a new global
 ## Current verification status (22 December 2026)
 
 - Local builds: both `arm` and `riscv` presets build with no warnings.
-  Host portability gate `42 passed / 0 failed` (with `bigcpp`: 24 checks,
+  Host portability gate `43 passed / 0 failed` (with `bigcpp`: 24 checks,
   0 failed; also clean under ASan/UBSan); host stream test compares the
   streamed loader byte-for-byte with the RAM split loader on ARM/RISC-V,
   ARM exidx, data and `huge` fixtures.
-- Board (Waveshare RP2350-PiZero, `--all`, 114 seeded files): ARM root
-  358 pass / 0 fail; RISC-V root 351 pass / 0 fail. `bigcpp` runs native and as a guest on both
+- Board (Waveshare RP2350-PiZero, `--all`, 104 seeded files): ARM root
+  348 pass / 0 fail; RISC-V root 341 pass / 0 fail. `bigcpp` runs native and as a guest on both
   roots, cold and cached (`docs/big_code_and_data.md`).
 - Dynamic process admission: the `--all` self-test spawns 12 concurrent
   `case` apps on both roots (6 native + 6 guests) with `max_procs = 0`;
@@ -633,6 +632,7 @@ The next `exec` prints the fixed-VA link line and creates a new global
 | `docs/libraries.md` | shared-library build rules, fixed-VA flavor, store/cache behavior, fixtures |
 | `PIC.md` | PIC/GOT/SCL analysis and §8.8 implementation notes for fixed-VA shared libraries |
 | `scl-static.md` | `scl::static` / `scl::xip-static` instead of `scl::reloc` for the whole exec path (apps and libraries in flash); recommends a GOT inside `scl::reloc` as the cheaper route |
+| `patches.md` | the 14 local patches (6 µOS++, 7 SCL, 1 common-elf-reader): why each one exists, when it came, how `clone-deps.sh` applies them, which ones the OS still uses |
 | `docs/figures/app-load-link-run-workflow.svg` | one-exec load/link/run workflow diagram |
 | `tests/rp2350-unix-mixt/bigcpp/`, `docs/big_code_and_data.md` | C++ app + 3 shared libraries + 2 MB of VMEM data; the code/data model and benchmarks |
 | `tests/rp2350-unix-mixt/huge/` | large-app fixture (>300 KB code, >500 KB file) for streamed relocation |

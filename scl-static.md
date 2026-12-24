@@ -59,8 +59,8 @@ included, and refers to `PIC.md` for library details.
    paged in SRAM frames and swapped to PSRAM and then to the SD card.
 
 The OS uses only this part of `scl::reloc`: `measure_split_set_no_init`,
-`load_split_set_stream_no_init`, `module_set`, `stream_layout`,
-`stream_options`, `stream_sink`, `sym`, `section_ranges`. Apps are built
+`load_split_set_stream_no_init`, `module_set`, `module`, `area`,
+`stream_layout`, `stream_options`, `stream_sink`, `sym`, `section_range(s)`. Apps are built
 with `-fno-pic` (plus `-mlong-calls` on ARM, and `-mcmodel=medany` on
 RISC-V).
 
@@ -168,7 +168,7 @@ From `include/xip/static/adapter.hpp`, `src/xip/static/adapter.cpp` and
 | First `exec` | link app and libraries, then program flash | copy and program flash, binding a few words; no code relocation |
 | Shared-library data | full speed per slot; trapped (~2.1 µs per write) for `.unix_share` | full speed, one RW copy per process |
 | Start of a second instance | link and write another flash copy | copy RW and relocate it |
-| Store key | includes the OS build and the `-l` choice | still includes the OS build: main's imports are bound into flash (Section 6.8) |
+| Store key | includes the OS build and the `-l` choice | still includes the OS build: main's imports are bound into flash (Section 5.8) |
 
 # 5. What blocks it, or costs
 
@@ -225,7 +225,7 @@ the current process.
 `libc-arm.lib` is built from the toolchain's `libc_nano`; `libm`,
 `libgcc` and `libsupc++` are prebuilt too. None of them is compiled with
 `-fPIC -msingle-pic-base`: their code holds absolute addresses of their own
-data (the newlib reent structure, the malloc state). Under `xip-static`
+data (such as the newlib reent structure). Under `xip-static`
 they could not be shared modules. Either newlib and the C++ runtime are
 rebuilt from source with the PIC flags (a new toolchain job), or they stay
 linked per app with `scl::reloc` (`PIC.md` §4.3).
@@ -260,10 +260,11 @@ builds the libraries as `.so` files.
 so a copy is still bound to one OS build, as it is today. To get rid of
 that, OS calls would have to go through a data table instead (a
 `GLOB_DAT` import, such as libunix's `__unix_sys` pointer, which lives in
-the RAM GOT). Today only libunix's own I/O uses `__unix_sys`. A native
-app's other imports from the OS (the functions in `g_lib_exports`, and the
-µOS++ API in `g_uos_exports`, both resolved by `os_resolve`) are direct
-calls, and those are the part that would change.
+the RAM GOT). Today all of libunix's system calls (`sys.c`, `stdio.c`) go
+through `__unix_sys`. A native app's other imports from the OS (the
+functions in `g_lib_exports`, the C++ runtime in `g_app_exports`, and the
+µOS++ API in `g_uos_exports` / `g_uos_wraps`, all resolved by
+`os_resolve`) are direct calls, and those are the part that would change.
 
 ## 5.9 `exec -l`
 

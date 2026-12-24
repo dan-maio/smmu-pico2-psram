@@ -61,7 +61,7 @@ editing the JSON triggers reconfigure. Missing/non-numeric values fail.
 | `sram.sram_pool_kb_riscv` | `216` | RISC-V root nominal pool contribution (rest of RAM stays µOS++ heap) |
 | `guest.guest_max_tasks` | `6` | mailbox guest tasks 1..11 (1 KB mailbox), allocated dynamically independent of process slots |
 | `psram.app_area_base` | `"0x11080000"` | PSRAM app area base (cached alias) |
-| `psram.app_area_kb` | `512` | app area size; last 256 KB cached apps' globals (`Cache Data`), first 256 KB fallback RAM code/temp stream buffers (cached code streams to flash) |
+| `psram.app_area_kb` | `512` | app area size; last 256 KB cached apps' globals (`Cache Data`), first 256 KB temporary workspace, no RAM code (code streams to flash) |
 | `psram.app_area_align` | `32` | block alignment (power of 2, ≥8) |
 | `psram.app_area_blocks` | `96` | app-area block table entries |
 | `psram.lib_window_base` | `"0x11100000"` | fixed library-window base (must equal `0x11100000`) |
@@ -108,18 +108,18 @@ editing the JSON triggers reconfigure. Missing/non-numeric values fail.
   - RISC-V `unix_rv.ld`: `__flash_image_end ≤ __os_app_store_base`;
     `_Heap_Begin + 46K ≤ _Heap_Limit` (µOS++ heap must keep ≥46 KB).
 - Current `--all` memory/image baseline (always rebuild and re-read maps):
-  - ARM root: RAM ends `0x2007C000`; `.bss` ends `0x20071180`; µOS++
-    heap `.heap` `0x20071180` +`0x8000` (32 KB) to `0x20079180`, boot stack
-    `0x20079180` +`0x2000` to `0x2007B180`; `rv_sup` 8 KB at `0x2007C000`;
-    mailbox `0x2007F000`; stack top `0x20080000`; 114-file `--all` image
-    `__flash_image_end = 0x1025b310`; `.rv_sup_xip` at `0x103F0000`.
+  - ARM root: RAM ends `0x2007C000`; `.bss` ends `0x200711C4`; µOS++
+    heap `.heap` `0x200711C8` +`0x8000` (32 KB) to `0x200791C8`, boot stack
+    `0x200791C8` +`0x2000` to `0x2007B1C8`; `rv_sup` 8 KB at `0x2007C000`;
+    mailbox `0x2007F000`; stack top `0x20080000`; 104-file `--all` image
+    `__flash_image_end = 0x1024608c`; `.rv_sup_xip` at `0x103F0000`.
   - RISC-V root: RAM ends `0x2007A000`; `arm_sup` 20 KB at
     `0x2007A000`; 12 KB OS main-thread stack from the heap; µOS++ heap
     from `0x2006CD30` to limit `0x2007A000` (53,968 B);
-    `__flash_image_end = 0x1026cf80`.
-  - Seeded files `--all`: `SEED_NAPPS = 114` = 62 `.elf` (20 built-in +
-    18 standalone examples + 24 library test apps) + 52 `.lib` (26 per
-    ISA). Boot self-test `--all`: ARM 358 pass / 0 fail; RISC-V 351 pass / 0 fail. Always record
+    `__flash_image_end = 0x10257d00`.
+  - Seeded files `--all`: `SEED_NAPPS = 104` = 60 `.elf` (20 built-in +
+    18 standalone examples + 22 library test apps) + 44 `.lib` (22 per
+    ISA). Boot self-test `--all`: ARM 348 pass / 0 fail; RISC-V 341 pass / 0 fail. Always record
     actual board output. Host gate `tests/rp2350-unix-mixt/host` 43/43.
     Optional `huge` fixture is built separately and added with `--app`,
     not in `--all`.
@@ -212,7 +212,7 @@ ELF/toolchain flags:
 | Path | Produced by | Contents |
 |---|---|---|
 | `gen/os_config.h` | `cmake/os-config.cmake` | profile + derived defines (incl. generated `PSRAM_SWAP_MB_STR`) |
-| `gen/seed_apps.h` (ARM) / `gen/seed_apps_rv.h` (RV) | `cmake/seed-apps.py` via `guest-apps.cmake` | supervisor bytes, seeded file arrays, `g_seed_apps[]`, `SEED_NAPPS` (92 with `--all`) |
+| `gen/seed_apps.h` (ARM) / `gen/seed_apps_rv.h` (RV) | `cmake/seed-apps.py` via `guest-apps.cmake` | supervisor bytes, seeded file arrays, `g_seed_apps[]`, `SEED_NAPPS` (114 with `--all`) |
 | `gen/uos_exports.S` | `cmake/gen-uos-exports.py` | sorted µOS++ export table + count |
 | `apps/*.ELF`, `apps/*.elf.full` | `app_elf()` | stripped relocatable built-in apps |
 | `apps/libunix-{arm,rv}/`, `apps/libunix-*.a`, `apps/libgcc-app-*.a` | guest-apps custom commands | libunix objects/archive and libgcc without unwinder |
@@ -224,8 +224,7 @@ ELF/toolchain flags:
 | `build/.flashed` | `shell.sh` | `<root> <sha256>` of last flashed image |
 
 `seed-apps.py` limits: app file max `CFG_APP_STORE_MB*1024*1024` (current
-12 MB; checked at build; runtime fallback PSRAM app-area gap/pool may impose
-tighter), `.lib` max 1 MB; FAT name
+12 MB; checked at build), `.lib` max 1 MB; FAT name
 `[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)?`, ≤63 chars, no duplicate/`README.TXT`.
 `xfer.py` push limit reads `os_config.json` min pool (`216 KB` currently)
 but the board's actual `rx` buffer is largest free SRAM block and can be
@@ -276,15 +275,15 @@ less.
   `trcv-arm/riscv`; `cppdemo-arm`; `cppeh-arm`; `uosapi-arm`;
   `fmap-arm/riscv`; `big-arm/riscv`; `bigcpp-arm/riscv`.
 - Library fixtures/test apps (`libs/Makefile`):
-  - 21 libraries per ISA (42 total): C `fmif`, `myl1`, `myl2`, `prov`,
-    `cons`, `shc`, `cbk`, `c1`, `c2`, `t41`, `t42`, `t43`, `t4k`; C++
+  - 19 libraries per ISA (38 total): C `fmif`, `myl1`, `myl2`, `prov`,
+    `cons`, `shc`, `cbk`, `c1`, `c2`, `alt1`, `alt2`; C++
     `cpp3`, `cppsh`, `shp`, `shq`; EH `cppeh`, `ehx`; math `m`; newlib
     `libc`. Plus `bigcpp/lib`: `bcsha`, `bclz`, `bcmath` per ISA.
   - Test apps: 11 per ISA (22 total): `myl-fmif-myl1-myl2`, `pc-prov-cons`,
     `cyc-fmif-c1-c2-cpp3`, `eh-cppeh-ehx`, `sh-cppsh`, `sa`, `sb`, `cb`,
-    `shx`, `nl`, `t6g`.
-- Total `--all`: **62 `.elf` + 52 `.lib` = 114 seeded files**
-  (`SEED_NAPPS 114u` in generated headers), matching README.
+    `shx`, `nl`, `alt`.
+- Total `--all`: **60 `.elf` + 44 `.lib` = 104 seeded files**
+  (`SEED_NAPPS 104u` in generated headers), matching README.
 - `--all` standalone/library files are built by Makefiles only; CMake
   embeds them via `EXTRA_APPS` as data arrays, not CMake source targets.
 - `README.md` sections 6.4/7.7/8 are the primary current counts/tree
@@ -296,7 +295,6 @@ less.
   historical design text; look for the *as implemented* / *Implemented*
   annotations for current behavior. Dynamic process admission is
   implemented (`MAX_PROC_SLOTS = 16`, `max_procs = 0` optional cap).
-- `shell.sh` header says 18 built-in apps (current 20); treat the build
-  list and generated seed arrays as authoritative.
+- Treat the build list and generated seed arrays as authoritative.
 - Always trust current `os_config.json`, CMake files, maps, `main.cpp`,
   `unix_abi.h` and actual board/host test output for exact numbers.

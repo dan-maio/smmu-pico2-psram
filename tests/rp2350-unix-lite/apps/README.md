@@ -11,7 +11,7 @@ date: "21 December 2026"
 
 The ARM C apps built as relocatable ELF objects by the CMake guest-apps
 rules: `hello.c` (VRAM/log smoke test), `vmem.c` (16 MB virtual-memory and
-swap stress), `smpapp.c` (two-thread SMP/OFFLOAD test), `prod.c` and
+swap stress), `smpapp.c` (two-thread SMP test), `prod.c` and
 `cons.c` with `ipc_ring.h` (lock-free cross-ASID shared-memory pipeline),
 `quiet.c` (headless app with no terminal), and `case.c` (interactive keyboard
 case-swapping app). `app_elf.ld` and `app_elf_eh.ld` are the partial-link

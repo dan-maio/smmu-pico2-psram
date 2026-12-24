@@ -27,8 +27,7 @@ Isolated app fixtures let loader, runtime, MMU/swap and SMP features be tested w
 
 ## How to use it
 
-Build with `make -C tests/rp2350-unix-mixt/fmap`. On profiles with flash data
-files enabled (WeAct / PSRAM board builds), run `fmap-arm.elf` or
+Build with `make -C tests/rp2350-unix-mixt/fmap`. On the board (the boot self-test stores `FMAP.DAT` with `flash put`), run `fmap-arm.elf` or
 `fmap-riscv.elf` after `FMAP.DAT` is present; the host shim also supports it
 using an ordinary file. See `docs/new_app.md` for the file API. Build the fixture, ensure `FMAP.DAT` exists in the app store or host run directory, and execute it on enabled profiles or the Linux host gate; keep file-layout checks aligned with the store implementation.
 

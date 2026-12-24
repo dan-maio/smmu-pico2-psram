@@ -89,13 +89,14 @@ docs (some say "not implemented yet" and keep later *implemented* notes).
      `byte_source` and code/exports stream directly into the 12 MB flash
      app store (SCL patch 0007); globals stay in the last 256 KB of the
      PSRAM app area (`Cache Data`). The first 256 KB (`0x11080000`) is
-     only fallback RAM code/temp workspace; without cache the file is read
-     there or into the pool. Globals + initial heap, and main stack, are
-     separate blocks from the dynamic SRAM pool; on the ARM root big
-     globals + heap can fall back to the PSRAM heap area.
+     exec's temporary workspace; there is no RAM code fallback (without the
+     flash store or PSRAM, exec refuses the app). Heap and main stack are
+     separate blocks from the dynamic SRAM pool; on the ARM root a big heap
+     can fall back to the PSRAM heap area.
    - `UNIX_APP_NEEDS` is a **minimum/hint** now: the OS measures stack and
      heap use (`memstat`) and gives the next run learned sizes (RAM-only
-     learning, +50 % stack margin, at least 1 KB; killed runs learn too).
+     learning, +50 % stack margin, at least 1 KB; killed or stopped runs do
+     not learn).
      Still declare realistic `.stack`, `.heap`, `.thread_stack` when the
      app needs more; defaults are 16 KB / 8 KB / 4 KB (`os_config.json`).
      Guard `UNIX_APP_NEEDS` with `#ifndef __linux__`.
@@ -154,9 +155,9 @@ docs (some say "not implemented yet" and keep later *implemented* notes).
   section count ≤64 (`scl::reloc` limit). `app_elf.ld` merges C/C++
   sections; do not omit it.
 - **Seeded files/counts/addresses**: `--all` currently seeds 20 built-in
-  apps plus 42 standalone/library-test apps and 52 libraries = 114 files
-  (62 `.elf` + 52 `.lib`). The kernel image ends are link-time facts
-  (ARM `0x1025b310`, RISC-V `0x1026cf80`;
+  apps plus 40 standalone/library-test apps and 44 libraries = 104 files
+  (60 `.elf` + 44 `.lib`). The kernel image ends are link-time facts
+  (ARM `0x1024608c`, RISC-V `0x10257d00`;
   see `references/configuration-and-build-reference.md`, with `rv_sup_xip`
   at `0x103F0000`); the optional `huge` fixture (>300 KB code,
   >500 KB file) is built separately and added with `--app`, not in

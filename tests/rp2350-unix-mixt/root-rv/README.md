@@ -28,9 +28,9 @@ A single source tree must produce both root ISAs, guest execution on the other c
 
 ## How to use it
 
-CMake selects the file for the `riscv` / `weact-riscv` presets automatically.
+CMake selects the file for the `riscv` preset automatically.
 If you change SRAM layout, supervisor placement or heap limits, update the
 linker script, `main.cpp`/generated config and the memory map documentation
-together, then rebuild both RISC-V presets and rerun the board tests. CMake selects these files for RISC-V presets automatically; after layout/memory changes rebuild both RISC-V presets and verify the link assertions and board tests.
+together, then rebuild the `riscv` preset and rerun the board tests. CMake selects these files for RISC-V presets automatically; after layout/memory changes rebuild the `riscv` preset and verify the link assertions and board tests.
 
 Build through the CMake presets, `shell.sh`, or the folder Makefile as appropriate. Run host tests for portable logic, then flash or reset the board with `./shell.sh` and validate with the boot self-test, `mux.py --test` and `test-shell.py`; when extending an ABI or mailbox contract, update all producers/consumers and documentation together.

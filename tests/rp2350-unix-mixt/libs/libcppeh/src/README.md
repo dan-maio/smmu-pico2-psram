@@ -9,7 +9,7 @@ date: "21 December 2026"
 
 ## What this folder contains
 
-`cppeh.cpp` implements the exception-throwing helpers exported by `libcppeh-arm.lib`/`libcppeh-riscv.lib`. Built with exceptions/RTTI on; used by `ehx` and the exception test apps. The implementation builds with exceptions/RTTI and exports helpers that throw custom exceptions; it is linked as a loadable library and consumed by `ehx` and app tests.
+`cppeh.cpp` implements the exception-throwing helpers exported by `cppeh-arm.lib`/`cppeh-riscv.lib`. Built with exceptions/RTTI on; used by `ehx` and the exception test apps. The implementation builds with exceptions/RTTI and exports helpers that throw custom exceptions; it is linked as a loadable library and consumed by `ehx` and app tests.
 
 The current implementation files in this folder are `cppeh.cpp`. The fixture library is built as a relocatable `.lib` for each target ISA and as a hosted `.so` for Linux tests, then discovered and linked by the OS loader through its undefined/exported symbols rather than by a fixed list. Its globals/rodata and constructor/exception metadata follow the loader's library model.
 

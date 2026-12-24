@@ -9,12 +9,11 @@ date: "21 December 2026"
 
 ## What this folder contains
 
-This folder is the glue that turns the same source tree into the four
-supported firmware profiles (Pico 2 ARM/RISC-V and, in the no-PSRAM tree,
-WeAct ARM/RISC-V; the PSRAM tree builds the RP2350-PiZero ARM/RISC-V
-profiles). The key pieces are: The module is the build-time authority for profile constants, app/library embedding, export-table generation and toolchain selection; it does not implement runtime behavior, but it decides exactly which sources and generated headers reach the compiler.
+This folder is the glue that turns the same source tree into the two
+firmware profiles of this tree: the RP2350-PiZero ARM and RISC-V roots
+(presets `arm` and `riscv`). The key pieces are: The module is the build-time authority for profile constants, app/library embedding, export-table generation and toolchain selection; it does not implement runtime behavior, but it decides exactly which sources and generated headers reach the compiler.
 
-- `os-config.cmake` reads the selected `os_config.json` (or the WeAct JSON),
+- `os-config.cmake` reads `os_config.json`,
   validates every value and writes `build/<profile>/gen/os_config.h` plus
   CMake `CFG_*` variables.
 - `board-rp2350-arm.cmake` and `board-rp2350-riscv.cmake` select the
@@ -36,7 +35,7 @@ The kernel, apps and supervisors must be reproducible from one source without
 hand-editing addresses or duplicating flag lists. All board-specific numbers
 (SRAM arena, process slots, flash/app-store layout, default
 stacks and heaps) live in the JSON profiles; CMake checks them early and
-generates headers so C/C++ code never hard-codes a second copy. Centralising validation here prevents arithmetic or alignment mistakes in SRAM/PSRAM/flash partitions from becoming hard-to-debug runtime failures, and makes the Pico 2, WeAct and PSRAM profiles differ only by data rather than parallel build scripts.
+generates headers so C/C++ code never hard-codes a second copy. Centralising validation here prevents arithmetic or alignment mistakes in SRAM/PSRAM/flash partitions from becoming hard-to-debug runtime failures, and keeps the ARM and RISC-V roots on one data file rather than parallel build scripts.
 
 Keeping generation and validation in scripts avoids duplicating constants and flag lists across profiles and keeps printable documentation reproducible. Failures should surface early at configure/build time or regenerated figures, not as a silently mismatched header or stale PDF.
 

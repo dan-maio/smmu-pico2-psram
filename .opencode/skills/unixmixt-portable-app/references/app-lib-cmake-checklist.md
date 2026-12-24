@@ -106,7 +106,7 @@ libraries only in flash, big data in VMEM) does **not** have the old
   clean `/dev/shm/unixmixt_*` for SHM tests.
 - Current gate covers built-in apps, standalone apps, library fixtures
   and library test apps, solvers, and `shm_cpp` variants; expected
-  summary is all pass (verified 42 passed / 0 failed; read actual output).
+  summary is all pass (verified 43 passed / 0 failed; read actual output).
 
 ## 5. Verification snippets
 
@@ -120,9 +120,9 @@ cmake --preset riscv && cmake --build --preset riscv -j4
 
 # inspect one app/library
 B=xpacks/.bin
-$B/arm-none-eabi-readelf -h build/arm/apps/oper.ELF | grep -E 'Type|Machine'
-$B/arm-none-eabi-readelf -x .unix_needs build/arm/apps/oper.ELF
-$B/arm-none-eabi-nm -u build/arm/apps/oper.ELF
+$B/arm-none-eabi-readelf -h build/arm/apps/hello.ELF | grep -E 'Type|Machine'
+$B/arm-none-eabi-readelf -x .unix_needs build/arm/apps/hello.ELF
+$B/arm-none-eabi-nm -u build/arm/apps/hello.ELF
 $B/arm-none-eabi-nm tests/rp2350-unix-mixt/libs/shp-arm.lib  # T/D/B own, locals lower
 
 # image end / seed count
@@ -144,8 +144,8 @@ grep -n 'SEED_NAPPS' build/arm/gen/seed_apps.h build/riscv/gen/seed_apps_rv.h
   `exec shm_cpp_cons-riscv.elf 150` then `kill`; optional huge fixture:
   `make -C tests/rp2350-unix-mixt/huge`, add with `--app` (not `--all`).
 - `--all` current baseline: 20 built-in apps + standalone/library files
-  = 62 `.elf` + 52 `.lib` = 114 seeded (`SEED_NAPPS 114u`); image ends
-  ARM `0x1025b310`, RISC-V `0x1026cf80`; always update from actual builds after
+  = 60 `.elf` + 44 `.lib` = 104 seeded (`SEED_NAPPS 104u`); image ends
+  ARM `0x1024608c`, RISC-V `0x10257d00`; always update from actual builds after
   changes and sweep docs/figures/PDFs.
 - `--app` optional `huge` fixture is built by `make -C
   tests/rp2350-unix-mixt/huge` (8,000 functions / 32,768-word table;

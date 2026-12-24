@@ -29,7 +29,7 @@ Process admission is OS-decided up to `MAX_PROC_SLOTS = 16`.
 | RISC-V C apps | guests on Core 1 (`rv_sup`) | native |
 | ARM C++ apps (globals, `new`, exceptions, RTTI) | native, runtime in the OS | guests, runtime in `arm_sup` |
 | RISC-V C++ apps (globals, `new`, exceptions, RTTI) | guests, runtime in `rv_sup` (Section 7.3) | native, runtime in the OS (Section 7.3) |
-| Board | `--all`: boot self-test 358 pass / 0 fail | `--all`: 351 pass / 0 fail |
+| Board | `--all`: boot self-test 348 pass / 0 fail | `--all`: 341 pass / 0 fail |
 
 Numbers marked *measured* come from the code or from builds with the
 project's compilers (`xpacks/.bin`).
@@ -76,11 +76,11 @@ What `scl::reloc` does, and why it fits:
 
 | `scl::reloc` | Here |
 |---|---|
-| loads an `ET_REL` object into a RAM arena the caller gives | the arena is the process's block of the SRAM pool (and its PSRAM app-area block for the code) |
-| copies only the `SHF_ALLOC` sections; `.bss` is zeroed, not stored | data goes into the pool block |
+| loads an `ET_REL` object into areas the caller gives | code is streamed into a flash extent of the app store (patch 0007); writable data goes to the PSRAM `Cache Data` block (or library window) |
+| copies only the `SHF_ALLOC` sections; `.bss` is zeroed, not stored | data goes into the PSRAM `Cache Data` block |
 | resolves undefined symbols through a resolver the caller gives | the OS's (or `arm_sup`'s) export table |
 | applies the relocations; no GOT, no PLT | the app's code is plain code after loading |
-| sorts the `.ARM.exidx` sections into one table and registers it (`dl_exidx_register`) | exceptions |
+| sorts the `.ARM.exidx` sections into one table; the OS registers it (`dl_exidx_register`) | exceptions |
 | keeps no global state of its own; calls `scl_loader_lock` / `unlock` (recursive) | dynamic processes up to `MAX_PROC_SLOTS = 16`, 2 cores |
 
 The patches:
@@ -93,7 +93,7 @@ The patches:
 | `SCL-shared-new/0004` | `reloc::load_split_no_init()`: the code (sections that are not writable, the sorted `.ARM.exidx`) to one area and the globals to another, each with a buffer and a run address (the address the code is linked for may differ from where it is written: for flash later). `module::code_run`, `data_run`, `data_used`, `exidx_base`, `exidx_count` |
 | `SCL-shared-new/0005` | `reloc::load_split_set_no_init()`: a group of modules (an app's libraries) loaded together into one code area and one data area, resolving each other's symbols, cycles included (`libraries.md`) |
 | `SCL-shared-new/0006` | `ext_first` resolution order for `load_split_set_no_init()` (caller's OS/units before the group) |
-| `SCL-shared-new/0007` | `reloc::measure_split_set_no_init()` and `load_split_set_stream_no_init()`: `byte_source` inputs, exact layout without copying, chunked relocation to a run-address sink (flash sensor), streamed exports and sorted `.ARM.exidx`; `MAX_SECTIONS` 64 |
+| `SCL-shared-new/0007` | `reloc::measure_split_set_no_init()` and `load_split_set_stream_no_init()`: `byte_source` inputs, exact layout without copying, chunked relocation to a run-address sink (flash sink), streamed exports and sorted `.ARM.exidx`; `MAX_SECTIONS` 64 |
 | `elf32_read_parse-new/0001` | `R_ARM_THM_JUMP24` to a Thumb function is a plain branch (GCC emits it for tail calls); the check was inverted |
 
 **Constructors are not run by the loader** (`load_no_init`): the loading
@@ -198,11 +198,11 @@ cut, with a warning. `spawn` passes only the name.
 | App | File | Placed |
 |---|---|---|
 | `oper-arm.elf` / `oper-riscv.elf` | 4,808 / 20,976 B | 3,068 / 7,940 B |
-| `tpc-arm.elf` / `tpc-riscv.elf` | 6,888 / 24,048 B | 3,336 / 8,912 B |
-| `mat-arm.elf` / `mat-riscv.elf` | 9,060 / 29,740 B | 5,464 / 10,880 B |
+| `tpc-arm.elf` / `tpc-riscv.elf` | 6,972 / 24,136 B | 3,336 / 8,912 B |
+| `mat-arm.elf` / `mat-riscv.elf` | 9,144 / 29,824 B | 5,464 / 10,880 B |
 | `cppdemo-arm.elf` | 6,268 B | 3,000 B |
 | `cppeh-arm.elf` | 7,608 B | 3,592 B |
-| `quiet-riscv.elf` (no `printf`) | 3,752 B | 848 B |
+| `quiet-riscv.elf` (no `printf`) | 3,836 B | 848 B |
 
 A RISC-V file is 3 to 4 times its placed size: the toolchain's libgcc was
 built with relaxation, so every branch in its soft-float routines carries a
@@ -448,9 +448,9 @@ only when room is needed. Big data goes to VMEM. See
 | | ARM root | RISC-V root |
 |---|---|---|
 | RAM in the linker script | 496 KB (top 16 KB: `rv_sup` 8 KB, mailbox, its stack) | 488 KB (top 24 KB: `arm_sup` 20 KB, mailbox, its stack) |
-| guest supervisor | `rv_sup.bin`, 5,796 B in SRAM (the supervisor and the C core of RISC-V guests: heap, exit, errno, atexit), and `rv_sup_xip.bin`, 33,864 B, in flash at `0x103F0000` (libsupc++, libgcc's DWARF unwinder, their frame tables) | `arm_sup.bin`, 19,144 B: the supervisor and the C++ runtime of ARM guests (libsupc++, the unwinder; built with `-ffunction-sections -Wl,--gc-sections`) |
+| guest supervisor | `rv_sup.bin`, 5,724 B in SRAM (the supervisor and the C core of RISC-V guests: heap, exit, errno, atexit), and `rv_sup_xip.bin`, 33,864 B, in flash at `0x103F0000` (libsupc++, libgcc's DWARF unwinder, their frame tables) | `arm_sup.bin`, 19,064 B: the supervisor and the C++ runtime of ARM guests (libsupc++, the unwinder; built with `-ffunction-sections -Wl,--gc-sections`) |
 | C++ runtime in the kernel | the full libsupc++ and the ARM EHABI unwinder, about 10 KB of flash | the full libsupc++ and libgcc's DWARF unwinder, about 32 KB of flash, with the kernel's frame tables (registered at boot) |
-| what is left | ~4.5 KB free above the heap limit (the µOS++ heap is a fixed 32 KB, peak use ~28.4 KB) | the µOS++ heap: 53,968 B with the 12 KB main-thread stack (peak use 45,696 B over `--all`) |
+| what is left | 3,640 B spare between the boot stack and the `rv_sup` slot (the µOS++ heap is a fixed 32 KB, peak use ~28.4 KB) | the µOS++ heap: 53,968 B with the 12 KB main-thread stack (peak use 45,696 B over `--all`) |
 
 The RISC-V root's µOS++ heap is what is left between its stacks and
 `arm_sup`: 53,968 B (from `0x2006CD30` to `0x2007A000`) with the 12 KB
@@ -492,7 +492,7 @@ The self-test's C++ group (2 checks per app): `exec cppdemo-arm.elf` /
 `cppeh-arm.elf`, then `wait`; the app returns the number of its failed checks,
 so exit 0 is a pass.
 
-**Board** (`--all`, 62 apps and 52 libraries): ARM root 358 pass / 0 fail; RISC-V root 351 pass / 0 fail. Both include
+**Board** (`--all`, 60 apps and 44 libraries): ARM root 348 pass / 0 fail; RISC-V root 341 pass / 0 fail. Both include
 a C++ app that ends the hard way (an uncaught exception; out of memory in `new`, after `new (std::nothrow)` returned null), for each ISA: then another app in its slot and the app normally again (6 checks per ISA, plus 1 for the guest: its heap grew from Core 0 and all came back; plus 1 on the RISC-V root: no ended process keeps unwind tables). The RISC-V C++ library apps (`cyc-fmif-c1-c2-cpp3`,
 `eh-cppeh-ehx`: a throw in `cppeh` caught in `ehx`, `sh-cppsh`, `sa`, `sb`,
 `nl`) pass natively on the RISC-V root and as guests with `rv_sup` on the
@@ -536,7 +536,7 @@ Guest heap growth is implemented (up to 4 extra regions via
 `RV_RPC_HEAP_GROW`); remaining limitations:
 
 - **A sorted frame-table lookup in `rv_sup`:** throws in RISC-V guests
-  search linearly (9.11).
+  search linearly (`elf_combinations.md` 9.11).
 - **Smaller RISC-V files:** libgcc's soft float built without relaxation
   (about a third of the file), or a `printf` without `%f` for apps that do
   not need it.
@@ -544,4 +544,4 @@ Guest heap growth is implemented (up to 4 extra regions via
   how it could be lifted.
 - **Dynamic admission:** OS-decided process admission up to
   `MAX_PROC_SLOTS = 16` (pool descriptors, runtime library windows,
-  dynamic guest tasks, optional `max_procs` cap) is implemented.  native apps.
+  dynamic guest tasks, optional `max_procs` cap) is implemented.

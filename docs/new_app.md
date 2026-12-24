@@ -24,8 +24,8 @@ main (int argc, char** argv)
 ```
 
 and built into an **`.ELF` file**: the compiler's relocatable object
-(`gcc -r`). The OS loads it with SCL's `scl::reloc` loader: it places the
-code and data in a process slot, links it to where it landed, and starts
+(`gcc -r`). The OS loads it with SCL's `scl::reloc` loader: it links the
+code into the flash app store, places the data in RAM, and starts
 `main`. The same source builds for both ISAs of the RP2350:
 
 | File | ISA | Floats | Runs |
@@ -193,9 +193,9 @@ a call into libgcc.
 #include "unix.h"
 
 #ifdef __riscv
-#define TAG "[oper-riscv] "
+#define TAG "[OPER-RV] "
 #else
-#define TAG "[oper-arm] "
+#define TAG "[OPER] "
 #endif
 
 template <typename T> T add  (T a, T b) { return a + b; }
@@ -319,7 +319,7 @@ code of `main.cpp`; on the board the boot self-test runs both, `--all`):
 [OPER] prod<float>(1.5, 2.25)  = 3.375
 ```
 
-and the same with `[oper-riscv]`, then `exit 0x0` for both. On either root,
+and the same with `[OPER-RV]`, then `exit 0x0` for both. On either root,
 one of the two runs natively and the other as a guest on Core 1. The boot
 self-test does exactly this when both files are in the image (2 checks).
 
@@ -337,8 +337,8 @@ app when it starts.
 | `unix.h` | the declarations, `PROT_*`, `MAP_*`, `SHM_*` |
 | `crt0.c` | `app_entry (sys, arg)`, the symbol the loader looks for: it keeps `sys` in `__unix_sys` and calls `main (argc, argv)` with the argument block `arg` points to |
 | `stdio.c` | `printf`, `vprintf`, `snprintf`, `vsnprintf`, `puts`, `putchar` |
-| `string.c` | `memcpy`, `memmove`, `memset`, `memcmp`, `strlen`, `strcmp`, `strncmp`, `strcpy`, `strncpy`, `strchr`, `atoi`, `strtol`, `abs` |
-| `sys.c` | the calls into the OS, under POSIX names where there is one: `getchar`, `getpid`, `usleep`, `sleep`, `sched_yield`, `sched_getcpu`, `mmap` / `munmap` / `mprotect` (`MAP_ANONYMOUS` only); the others as `sys_*`: `sys_thread_create`, `sys_thread_join`, `sys_should_stop`, `sys_shm_open`, `sys_shm_close`, `sys_shm_unlink`, `sys_atomic_add`, `sys_write_file`, `sys_read_file`, `sys_vmalloc`, `sys_vfree`, `sys_vread`, `sys_vwrite`, `sys_getasid`, `sys_cycles`, `sys_getc_nonblock`, `sys_flash_map`, `sys_flash_mmap` (Section 7.2) |
+| `string.c` | `memcpy`, `memmove`, `memset`, `memcmp`, `strlen`, `strcmp`, `strncmp`, `strcpy`, `strcat`, `strncpy`, `strchr`, `atoi`, `strtol`, `abs` |
+| `sys.c` | the calls into the OS, under POSIX names where there is one: `getchar`, `getpid`, `usleep`, `sleep`, `sched_yield`, `sched_getcpu`, `mmap` / `munmap` / `mprotect` (`MAP_ANONYMOUS` only); the others as `sys_*`: `sys_thread_create`, `sys_thread_join`, `sys_should_stop`, `sys_shm_open`, `sys_shm_close`, `sys_shm_unlink`, `sys_atomic_add`, `sys_write_file`, `sys_read_file`, `sys_vmalloc`, `sys_vfree`, `sys_vread`, `sys_vwrite`, `sys_getasid`, `sys_cycles`, `sys_getc_nonblock`, `sys_flash_map`, `sys_flash_mmap`, `sys_flash_mmap_rw` (Section 7.2) |
 
 - **`printf`** knows `%d %i %u %x %X %o %c %s %p %f %%`, the flags `-` and
   `0`, width and precision (also `*`); `l`, `h` and `z` are accepted, `ll`
@@ -489,7 +489,7 @@ cd tests/rp2350-unix-mixt/tpc && make        # tpc-arm.elf, tpc-riscv.elf
 | `readelf -h` | `REL (Relocatable file)`; `ARM` / `RISC-V` |
 | `nm -u` | nothing (libunix imports nothing) |
 | `nm ... \| grep app_entry` | `T app_entry` (from libunix's `crt0`) |
-| size | `tpc-arm.elf` 6,888 B (3,336 placed), `tpc-riscv.elf` 24,048 B (8,912 placed) |
+| size | `tpc-arm.elf` 6,972 B (3,336 placed), `tpc-riscv.elf` 24,136 B (8,912 placed) |
 
 `make clean` removes the outputs. If the folder is somewhere else, give the
 paths: `make SDK=/path/tests/rp2350-unix-lite XPACKS_BIN=/path/xpacks/.bin`.
@@ -533,7 +533,7 @@ examples and library test apps of `tests/rp2350-unix-mixt/` (it runs their
 `make` itself):
 
 ```sh
-./shell.sh --root arm --all        # Installed apps (92: 58 .elf + 34 .lib)
+./shell.sh --root arm --all        # Installed apps (104: 60 .elf + 44 .lib)
 ```
 
 To make an app a built-in one compiled with the OS instead, add it to
@@ -774,7 +774,7 @@ return rc;
 
 Then TPC prints `received 10/10 OK` and returns `0x2a`.
 
-Limits: **2 threads per process** (`kMaxThreadsPerProc = 2`): while the
+Limits: **2 sys threads per process** (main + one `thread_create`; on the ARM root `kMaxThreadsPerProc = 2 + uos_threads_per_proc` adds the µOS++ API threads): while the
 worker is active, a second `thread_create` returns `-1`; so does one when
 the SRAM pool has no block for its stack (`p->tstack`, taken at
 `thread_create`, freed at `thread_join`). **Concurrent processes** are
@@ -941,7 +941,7 @@ on an error.
 `tests/rp2350-unix-mixt/calc/calc.c` maps 8 MB of virtual memory at
 `0x60000000`, sums floats on the FPU over 16 pages, writes `/CALC.LOG` with
 `sys_write_file` and returns `0x300 + asid` when the sum is right. It is
-the FPU sample, so its Makefile builds only `calc-arm.elf` (5,836 B).
+the FPU sample, so its Makefile builds only `calc-arm.elf` (6,080 B).
 
 ```
 rp2350-arm:/# exec calc-arm.elf
@@ -1146,7 +1146,7 @@ One per app; any of the fields, e.g. `UNIX_APP_NEEDS (.stack = 8192,
 
 | Message / symptom | Cause / fix |
 |---|---|
-| `exec: cannot read 'X' from FAT32` | not on the card, or a different name: `ls` |
+| `exec: cannot run 'X' from flash: cannot read it from the SD card (FAT32)` | not on the card, or a different name: `ls` |
 | `exec: cannot run 'X' from flash: <reason>` | the app could not be placed in the flash app store: `no room in the app store` (even after dropping copies that are not running: end other apps or `flash rm`), `no SRAM pool block` (heap/stack: end other apps, declare smaller needs with `UNIX_APP_NEEDS`, move big data to `mmap` / `sys_vmalloc`), `library scan failed`, `measure failed`, ... |
 | `exec: 'X': no flash app store (needs flash and PSRAM)` | the board has no PSRAM or the store is not ready: apps run only from flash |
 | `exec: 'X' is not an .ELF app` | not an ELF relocatable object (it must start with `\x7fELF`): rebuild it with `elf-app.mk` |
@@ -1158,6 +1158,6 @@ One per app; any of the fields, e.g. `UNIX_APP_NEEDS (.stack = 8192,
 | `fatal: out of memory for a thread stack (the heap cannot grow: …)` | a thread with no stack of its own, and its heap could not grow (the SRAM pool and the PSRAM heap area are full, or its 7 extra blocks are used): give it a smaller (or static) stack, or end other apps |
 | `fatal: out of memory in operator new (the heap cannot grow: …)` | the heap could not grow (as above): the thread ends with -1. Use `sys_vmalloc` / `mmap` for big data |
 | `fatal: uncaught C++ exception (std::terminate)` | a `throw` that no `catch` takes: the thread ends with -1; the OS and the other apps go on |
-| `[tpc-arm] received 0/10 FAIL`, exit negative | a side gave up after 2 s |
-| `tpc-arm.elf` replaced after a reboot | it was built into the firmware (`--app`); the flash copy is written at every boot |
+| `[TPC] received 0/10 FAIL`, exit negative | a side gave up after 2 s |
+| `tpc-arm.elf` replaced after a reboot | it was built into the firmware (`--app`); the image writes its copy to the SD card at every boot |
 | `--push` says the port is busy | another program has the serial port: quit `--mux`, `screen`, ... |

@@ -9,7 +9,7 @@ date: "22 December 2026"
 This page explains, in plain words, what is special about an `.ELF` app in
 each of the four cases: an app of one ISA (ARM or RISC-V) on a root of
 the same or the other ISA. It describes the current tree (branch
-`micro-os-tlb-smmu-code-reloc-dyn`). For a step-by-step guide to writing an app, see
+`code-in-flash`). For a step-by-step guide to writing an app, see
 `new_app.md`. For the C++ design, see `cpp_apps_design.md`.
 
 Code and libraries run only from flash (XIP); app and `.lib` files stay
@@ -243,7 +243,7 @@ is slower. `sys_vread` / `sys_vwrite` (one call per block) help most there.
 - **Where the runtime is:** `rv_sup` has two parts.
   - 8 KB of SRAM at `0x2007C000`: the supervisor and the C core (heap,
     exit, errno, atexit; `rv_rt.c`).
-  - libsupc++, libgcc's DWARF unwinder and their own frame tables, 33.8 KB,
+  - libsupc++, libgcc's DWARF unwinder and their own frame tables, 33.1 KB,
     in flash at `0x103F0000` (`rv_sup_xip.bin`, part of the ARM root's
     image). Core 1 is parked in SRAM while flash is written, as for the
     cached guest apps that already run from flash.
@@ -310,7 +310,7 @@ is slower. `sys_vread` / `sys_vwrite` (one call per block) help most there.
   (`rv_task_slot_t`, now 80 bytes with the libraries' fields, checked at compile time in both
   `rv_bridge.h` and `guest_bridge.h`).
 - **Memory cost:** `arm_sup` moved to `0x2007A000` and is now 20 KB
-  (18,256 bytes used, built with `--gc-sections`).
+  (19,064 bytes used, built with `--gc-sections`).
   - The RISC-V root's RAM in `unix_rv.ld` went from 496 KB to 488 KB.
   - Its µOS++ heap is 53,968 B now (from `0x2006CD30` to `0x2007A000`, with
     the 12 KB main-thread stack). The boot and the self-test use at most
@@ -392,7 +392,7 @@ transport (local hook vs mailbox RPC) and scheduling/thread availability.
 
 ## 8. What the self-test covers on each root
 
-- **ARM root: 358 pass / 0 fail** with `--all`. They include
+- **ARM root: 348 pass / 0 fail** with `--all`. They include
   `cppdemo-arm.elf` and `cppeh-arm.elf`
   (native), `oper-arm.elf` + `oper-riscv.elf` (one native, one guest),
   `uosapi-arm.elf`, the µOS++ API (4 checks: the app, its exit, the OS
@@ -402,7 +402,7 @@ transport (local hook vs mailbox RPC) and scheduling/thread availability.
   `shp` per slot for each ISA, one global fixed-VA `shc` entry per ISA,
   `rv_sup`'s flash part at the address
   it was linked for, and a C++ app that ends the hard way (an uncaught exception; out of memory in `new`, after `new (std::nothrow)` returned null), for each ISA: then another app in its slot and the app normally again (6 checks per ISA, plus 1 for the guest: its heap grew from Core 0 and all came back; plus 1 on the RISC-V root: no ended process keeps unwind tables). Memory placement (`dynamic_design.md` §10): 3 checks on the SRAM pool (small blocks at its top, a big block below them), 4 on the SRAM arena the pool shares with the TLB frames (§5.1), 2 frame checks (after the SHM test and at the end, both roots) and 2 on the PSRAM fallback (ARM root).
-- **RISC-V root: 351 pass / 0 fail** with `--all`, the
+- **RISC-V root: 341 pass / 0 fail** with `--all`, the
   skips being the PSRAM heap/fallback (3), which this root doesn't have,
   and the flash-cache hit on the first boot. `cppdemo-arm.elf`, `cppeh-arm.elf` and the 10 ARM
   library test apps run as guests on Core 1 with `arm_sup`'s runtime; the
@@ -465,8 +465,8 @@ the cost.
   `DL_EXIDX_MAX = 64`, `TLB_MAX_SPACES = 16`); within it occupancy is
   allocator-driven. The mailbox still holds at most 11 guest tasks, and
   only 8 mux terminal channels exist (apps beyond 8 run headless). With
-  PSRAM the SRAM pool (260 KB ARM / 276 KB RISC-V at 512 KB arena) is the
-  practical limit: 12 case apps use 12 × 20.5 KB + descriptors.
+  PSRAM the SRAM pool (up to 324 KB ARM / 280 KB RISC-V in the 388 / 344 KB
+  arena) is the practical limit: 12 case apps use 12 × 20.5 KB + descriptors.
 - **How to relax:** raise `MAX_PROC_SLOTS` (up to the thread-bind/mailbox
   bounds) or enlarge the pool; `--all` self-tests adapt to what fits.
 
@@ -482,7 +482,7 @@ heap and stack use the pool.
 - **Why:** the pool shares the SRAM arena with the TLB frames.
 - **How to relax:**
   - `sram_pool_kb_arm` / `sram_pool_kb_riscv` in `os_config.json`: the ARM
-    root has about 3.1 KB of SRAM spare above the heap limit (the rest went
+    root has about 3.6 KB of SRAM spare above the heap limit (the rest went
     to the arena); on the
     RISC-V root every KB comes off its µOS++ heap.
   - Reading the file in pieces from the FAT `byte_source` and streaming
@@ -502,8 +502,9 @@ heap and stack use the pool.
 
 ### 9.4 Two threads per native app
 
-- **What:** `thread_create` gives one extra thread, no more
-  (`kMaxThreadsPerProc = 2`).
+- **What:** `thread_create` gives one extra thread, no more (two `sys`
+  threads; `kMaxThreadsPerProc` is 2 on the RISC-V root, 2 +
+  `uos_threads_per_proc` on the ARM root).
 - **Why:** the second thread's stack is one pool block, and the
   per-thread state of the `sys` threads (`th[0..1]`, `eh_globals`) is sized
   for 2. (On the ARM root an app may create `uos_threads_per_proc` more
@@ -742,10 +743,10 @@ heap and stack use the pool.
   - `--push` runs at 115,200 baud, sending 64-byte chunks as hex, each
     acknowledged, which is well under the line's 11.5 KB/s raw.
 - **Why:**
-  - The FAT32 code is small and handles short names only.
+  - The FAT32 code keeps a name in 64 bytes (`FAT32_NAME_MAX`).
   - The serial line is the probe's UART.
 - **How to relax:**
-  - Long file name support in `fat32` (more code).
+  - A bigger `FAT32_NAME_MAX` in `fat32`.
   - Binary or base64 chunks would nearly double the speed, and a faster
     baud rate helps if the probe allows it.
   - A card reader is the fast path today.

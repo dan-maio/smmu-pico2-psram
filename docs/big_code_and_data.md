@@ -23,8 +23,9 @@ no overlays: an app's code is in flash whole, or the app does not run.
    CRC-32, ISA, the OS build).
 2. **The app has a copy in flash with that key** (an earlier run made it):
    the OS copies its initial globals into PSRAM, takes a heap and a stack
-   from the SRAM pool, and starts it. Nothing is read from the card but
-   the file's key.
+   from the SRAM pool, and starts it. Nothing is linked; the card is read
+   only to check the keys (size, CRC-32) of the app file and of its
+   library files.
 3. **No copy yet:** the OS reads the app's imports and the symbol tables
    of the `.lib` files on the card (names only), and chooses the libraries
    that define what the app imports (and what those import). Only these are
@@ -43,7 +44,8 @@ no overlays: an app's code is in flash whole, or the app does not run.
 
 So the SD card is where code is kept, flash is where it runs, and the flash
 store works as a cache of the card: after the first run, an app starts
-without reading the card.
+without linking (the card is read only to check that its files did not
+change).
 
 ## Big data
 

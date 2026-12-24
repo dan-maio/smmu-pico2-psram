@@ -22,7 +22,7 @@ The current implementation files in this folder are `flash_rp2350.cpp`, `rp2350_
 
 ## Why it exists
 
-The portable MMU/code-VMEM cores must not contain register-address or RTOS
+The portable MMU core must not contain register-address or RTOS
 specifics. The ports own the hardware spin locks, MPU/PMP programming,
 instruction-fault integration, cache barriers and flash XIP-off dance; they
 also keep the kernel's µOS++ SMP integration in one place. These are the places where portable code meets RP2350 registers and µOS++ scheduling; keeping them isolated makes hardware assumptions explicit and prevents accidental calls into XIP flash or unsupported context switches.

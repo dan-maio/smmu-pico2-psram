@@ -60,8 +60,8 @@ shim `host/unix_host.h`.
   when empty. Guest heap grows via `RV_RPC_HEAP_GROW` up to 4 regions
   (pool then PSRAM heap on ARM), shared with allocator.
 - `UNIX_APP_NEEDS` is minimum/hint; OS measures with `memstat` and gives
-  learned sizes next run (RAM-only; stack +50% min 1 KB margin; killed
-  runs learn with bigger margin; values only grow). Stack default 16 KB,
+  learned sizes next run (RAM-only; stack +50% min 1 KB margin; killed/stopped
+  runs do not learn; values only grow). Stack default 16 KB,
   heap 8 KB, second-thread stack 4 KB; stacks capped 64 KB; fields
   rounded 32 B.
 - Second thread: `sys_thread_create()` creates one extra worker thread per
@@ -153,6 +153,6 @@ newlib and `m-*` math built by `libs/Makefile` special rules.
 | Imports | OS/supervisor or other same-ISA library; app-defined imports -> linked with app; cycles one unit |
 | Math | don't link `-lm` into general lib; guest `m-isa.lib`, native OS math |
 | C++ | no-EH flags default; EH requires `-fexceptions -frtti`; RISC-V needs `app_elf_eh.ld` + crtbegin/crtend and localize `__dso_handle` |
-| Placement | files cached `FK_LIBFILE`; per-slot shared unit `FK_LIBUNIT` code XIP + globals in 64 KB PSRAM window; marked `.unix_share` self-contained library is one global `FK_LIBSHARE` (code XIP + data template, private fixed-VA mapping in `0x6F000000`–`0x6FEFFFFF`); per-app libs with app; second slot instance same app uses PSRAM mode |
+| Placement | files cached `FK_LIBFILE`; per-slot shared unit `FK_LIBUNIT` code XIP + globals in 64 KB PSRAM window; marked `.unix_share` self-contained library is one global `FK_LIBSHARE` (code XIP + data template, private fixed-VA mapping in `0x6F000000`–`0x6FEFFFFF`); per-app libs with app; another running instance of the same app gets its own flash copy |
 | Newlib | `libc-arm.lib` / `libc-riscv.lib` built from newlib-nano objects, allocator/syscall shim, `__errno` from OS; imports `malloc/free/calloc/realloc`, `__errno`, `__unix_exit`, `__unix_sys` (ARM also `__aeabi_unwind_cpp_pr0`); `calls.sh` checks ARM short calls |
 | Host | all fixture sources must build as Linux `.so` and pass host gate |

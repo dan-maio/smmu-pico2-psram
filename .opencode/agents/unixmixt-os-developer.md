@@ -80,8 +80,8 @@ historical design notes:
   are directly addressed and cannot be remapped or compacted.
 - **PSRAM 8 MB:** cached alias `0x11000000`, uncached alias
   `0x15000000`; L2 tables 0–512 KB, app area `0x11080000` 512 KB (last
-  256 KB = cached-app globals `Cache Data`; first 256 KB = fallback RAM
-  code/temp streaming buffers; cached code streams to flash), library
+  256 KB = cached-app globals `Cache Data`; first 256 KB = temporary
+  workspace, no RAM code; cached code streams to flash), library
   windows `0x11100000` 512 KB (runtime bitmap of 8 × 64 KB by default,
   allocated only for library-using processes), PSRAM heap
   `0x11180000` 1 MB on ARM only (`0` root size on RISC-V); then swap tier to 8 MB:
@@ -119,7 +119,7 @@ historical design notes:
   nodes), RISC-V unwind-table list (heap nodes), library-file list/pins
   without static 24-entry table, TLB L1/VMA tables on demand in PSRAM,
   swap bitmap sized from card in PSRAM, `memstat` learning (RAM-only,
-  stack +50 % ≥1 KB margin; killed runs learn too), learned stack/heap
+  stack +50 % ≥1 KB margin; killed/stopped runs do not learn), learned stack/heap
   sizing on next exec, guest heap growth via `RV_RPC_HEAP_GROW` up to 4
   regions; **OS-decided dynamic process admission** up to
   `MAX_PROC_SLOTS = 16` (`max_procs` optional cap default 0): process
@@ -140,8 +140,8 @@ historical design notes:
   slots including slot-0 superblock (255 usable entries per copy), extents
   4 KB; kinds `FK_APP`, `FK_DATA`, `FK_LIBUNIT`,
   `FK_LIBFILE`, `FK_LIBSHARE`; keys include file CRC, ISA, dependencies and build-id hash
-  of export tables. Cached app runs XIP, one instance from flash at a
-  time; second instance loads into PSRAM app area. Cache hit copies
+  of export tables. Cached app runs XIP; a copy in use by a running
+  instance is skipped and another instance gets its own flash copy. Cache hit copies
   initial data and zeros `.bss`; miss opens the app as a FAT byte source,
   measures and streams code/exports directly into the extent (SCL patch
   0007; writable data + small workspace in RAM); data files
@@ -199,8 +199,8 @@ historical design notes:
   rebuild both presets, read `__flash_image_end` and `rv_sup_xip`/seed
   counts from maps/generated headers, then update all affected docs/figures
   (see `unixmixt-docs-and-tests` skill). Current baseline `--all`: 20
-  built-in apps, 62 `.elf` + 52 `.lib` = 114 seeded files; image ends ARM
-  `0x1025b310`, RISC-V `0x1026cf80`; confirm after any rebuild and update maps/docs.
+  built-in apps, 60 `.elf` + 44 `.lib` = 104 seeded files; image ends ARM
+  `0x1024608c`, RISC-V `0x10257d00`; confirm after any rebuild and update maps/docs.
 - **Python host tools:** `python3 -m py_compile` any edited `.py` files.
 - **Verification:** build both presets:
   `cmake --preset arm && cmake --build --preset arm -j4` and the same for

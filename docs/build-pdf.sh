@@ -28,7 +28,7 @@ done
 
 # Root-level project documents
 cd "$ROOT" || exit 1
-for doc in README summary example execution_steps PIC scl-static scl-tlb-smmu-synt; do
+for doc in README summary example execution_steps PIC scl-static patches scl-tlb-smmu-synt; do
   pandoc_doc "$doc.md" "$doc.pdf"
 done
 

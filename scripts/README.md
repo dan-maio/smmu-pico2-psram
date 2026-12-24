@@ -11,7 +11,9 @@ date: "21 December 2026"
 
 - `clone-deps.sh` fetches the µOS++ IIIe SMP packages required by the CMake
   build into `build/xpacks/@micro-os-plus/...`, mirroring the project's
-  package layout.
+  package layout, plus SCL (with its `common-elf-reader` submodule) into
+  `build/xpacks/@dan-maio/SCL-shared-new`, and applies the patches in
+  `patches/`.
 - `format-sdcard.sh` prepares a microSD card with an MBR layout: a FAT32
   first partition for apps, libraries and data, and a raw second partition
   used by the TLB swap backend as cold swap. The scripts run on the developer host: `clone-deps.sh` materialises the µOS++ dependency tree and `format-sdcard.sh` creates the FAT32 plus raw-swap MBR layout expected by the SD backend.
@@ -32,7 +34,8 @@ Keeping generation and validation in scripts avoids duplicating constants and fl
 Run `scripts/clone-deps.sh` once after cloning (or let the documented build
 steps fetch dependencies). Use `scripts/format-sdcard.sh` only on the target
 card after checking the device name: it destroys the selected card's existing
-partition table. Both scripts print usage/help and paths; the card must be
-inserted and unmounted before formatting. Run the scripts from the documented root commands, check device paths before destructive formatting, and keep them executable; changes to card layout or dependency versions must be reflected in the root README and board test instructions.
+partition table. `format-sdcard.sh` prints its usage when run without a device and
+`clone-deps.sh` prints the paths it fills; the card must be inserted and
+unmounted before formatting. Run the scripts from the documented root commands, check device paths before destructive formatting, and keep them executable; changes to card layout or dependency versions must be reflected in the root README and board test instructions.
 
 Edit the source of truth (JSON, script or Markdown), regenerate through the normal build/PDF/script command, and verify the generated output and affected tests rather than patching generated files. Commit source changes together with regenerated artifacts that are tracked.

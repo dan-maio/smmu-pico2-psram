@@ -1,0 +1,114 @@
+---
+title: "The patches: why, when, how"
+subtitle: "cortex-m33-pico2 — the local patches to µOS++, SCL and common-elf-reader"
+---
+
+# 1. Why there are patches
+
+The project builds on three outside repositories, cloned under
+`build/xpacks/` and never edited by hand:
+
+| Clone | Folder | Branch / base |
+|---|---|---|
+| µOS++ IIIe kernel (SMP) | `build/xpacks/@micro-os-plus/micro-os-plus-iii` | `smp-2026-11-27`, base `5facd5fa` |
+| SCL, the Shared-Code Loader (`scl::reloc` links the `.ELF` apps and `.lib` libraries) | `build/xpacks/@dan-maio/SCL-shared-new` | `master`, base `83dfa1b` |
+| common-elf-reader (SCL's submodule: ELF parsing, the ARM relocation applier) | `.../SCL-shared-new/common-elf-reader` | base `e891244` |
+
+(The other clones, `micro-os-plus-iii-cortexm`, `-riscv` and
+`rp2xxx`, are used as they are.)
+
+What the OS needs and these repositories don't have, or have wrong, is
+kept here as patch files, one change per file, in `git format-patch`
+form:
+
+```
+patches/micro-os-plus-iii/      6 patches (kernel, board files)
+patches/SCL-shared-new/         7 patches (scl::reloc)
+patches/elf32_read_parse-new/   1 patch   (common-elf-reader)
+```
+
+So the outside repositories stay untouched, every local change is
+visible and reviewable as a file in this repository, and a fresh
+checkout builds the same thing.
+
+# 2. How they are applied
+
+`scripts/clone-deps.sh` (run by `shell.sh` when the kernel clone is
+missing, or by hand) does it:
+
+1. clones each repository at its branch (SCL with
+   `--recurse-submodules`, for common-elf-reader);
+2. creates the local branch **`tlb-smmu-local`** in the kernel, SCL and
+   common-elf-reader clones;
+3. applies the patches of its folder in file-name order with `git am`,
+   so each one is a commit (`git log` in the clone shows them);
+4. on a re-run, compares the patches' subjects with the commits on
+   `tlb-smmu-local` and applies only the missing ones. A clone that is
+   already patched is left alone.
+
+The order matters: SCL 0004 → 0007 build on each other (0007 adds the
+streamed loader to the split-set code of 0004 and 0005), so they apply
+only in sequence.
+
+To start over: delete `build/xpacks` and run `scripts/clone-deps.sh`.
+CMake stops with "run scripts/clone-deps.sh first" when a clone is
+missing.
+
+**Check that a clone matches `patches/`:** the commits after the base
+must be exactly the patch files, nothing more:
+
+```sh
+git -C build/xpacks/@micro-os-plus/micro-os-plus-iii log --oneline 5facd5fa..tlb-smmu-local   # 6
+git -C build/xpacks/@dan-maio/SCL-shared-new log --oneline 83dfa1b..tlb-smmu-local            # 7
+git -C build/xpacks/@dan-maio/SCL-shared-new/common-elf-reader log --oneline e891244..tlb-smmu-local  # 1
+```
+
+An extra local commit in a clone changes the build without showing in
+this repository (this happened once: an unused SCL commit, moved to
+the clone branch `code-ptr-hook-unused` on 23 December 2026).
+
+**Changing a patch:** commit the change in the clone on
+`tlb-smmu-local`, then `git format-patch -1` it (or re-export the whole
+series) into the patch folder, and check as above.
+
+# 3. The kernel patches (`patches/micro-os-plus-iii/`)
+
+| # | What | Why | When (first used) | Used now |
+|---|---|---|---|---|
+| 0001 | `scheduler::cpu_online (cpu, on)`: takes a CPU out of thread scheduling and back, without touching any thread's affinity; an offline CPU runs only its idle thread | RP2350 Core 1 leaves µOS++ while it runs a guest of the other ISA (Hazard3 on the ARM root, Cortex-M33 on the RISC-V root). Pinning every thread to Core 0 instead would change the threads' own affinities | 16 Dec 2026, the first CMake build (`d8ac51c`) | yes: `main.cpp`, every guest start and stop (`cpu_online (1, false)` / `true`) |
+| 0002 | SMP wake placement: a woken thread goes to an idle CPU (IPI) instead of the CPU that woke it | all timeouts expire on the CPU that runs the clock, so every thread woken from a sleep landed there, and light periodic threads all ran on one core | 16 Dec 2026 (`d8ac51c`) | yes, in the kernel (every wake-up); measured: a 2-thread app ran on Core 1 in 23 of 25 steps, 5 of 25 before |
+| 0003 | PSRAM driver (both platforms): no `++` on a `volatile` loop counter | C++20 deprecates it (`-Wvolatile`); the build uses C++20 and warnings matter. Same delay, same code | 17 Dec 2026, Step 2 (`506ed2f`) | yes: `psram.cpp` of both roots is compiled and runs at boot (`psram::init`) |
+| 0004 | Cortex-M PSRAM driver: really drain the direct-mode RX FIFO | `(void) reg (QMI_DIRECT_RX);` does not read a volatile register in C++, so a byte stayed in the FIFO after each reset command and after the ID read's header. The RISC-V driver already read it correctly | 17 Dec 2026, Step 2 (`506ed2f`) | yes: ARM root, PSRAM detection at boot |
+| 0005 | Cortex-M multicore: no `++` on a `volatile` guard counter | C++20 `-Wvolatile`, as 0003 | 17 Dec 2026, growing heaps (`24c7dee`) | yes: ARM root, Core 1 launch |
+| 0006 | a mutex constructed before the scheduler takes no kernel lock | a static mutex is built before `main()`; its constructor entered the scheduler's critical section (on SMP the hardware spinlock), which Core 1, still in its boot ROM, can hold: the boot deadlocked in the first static mutex | 17 Dec 2026, Steps 3–5 (`575537e`), with the first static mutexes of the flash writer | yes: every boot |
+
+# 4. The SCL patches (`patches/SCL-shared-new/`)
+
+SCL's `scl::reloc` links an `ET_REL` object (`gcc -r`) at a chosen
+address. The OS uses it for every `exec`: the app and its libraries are
+linked as one group, the code straight into a flash extent of the app
+store, the writable data into RAM.
+
+| # | What | Why | When (first used) | Used now |
+|---|---|---|---|---|
+| 0001 | `load_no_init()` (load without running `.init_array`) and `section_ranges()` (run address and size of `.init_array` / `.fini_array`) | the constructors and destructors must run in the app's own thread (what they allocate belongs to the process), not in the thread that loads | 16 Dec 2026, step 1 of the C++ apps (`b29c2db`) | `section_ranges()` yes (`main.cpp`, the app's constructors and destructors); `load_no_init()` no longer (the RAM loader that used it was removed on 22 Dec 2026) |
+| 0002 | `module::used` is the real end of what `load()` put in the arena | `load()` wrote the sorted `.ARM.exidx` table past `used`; a caller using the arena after it overwrote the table and the first `throw` failed | 16 Dec 2026, C++ exceptions (`be4c4a8`) | no: only `load()` / `load_no_init()`, which the OS no longer calls; kept so the series applies in order |
+| 0003 | RISC-V (RV32) relocatable objects: a header-only applier (`riscv-reloc.hpp`) for the `SHT_RELA` relocations of `-mcmodel=medany -mno-relax` objects; `module::machine` | SCL took only ARM objects. The loader is pure data work, so either root can link either ISA (an ARM OS placing a RISC-V guest, and the other way round) | 16 Dec 2026, apps as `.ELF` on both ISAs (`c6bb015`) | yes: every RISC-V app and library, on both roots |
+| 0004 | `load_split_no_init()`: code and data in two areas, each with a buffer and a run address | code must be linked for memory it cannot be written in place (flash) while its globals go to RAM; the unwind table is placed with the code and registered by the caller (`exidx_base`, `exidx_count`, `data_used`) | 16 Dec 2026, elf-opt step 1 (`f4c1fb1`; then code in PSRAM, later flash) | the function no longer; its split layout, `module` fields and run-address rules are what 0005 and 0007 use |
+| 0005 | `load_split_set_no_init()`: a group of modules that import each other (cycles too), in two areas; `MAX_SET` 4 → 16; `sym()` answers exports only; `DL_EXIDX_MAX` 8 → 16 and settable | an app and its libraries are linked together at `exec`, and a static symbol of one module must not answer another module's import | 17 Dec 2026, libraries stage A (`bdeffdd`) | `module_set`, `MAX_SET`, `sym()` and `DL_EXIDX_MAX` yes (the build sets `DL_EXIDX_MAX` = 4 × `MAX_PROC_SLOTS` = 64, `cmake/os-config.cmake`); the RAM function itself no longer |
+| 0006 | `ext_first`: an import goes to the caller's resolver first, then to the group | what the OS gives (its exports, libraries already linked elsewhere) must win over a library in the group that defines the same name | 17 Dec 2026, shared libraries (`7492450`) | yes: both calls pass `ext_first = true` (`main.cpp`) |
+| 0007 | streamed split-set loader: `measure_split_set_no_init()` and `load_split_set_stream_no_init()`; sources are `byte_source` views, the code is relocated one scratch-sized chunk at a time and handed to a sink at its run address; `MAX_SECTIONS` 48 → 64; a host test comparing it byte-for-byte with the RAM loader | link an app straight from the SD card into a flash extent, without holding the file or its code in RAM (big apps, `bigcpp`, `huge`) | 19 Dec 2026, streamed relocation (`37c1dd4`) | yes: every link (`app_link_stream`, the library units); since 22 Dec 2026 the only link path |
+
+# 5. The common-elf-reader patch (`patches/elf32_read_parse-new/`)
+
+| # | What | Why | When (first used) | Used now |
+|---|---|---|---|---|
+| 0001 | `R_ARM_THM_JUMP24` to a Thumb function is not interworking: mask the Thumb bit and write the branch; test added | a Thumb `B.W` (a tail call) to a Thumb function has the Thumb bit set in S, the normal case, and `apply()` refused it as interworking, like an ARM `B`. Any ARM app with a tail call to another function failed to link | 16 Dec 2026, apps as `.ELF` (`c6bb015`) | yes: every ARM app and library |
+
+# 6. Both repositories
+
+The no-PSRAM repository (`mmu-pico2`, Pico 2 and WeAct RP2350B) uses
+the same 14 patch files, byte for byte, applied the same way. There
+0003 and 0004 are compiled but do not run (no PSRAM: the port does not
+call `psram::init`), and the SCL patches are used the same way, the
+writable data going to SRAM instead of PSRAM.

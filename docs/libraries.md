@@ -63,7 +63,7 @@ objcopy <strip flags> x-ISA.lib.full x-ISA.lib
 
 | Flag | Why |
 |---|---|
-| `-Os` | small code: it is read from the card and placed in PSRAM or flash |
+| `-Os` | small code: it is read from the card and linked into flash |
 | `-ffreestanding -nostdlib` | no libc, no startup files: libunix gives `printf`, `malloc`, the string functions and the calls into the OS |
 | `-fno-pic` | required: the loader applies absolute and PC-relative relocations and builds no GOT or PLT |
 | `-I$(LIBUNIX)` | `unix.h` and the other libunix headers |
@@ -180,8 +180,9 @@ x-riscv.lib: x.c libunix loc-riscv.txt
 	rm -f $@.full
 ```
 
-For a C++ library use `$(ARM_CXX)` with `$(CXX_FLAGS)` (or the
-exception flags) and build only `x-arm.lib`.
+For a C++ library use `$(ARM_CXX)` / `$(RV_CXX)` with `$(CXX_FLAGS)`
+(or the exception flags; RISC-V with exceptions: see "RISC-V C++ and
+exceptions" above).
 
 **Check it** with `nm`: `T` / `D` / `B` are its exports, `U` its imports.
 
@@ -235,8 +236,8 @@ Only units whose members are all shared and marked, and which import only
 from other such units, take this path. A library that imports from the app
 (and what depends on it), an unmarked library, or a marked library that
 imports a per-slot unit stays on the per-slot path. Without the flash app
-store (or when a step of the cache build fails) the marker is ignored and
-the library is linked per slot as before.
+store `exec` refuses the app ("Without the app store" below); a failed
+step of the link fails the `exec`.
 
 **Where the `.unix_share` marker goes.** Put the marker in a source file
 (one or more members) that is compiled into the library's `.lib`; it must
@@ -295,8 +296,7 @@ for cold/state-light libraries, not for libc or hot state.
 - The globals (`.data`, `.bss`) of the shared libraries of a slot's apps
   must fit in the process's dynamically allocated library window
   (`lib_window_kb`, 64 KB, minus a 528-byte header); those of the libraries
-  linked with an app, in the app's `Cache Data` block (uncached: its SRAM
-  pool block). Windows come from `lib_area_kb / lib_window_kb` (8 by
+  linked with an app, in the app's `Cache Data` block. Windows come from `lib_area_kb / lib_window_kb` (8 by
   default) only when a process actually uses `.lib` files and are freed at
   exit; a missing window is a clean `exec` admission error.
 - The linked code of an app with its per-app libraries, and of each unit,
@@ -389,8 +389,7 @@ looked up: a call inside a library stays inside it.
    no library is looked at.
 2. **Files:** the card's library files of the app's ISA (`*-arm.lib` or
    `*-riscv.lib`; listed dynamically into the workspace, no fixed 24-file
-   cap). With the app store each is used from its flash copy ("The store",
-   below), else read into the app area.
+   cap). Each is used from its flash copy ("The store", below).
 3. **Closure:** each missing name is taken from the first file that
    defines it; that file's own imports are then looked up the same way,
    until nothing more is found. At most 15 libraries per app. A name no
@@ -596,7 +595,7 @@ C++ exceptions cross libraries on both ISAs:
 | Setting | Where | Value | Effect |
 |---|---|---|---|
 | `lib_window_base` | `os_config.json` | `0x11100000` | the windows' start (fixed: the swap follows them) |
-| `lib_window_kb` | `os_config.json` | 64 | one dynamically allocated process window: the 528-byte header, then the globals of the slot's units (all apps of the slot), or of one uncached app's shared libraries |
+| `lib_window_kb` | `os_config.json` | 64 | one dynamically allocated process window: the 528-byte header, then the globals of the slot's units (all apps of the slot) |
 | `lib_area_kb` | `os_config.json` | 512 | PSRAM for the window pool: must be a multiple of `lib_window_kb`; 512/64 gives 8 runtime-allocated windows, used only by processes with `.lib` files and freed at exit |
 | `app_area_kb` | `os_config.json` | 512 | half for temporary streaming buffers (FAT cluster map, SCL sink/scratch, exidx scratch), half (`Cache Data`) for cached apps' globals |
 | `DL_EXIDX_MAX` | `cmake/os-config.cmake` | `4 × MAX_PROC_SLOTS` (64) | registered unwind tables: an app and its units per slot |
@@ -776,8 +775,9 @@ a hit); the other library test apps run once. Checks count `shp`'s per-slot
 copies (at most one per slot) and
 `shc`'s global fixed-VA entries (one per ISA, fixed VA in the window, and
 a two-address-space test proving private pages and an unchanged flash
-template). The library test apps are 24 (`shx` for the fixed-VA flavor,
-`alt` for `exec -l`), so `--all` seeds 114 files (62 `.elf` + 52 `.lib`). The self-test
+template). The library test apps are 22 (`shx` for the fixed-VA flavor,
+`alt` for `exec -l`), so a clean `--all` build seeds 104 files (60 `.elf`
++ 44 `.lib`, `bigcpp`'s included). The self-test
 and `test-shell.py` also spawn two different apps concurrently on the same
 global `shc` entry (`cb-arm.elf` + `shx-arm.elf`, and
 `cb-riscv.elf` + `shx-riscv.elf`), checking both see fresh private state
