@@ -39,6 +39,31 @@ So the outside repositories stay untouched, every local change is
 visible and reviewable as a file in this repository, and a fresh
 checkout builds the same thing.
 
+## 1.1 Where the SMP µOS++ comes from
+
+The original µOS++ IIIe (Liviu Ionescu, `micro-os-plus/micro-os-plus-iii`
+and its suite) is single-core. The SMP version is dan-maio's work, on
+GitHub as forks and new repositories:
+
+1. It was first developed in one repository, `dan-maio/micro-os-plus-iii-smp2`
+   (the kernel and the device packages as folders, the ports as submodules).
+2. The kernel was pushed to the fork `dan-maio/micro-os-plus-iii`, branch
+   `smp-2026-11-27` (4 December 2026): the tag `ilg-2026-10-08` plus the
+   SMP commits (`git describe` of the pinned commit:
+   `ilg-2026-10-08-70-g5ceef2e8`, 70 commits, 19 December 2026).
+3. The ports are on branch `smp` of `dan-maio/micro-os-plus-iii-cortexm`
+   and `-riscv`; the RP2350 device package became its own repository,
+   `dan-maio/micro-os-plus-iii-devices-rp2xxx` (cut out of smp2 with
+   `git subtree split`, history kept).
+4. `dan-maio/micro-os-plus-iii-suite`, branch `smp` (a fork of the
+   upstream suite), points its submodules at these repositories, at exact
+   commits: the record of which commits work together. How it was made and
+   kept up to date: `SMP-SUITE-FROM-UPSTREAM.md` in that suite.
+
+This project does not clone the suite (it needs 4 of its packages): it
+clones those repositories at the commits the suite records, then adds
+its own patches.
+
 # 2. How they are applied
 
 `scripts/clone-deps.sh` (run by `shell.sh` when the kernel clone is

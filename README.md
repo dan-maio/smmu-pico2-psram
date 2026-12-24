@@ -261,7 +261,8 @@ The `build/xpacks/@micro-os-plus/<package>` folder layout is the one that
   is left alone, and the patches are not applied twice (Section 5).
 The commits are pinned in `clone-deps.sh` (the ones dan-maio's
 `micro-os-plus-iii-suite` pins), so a fresh clone builds what was tested;
-`patches.md` says how to move to newer ones.
+`patches.md` says how to move to newer ones, and where the SMP µOS++
+comes from (dan-maio's fork; upstream µOS++ is single-core).
 
 - **Other branches or a mirror:** set them from the environment:
 
