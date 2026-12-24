@@ -242,12 +242,12 @@ It clones **only the packages the two roots use**, from
 `patches/SCL-shared-new/` and, to its common-elf-reader submodule,
 `patches/elf32_read_parse-new/`):
 
-| Package (git repository) | Branch | Gives (CMake INTERFACE target) | Used by |
+| Package (git repository) | Branch, pinned commit | Gives (CMake INTERFACE target) | Used by |
 |---|---|---|---|
-| `micro-os-plus-iii` | `smp-2026-11-27` | `micro-os-plus::iii`: the kernel; plus the board files in its `tests/platforms/` | both roots |
-| `micro-os-plus-iii-cortexm` | `smp` | `micro-os-plus::cortexm-rp2350`: the Cortex-M33 port, RP2350 variant | ARM root |
-| `micro-os-plus-iii-devices-rp2xxx` | `smp` | `micro-os-plus::soc-rp2350`: the RP2350 CMSIS device headers, `system_rp2350.c` | ARM root |
-| `micro-os-plus-iii-riscv` | `smp` | `micro-os-plus::riscv`: the RISC-V port | RISC-V root |
+| `micro-os-plus-iii` | `smp-2026-11-27`, `5ceef2e8` | `micro-os-plus::iii`: the kernel; plus the board files in its `tests/platforms/` | both roots |
+| `micro-os-plus-iii-cortexm` | `smp`, `9a29944` | `micro-os-plus::cortexm-rp2350`: the Cortex-M33 port, RP2350 variant | ARM root |
+| `micro-os-plus-iii-devices-rp2xxx` | `smp`, `45fb301` | `micro-os-plus::soc-rp2350`: the RP2350 CMSIS device headers, `system_rp2350.c` | ARM root |
+| `micro-os-plus-iii-riscv` | `smp`, `eb91a03` | `micro-os-plus::riscv`: the RISC-V port | RISC-V root |
 
 The `build/xpacks/@micro-os-plus/<package>` folder layout is the one that
 `xpm run link-deps` creates in the µOS++ tests. Each package keeps its own
@@ -259,6 +259,10 @@ The `build/xpacks/@micro-os-plus/<package>` folder layout is the one that
   `git log`, `git diff` and `git pull` work in them.
 - **Re-running:** running the script again is safe. A package already cloned
   is left alone, and the patches are not applied twice (Section 5).
+The commits are pinned in `clone-deps.sh` (the ones dan-maio's
+`micro-os-plus-iii-suite` pins), so a fresh clone builds what was tested;
+`patches.md` says how to move to newer ones.
+
 - **Other branches or a mirror:** set them from the environment:
 
 ```sh
@@ -297,7 +301,7 @@ Core 0 runs every thread.
 After cloning, `clone-deps.sh` does this in the kernel clone:
 
 ```sh
-git switch -c tlb-smmu-local               # a local branch on smp-2026-11-27
+git switch -c tlb-smmu-local               # a local branch on the pinned commit 5ceef2e8
 git am patches/micro-os-plus-iii/*.patch   # one commit each, author and message kept
 ```
 

@@ -47,20 +47,33 @@ UOS_RISCV_BRANCH=${UOS_RISCV_BRANCH:-smp}
 UOS_RP2XXX_BRANCH=${UOS_RP2XXX_BRANCH:-smp}
 SCL_GIT_BASE=${SCL_GIT_BASE:-$UOS_GIT_BASE}
 SCL_BRANCH=${SCL_BRANCH:-master}
+# The commits used, not the branch tips (a tip moves, the build must not):
+# the µOS++ ones are those dan-maio's micro-os-plus-iii-suite (branch smp)
+# pins; SCL's pins its common-elf-reader submodule at e8912445. Moving one
+# means re-applying and re-testing the patches, and updating patches.md.
+UOS_KERNEL_COMMIT=${UOS_KERNEL_COMMIT:-5ceef2e80ba7ef3498bf585b52166f401796dd4a}
+UOS_CORTEXM_COMMIT=${UOS_CORTEXM_COMMIT:-9a29944e4a738d15724e8df344d48ac4bc77b2ab}
+UOS_RISCV_COMMIT=${UOS_RISCV_COMMIT:-eb91a03559f94f721c71a71675753a0113e50f83}
+UOS_RP2XXX_COMMIT=${UOS_RP2XXX_COMMIT:-45fb301bbc4885b80918575db2a9d7ab5a1e2421}
+SCL_COMMIT=${SCL_COMMIT:-83dfa1ba1dc08c26b5785f1807a422c6f8c6220d}
 
 # The local branch the kernel patches are committed on.
 LOCAL_BRANCH=tlb-smmu-local
 
-clone() { # <repo> <branch> [<base-url> [<parent-folder>]]
-  base=${3:-$UOS_GIT_BASE}
-  dest="${4:-$XP}/$1"
+clone() { # <repo> <branch> <commit> [<base-url> [<parent-folder>]]
+  base=${4:-$UOS_GIT_BASE}
+  dest="${5:-$XP}/$1"
   if [ -d "$dest/.git" ]; then
     echo "==> $1: already cloned ($(git -C "$dest" rev-parse --abbrev-ref HEAD) $(git -C "$dest" rev-parse --short HEAD))"
+    git -C "$dest" merge-base --is-ancestor "$3" HEAD 2>/dev/null ||
+      echo "WARNING: $1 is not built on the pinned commit $3 (delete $BUILD/xpacks and re-run)" >&2
     return
   fi
-  echo "==> $1: cloning $base/$1.git ($2)"
+  echo "==> $1: cloning $base/$1.git ($2 at ${3%"${3#????????}"})"
   # --recurse-submodules: SCL's common-elf-reader is a submodule.
   git clone --recurse-submodules --branch "$2" "$base/$1.git" "$dest"
+  git -C "$dest" checkout -q --detach "$3"
+  git -C "$dest" submodule update -q --init --recursive
 }
 
 patch_clone() { # <clone-folder> <patches-folder> <what, for messages>
@@ -99,15 +112,15 @@ patch_clone() { # <clone-folder> <patches-folder> <what, for messages>
 }
 
 mkdir -p "$XP"
-clone micro-os-plus-iii                "$UOS_KERNEL_BRANCH"
-clone micro-os-plus-iii-cortexm        "$UOS_CORTEXM_BRANCH"
-clone micro-os-plus-iii-riscv          "$UOS_RISCV_BRANCH"
-clone micro-os-plus-iii-devices-rp2xxx "$UOS_RP2XXX_BRANCH"
+clone micro-os-plus-iii                "$UOS_KERNEL_BRANCH"  "$UOS_KERNEL_COMMIT"
+clone micro-os-plus-iii-cortexm        "$UOS_CORTEXM_BRANCH" "$UOS_CORTEXM_COMMIT"
+clone micro-os-plus-iii-riscv          "$UOS_RISCV_BRANCH"   "$UOS_RISCV_COMMIT"
+clone micro-os-plus-iii-devices-rp2xxx "$UOS_RP2XXX_BRANCH"  "$UOS_RP2XXX_COMMIT"
 
 # --- SCL (the .ELF app loader) -----------------------------------------------
 SCL_XP="$BUILD/xpacks/@dan-maio"
 mkdir -p "$SCL_XP"
-clone SCL-shared-new "$SCL_BRANCH" "$SCL_GIT_BASE" "$SCL_XP"
+clone SCL-shared-new "$SCL_BRANCH" "$SCL_COMMIT" "$SCL_GIT_BASE" "$SCL_XP"
 # A clone made before submodules were fetched: fetch them now (only then:
 # an update would move a patched submodule back to its recorded commit).
 [ -e "$SCL_XP/SCL-shared-new/common-elf-reader/.git" ] ||

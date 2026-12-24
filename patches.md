@@ -10,12 +10,20 @@ The project builds on three outside repositories, cloned under
 
 | Clone | Folder | Branch / base |
 |---|---|---|
-| µOS++ IIIe kernel (SMP) | `build/xpacks/@micro-os-plus/micro-os-plus-iii` | `smp-2026-11-27`, base `5facd5fa` |
+| µOS++ IIIe kernel (SMP) | `build/xpacks/@micro-os-plus/micro-os-plus-iii` | `smp-2026-11-27`, base `5ceef2e8` |
 | SCL, the Shared-Code Loader (`scl::reloc` links the `.ELF` apps and `.lib` libraries) | `build/xpacks/@dan-maio/SCL-shared-new` | `master`, base `83dfa1b` |
 | common-elf-reader (SCL's submodule: ELF parsing, the ARM relocation applier) | `.../SCL-shared-new/common-elf-reader` | base `e891244` |
 
-(The other clones, `micro-os-plus-iii-cortexm`, `-riscv` and
-`rp2xxx`, are used as they are.)
+(The other clones, `micro-os-plus-iii-cortexm` `9a29944`, `-riscv`
+`eb91a03` and `-devices-rp2xxx` `45fb301`, all on branch `smp`, are used
+as they are.)
+
+These are fixed commits, not branch tips: `clone-deps.sh` checks out
+exactly them (`UOS_*_COMMIT`, `SCL_COMMIT`), so a fresh checkout builds
+what was tested. The µOS++ ones are the commits dan-maio's
+`micro-os-plus-iii-suite` (branch `smp`) pins as its submodules; this
+project needs only these four of the suite's packages. No dan-maio
+branch contains these patches (on 24 December 2026), so they stay here.
 
 What the OS needs and these repositories don't have, or have wrong, is
 kept here as patch files, one change per file, in `git format-patch`
@@ -36,8 +44,10 @@ checkout builds the same thing.
 `scripts/clone-deps.sh` (run by `shell.sh` when the kernel clone is
 missing, or by hand) does it:
 
-1. clones each repository at its branch (SCL with
-   `--recurse-submodules`, for common-elf-reader);
+1. clones each repository at its branch and checks out the pinned
+   commit (SCL with its submodules, for common-elf-reader); a clone
+   already there is left alone, with a warning if it is not built on the
+   pinned commit;
 2. creates the local branch **`tlb-smmu-local`** in the kernel, SCL and
    common-elf-reader clones;
 3. applies the patches of its folder in file-name order with `git am`,
@@ -58,7 +68,7 @@ missing.
 must be exactly the patch files, nothing more:
 
 ```sh
-git -C build/xpacks/@micro-os-plus/micro-os-plus-iii log --oneline 5facd5fa..tlb-smmu-local   # 6
+git -C build/xpacks/@micro-os-plus/micro-os-plus-iii log --oneline 5ceef2e8..tlb-smmu-local   # 6
 git -C build/xpacks/@dan-maio/SCL-shared-new log --oneline 83dfa1b..tlb-smmu-local            # 7
 git -C build/xpacks/@dan-maio/SCL-shared-new/common-elf-reader log --oneline e891244..tlb-smmu-local  # 1
 ```
@@ -66,6 +76,13 @@ git -C build/xpacks/@dan-maio/SCL-shared-new/common-elf-reader log --oneline e89
 An extra local commit in a clone changes the build without showing in
 this repository (this happened once: an unused SCL commit, moved to
 the clone branch `code-ptr-hook-unused` on 23 December 2026).
+
+**Moving to a newer commit:** set the new `UOS_*_COMMIT` / `SCL_COMMIT`
+in `clone-deps.sh`, delete `build/xpacks`, re-run it (the patches must
+still apply), rebuild, run the board tests, and update the bases here.
+The kernel moved from `5facd5fa` to `5ceef2e8` on 24 December 2026 (the
+suite's pin; that commit changes only the kernel's own test targets and
+docs): same image, same board results.
 
 **Changing a patch:** commit the change in the clone on
 `tlb-smmu-local`, then `git format-patch -1` it (or re-export the whole
