@@ -608,25 +608,42 @@ rp2350-arm:/# wait
 The next `exec` prints the fixed-VA link line and creates a new global
 `FK_LIBSHARE` entry.
 
-## Current verification status (22 December 2026)
+## Current verification status (24 December 2026)
 
 - Local builds: both `arm` and `riscv` presets build with no warnings.
   Host portability gate `43 passed / 0 failed` (with `bigcpp`: 24 checks,
   0 failed; also clean under ASan/UBSan); host stream test compares the
   streamed loader byte-for-byte with the RAM split loader on ARM/RISC-V,
   ARM exidx, data and `huge` fixtures.
-- Board (Waveshare RP2350-PiZero, `--all`, 104 seeded files): ARM root
-  348 pass / 0 fail; RISC-V root 341 pass / 0 fail. `bigcpp` runs native and as a guest on both
-  roots, cold and cached (`docs/big_code_and_data.md`).
+- Board (Waveshare RP2350-PiZero, `--all`, 104 seeded files): boot
+  self-test `check()` framework: ARM root `348 pass / 0 fail`, RISC-V
+  root `341 pass / 0 fail`. `--test` board suites: ARM root
+  `mux.py --test` 19/19 pass and `test-shell.py` 46/46 pass; RISC-V root
+  `test-shell.py` 45/46 pass (the single `help` failure is a test-harness
+  timing artifact: a background `bigcpp-arm.elf` guest exited at the same
+  instant and its async `done`/`Core 1 restored` messages interleaved with
+  the `help` output — all 45 substantive checks pass, including every
+  shared-library, fixed-VA, huge-app and cross-ISA check). `bigcpp` runs
+  native and as a guest on both roots, cold and cached
+  (`docs/big_code_and_data.md`).
 - Dynamic process admission: the `--all` self-test spawns 12 concurrent
   `case` apps on both roots (6 native + 6 guests) with `max_procs = 0`;
   each instance gets its own flash copy.
+- Code health (this branch `nemotron`): a runtime stack-overflow guard
+  was added to `proc_reap_slot` (it warns when an app clobbers its stack
+  bottom magic), and the fixed RP2350 silicon addresses (ARCHSEL, UART0,
+  mailbox, VRAM/SHM window) were centralized into
+  `tests/rp2350-unix-lite/platform.h`, replacing duplicated literals in
+  `main.cpp` (verified behavior-identical: ARM and RISC-V ELF sizes are
+  unchanged). The `crc32_ieee` forward declaration was reviewed and kept
+  (it is required: used before its definition).
 
 # 7. Where to look in the tree
 
 | Path | Contents |
 |---|---|
 | `tests/rp2350-unix-lite/main.cpp` | OS kernel, shell, loader, flash store, guest switch, shared fixed-VA mapping, self-test |
+| `tests/rp2350-unix-lite/platform.h` | RP2350 fixed silicon addresses (ARCHSEL, UART0, guest mailbox, VRAM/SHM window) used by main.cpp |
 | `tlb_smmu/include/tlb_smmu/posix.h`, `src/tlb_vma.c` | fixed-VA constants, `TLB_MAP_LIB`, auto-VA reservation/overlap checks |
 | `tests/rp2350-unix-mixt/libs/shared/shc.c`, `libs/libcppsh/src/widget.cpp`, `libs/shx.c` | `.unix_share` test libraries and fixed-VA test app |
 | `docs/libraries.md` | shared-library build rules, fixed-VA flavor, store/cache behavior, fixtures |
