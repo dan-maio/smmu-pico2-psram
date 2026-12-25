@@ -619,14 +619,8 @@ The next `exec` prints the fixed-VA link line and creates a new global
 - Board (Waveshare RP2350-PiZero, `--all`, 108 seeded files): boot
   self-test `check()` framework: ARM root `406 pass / 0 fail`, RISC-V
   root `400 pass / 0 fail` (25 December, read over SWD). `--test` board suites
-  over the XV-Link serial port: ARM root (25 December, commit `41293d4`)
-  `mux.py --test` 19/19 pass and `test-shell.py` 46/46 pass; RISC-V root
-  (24 December, an earlier build, not repeated since)
-  `test-shell.py` 45/46 pass (the single `help` failure is a test-harness
-  timing artifact: a background `bigcpp-arm.elf` guest exited at the same
-  instant and its async `done`/`Core 1 restored` messages interleaved with
-  the `help` output — all 45 substantive checks pass, including every
-  shared-library, fixed-VA, huge-app and cross-ISA check). `bigcpp` runs
+  over the XV-Link serial port (25 December, code of commit `41293d4`): on
+  each root `mux.py --test` 19/19 pass and `test-shell.py` 46/46 pass. `bigcpp` runs
   native and as a guest on both roots, cold and cached
   (`docs/big_code_and_data.md`).
 - Dynamic process admission: the `--all` self-test spawns 12 concurrent
