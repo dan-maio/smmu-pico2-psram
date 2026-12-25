@@ -80,9 +80,9 @@ headers, `main.cpp`) before copying them.
      runtime pool); PSRAM heap 1 MB ARM; PSRAM swap 5.5/6.5 MiB nominal
      (1,400/1,656 usable 4 KB slots after top bitmap); app store 12 MB at
      `0x10400000`.
-   - ARM `.bss` ends `0x200711c4`, heap `0x200711c8`–`0x200791c8`, boot
-     stack 8 KB to `0x2007b1c8`; RISC-V heap `0x2006cd30`–`0x2007a000`
-     = 53,968 B.
+   - ARM `.bss` ends `0x20071638`, heap `0x20071638`–`0x20079638`, boot
+     stack 8 KB to `0x2007b638`; RISC-V heap `0x2006df50`–`0x2007a000`
+     = 49,328 B.
    - Board boot self-test with `--all`: ARM 434 pass / 0 fail; RISC-V 428 pass / 0 fail.
      Always record actual board output.
    - Host gate currently 44 checks (includes `huge` and `bigcpp`). Run and

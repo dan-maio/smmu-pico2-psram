@@ -65,7 +65,7 @@ libraries only in flash, big data in VMEM) does **not** have the old
   `$(RV_CXX)`, `$(ARM_FLAGS)`/`$(RV_FLAGS)`, `$(C_FLAGS)`/`$(CXX_FLAGS)`,
   `$(ARM_LIBS)`/`$(RV_LIBS)`, `objcopy $(ARM_STRIP)`/`$(RV_STRIP)`.
 - `shell.sh --all` only invokes an explicit list:
-  `calc oper tpc tpc-split cppdemo cppeh uosapi fmap big libs bigcpp`.
+  `calc oper guard files tpc tpc-split cppdemo cppeh uosapi fmap big libs bigcpp`.
   To include a new folder in `--all`, add it to that list in `shell.sh`;
   otherwise use `--app path/x.elf` or CMake `-DEXTRA_APPS`.
 - Outputs `*.elf` / `*.full` are gitignored by pattern.

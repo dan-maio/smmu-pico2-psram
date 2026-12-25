@@ -277,12 +277,14 @@ UOS_RISCV_BRANCH=smp UOS_RP2XXX_BRANCH=smp  scripts/clone-deps.sh
 
 # 5. Patching the kernel
 
-## 5.1 The six patches
+## 5.1 The patches
 
 `main.cpp` needs two kernel changes that are not on the dan-maio branch, and
-the platforms' PSRAM and Core 1 launch code get three fixes, and a mutex
-built before the scheduler starts takes no kernel lock. They are kept as
-`git format-patch` files in `patches/micro-os-plus-iii/`:
+the platforms' PSRAM and Core 1 launch code get four fixes, a mutex built
+before the scheduler starts takes no kernel lock, and hooks at a context
+switch let the OS end a faulty app. They are kept as `git format-patch` files
+in `patches/micro-os-plus-iii/` (8 patches) and, for the RISC-V port,
+`patches/micro-os-plus-iii-riscv/` (1 patch):
 
 | Patch | Files | What it does |
 |---|---|---|
@@ -293,6 +295,8 @@ built before the scheduler starts takes no kernel lock. They are kept as
 | `0005-cortexm-pico2-multicore-no-on-a-volatile-guard-count.patch` | `tests/platforms/cortexm-pico2/glue/multicore.cpp` | ARM root: the Core 1 launch's guard counter no longer uses `++` on a volatile (`-Wvolatile`); the same wait. |
 | `0006-rtos-mutex-no-kernel-lock-before-the-scheduler.patch` | `src/rtos/os-core.cpp`, `src/rtos/os-mutex.cpp` | A mutex constructed before the scheduler runs (a static one, before `main`) no longer calls `resume_all ()`: its list is empty, and taking the SMP kernel lock there can deadlock on the RP2350's hardware spinlock while the other core is still in its boot ROM. |
 | `0007-rtos-hooks-at-a-context-switch-to-end-a-faulty-threa.patch` | `include/cmsis-plus/rtos/os-thread.h`, `src/rtos/os-core.cpp` | Two weak hooks at a context switch, and `thread::acquired_mutexes ()`: an app whose stack is damaged, or that must end, is sent to a clean end by editing its saved context, instead of stopping the system. |
+| `0008-riscv-pico2-core-1-starts-with-mscratch-0.patch` | the RISC-V platform for the RP2350 | Core 1 starts with `mscratch` = 0: the trap entry reads there whether the core was in U-mode. |
+| `micro-os-plus-iii-riscv/0001-port-apps-in-U-mode-...patch` | the RISC-V port's trap entry and switch | With `RISCV_USER_MODE`: a trap from U-mode puts its frame on the thread's OS stack, `sp` is saved in the frame, and a hook runs at each switch. For `exec -u` (`docs/TLB-SMMU-MIXT.md`, 6.4). |
 
 `main.cpp` calls `cpu_online (1, false)` before Core 1 switches ISA to run a
 guest app, and `cpu_online (1, true)` when Core 1 comes back. Meanwhile
@@ -306,6 +310,8 @@ After cloning, `clone-deps.sh` does this in the kernel clone:
 git switch -c tlb-smmu-local               # a local branch on the pinned commit 5ceef2e8
 git am patches/micro-os-plus-iii/*.patch   # one commit each, author and message kept
 ```
+
+The clone of `micro-os-plus-iii-riscv` gets its patch the same way.
 
 - **If a patch does not apply:** the script undoes the `git am`, deletes the
   branch and stops with an error.
@@ -582,8 +588,8 @@ largest free block. What is left with today's values (the `--all` build):
 
 | Root | Spare SRAM | So |
 |---|---|---|
-| ARM | ~3.6 KB (3,640 B) spare above the boot stack (RAM ends at `0x2007C000`; current `.bss` ends `0x200711C8`, µOS++ heap `0x200711C8`–`0x200791C8` is 32 KB, boot stack `0x200791C8`–`0x2007B1C8` is 8 KB; `s_procs` is a 64 B pointer table and descriptors come from the pool) | small margin; the arena is 388 KB |
-| RISC-V | the µOS++ heap is the rest of RAM between the boot stacks and `arm_sup`: 53,968 B (`0x2006CD30`–`0x2007A000`) with the 12 KB main-thread stack allocated from it; peak use over the `--all` self-test is 45,696 B, and the link refuses less than 46 KB | ~8 KB margin after the 12 KB main-thread stack |
+| ARM | ~2.4 KB (2,504 B) spare above the boot stack (RAM ends at `0x2007C000`; current `.bss` ends `0x20071638`, µOS++ heap `0x20071638`–`0x20079638` is 32 KB, boot stack `0x20079638`–`0x2007B638` is 8 KB; `s_procs` is a 64 B pointer table and descriptors come from the pool) | small margin; the arena is 388 KB |
+| RISC-V | the µOS++ heap is the rest of RAM between the boot stacks and `arm_sup`: 49,328 B (`0x2006DF50`–`0x2007A000`) with the 12 KB main-thread stack allocated from it; peak use over the `--all` self-test is 45,696 B, and the link refuses less than 46 KB | ~3.6 KB margin (peak to size) after the 12 KB main-thread stack |
 
 The RISC-V heap is used at run time (µOS++, `new`). The ARM root runs
 with 32 KB (its shell thread has a 16 KB stack from it); the RISC-V root
@@ -987,7 +993,8 @@ cmake/os-config.cmake       os_config.json -> gen/os_config.h (Section 6.6)
 os_config.json              the OS constants: processes, SRAM pool, stacks, frames, app area, flash
 scripts/clone-deps.sh       clone + patch procedure (µOS++ and SCL)
 scripts/format-sdcard.sh    prepares the SD card (FAT32 + 1 GB swap)
-patches/micro-os-plus-iii/  the six µOS++ patches (kernel, PSRAM, multicore)
+patches/micro-os-plus-iii/  the eight µOS++ patches (kernel, PSRAM, multicore)
+patches/micro-os-plus-iii-riscv/  the RISC-V port patch (apps in U-mode)
 patches/SCL-shared-new/     the SCL patches (reloc: load_no_init, module::used, RISC-V,
                             split code/data areas, module sets, ext_first,
                             streamed measure/load_split_set_stream_no_init)
@@ -1046,7 +1053,7 @@ also keeps the name: `build/arm/rp2350-unix-lite.elf`.
 
 | | Makefile build | This build |
 |---|---|---|
-| Kernel and ports | local copies (Desktop), the cortexm and rp2xxx copies via xpacks symlinks | dan-maio's branches, cloned, and the six patches |
+| Kernel and ports | local copies (Desktop), the cortexm and rp2xxx copies via xpacks symlinks | dan-maio's branches, cloned, and the local patches |
 | Board files | Desktop kernel, and the old riscv `test/boards/pico2` | the dan-maio kernel's `tests/platforms/cortexm-pico2`, `riscv-pico2` (the Arm ones identical; on RISC-V, `clocks.cpp` and `uart.hpp` are newer) |
 | RISC-V `__ARM_EABI__` workaround | `-D__ARM_EABI__` + `riscv-eabi-compat.h` | not needed: the kernel sets `OS_BARE_METAL` for RISC-V |
 | `libtlb_smmu` | `libtlb_smmu.a` / `libtlb_smmu_rv.a`, `--whole-archive` | INTERFACE target, compiled into the image; placed in SRAM by object path |

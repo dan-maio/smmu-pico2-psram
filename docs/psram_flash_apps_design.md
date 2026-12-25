@@ -41,7 +41,7 @@ itself (no probe needed), and Section 12 the questions that were open.
 | Both roots run the kernel from flash (XIP): `main` and `proc_spawn` are at `0x1000xxxx`; hot `libtlb_smmu` code, `.psram_ram` and the SRAM flash writer are copied to SRAM. (Earlier revisions said the ARM root runs from SRAM: only true of that hot code.) | `unix.ld`, `unix_rv.ld`; `nm` of both builds |
 | The kernel image takes about 2.41 MB of flash on the ARM root (`0x10000000`–`0x10269fe0` for the 108-file `--all` image of 25 December 2026, 64 apps + 44 libraries and the µOS++ export table; 2.48 MB on the RISC-V root, ending at `0x1027d5c8`). OpenOCD's `program` erases only the sectors it writes, so flash above the image survives a reflash. | `objdump -h`; `shell.sh` (`program $ELF verify`) |
 | PSRAM (8 MB, QMI chip select 1) is mapped at `0x11000000` (cached) and `0x15000000` (uncached). Used today: 0–512 KB the L2 page tables (cached alias), 1–1.5 MB the library data windows (`docs/libraries.md`), on the ARM root 1.5–2.5 MB the apps' heap area, then the swap tier to 8 MB (nominal 5.5 MiB on ARM / 6.5 MiB on RISC-V; 1,400 / 1,656 usable 4 KB slots after the top 32 KiB bitmap, uncached alias, DMA; it was 1–8 MB, 7 MB, before the libraries). 512 KB–1 MB is the app area, which `sdbench` borrows a 64 KB block of. | `tlb_smmu/src/ports/rp2350_uos_smp.cpp`, `cmake/os-config.cmake` |
-| Apps run privileged (ARM: MPU with `PRIVDEFENA`; RISC-V: M-mode, PMP entry 1 is RWX for all memory). Code may run from PSRAM or flash without protection changes. | `tlb_mpu.c`, `tlb_pmp_rv.c` |
+| Apps run privileged (ARM: MPU with `PRIVDEFENA`; RISC-V: M-mode, no PMP entry but the window's refuses it anything), except a native app started with `exec -u` (`TLB-SMMU-MIXT.md`, 6.4). Code may run from PSRAM or flash without protection changes. | `tlb_mpu.c`, `tlb_pmp_rv.c` |
 | VRAM (`0x60000000`) is emulated: every load / store traps (about 2 µs). It can hold data but never code. | `tlb_emulate.c`, `tlb_emulate_rv.c` |
 | `libtlb_smmu` already maps a direct ROM / flash pointer into VRAM (`TLB_MAP_DIRECT`, `TLB_SRC_DIRECT`): a fault copies the 4 KB page from the source into a frame; a clean page is dropped on eviction (only dirty pages are written back); a write to a private mapping is copy-on-write. | `posix.h`, `tlb_vma.c`, `tlb_core.c` (fill, `evict`) |
 | At the time of this design, no flash-write code existed in the project; the SRAM flash writer is now implemented (§9, steps 3–5). | `grep` |
@@ -466,7 +466,7 @@ the board, and committed on its own.
   `sram_pool_kb_arm` 184 and `sram_pool_kb_riscv` 164 at step 2 (later
   moved to 260 / 216 in the shared arena; so the RISC-V µOS++ heap keeps
   the rest of RAM: 53,168 B then, 44,976 B after steps 3–5, 50,992 B
-  before the 12 KB main-thread stack, 53,968 B now). libtlb_smmu's thread
+  before the 12 KB main-thread stack, 49,328 B now). libtlb_smmu's thread
   binds are sized from the file: `TLB_MAX_THREAD_BINDS` =
   `MAX_PROC_SLOTS × (2 + uos_threads_per_proc)` = 64 (configure refuses
   more than 64).
@@ -672,7 +672,7 @@ RISC-V 150 pass / 0 fail):
   grow from the SRAM pool (up to 7 regions; ARM can also use the 1 MB PSRAM
   heap area). A guest's heap grows too: `rv_sup` / `arm_sup` ask Core 0 for
   up to 4 regions (`RV_RPC_HEAP_GROW`), taken the same way.
-- Code can never run from VRAM, SRAM or PSRAM: only from flash. Native apps remain privileged and can write their own physical SRAM/PSRAM; hardware W^X/per-app code isolation and a per-app MPU/PMP policy are not enforced yet.
+- Code can never run from VRAM, SRAM or PSRAM: only from flash. Native apps are privileged by default and can write any physical SRAM/PSRAM; with `exec -u` a native app runs unprivileged, with its own MPU/PMP entries: the flash read and execute, its blocks read and write (`TLB-SMMU-MIXT.md`, 6.4). Guests do not have this yet.
 - Dynamic process admission is implemented up to `MAX_PROC_SLOTS = 16` (pool descriptors, runtime library windows, decoupled guest tasks, optional `max_procs` cap default 0).
 - The writer uses the standard 4 KB erase and 256 B program commands
   through the boot ROM, whatever the chip; its JEDEC id gives only its size.
@@ -910,8 +910,8 @@ walk of at most 24 KB.
   sizes to `MAX_PROC_SLOTS × (2 + uos_threads_per_proc)` (64 today; configure
   refuses more than 64). One thread more ends the app's thread with `too many
   µOS++ threads`.
-- **The app can break the OS.** Apps run privileged and µOS++ trusts its
-  callers. An app that misuses the API can still stop the OS. µOS++
+- **The app can break the OS.** Apps that use the µOS++ API run
+  privileged (user mode does not have this API) and µOS++ trusts its callers. An app that misuses the API can still stop the OS. µOS++
   asserts (and the OS halts) when:
   - a thread exits while it still has live children;
   - a thread is destroyed while its children run;

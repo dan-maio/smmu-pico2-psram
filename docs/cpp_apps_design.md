@@ -450,10 +450,10 @@ only when room is needed. Big data goes to VMEM. See
 | RAM in the linker script | 496 KB (top 16 KB: `rv_sup` 8 KB, mailbox, its stack) | 488 KB (top 24 KB: `arm_sup` 20 KB, mailbox, its stack) |
 | guest supervisor | `rv_sup.bin`, 6,320 B in SRAM (the supervisor and the C core of RISC-V guests: heap, exit, errno, atexit), and `rv_sup_xip.bin`, 34,100 B, in flash at `0x103F0000` (libsupc++, libgcc's DWARF unwinder, their frame tables) | `arm_sup.bin`, 19,268 B: the supervisor and the C++ runtime of ARM guests (libsupc++, the unwinder; built with `-ffunction-sections -Wl,--gc-sections`) |
 | C++ runtime in the kernel | the full libsupc++ and the ARM EHABI unwinder, about 10 KB of flash | the full libsupc++ and libgcc's DWARF unwinder, about 32 KB of flash, with the kernel's frame tables (registered at boot) |
-| what is left | 3,640 B spare between the boot stack and the `rv_sup` slot (the µOS++ heap is a fixed 32 KB, peak use ~28.4 KB) | the µOS++ heap: 53,968 B with the 12 KB main-thread stack (peak use 45,696 B over `--all`) |
+| what is left | 2,504 B spare between the boot stack and the `rv_sup` slot (the µOS++ heap is a fixed 32 KB, peak use ~28.4 KB) | the µOS++ heap: 49,328 B with the 12 KB main-thread stack (peak use 45,696 B over `--all`) |
 
 The RISC-V root's µOS++ heap is what is left between its stacks and
-`arm_sup`: 53,968 B (from `0x2006CD30` to `0x2007A000`) with the 12 KB
+`arm_sup`: 49,328 B (from `0x2006DF50` to `0x2007A000`) with the 12 KB
 main-thread stack. µOS++ allocates thread stacks from it (2 KB at least
 each on RISC-V). Its peak use over the whole `--all` self-test is 45,696 B
 (the self-test prints `OS heap: peak ...` before its totals); below that

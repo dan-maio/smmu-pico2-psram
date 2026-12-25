@@ -428,27 +428,28 @@ to 8 KB in SRAM plus its XIP runtime in flash.
 
 | Region | Size | Purpose |
 |---|---:|---|
-| `.data` + hot code + pad (`0x20000000`) | 28,672 B (5.4%) | `.data`/globals, `.psram_ram`, hot `libtlb_smmu` code, SRAM flash writer (`.text.ramfunc`), alignment to `0x20007000`. Total `.data` = 26,704 B. |
+| `.data` + hot code + pad (`0x20000000`) | 28,672 B (5.4%) | `.data`/globals, `.psram_ram`, hot `libtlb_smmu` code, SRAM flash writer (`.text.ramfunc`), alignment to `0x20007000`. Total `.data` = 26,816 B. |
 | `s_sram` (`0x20007000`) | 397,312 B (74.6%) | **the SRAM arena**, 97 × 4 KB: the VRAM frames and the variable process pool (descriptors, heaps, main stacks, second-thread stacks, `rx`/`tx` temporary); the pool may take all but 64 KB. |
 | other `.bss` (1) (`0x20068000`) | 9,072 B (1.7%) | guest-proxy stack 4 KB, spin stack 2 KB, scan/area tables. |
 | `s_procs[16]` (`0x2006A370`) | 64 B (<0.1%) | Pointer table only; each live process's ~896 B descriptor is allocated from the SRAM pool on admission and freed on reap (VRAM tables are in PSRAM). |
-| other `.bss` (2) (`0x2006A3B0`) | 28,184 B (5.3%) | `tlb_g` (~8 KB: soft-TLBs, frame metadata, the kernel space), Core 1/shell stacks, SHM table, cache/store state, pool/window block tables. |
+| other `.bss` (2) (`0x2006A3B0`) | 29,320 B (5.5%) | `tlb_g` (~8 KB: soft-TLBs, frame metadata, the kernel space), Core 1/shell stacks, SHM table, cache/store state, pool/window block tables. |
 | tail | kernel/lib bss | the swap bitmap (1 bit per 4 KB swap slot, 32 KB for 1 GB) is no longer here: it is at the top of PSRAM, sized from the swap found at boot. |
-| `.heap` (`0x200711C8`) | 32,768 B (6.3%) | µOS++ small heap; the shell thread's 16 KB stack comes from it (peak use ~28.4 KB). Before the free store starts, the PSRAM test at boot borrows 8 KB of it. |
-| `.stack` (`0x200791C8`) | 8,192 B (1.6%) | Boot stack; ends at `0x2007B1C8`. |
-| spare + top reserve | 28,216 B (5.3%) | 3,640 B spare to `0x2007C000`; 8 KB `rv_sup` slot at `0x2007C000` (uses 6,320 B); 1 KB mailbox at `0x2007F000`; 3 KB guest stack; 4 KB gap; 8 KB top untouched. |
+| `.heap` (`0x20071638`) | 32,768 B (6.3%) | µOS++ small heap; the shell thread's 16 KB stack comes from it (peak use ~28.4 KB). Before the free store starts, the PSRAM test at boot borrows 8 KB of it. |
+| `.stack` (`0x20079638`) | 8,192 B (1.6%) | Boot stack; ends at `0x2007B638`. |
+| spare + top reserve | 27,080 B (5.1%) | 2,504 B spare to `0x2007C000`; 8 KB `rv_sup` slot at `0x2007C000` (uses 6,320 B); 1 KB mailbox at `0x2007F000`; 3 KB guest stack; 4 KB gap; 8 KB top untouched. |
 
 ### RISC-V-root SRAM consumers (current `--all` build)
 
-* `.psram_ram` + `.data`/hot MMU 27,328 B + pad → 28 KB to `0x20007000`.
-* `.bss` 400,688 B (391.3 KB) from `0x20007000` to `0x20068D30`, containing
-  the `s_procs[16]` pointer table (64 B at `0x2000B8A8`; descriptors come from
-  the pool), the SRAM arena `s_sram` 344 KB (at `0x2000C000`; frames + pool,
+* `.psram_ram` + `.data`/hot MMU (with the kernel's trap entry) 29,624 B + pad → 32 KB to
+  `0x20008000`.
+* `.bss` 401,232 B (391.8 KB) from `0x20008000` to `0x20069F50`, containing
+  the `s_procs[16]` pointer table (64 B at `0x2000CB30`; descriptors come from
+  the pool), the SRAM arena `s_sram` 344 KB (at `0x2000D000`; frames + pool,
   86 frames) and `tlb_g` ~8 KB,
   stacks/cache state (the PSRAM test at boot borrows the first 8 KB of the
   arena, before the TLB starts).
-* `irq_stack` 8 KB + `boot_stack` 8 KB = 16 KB (`0x20068D30`–`0x2006CD30`).
-* µOS++ heap: 53,968 B (~52.7 KB) from `0x2006CD30` to `0x2007A000`, with the
+* `irq_stack` 8 KB + `boot_stack` 8 KB = 16 KB (`0x20069F50`–`0x2006DF50`).
+* µOS++ heap: 49,328 B (~48.2 KB) from `0x2006DF50` to `0x2007A000`, with the
   12 KB RISC-V main-thread stack allocated from it (the linker asserts at
   least 46 KB remain; its peak use over the `--all` self-test is 45,696 B).
 * Top reservation 32 KB (`0x2007A000`–`0x20082000`): `arm_sup.bin` 20 KB
@@ -458,7 +459,7 @@ Key points: **no SRAM for L2 page tables** (512 KB pool in PSRAM);
 **`.vram_bss` 16 MB at `0x60000000` costs 0 B SRAM until touched**; process
 pool is shared dynamically and process descriptors come from it, so many
 small apps fit while a big app can take most of the 324/280 KB alone; the
-388 KB ARM arena + 32 KB heap leave 3,640 B spare above the stack, which is
+388 KB ARM arena + 32 KB heap leave 2,504 B spare above the stack, which is
 why the old 66 KB gap from the non-opt layout is gone. Dynamic admission also
 bounds live apps by pool descriptors, 8 library windows (default), guest
 tasks and TLB thread binds (64).
@@ -492,8 +493,8 @@ L2  = VPN & 0xFF (4 KB per PTE, L2 table 2 KB in PSRAM pool)
   registers VMAs; L2 tables, PTEs and SRAM frames are materialised on first
   touch.
 * **Hardware trap window:** two overlapping Armv8-M MPU regions (Arm root) or
-  two locked M-mode NAPOT PMP entries (RISC-V root) mark the window no-access.
-  Apps run privileged; the trap is about address trap/emulation, not hardware
+  a NAPOT PMP entry (RISC-V root) mark the window no-access.
+  Apps run privileged unless started with `exec -u`; the trap is about address trap/emulation, not hardware
   page translation.
 
 # 3. Physical memory maps in code-in-flash
@@ -958,7 +959,7 @@ can freeze the board up to tens of ms per sector (typed UART input can be
 lost); code in flash is slower than SRAM outside the 16 KB XIP cache;
 code cannot run from VRAM; up to 85 VMAs per space; 1 MB global SHM at
 `0x6FF00000`; swap capacity PSRAM tier + SD partition; ARM root only has
-3,640 B SRAM spare at default config; RISC-V keeps ~53 KB µOS++ heap with
+2,504 B SRAM spare at default config; RISC-V keeps ~48 KB µOS++ heap with
 the 12 KB main-thread stack. Dynamic admission is bounded by real resources:
 16 `MAX_PROC_SLOTS`, pool descriptors, 8 library windows by default, guest
 tasks (default 6, max 11) and 64 TLB thread binds.

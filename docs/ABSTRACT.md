@@ -62,8 +62,9 @@ protection into an invisible trap window covering `0x60000000`–`0x6FFFFFFF`:
   window; every load, store, FPU load/store (`vldr`/`vstr`), or exclusive atomic
   (`ldrex`/`strex`) raises a synchronous **`MemManage`** fault before hitting
   the bus.
-- **On Hazard3 RISC-V:** two locked M-mode NAPOT PMP entries mark the same
-  256 MB window No-Access, raising synchronous Load/Store access faults
+- **On Hazard3 RISC-V:** a NAPOT PMP entry (not locked; Hazard3's
+  `PMPCFGM0` applies it to M-mode too) marks the same 256 MB window
+  No-Access, raising synchronous Load/Store access faults
   (`mcause = 5` / `7`).
 
 Inside the fault handler, `libtlb_smmu` decodes the faulting Thumb-2 or
@@ -268,7 +269,7 @@ descriptors are allocated from the SRAM pool.
 |---|---|---|
 | Files (FAT32 Part 1) | `ls`, `cat <f>`, `write <f> <txt>`, `rm <f>` | Inspect and edit files on the SD card |
 | Host file transfer | `rx <f> <sz>`, `tx <f>` | CRC32-checked UART0 upload/download (`xfer.py`) |
-| Process control | `exec [-l lib]... <app> [args]`, `spawn <a1> [a2..]`, `ps`, `kill <id\|name\|all>`, `wait` | Launch any mix of ARM + RV32 `.ELF` apps; prompt returns immediately |
+| Process control | `exec [-u] [-l lib]... <app> [args]`, `spawn <a1> [a2..]`, `ps`, `kill <id\|name\|all>`, `wait` | Launch any mix of ARM + RV32 `.ELF` apps; prompt returns immediately; `-u`: a native app in user mode |
 | Memory & IPC | `free`, `shm [rm\|clear]`, `vtest`, `sdbench`, `flash [ls\|test\|check\|put <f> [name]\|rm <name>\|clear\|evtest\|pctest]`, `lib [ls\|rm <name.lib>]`, `bench <app> [runs]`, `memstat` | Live SRAM/PSRAM/SD/TLB counters, per-app stack/heap use (`memstat`), SHM segments, 16 MiB `new[]` test, 256 KB SD + PSRAM DMA benchmark, the flash app store (code cache, data files) |
 | System & terminals | `uname`, `arch`, `echo <txt>`, `mux [on\|off]`, `help`, `exit` | Root ISA/clocks, live `ARCHSEL_STATUS` & switch count, framed mux mode |
 
@@ -746,7 +747,7 @@ optimized step by step:
 - **ISA (Instruction Set Architecture):** The machine-language "vocabulary" a CPU understands (its instructions, registers, and binary encoding). The RP2350 supports two different ISAs on the same silicon: **Arm Thumb-2** (Cortex-M33) and **RISC-V RV32** (Hazard3).
 - **L1 / L2 Page Tables:** Two-level virtual-to-physical translation hierarchy: a 1 KB L1 directory per space points to 2 KB L2 tables (allocated lazily on first touch in PSRAM, `0 B` SRAM overhead), each mapping 1 MB (256 × 4 KB pages).
 - **MMU / SMMU:** Memory Management Unit / Software MMU. Because RP2350 lacks a hardware MMU, `libtlb_smmu` emulates one in software by trapping accesses to `0x60000000`–`0x6FFFFFFF` and translating them in software.
-- **MPU / PMP:** Hardware memory-protection units on Arm Cortex-M33 (MPU) and Hazard3 RISC-V (locked M-mode PMP), used here as an invisible "tripwire" that traps every access inside the 256 MB virtual window.
+- **MPU / PMP:** Hardware memory-protection units on Arm Cortex-M33 (MPU) and Hazard3 RISC-V (PMP), used here as an invisible "tripwire" that traps every access inside the 256 MB virtual window.
 - **`mux` / `RS` & `US`:** Framed serial multiplexing mode (`mux on`) wrapping per-app terminal traffic in ASCII Record Separator (`0x1E`) and Unit Separator (`0x1F`) bytes so up to 8 app windows plus the root shell share one 115200 UART line cleanly.
 - **`NOLOAD` / `.vram_bss`:** Linker-script section attribute placing multi-megabyte zero-initialized globals in the `0x60000000` virtual window without writing megabytes of zeroes into Flash or SRAM.
 - **OpenOCD & `RESCUE`:** Host flashing/debugging tool talking SWD through the probe. Passing `set RESCUE 1` triggers RP2350's hardware rescue reset so Arm debug ports are reachable even after running a RISC-V image.

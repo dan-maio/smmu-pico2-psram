@@ -104,7 +104,7 @@ Reference sources in the tree:
 5. **Memory / needs / placement (PSRAM dyn):**
    - Defaults 16 KB main stack, 8 KB heap, 4 KB second-thread stack;
      `UNIX_APP_NEEDS` fields order `stack, heap, thread_stack, flags,
-     reserved` (ABI v2, 28-byte `.unix_needs`; `flags` and `reserved` 0;
+     reserved` (ABI v2, 28-byte `.unix_needs`; `flags` 0 or `UNIX_NEEDS_USER`, `reserved` 0;
      magic/version emitted by macro), all sizes rounded 32 B, stacks
      capped 64 KB; macro is guarded on Linux.
    - `UNIX_APP_NEEDS` is now a minimum/hint: `memstat` learns actual

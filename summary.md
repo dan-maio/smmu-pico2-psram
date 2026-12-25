@@ -69,7 +69,7 @@ creates a software MMU by turning the entire 256 MB VRAM window
 
 - **ARM root:** ARMv8-M MPU regions mark the window no-access; any load,
   store, FPU access or exclusive access raises `MemManage`.
-- **RISC-V root:** locked M-mode NAPOT PMP entries mark the window no-access;
+- **RISC-V root:** a NAPOT PMP entry (applied to M-mode too) marks the window no-access;
   accesses raise load/store access faults (`mcause = 5` / `7`).
 - **Guests:** Core 1 runs the guest ISA under a small supervisor
   (`rv_sup` on the ARM root, `arm_sup` on the RISC-V root). The supervisor
@@ -440,8 +440,9 @@ slots per copy, slot 0 a superblock, 255 usable entries; per-sector CRC32;
 
 ![exec and shared-library flow](docs/figures/shlib-flow.svg){width=100%}
 
-1. **`exec [-l LIB]... APP.ELF [args]`** (shell command or `spawn`; `-l`:
-   the library files searched first, `docs/libraries.md`): choose a free
+1. **`exec [-u] [-l LIB]... APP.ELF [args]`** (shell command or `spawn`;
+   `-u`: user mode, native apps; `-l`: the library files searched first,
+   `docs/libraries.md`): choose a free
    process slot (OS-decided admission up to `MAX_PROC_SLOTS = 16`,
    `max_procs` optional cap default 0); open the `.elf` as a FAT stream source
    (no whole-file RAM copy on the cache path); read `.unix_needs`

@@ -312,7 +312,7 @@ is slower. `sys_vread` / `sys_vwrite` (one call per block) help most there.
 - **Memory cost:** `arm_sup` moved to `0x2007A000` and is now 20 KB
   (19,268 bytes used, built with `--gc-sections`).
   - The RISC-V root's RAM in `unix_rv.ld` went from 496 KB to 488 KB.
-  - Its µOS++ heap is 53,968 B now (from `0x2006CD30` to `0x2007A000`, with
+  - Its µOS++ heap is 49,328 B now (from `0x2006DF50` to `0x2007A000`, with
     the 12 KB main-thread stack). The boot and the self-test use at most
     45,696 B of it (9.17).
 - **QEMU results:**
@@ -482,7 +482,7 @@ heap and stack use the pool.
 - **Why:** the pool shares the SRAM arena with the TLB frames.
 - **How to relax:**
   - `sram_pool_kb_arm` / `sram_pool_kb_riscv` in `os_config.json`: the ARM
-    root has about 3.6 KB of SRAM spare above the heap limit (the rest went
+    root has about 2.4 KB of SRAM spare above the heap limit (the rest went
     to the arena); on the
     RISC-V root every KB comes off its µOS++ heap.
   - Reading the file in pieces from the FAT `byte_source` and streaming
@@ -706,7 +706,7 @@ heap and stack use the pool.
 ### 9.17 The RISC-V root's heap budget
 
 - **What:** the RISC-V root's µOS++ heap is what's left between its
-  `.bss` + stacks and `arm_sup`. It is 53,968 B with the 12 KB
+  `.bss` + stacks and `arm_sup`. It is 49,328 B with the 12 KB
   main-thread stack, and its peak use over the whole `--all` self-test is
   45,696 B (printed as `OS heap: peak ...` before the totals).
 - **Why:**
@@ -793,5 +793,5 @@ heap and stack use the pool.
    `app_entry`, then the destructors), since the libraries.
 3. **Step 2 memory (answered).** `arm_sup` grew to 18,256 bytes used in a
    20 KB area at `0x2007A000`. The RISC-V root's RAM went from 496 KB to
-   488 KB, and its µOS++ heap is 53,968 B now (from `0x2006CD30` to `0x2007A000`):
+   488 KB, and its µOS++ heap is 49,328 B now (from `0x2006DF50` to `0x2007A000`):
    enough to boot, but static buffers must stay small (9.17).

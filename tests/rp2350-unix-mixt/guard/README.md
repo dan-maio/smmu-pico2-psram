@@ -20,6 +20,18 @@ memory back and go on.
 | `tfault` | its second thread faults while the first one waits | -11, a guest -99 |
 | `spin`, `tspin`, `sleep` | never ends and never asks if it should stop | `kill -9`: exit -9, in less than 1 s |
 
+In user mode (`exec -u`, native apps) it also tries what an app without privilege must not
+do. `ADDR` is a hexadecimal address that is not the app's; each one must end the app with -11:
+
+| Argument | What it does |
+|---|---|
+| `peek ADDR`, `poke ADDR` | reads it, writes to it |
+| `osread`, `osvread`, `osadd ADDR` | has the OS write to it |
+| `oswrite ADDR` | has the OS read it |
+| `svc ADDR` (ARM), `ecall ADDR` (RISC-V) | its own way into the OS |
+| `priv ADDR` | tries to get privilege, then writes to it |
+| `sp ADDR` | calls the OS with its stack pointer there |
+
 Build: `make -C tests/rp2350-unix-mixt/guard` (both ISAs). The boot self-test runs all of
 it, native and guest, when the app is in the image (`--all`). By hand:
-`exec guard-arm.elf over`.
+`exec guard-arm.elf over`, `exec -u guard-arm.elf poke 20070ffc`.

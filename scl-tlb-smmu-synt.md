@@ -152,14 +152,14 @@ build artifacts win; the main reconciliations are listed at the end.
 
 | Region | ARM root | RISC-V root | Purpose |
 |---|---:|---:|---|
-| `.data` + hot MMU code + `.psram_ram` + pad to `0x20007000` | 28,672 B (`.data` 26,704 B) | 28 KB | `.data`, hot `libtlb_smmu` code, PSRAM init and SRAM flash writer; `libtlb_smmu` code is copied to zero-wait SRAM |
+| `.data` + hot MMU code + `.psram_ram` + pad to `0x20007000` | 28,672 B (`.data` 26,816 B) | 32 KB, to `0x20008000` (29,624 B used, with the kernel's trap entry) | `.data`, hot `libtlb_smmu` code, PSRAM init and SRAM flash writer; `libtlb_smmu` code is copied to zero-wait SRAM |
 | `s_sram` shared arena | 397,312 B = 388 KB (97 × 4 KB) | 352,256 B = 344 KB (86 × 4 KB) | TLB frames + process pool; pool can take all but the 64 KB floor |
 | other `.bss` before process table | 9,072 B | included in `.bss` | guest-proxy stack 4 KB, spin stack 2 KB, scan/area tables |
-| `s_procs[MAX_PROC_SLOTS]` pointer table + pool descriptors | 64 B table at `0x2006A370`; descriptors (`~900 B` each) allocated from `s_sram` pool per live process | 64 B table at `0x2000B8A8`; descriptors from pool | Descriptor pool: ~896 B ARM / ~848 B RISC-V each, freed on reap; VRAM tables in PSRAM allocated lazily |
+| `s_procs[MAX_PROC_SLOTS]` pointer table + pool descriptors | 64 B table at `0x2006A370`; descriptors (`~900 B` each) allocated from `s_sram` pool per live process | 64 B table at `0x2000CB30`; descriptors from pool | Descriptor pool: ~896 B ARM / ~848 B RISC-V each, freed on reap; VRAM tables in PSRAM allocated lazily |
 | other `.bss` after process table | ~28.1 KB (incl. pool/area block tables, `tlb_g`, stacks, cache/store state) | included in `.bss` | `tlb_g` ~7.9 KB, Core 1/shell stacks, SHM table, block tables, cache/store state, loader state |
-| µOS++ heap | 32,768 B at `0x200711C8`–`0x200791C8` (peak ~28.4 KB) | 53,968 B (`0x2006CD30`–`0x2007A000`, 12 KB main-thread stack from it; peak 45,696 B) | Thread stacks and kernel `new`; RISC-V link asserts ≥ 46 KB |
-| boot stack / irq stack | 8,192 B boot stack (`0x200791C8`–`0x2007B1C8`) | 8 KB irq + 8 KB boot = 16 KB (`0x20068D30`–`0x2006CD30`) | Fixed stacks |
-| spare before top reserve | ~3,640 B to `0x2007C000` | none separately; heap is the remainder | Limited room for enlarging pool/frames |
+| µOS++ heap | 32,768 B at `0x20071638`–`0x20079638` (peak ~28.4 KB) | 49,328 B (`0x2006DF50`–`0x2007A000`, 12 KB main-thread stack from it; peak 45,696 B) | Thread stacks and kernel `new`; RISC-V link asserts ≥ 46 KB |
+| boot stack / irq stack | 8,192 B boot stack (`0x20079638`–`0x2007B638`) | 8 KB irq + 8 KB boot = 16 KB (`0x20069F50`–`0x2006DF50`) | Fixed stacks |
+| spare before top reserve | ~2,504 B to `0x2007C000` | none separately; heap is the remainder | Limited room for enlarging pool/frames |
 | top reserve | 16 KB `0x2007C000`–`0x20080000`: `rv_sup` 8 KB slot (uses 6,320 B), 4 KB gap, mailbox 1 KB at `0x2007F000`, 3 KB guest stack | 24 KB `0x2007A000`–`0x20080000`: `arm_sup` 20 KB slot (uses 19,268 B), mailbox 1 KB, 3 KB guest stack | Guest supervisor and Core 0↔Core 1 RPC |
 | top 8 KB | `0x20080000`–`0x20081FFF` unused | same | untouched |
 
@@ -438,8 +438,8 @@ RP2350 what its hardware lacks:
 - **ARM root:** two overlapping ARMv8-M MPU regions cover the whole window
   with `XN=1, AP=00`. A load, store, FPU access or exclusive access raises
   a synchronous **MemManage** fault before reaching the bus.
-- **RISC-V root:** locked M-mode NAPOT PMP entries mark the window
-  No-Access; accesses raise load/store access faults (`mcause = 5` or `7`).
+- **RISC-V root:** a NAPOT PMP entry (not locked; `PMPCFGM0` applies it to M-mode
+  too) marks the window No-Access; accesses raise load/store access faults (`mcause = 5` or `7`).
 - **Guests:** the guest supervisor sets the same trap window on Core 1.
   When a guest app touches VRAM, the supervisor decodes the instruction
   and sends a mailbox request to the Core 0 proxy; Core 0 performs the
@@ -804,10 +804,12 @@ mailbox round trip (use `sys_vread`/`sys_vwrite` for bulk data).
 
 - µOS++ IIIe SMP provides the preemptive scheduler, thread objects,
   mutexes, clocks and memory resources; both cores share one ready list.
-- Six µOS++ patches under `patches/micro-os-plus-iii/` add: CPU hot-plug
+- Eight µOS++ patches under `patches/micro-os-plus-iii/` add: CPU hot-plug
   (`cpu_online`), wake placement to an idle allowed core, PSRAM reset
-  fixes (volatile loops, RX FIFO drain, multicore guard) and a mutex
-  pre-scheduler fix.
+  fixes (volatile loops, RX FIFO drain, multicore guard), a mutex
+  pre-scheduler fix, hooks at a context switch to end a faulty app, and
+  Core 1's `mscratch` at start (RISC-V). One more, in
+  `patches/micro-os-plus-iii-riscv/`, lets apps run in U-mode.
 - Woken-thread placement: Core 0 runs the clock and wake events; if
   another allowed core is idle it sends an IPI so that core takes the
   thread. On the ARM board test, `smp-arm` sleeping threads reported
@@ -1201,7 +1203,7 @@ gets its own flash copy.
 | Medium | What lives there | Who uses it | Persistence / concurrency | Capacity / limit |
 |---|---|---|---|---:|
 | **Flash (16 MB)** | Kernel image XIP, embedded seed arrays, `rv_sup_xip`, 12 MB app store (directory, cached app/lib extents, raw `.lib`, data files, scratch) | CPU XIP / Core 0 loader / Core 1 guest runtime | Persistent; written on cache miss, `flash put`, directory commit; Core 1 parked during write | 16 MB total; current `--all` image ends `0x10269fe0` / `0x1027d5c8` (~2.27/2.34 MiB); `rv_sup_xip` 34,100 B of 64 KB; store 12 MB |
-| **SRAM (520 KB)** | Hot MMU/TLB/flash-writer code, kernel `.data/.bss`, stacks, heap 32 KB / 53,968 B (RISC-V with 12 KB main-thread stack), `s_procs[16]` pointer table + pool-allocated descriptors (~900 B each), `s_sram` arena 388/344 KB (frames + pool), supervisors + mailbox, TLB/SHM/store state | Both cores; SMMU frames; process pool; supervisors | Volatile; hot code/data copied from flash at boot; pool/frames dynamic | 520 KB total; lower 512 KB used; top 8 KB unused; floor 64 KB frames; pool max 324/280 KB |
+| **SRAM (520 KB)** | Hot MMU/TLB/flash-writer code, kernel `.data/.bss`, stacks, heap 32 KB / 49,328 B (RISC-V with 12 KB main-thread stack), `s_procs[16]` pointer table + pool-allocated descriptors (~900 B each), `s_sram` arena 388/344 KB (frames + pool), supervisors + mailbox, TLB/SHM/store state | Both cores; SMMU frames; process pool; supervisors | Volatile; hot code/data copied from flash at boot; pool/frames dynamic | 520 KB total; lower 512 KB used; top 8 KB unused; floor 64 KB frames; pool max 324/280 KB |
 | **PSRAM (8 MB)** | 512 KB L2/L1/VMA tables, 512 KB app area (256 KB temp workspace + 256 KB Cache Data), 512 KB library-window pool (8 × 64 KB runtime), ARM 1 MB heap; PSRAM fast swap 5.5/6.5 MB nominal and top 32 KB swap bitmap | CPU cached alias + DMA uncached alias | Persistent only while powered (contents invalid after power); swap pages hold dirty VRAM state | 8 MB; default fast slots 1,400/1,656 after bitmap; ARM heap 0 on RV; 8 × 64 KB library windows; arena/metadata taken from swap |
 | **microSD** | Partition 1 FAT32: `.elf` apps, `.lib` libraries, user/log/data source files; Partition 2 raw cold swap up to 1 GB | OS FAT32 driver and SMMU SD backend, both under TLB/SD lock | Persistent across reboot; swap content invalid/reset at boot; FAT files persist | FAT names up to 63 chars; swap 1 GB nominal, ~1,023.75 MiB minus guard; bitmap max 262,144 slots total; SD 41.66 MHz default |
 

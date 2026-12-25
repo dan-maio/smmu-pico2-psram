@@ -22,9 +22,10 @@ One repository, one project tree at the root. Each development stage is a
 | `micro-os-tlb-smmu-code-reloc-dyn` | code paging (code-VMEM arena, overlays): removed again in `code-in-flash` |
 | `code-in-flash` | code and libraries only in flash, linked from the SD card at `exec`; big data in VMEM; `bigcpp` test |
 | `exec-lib-select` | `exec -l LIB ... APP`: the library chosen at exec (fixture `libs/alt`); merged into `code-in-flash` |
-| `main` | the latest stage (same as the last branch) |
+| `main` | the stages up to `code-in-flash` |
+| `nemotron` | the latest work, ahead of `main`: a fault ends only the app, `kill -9`, files and pipes, swap I/O without the lock, user mode (`exec -u`) on both roots |
 
-New work: branch from `main` (or the stage it belongs to). Tags mark board-
+New work: on `nemotron`, or branch from the stage it belongs to. Tags mark board-
 verified points (`first_dyn_version`, `near_full_dyn`, ...).
 
 Remote: `origin` = `/home/dan/Downloads/GIT/cortex-m33-pico2.git` (local,
@@ -36,15 +37,34 @@ user just asked for it.
 - `tlb_smmu/` — the software MMU library (Soft-TLB, VMAs, swap tiers,
   MPU/PMP trap + instruction emulation, ports).
 - `tests/rp2350-unix-lite/main.cpp` — the OS kernel/shell/loader/self-test
-  (very large; search, don't read whole).
+  (very large; search, don't read whole). Parts of it, included once:
+  `app_end.hpp` (faults, `kill -9`), `app_files.hpp` (files, pipes),
+  `user_mode.hpp` (user mode), `selftest_sys.hpp` (their checks).
 - `tests/rp2350-unix-mixt/` — apps, libraries (`libs/`), guest supervisors
   (`arm_sup/`, `rv_sup` is in unix-lite), board test scripts (`mux.py`,
   `test-shell.py`), host tests (`host/`).
 - `os_config.json` → `gen/os_config.h` (memory map and limits; checked in
   `cmake/os-config.cmake`).
 - `patches/` — local patches applied to the dependencies by
-  `scripts/clone-deps.sh`.
+  `scripts/clone-deps.sh`: µOS++ kernel 8, RISC-V port 1, SCL 7,
+  common-elf-reader 1 (`patches.md` explains each).
 - `docs/`, top-level `*.md` — design notes and handbooks, each with a PDF.
+
+## User mode (`docs/TLB-SMMU-MIXT.md`, 6.4)
+
+`exec -u app`, or `UNIX_APP_NEEDS (.flags = UNIX_NEEDS_USER)`: a native app
+without privilege. ARM: `CONTROL.nPRIV`, MPU regions 2-7, `svc`. RISC-V:
+U-mode, `ecall`; PMP entry 0 = the window, 1 = the flash, 2-6 = pieces of
+the app's blocks loaded on demand, 7 = refuse the rest; the RP2350's bit
+order is R, W, X from bit 2 down (E6). Not yet: guests, a second thread,
+`malloc`/`new`, C++ exceptions, the µOS++ API.
+
+- Whatever the OS does for such an app (system call, emulated access) must
+  check the app's pointers first: it runs with the OS's rights.
+- The kernel's trap entry and dispatcher of the RISC-V root run from SRAM
+  (`root-rv/unix_rv.ld`). In flash they compete with the app for the 16 KB
+  XIP cache: apps were up to 3 times slower. After a change to the trap
+  path, compare the `bigcpp` cycles (`docs/big_code_and_data.md`).
 
 ## Build
 
@@ -57,13 +77,14 @@ cmake --preset riscv && cmake --build --preset riscv   # build/riscv/rp2350-unix
 ```
 
 Always build **both roots** after a change to shared code. Watch for
-`region RAM overflowed`: SRAM is tight (ARM ~4 KB spare); prefer moving
+`region RAM overflowed`: SRAM is tight (ARM ~2.4 KB spare; the RISC-V OS heap has
+~3.6 KB above its peak, and the link refuses less than 46 KB); prefer moving
 data to PSRAM or into existing buffers over new static arrays.
 
 All apps, as `shell.sh --all` builds them (without flashing):
 
 ```sh
-for d in calc oper tpc tpc-split cppdemo cppeh uosapi fmap big libs bigcpp; do
+for d in calc oper guard files tpc tpc-split cppdemo cppeh uosapi fmap big libs bigcpp; do
   make -s -C tests/rp2350-unix-mixt/$d; done
 ```
 
@@ -79,7 +100,11 @@ make -C tests/rp2350-unix-mixt/host test     # apps/libraries on Linux
 - Never flash or run `shell.sh`, `mux.py`, `test-shell.py`, `xfer.py`,
   `term.py` against the board. Ask the user to run, e.g.
   `./shell.sh --root arm --all` and `./shell.sh --root riscv --all`
-  (and `--test`), and to paste the output.
+  (and `--test`), and to paste the output. `shell.sh` picks the XV-Link when
+  two probes are connected; `--dev` chooses another port.
+- Expected on the PiZero with `--all` (25 December 2026): self-test ARM 434,
+  RISC-V 428, 0 failed; `mux.py` 19/19; `test-shell.py` 46/46. The RISC-V
+  boot self-test takes 5 to 6 minutes.
 - Take the user's reported results as given; don't ask for numbers again.
 - The OS must work without a probe attached: no design may depend on SWD.
 
@@ -108,7 +133,7 @@ with *Implemented ...*.
 
 - Analyse before changing; don't guess. If something is unclear, ask.
 - Explain plainly and briefly.
-- Commits end with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
+- Commits end with `Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>`.
 - Stop only processes you started. Temporary files go in the session
   scratchpad, not in the tree.
 - `build/`, `xpacks/`, app outputs and `__pycache__` are not tracked.

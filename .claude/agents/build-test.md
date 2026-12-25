@@ -36,7 +36,7 @@ root.
    `.text/.data/.bss` sizes printed by the build.
 3. Apps and libraries (as `shell.sh --all` builds them):
    ```sh
-   for d in calc oper tpc tpc-split cppdemo cppeh uosapi fmap big libs bigcpp; do
+   for d in calc oper guard files tpc tpc-split cppdemo cppeh uosapi fmap big libs bigcpp; do
      make -s -C tests/rp2350-unix-mixt/$d || echo "FAILED: $d"; done
    ```
 4. Host tests:

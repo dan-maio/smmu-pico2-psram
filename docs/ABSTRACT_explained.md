@@ -204,8 +204,9 @@ protection into an invisible trap window covering `0x60000000`–`0x6FFFFFFF`:
 
 *Explanation: On Cortex-M33, the library programs two overlapping PMSAv8 MPU regions over the whole window and enables MemManage faults. Any memory instruction in that window faults immediately, so the handler gets a chance to resolve the virtual page before real bus access happens.*
 
-- **On Hazard3 RISC-V:** two locked M-mode NAPOT PMP entries mark the same
-  256 MB window No-Access, raising synchronous Load/Store access faults
+- **On Hazard3 RISC-V:** a NAPOT PMP entry (not locked; Hazard3's
+  `PMPCFGM0` applies it to M-mode too) marks the same 256 MB window
+  No-Access, raising synchronous Load/Store access faults
   (`mcause = 5` / `7`).
 
 *Codebase involved:*
@@ -824,7 +825,7 @@ descriptors are allocated from the SRAM pool.
 |------------------|----------------------------------|------------------------------------------------|
 | Files (FAT32 Part 1) | `ls`, `cat <f>`, `write <f> <txt>`, `rm <f>` | Inspect and edit files on the SD card |
 | Host file transfer | `rx <f> <sz>`, `tx <f>` | CRC32-checked UART0 upload/download (`xfer.py`) |
-| Process control | `exec [-l lib]... <app> [args]`, `spawn <a1> [a2..]`, `ps`, `kill <id\|name\|all>`, `wait` | Launch any mix of ARM + RV32 `.ELF` apps; prompt returns immediately |
+| Process control | `exec [-u] [-l lib]... <app> [args]`, `spawn <a1> [a2..]`, `ps`, `kill <id\|name\|all>`, `wait` | Launch any mix of ARM + RV32 `.ELF` apps; prompt returns immediately; `-u`: a native app in user mode |
 | Memory & IPC | `free`, `shm [rm\|clear]`, `vtest`, `sdbench`, `flash [ls\|test\|check\|put <f> [name]\|rm <name>\|clear\|evtest\|pctest]`, `lib [ls\|rm <name.lib>]`, `bench <app> [runs]`, `memstat` | Live SRAM/PSRAM/SD/TLB counters, per-app stack/heap use (`memstat`), SHM segments, 16 MiB `new[]` test, 256 KB SD + PSRAM DMA benchmark, the flash app store (code cache, data files) |
 | System & terminals | `uname`, `arch`, `echo <txt>`, `mux [on\|off]`, `help`, `exit` | Root ISA/clocks, live `ARCHSEL_STATUS` & switch count, framed mux mode |
 
@@ -2145,7 +2146,7 @@ optimized step by step:
 
 *Explanation: A normal MMU maps addresses in hardware; here the “SMMU” (software MMU) implements translation, permissions, paging, and caching through trap handlers and data structures in software.*
 
-- **MPU / PMP:** Hardware memory-protection units on Arm Cortex-M33 (MPU) and Hazard3 RISC-V (locked M-mode PMP), used here as an invisible "tripwire" that traps every access inside the 256 MB virtual window.
+- **MPU / PMP:** Hardware memory-protection units on Arm Cortex-M33 (MPU) and Hazard3 RISC-V (PMP), used here as an invisible "tripwire" that traps every access inside the 256 MB virtual window.
 
 *Codebase involved:*
 

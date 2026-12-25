@@ -3,12 +3,12 @@
  *                    inline 32-entry 2-way ASID Software TLB fast path.
  *
  * Hooks directly into micro-os-plus-iii-riscv's weak riscv_trap_exception_hook()
- * (src/trap.cpp), requiring ZERO modifications to the RISC-V µOS++ kernel!
+ * (src/trap.cpp); apps in U-mode need patches/micro-os-plus-iii-riscv too.
  *
  * Note on ctx_t (micro-os-plus-iii-riscv/include/port_ctx.hpp):
  *   - frame[0]        = mepc (x0 is hardwired 0)
- *   - frame[1..31]    = x1..x31 EXCEPT x2 (sp) is implicit:
- *                       sp = (uint32_t)(uintptr_t)frame + 144u (PORT_CTX_SIZE)
+ *   - frame[1..31]    = x1..x31 ; for a trap from M-mode x2 (sp) is implicit:
+ *                       frame + 144u (PORT_CTX_SIZE); from U-mode it is in its slot
  *   - Hazard3 hardwires mtval = 0 on RP2350, so VA is always decoded from mepc!
  */
 

@@ -63,7 +63,7 @@ maps and `main.cpp` before updating docs.
 - Pinned xPacks: ARM GCC 15.2.1-1.1.1, RISC-V GCC 15.2.0-1.1, OpenOCD
   0.12.0-7.1. CMake rejects a compiler outside `xpacks/.bin`.
 - `scripts/clone-deps.sh` builds/patches µOS++ packages (`tlb-smmu-local`,
-  6 patches), SCL-shared-new (`master`, 7 patches in
+  8 patches, the RISC-V port 1), SCL-shared-new (`master`, 7 patches in
   `patches/SCL-shared-new/`, 0007 = streamed relocation) and its
   `common-elf-reader` submodule (1 patch in
   `patches/elf32_read_parse-new/`).

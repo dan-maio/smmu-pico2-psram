@@ -1,8 +1,8 @@
 /*
- * user_mode.hpp - user mode, stage 1: native apps of the ARM root that run
+ * user_mode.hpp - user mode, stage 1: native apps of both roots that run
  *                 unprivileged (exec -u, or .flags = UNIX_NEEDS_USER).
  *
- * Part of main.cpp (included there, once). Such an app has CONTROL.nPRIV = 1
+ * Part of main.cpp (included there, once). On ARM such an app has CONTROL.nPRIV = 1
  * and, from the MPU, only this memory: the flash (read, execute), its blocks
  * (globals and heap, stack, cached globals, library window: no execution)
  * and the 256 MB window, which traps as for every app. The rest (the OS's
@@ -18,7 +18,7 @@
  * thread: the kernel's hook at each switch keeps them (user_switch_in).
  *
  * Not yet: a second thread, malloc / new and the µOS++ API (they are direct
- * calls into the OS, which fault here); guests and the RISC-V root.
+ * calls into the OS, which fault here); guests. RISC-V: U-mode, PMP, ecall.
  */
 
 #if USER_MODE

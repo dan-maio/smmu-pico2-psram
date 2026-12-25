@@ -66,7 +66,8 @@ historical design notes:
 - `scripts/clone-deps.sh` clones µOS++ packages (`tlb-smmu-local` patch
   branch), SCL (`master`, 7 patches in `patches/SCL-shared-new/`, 0007
   = streamed relocation) and its `common-elf-reader` submodule (1 patch in
-  `patches/elf32_read_parse-new/`); µOS++ has 6 local patches.
+  `patches/elf32_read_parse-new/`); µOS++ has 8 local patches,
+  its RISC-V port 1 (`patches.md`).
 - `os_config.json` drives `build/<root>/gen/os_config.h` and `CFG_*`
   variables. Never hard-code sizes that belong there; edit JSON and let
   `cmake/os-config.cmake` validation/regeneration run (reconfigure on
@@ -76,7 +77,8 @@ historical design notes:
 
 - **No hardware MMU.** `libtlb_smmu` emulates a 256 MB VRAM trap window
   (`0x60000000`–`0x6FFFFFFF`) by MPU (ARM)/PMP (RISC-V) faults; every
-  VRAM access traps (~2 µs). Code never runs from VRAM. SRAM and PSRAM
+  VRAM access traps (~2 µs). `exec -u` runs a native app unprivileged
+  (`user_mode.hpp`, `docs/TLB-SMMU-MIXT.md` 6.4). Code never runs from VRAM. SRAM and PSRAM
   are directly addressed and cannot be remapped or compacted.
 - **PSRAM 8 MB:** cached alias `0x11000000`, uncached alias
   `0x15000000`; L2 tables 0–512 KB, app area `0x11080000` 512 KB (last

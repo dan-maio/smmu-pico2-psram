@@ -132,12 +132,12 @@ The CMake images of this folder were flashed and used on the board with
 **SRAM use** (the CMake builds, `--all`). ARM root: RAM is 496 KB
 (`0x20000000`–`0x2007C000`; the top 16 KB are for the RISC-V guest
 supervisor, 8 KB, the mailbox and its stack). `.data` + `.bss` end at
-`0x200711C8`, then the 32 KB µOS++ heap (`0x200711C8`–`0x200791C8`) and
-the 8 KB stack (to `0x2007B1C8`): 3,640 B (~3.6 KB) stay free. RISC-V root: RAM is 488 KB
+`0x20071638`, then the 32 KB µOS++ heap (`0x20071638`–`0x20079638`) and
+the 8 KB stack (to `0x2007B638`): 2,504 B (~2.4 KB) stay free. RISC-V root: RAM is 488 KB
 (`0x20000000`–`0x2007A000`; the top 24 KB are `arm_sup`, 20 KB with the C++
 runtime of ARM guests, the mailbox and its stack). `.data` + `.bss` end,
 then the irq and boot stacks (16 KB), and the rest is the
-µOS++ heap: 53,968 B (from `0x2006CD30` to `0x2007A000`; peak use 45,696 B with the 12 KB main-thread stack). The kernel code stays in
+µOS++ heap: 49,328 B (from `0x2006DF50` to `0x2007A000`; peak use 45,696 B with the 12 KB main-thread stack). The kernel code stays in
 flash on both. The apps' memory is the SRAM pool inside `.bss`: one arena with the TLB
 frames (`s_sram`, 388 KB on ARM, 344 KB on RISC-V), of which the pool may
 take all but the TLB's 64 KB floor; per process a globals + heap block and
@@ -295,8 +295,9 @@ the µOS++ tests (it also clones SCL, the `.ELF` loader, into
 | `micro-os-plus-iii-devices-rp2xxx` | `smp` | `micro-os-plus::soc-rp2350` (ARM root) |
 | `micro-os-plus-iii-riscv` | `smp` | `micro-os-plus::riscv` (RISC-V root) |
 
-Then it commits the six local patches of `patches/micro-os-plus-iii/`,
-on a branch named `tlb-smmu-local` in the kernel clone:
+Then it commits the local patches of `patches/micro-os-plus-iii/` (8) and
+`patches/micro-os-plus-iii-riscv/` (1), on a branch named `tlb-smmu-local`
+in each clone (all of them: `patches.md`):
 - `scheduler::cpu_online()`, CPU hot-plug: Core 1 leaves scheduling for a
   guest app and joins it again afterwards (Section 5);
 - wake placement (Section 5.4);
@@ -1510,7 +1511,7 @@ benchmarks: `docs/big_code_and_data.md`.
 | `CMakeLists.txt`, `CMakePresets.json` | the CMake build: options, the OS image, presets `arm` / `riscv` |
 | `cmake/` | toolchain files, `board-rp2350-arm.cmake` / `board-rp2350-riscv.cmake`, `guest-apps.cmake`, `seed-apps.py` |
 | `package.json`, `xpacks/.bin/` | the pinned xPack tools (`xpm install`; `xpacks/` not in git) |
-| `scripts/clone-deps.sh`, `patches/micro-os-plus-iii/` | fetching µOS++, the local kernel patches |
+| `scripts/clone-deps.sh`, `patches/micro-os-plus-iii/`, `patches/micro-os-plus-iii-riscv/` | fetching µOS++, the local kernel patches |
 | `build/xpacks/@micro-os-plus/` | the µOS++ clones (not in git) |
 | `tests/rp2350-unix-lite/unix.ld`, `tests/rp2350-unix-mixt/root-rv/unix_rv.ld` | memory maps of the ARM and RISC-V roots |
 | `tests/rp2350-unix-mixt/root-rv/include/` | the RISC-V root's `os-app-config.h` |

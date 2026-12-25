@@ -16,11 +16,12 @@ before editing; update this file when build/config changes.
 - Host requirements: CMake ≥3.25 for presets (`cmake_minimum_required`
   3.20), Ninja, Python 3, Git, xpm.
 - `scripts/clone-deps.sh` clones/patches under `build/xpacks/`:
-  - `@micro-os-plus/micro-os-plus-iii` branch `smp-2026-11-27` + 6
+  - `@micro-os-plus/micro-os-plus-iii` branch `smp-2026-11-27` + 8
     patches in `patches/micro-os-plus-iii/` (applied on local branch
     `tlb-smmu-local`);
   - `micro-os-plus-iii-cortexm`, `micro-os-plus-iii-riscv`,
-    `micro-os-plus-iii-devices-rp2xxx` branches `smp`;
+    `micro-os-plus-iii-devices-rp2xxx` branches `smp`; the RISC-V port
+    with 1 patch in `patches/micro-os-plus-iii-riscv/`;
   - `@dan-maio/SCL-shared-new` branch `master` + `common-elf-reader`
     submodule, with 7 patches in `patches/SCL-shared-new/` (0001–0007)
     and 1 patch in `patches/elf32_read_parse-new/`.
@@ -108,14 +109,14 @@ editing the JSON triggers reconfigure. Missing/non-numeric values fail.
   - RISC-V `unix_rv.ld`: `__flash_image_end ≤ __os_app_store_base`;
     `_Heap_Begin + 46K ≤ _Heap_Limit` (µOS++ heap must keep ≥46 KB).
 - Current `--all` memory/image baseline (always rebuild and re-read maps):
-  - ARM root: RAM ends `0x2007C000`; `.bss` ends `0x200711C4`; µOS++
-    heap `.heap` `0x200711C8` +`0x8000` (32 KB) to `0x200791C8`, boot stack
-    `0x200791C8` +`0x2000` to `0x2007B1C8`; `rv_sup` 8 KB at `0x2007C000`;
+  - ARM root: RAM ends `0x2007C000`; `.bss` ends `0x20071638`; µOS++
+    heap `.heap` `0x20071638` +`0x8000` (32 KB) to `0x20079638`, boot stack
+    `0x20079638` +`0x2000` to `0x2007B638`; `rv_sup` 8 KB at `0x2007C000`;
     mailbox `0x2007F000`; stack top `0x20080000`; 104-file `--all` image
     `__flash_image_end = 0x10269fe0`; `.rv_sup_xip` at `0x103F0000`.
   - RISC-V root: RAM ends `0x2007A000`; `arm_sup` 20 KB at
     `0x2007A000`; 12 KB OS main-thread stack from the heap; µOS++ heap
-    from `0x2006CD30` to limit `0x2007A000` (53,968 B);
+    from `0x2006DF50` to limit `0x2007A000` (49,328 B);
     `__flash_image_end = 0x1027d5c8`.
   - Seeded files `--all`: `SEED_NAPPS = 104` = 64 `.elf` (20 built-in +
     18 standalone examples + 22 library test apps) + 44 `.lib` (22 per
@@ -246,7 +247,7 @@ less.
   (`250000`), `SD_SPI_MHZ` (`42`), `SD_PIO_SDIO` (`0`), `OPENOCD`
   (`xpacks/.bin/openocd`).
 - `--all` calls `make -s -C` for `calc oper tpc tpc-split cppdemo cppeh
-  uosapi fmap big libs bigcpp` and adds all `*.elf`/`*.lib` produced as
+  uosapi fmap big libs bigcpp guard files` and adds all `*.elf`/`*.lib` produced as
   `EXTRA_APPS`.
 - Flash logic: configure `-DSYS_KHZ -DSD_SPI_MHZ -DSD_PIO_SDIO
   -DINTERACTIVE_SHELL=ON -DAPPS -DEXTRA_APPS`, build preset; skip flash
