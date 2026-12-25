@@ -52,7 +52,10 @@ PATH="$XP_BIN:$PATH"
 export PATH
 
 if [ -z "${DEV:-}" ]; then
-  DEV=$(ls /dev/serial/by-id/*XV-Link* /dev/serial/by-id/*CMSIS-DAP* 2>/dev/null | head -n 1 || true)
+  # The XV-Link first: with a second probe plugged in, "ls" of both patterns
+  # sorts the names and would give the other board's port.
+  DEV=$(ls /dev/serial/by-id/*XV-Link* 2>/dev/null | head -n 1 || true)
+  [ -n "$DEV" ] || DEV=$(ls /dev/serial/by-id/*CMSIS-DAP* 2>/dev/null | head -n 1 || true)
   [ -n "$DEV" ] || DEV=$(ls /dev/ttyACM* 2>/dev/null | head -n 1 || true)
   [ -n "$DEV" ] || DEV=/dev/ttyACM0
 fi

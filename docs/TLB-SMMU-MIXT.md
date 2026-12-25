@@ -117,7 +117,7 @@ reset the probe's internal UART ring buffer automatically on open (Section 6.5.8
 | CMake preset → build folder | `arm` → `build/arm/` | `riscv` → `build/riscv/` |
 | ELF | `rp2350-unix-lite.elf` | `rp2350-unix-mixt-rv.elf` |
 | Boot self-test with the 20 built-in apps (board, 250 MHz) | **75/75 PASS** before steps 3–5 on the then-32-frame build (`0` SD err, `32/32` frames free; current default is 128 KB = 97 frames); steps 3–5 add 3 checks that need no other app | **75/75 PASS** before steps 3–5 on the then-32-frame build (`0` SD err, `32/32` frames free; current default is 128 KB = 86 frames); the same 3 checks added |
-| Boot self-test with all 64 apps and 44 libraries, `--all` (board, 250 MHz) | **406 pass / 0 fail** | **400 pass / 0 fail** |
+| Boot self-test with all 64 apps and 44 libraries, `--all` (board, 250 MHz) | **434 pass / 0 fail** | **400 pass / 0 fail** |
 
 Both roots share the guest mailbox at `0x2007F000` (1 KB) and the guest
 stack top at `0x20080000`.
@@ -537,7 +537,7 @@ Prompt `rp2350-arm:/# ` (ARM root) or `rp2350-riscv:/# ` (RISC-V root), full lin
 | `ls`, `cat <f>`, `write <f> <text>`, `rm <f> [...]` | FAT32 files on partition 1; `rm` takes several names and the wildcards `*` / `?` (`rm *.LOG`) |
 | `echo <text>` | print the text |
 | `rx <f> <size>`, `tx <f>` | CRC32-checked file transfer (used by `xfer.py`) |
-| `exec <bin> [arg]` | start one app in the background (native or guest, decided by its header) |
+| `exec [-u] <bin> [arg]` | start one app in the background (native or guest, decided by its header); `-u`: in user mode (Section 6.4) |
 | `spawn <b1> [b2..]` | start several apps at once; admission is OS-decided up to `MAX_PROC_SLOTS = 16` (`max_procs` optional cap, default 0) |
 | `ps` | processes: PID, ARCH, TTY, threads, affinity, ASID, state |
 | `maps <pid or name>` | the memory of a process: code, globals, heap, stacks, and each mapping in the window with how much of it is in SRAM frames and in the swap |
@@ -608,8 +608,51 @@ The exit code is -11 (0xfffffff5), for a guest -99 (0xffffff9d), after `kill -9`
 Limits: a fault while the kernel is locked, or in OS code that holds a mutex, still stops
 the system (what the mutex protects may be half changed); a guest's stack has no
 overflow check; on the RISC-V root an overflow is seen only at the next thread switch,
-so the app may already have written below its stack; apps run privileged, so a wild write into the OS's own SRAM is not
+so the app may already have written below its stack; an app that runs privileged (all,
+unless they ask for user mode, below) can write into the OS's own SRAM, and that is not
 caught. The test app is `tests/rp2350-unix-mixt/guard`.
+
+### User mode: an app without privilege
+
+`exec -u app` runs a native app of the ARM root in **user mode**. An app can also ask for
+it itself: `UNIX_APP_NEEDS (.flags = UNIX_NEEDS_USER);`. The other apps run as before.
+
+Such an app can use only:
+
+| Memory | Access |
+|---|---|
+| the flash | read, execute (it can read the OS's code, not change it) |
+| its globals, heap, stack and library window | read, write |
+| its mappings in the 256 MB window | as mapped, through the usual trap |
+
+Everything else ends the app with exit code -11: the OS's SRAM, other apps, the
+peripherals, the MPU, the boot ROM.
+
+```text
+rp2350-arm:/# exec -u guard-arm.elf poke 20070ffc
+[guard-arm.elf] fault: access to memory that is not its own at 0x20070ffc, pc 0x104671d0 (its code + 0x1d0): ended (pid 78)
+```
+
+How it works (`tests/rp2350-unix-lite/user_mode.hpp`):
+
+- **Privilege:** the app's thread has `CONTROL.nPRIV = 1`. The MPU gives it regions 2 to 7
+  (the flash and up to five blocks); regions 0 and 1 are the window's trap. The kernel's
+  switch hook changes both at each thread switch.
+- **System calls:** the app gets its own `unix_api_t`, whose functions all go through one
+  `svc` instruction. The handler gives privilege only to a thread that comes from that
+  address. The call then runs on a separate 4 KB stack that the app cannot reach.
+- **Pointers:** the OS checks each pointer it is given against the app's own memory, so an
+  app cannot make the OS read or write for it what it may not touch itself.
+
+This is the first stage. Not in it yet:
+
+- the RISC-V root, and guests on either root;
+- a second thread (`sys_thread_create` returns -1);
+- `malloc`, `new`, `atexit`, C++ exceptions and the µOS++ API: they are direct calls into
+  the OS, which end an app in user mode;
+- a deliberate attack is not fully excluded: a switch saves up to 100 bytes below the
+  app's stack pointer with privilege. For the app's real stack they stay in its block, but
+  not if it moves its stack pointer to the very start of another of its blocks.
 
 ## 6.5 Terminals per app: the serial line, multiplexing and `mux.py`
 
@@ -729,7 +772,7 @@ interactive apps.
 
 `mux.py` opens `/dev/ttyACM0` in exclusive mode (after that, no other
 program can open it and steal bytes), waits until the board shows an idle shell prompt (the
-boot self-test runs first, up to 300 s), sends `mux on`, and draws:
+boot self-test runs first, up to 600 s), sends `mux on`, and draws:
 
 - the **shell** window on the left (about half of the width, full height);
 - one window per app on the right, stacked, **appearing automatically**
@@ -884,13 +927,11 @@ to ~6 s), we uncovered and fixed a subtle hardware/driver quirk of the
   `shell.sh`: ensures `term.py` / `mux.py` opens the port and completes the
   baud bounce *before* byte #1 of the boot log is sent.
 - **Immediate `FATAL:` detection** (`mux.py`): if the board prints a `FATAL:`
-  boot error, `mux.py` prints it and exits immediately instead of waiting 300 s.
+  boot error, `mux.py` prints it and exits immediately instead of waiting 600 s.
 - **Automatic probe device discovery** (`shell.sh`): resolves
   `/dev/serial/by-id/*XV-Link*` automatically (or accepts `--dev /dev/ttyACMx` /
-  `DEV=...`), so `ttyACM0` → `ttyACM1` renumbering works seamlessly. **With a
-  second CMSIS-DAP probe plugged in** (for example the Raspberry Pi Debug Probe
-  of a Pico 2), the first name in alphabetical order wins, which is the other
-  board's port: set `export DEV=$(ls /dev/serial/by-id/*XV-Link*)` first.
+  `DEV=...`), so `ttyACM0` → `ttyACM1` renumbering works seamlessly, also with
+  another CMSIS-DAP probe plugged in (used only when there is no XV-Link).
 
 **Tip for third-party terminals (`tio`, `minicom`, `screen`):** If an external
 serial terminal ever shows stale/lagged output on the XV-Link probe, bounce the
@@ -1429,7 +1470,7 @@ benchmarks: `docs/big_code_and_data.md`.
 | `cmake --preset`: `... is missing: run scripts/clone-deps.sh first.` | µOS++ not fetched yet | run `scripts/clone-deps.sh` |
 | `cmake --preset`: `xpacks/.bin/... is missing` or `The compiler is ..., not the xPack` | tools not installed, or an old build folder | run `xpm install`, then `cmake --fresh --preset <root>` |
 | `shell.sh` stops right after "Flashing..." (older versions) | RISC-V image: OpenOCD exit code 1 after `reset run` | fixed: `shell.sh` now checks `Verified OK` |
-| `--mux`: `ERROR: board did not respond` | your own serial terminal is also open on `/dev/ttyACM0` | close it and retry; `mux.py` waits up to 300 s for the idle prompt |
+| `--mux`: `ERROR: board did not respond` | your own serial terminal is also open on `/dev/ttyACM0` | close it and retry; `mux.py` waits up to 600 s for the idle prompt |
 | Nothing on `/dev/ttyACM0` during `run.sh` | the probe is busy with OpenOCD | expected; read `run.log` or `s_pass`/`s_fail` over SWD |
 | `run.sh` ends without `RESULT:` | the shell finished on Core 1 | read `s_fail`/`s_pass` over SWD (7.4) |
 | OpenOCD cannot flash after a RISC-V run | Arm debug ports unavailable | rescue reset (7.1), then flash |

@@ -131,12 +131,25 @@ tlb_port_app_fault (tlb_app_fault_t* f)
   proc_slot_t* p   = t ? proc_of_thread (t, &idx) : nullptr;
   if (p == nullptr || (p->ending & (1u << idx)) != 0u)
     return false;
-  if (!app_code_at (f->pc) && (os_code_at (f->pc) || f->overflow)
+#if USER_MODE
+  /* In user mode it holds nothing of the OS's, wherever its pc is. */
+  const bool in_user = user_unpriv ();
+  const bool its_own = user_on_stack (reinterpret_cast<void*> (static_cast<uintptr_t> (f->sp)));
+#else
+  constexpr bool in_user = false, its_own = false;
+#endif
+  if (!in_user && !app_code_at (f->pc) && (os_code_at (f->pc) || f->overflow)
       && t->acquired_mutexes () != 0u)
     return false;
-  const uint32_t lo = static_cast<uint32_t> (reinterpret_cast<uintptr_t> (t->stack ().bottom ()));
+  uint32_t lo = static_cast<uint32_t> (reinterpret_cast<uintptr_t> (t->stack ().bottom ()));
+  uint32_t hi = stack_top_of (t);
+  if (in_user || its_own)
+    {
+      lo = static_cast<uint32_t> (reinterpret_cast<uintptr_t> (p->stack_lo));
+      hi = lo + p->stack_sz;
+    }
   const char*  what = f->what;
-  if (f->sp < lo || f->sp > stack_top_of (t) + 16u)
+  if (f->sp < lo || f->sp > hi + 16u)
     what = "stack overflow";
   app_end_mark (p, kSigFault, what, f->pc, f->has_va, f->va);
   p->ending = static_cast<uint16_t> (p->ending | (1u << idx));
@@ -150,6 +163,7 @@ tlb_port_app_fault (tlb_app_fault_t* f)
   f->stack  = stack_top_of (t);
   f->arg[0] = static_cast<uint32_t> (reinterpret_cast<uintptr_t> (p));
   f->arg[1] = idx;
+  user_leave ((static_cast<uint32_t> (reinterpret_cast<uintptr_t> (t->stack ().bottom ())) + 11u) & ~7u);
 #endif
   return true;
 }
@@ -158,7 +172,15 @@ tlb_port_app_fault (tlb_app_fault_t* f)
 extern "C" bool
 os_rtos_thread_switch_out_hook (thread* t, void* frame, bool magic_ok)
 {
-  const bool over = !magic_ok || static_cast<void*> (frame) < static_cast<void*> (t->stack ().bottom ());
+#if USER_MODE
+  const bool in_user = user_unpriv ();
+  const bool its_own = user_on_stack (frame); /* the app's stack: also at both ends of a system call */
+#else
+  constexpr bool its_own = false;
+  constexpr bool in_user = false;
+#endif
+  const bool over = !magic_ok
+                    || (!its_own && static_cast<void*> (frame) < static_cast<void*> (t->stack ().bottom ()));
   if (!over && g_ending == 0u)
     return true;
   unsigned     idx = 0u;
@@ -176,7 +198,7 @@ os_rtos_thread_switch_out_hook (thread* t, void* frame, bool magic_ok)
   uint32_t* const hw = w + 9 + ((w[8] & 0x10u) ? 0 : 16);
   const uint32_t  pc = hw[6];
 #endif
-  if (!app_code_at (pc))
+  if (!in_user && !app_code_at (pc))
     {
       const bool held = t->acquired_mutexes () != 0u;
       if (over && held)
@@ -199,6 +221,7 @@ os_rtos_thread_switch_out_hook (thread* t, void* frame, bool magic_ok)
   hw[2] = idx;
   hw[6] = static_cast<uint32_t> (reinterpret_cast<uintptr_t> (app_end_entry)) & ~1u;
   hw[7] = (hw[7] & (1u << 9)) | (1u << 24); /* Thumb, no IT block */
+  user_leave (0u); /* no limit: app_end_entry changes the stack */
 #endif
   return true;
 }

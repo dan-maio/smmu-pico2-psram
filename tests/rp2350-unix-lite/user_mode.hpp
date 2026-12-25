@@ -1,0 +1,443 @@
+/*
+ * user_mode.hpp - user mode, stage 1: native apps of the ARM root that run
+ *                 unprivileged (exec -u, or .flags = UNIX_NEEDS_USER).
+ *
+ * Part of main.cpp (included there, once). Such an app has CONTROL.nPRIV = 1
+ * and, from the MPU, only this memory: the flash (read, execute), its blocks
+ * (globals and heap, stack, cached globals, library window: no execution)
+ * and the 256 MB window, which traps as for every app. The rest (the OS's
+ * SRAM, other apps, peripherals, the MPU itself) faults, and ends the app.
+ *
+ * Its thread has two stacks. The OS's one (kstack, the µOS++ thread's own)
+ * is where the thread starts and where every system call runs; the app's
+ * one is used in user mode only. The way in is one svc instruction, in
+ * user_gate: the handler gives privilege only to a thread that comes from
+ * there, and the code after it is the OS's. The way out clears it again.
+ *
+ * CONTROL.nPRIV and PSPLIM belong to the core, not to the frame of a
+ * thread: the kernel's hook at each switch keeps them (user_switch_in).
+ *
+ * Not yet: a second thread, malloc / new and the µOS++ API (they are direct
+ * calls into the OS, which fault here); guests and the RISC-V root.
+ */
+
+#if USER_MODE
+
+/* Offsets used by the assembly below. */
+struct user_t
+{
+  uint32_t ksp;  /*  0: the OS stack, as it was when user mode was entered */
+  uint32_t klim; /*  4: and its limit */
+  uint32_t usp;  /*  8: the app's stack, during a system call */
+  uint32_t ulim; /* 12: and its limit */
+  uint32_t lr;   /* 16: where the system call returns to */
+  uint32_t op;   /* 20: which one: an index into unix_api_t, or kUserOp* */
+  thread*  th;
+  uint32_t top;                  /* where its stack starts: below what user_prepare put there */
+  uint32_t ctl, plim;            /* of the thread while it does not run */
+  uint32_t lo[kUserRegions], hi[kUserRegions]; /* its memory: [lo, hi) */
+  uint32_t err;                  /* address of its errno, in its stack block */
+};
+static_assert (offsetof (user_t, op) == 20u);
+
+constexpr uint32_t kUserOpRet   = 0x100u; /* the function user_enter called is done */
+constexpr uint32_t kUserOpErrno = 0x101u;
+constexpr uint32_t kUserApiN    = sizeof (unix_api_t) / 4u;
+
+static user_t* volatile s_user_cur[2]; /* the user-mode process each core runs */
+
+static bool
+user_unpriv (void)
+{
+  uint32_t c;
+  __asm__ volatile ("mrs %0, control" : "=r"(c));
+  return (c & 1u) != 0u;
+}
+
+/* The MPU regions of a process: 0 and 1 are the window's trap; 2 the flash,
+ * 3.. its blocks. In a handler or with interrupts off. They may stay when
+ * another thread runs: the OS and the other apps are privileged, and may
+ * use this memory anyway. */
+static void
+user_mpu_load (const user_t* u)
+{
+  auto& rnr  = rp2350::reg (0xE000ED98u);
+  auto& rbar = rp2350::reg (0xE000ED9Cu);
+  auto& rlar = rp2350::reg (0xE000EDA0u);
+  rp2350::reg (0xE000EDC0u) = (rp2350::reg (0xE000EDC0u) & ~0xFF00u) | 0xFF00u; /* attribute 1: normal, cached */
+  for (uint32_t i = 0u; i < kUserRegions; ++i)
+    {
+      rnr  = 3u + i;
+      rlar = 0u;
+    }
+  rnr  = 2u;
+  rbar = kFlashBase | (3u << 1);                               /* read only, for all */
+  rlar = ((kFlashBase + 0x00FFFFE0u) & ~31u) | (1u << 1) | 1u; /* attribute 1, on */
+  for (uint32_t i = 0u; i < kUserRegions; ++i)
+    if (u->hi[i] > u->lo[i])
+      {
+        rnr  = 3u + i;
+        rbar = u->lo[i] | (1u << 1) | 1u; /* read, write, for all; no execution */
+        rlar = ((u->hi[i] - 1u) & ~31u) | (1u << 1) | 1u;
+      }
+  __asm__ volatile ("dsb\n\tisb" ::: "memory");
+}
+
+/* From the kernel's hook, for the thread picked to run (a handler, the
+ * kernel locked): the core's registers are still those of the one before. */
+extern "C" bool
+tlb_port_switch_in (void* th, uint32_t lim)
+{
+  const unsigned cpu = port_cpu_id () & 1u;
+  uint32_t       ctl;
+  __asm__ volatile ("mrs %0, control" : "=r"(ctl));
+  if (user_t* const old = s_user_cur[cpu])
+    {
+      uint32_t plim;
+      __asm__ volatile ("mrs %0, psplim" : "=r"(plim));
+      old->ctl        = ctl & 1u;
+      old->plim       = plim;
+      s_user_cur[cpu] = nullptr;
+    }
+  else if (g_user_procs == 0u)
+    return false;
+  user_t* u = nullptr;
+  for (unsigned i = 0u; g_user_procs != 0u && i < kMaxProcSlots; ++i)
+    if (proc_at (i)->user != nullptr && proc_at (i)->user->th == th)
+      u = proc_at (i)->user;
+  s_user_cur[cpu] = u;
+  if (u != nullptr)
+    {
+      user_mpu_load (u);
+      lim = u->plim;
+    }
+  ctl = (ctl & ~1u) | (u ? u->ctl : 0u);
+  __asm__ volatile ("msr psplim, %0\n\tmsr control, %1\n\tisb" ::"r"(lim), "r"(ctl) : "memory");
+  return true;
+}
+
+/* Is sp in the stack block of the app this core runs in user mode? */
+static bool
+user_on_stack (const void* sp)
+{
+  const user_t* const u = s_user_cur[port_cpu_id () & 1u];
+  const uint32_t      a = static_cast<uint32_t> (reinterpret_cast<uintptr_t> (sp));
+  return u != nullptr && a >= u->lo[0] && a < u->hi[0]; /* user_prepare: the stack is the first */
+}
+
+/* The running thread (of the caller's core) goes to the OS's side: it ends.
+ * In a handler. `lim`: the limit for the stack it goes on with. */
+static void
+user_leave (uint32_t lim)
+{
+  if (s_user_cur[port_cpu_id () & 1u] == nullptr)
+    return;
+  __asm__ volatile ("mrs r3, control\n\tbic r3, r3, #1\n\tmsr control, r3\n\tmsr psplim, %0\n\tisb"
+                    ::"r"(lim) : "r3", "memory");
+}
+
+extern "C" void     user_gate_ok (void);
+extern "C" uint32_t fault_common (uint32_t* frame, const char* which, uint32_t exc_return); /* rp2350_uos_smp.cpp */
+static bool         user_str (proc_slot_t* p, const char* s);                              /* app_files.hpp */
+
+/* An svc: from the gate, the thread goes on after it with privilege, and
+ * with its user_t in r12. From anywhere else it is an illegal instruction. */
+extern "C" uint32_t
+user_svc (uint32_t* frame, uint32_t exc_return)
+{
+  user_t* const u = s_user_cur[port_cpu_id () & 1u];
+  if (u != nullptr && (exc_return & 0xCu) == 0xCu && user_unpriv ()
+      && frame[6] == (static_cast<uint32_t> (reinterpret_cast<uintptr_t> (user_gate_ok)) & ~1u))
+    {
+      u->op    = frame[4];
+      frame[4] = static_cast<uint32_t> (reinterpret_cast<uintptr_t> (u));
+      __asm__ volatile ("mrs r3, control\n\tbic r3, r3, #1\n\tmsr control, r3\n\tisb" ::: "r3", "memory");
+      return exc_return;
+    }
+  return fault_common (frame, "an svc instruction", exc_return);
+}
+
+extern "C" __attribute__ ((naked)) void
+SVC_Handler (void)
+{
+  __asm__ volatile ("tst lr, #4\n\t"
+                    "ite eq\n\t"
+                    "mrseq r0, msp\n\t"
+                    "mrsne r0, psp\n\t"
+                    "mov r1, lr\n\t"
+                    "bl user_svc\n\t"
+                    "bx r0\n\t");
+}
+
+/* A system call, on the OS's stack, privileged. What the app passes is
+ * checked by the calls themselves (user_buf, user_str). */
+extern "C" uint32_t
+user_dispatch (uint32_t a, uint32_t b, uint32_t c, uint32_t d, user_t* u)
+{
+  using fn4        = uint32_t (*) (uint32_t, uint32_t, uint32_t, uint32_t);
+  const uint32_t n = u->op;
+  if (n == kUserOpErrno)
+    return u->err;
+  if (n >= kUserApiN || n == offsetof (unix_api_t, thread_create) / 4u)
+    return static_cast<uint32_t> (-1);
+  /* The calls that do not look at their pointers. */
+  proc_slot_t* const p  = current_proc ();
+  auto               is = [n] (size_t off) { return n == off / 4u; };
+  auto               at = [] (uint32_t x) { return reinterpret_cast<void*> (static_cast<uintptr_t> (x)); };
+  bool               ok = true;
+  if (is (offsetof (unix_api_t, atomic_add)))
+    ok = (a & 3u) == 0u && user_buf (p, at (a), 4u, true);
+  else if (is (offsetof (unix_api_t, vread)))
+    ok = user_buf (p, at (b), c, true);
+  else if (is (offsetof (unix_api_t, vwrite)))
+    ok = user_buf (p, at (b), c, false);
+  else if (is (offsetof (unix_api_t, flash_map)) || is (offsetof (unix_api_t, flash_mmap))
+           || is (offsetof (unix_api_t, flash_mmap_rw)))
+    ok = user_str (p, static_cast<const char*> (at (a))) && (b == 0u || user_buf (p, at (b), 4u, true));
+  if (!ok)
+    return static_cast<uint32_t> (-1);
+  return reinterpret_cast<fn4> (reinterpret_cast<const uint32_t*> (&g_unix_api)[n]) (a, b, c, d);
+}
+
+/* user_gate: r0-r3 the arguments, r12 the operation. The app may jump to
+ * any instruction of it, or of the OS: without privilege that gives it
+ * nothing. user_gate_ok is reached with privilege only through the svc.
+ *
+ * user_enter (u, fn, a0, a1): calls fn (a0, a1) in user mode and returns
+ * what it returns: fn comes back to user_done, whose svc finds in u->ksp
+ * the registers pushed here. PSPLIM is 0 while the stacks change. */
+__asm__ (
+    ".syntax unified\n"
+    ".section .text.user_gate, \"ax\"\n"
+    ".thumb\n"
+    ".align 2\n"
+    ".thumb_func\n.type user_done, %function\n"
+    "user_done:\n"
+    "  movw  r12, #0x100\n"
+    ".thumb_func\n.type user_gate, %function\n"
+    "user_gate:\n"
+    "  svc   #0x55\n"
+    ".global user_gate_ok\n.thumb_func\n.type user_gate_ok, %function\n"
+    "user_gate_ok:\n"
+    "  str   lr, [r12, #16]\n"
+    "  mov   lr, sp\n"
+    "  str   lr, [r12, #8]\n"
+    "  mov   lr, #0\n"
+    "  msr   psplim, lr\n"
+    "  ldr   lr, [r12, #0]\n"
+    "  mov   sp, lr\n"
+    "  ldr   lr, [r12, #4]\n"
+    "  msr   psplim, lr\n"
+    "  ldr   lr, [r12, #20]\n"
+    "  cmp   lr, #0x100\n"
+    "  beq   1f\n"
+    "  push  {r4, r5}\n"
+    "  mov   r4, r12\n"
+    "  push  {r4, r5}\n" /* the fifth argument: u */
+    "  bl    user_dispatch\n"
+    "  mov   r12, r4\n"
+    "  add   sp, sp, #8\n"
+    "  pop   {r4, r5}\n"
+    "  mov   r3, #0\n"
+    "  msr   psplim, r3\n"
+    "  ldr   r3, [r12, #8]\n"
+    "  mov   sp, r3\n"
+    "  ldr   r3, [r12, #12]\n"
+    "  msr   psplim, r3\n"
+    "  ldr   lr, [r12, #16]\n"
+    "  mrs   r3, control\n"
+    "  orr   r3, r3, #1\n"
+    "  msr   control, r3\n"
+    "  isb\n"
+    "  mov   r1, #0\n"
+    "  mov   r2, #0\n"
+    "  mov   r3, #0\n"
+    "  mov   r12, #0\n"
+    "  bx    lr\n"
+    "1:\n"
+    "  vpop  {s16-s31}\n"
+    "  pop   {r3-r11, pc}\n"
+    ".global user_enter\n.thumb_func\n.type user_enter, %function\n"
+    "user_enter:\n"
+    "  push  {r3-r11, lr}\n"
+    "  vpush {s16-s31}\n"
+    "  mov   r4, sp\n"
+    "  str   r4, [r0, #0]\n"
+    "  mov   r12, r1\n"
+    "  mov   r4, #0\n"
+    "  msr   psplim, r4\n"
+    "  ldr   r4, [r0, #8]\n"
+    "  mov   sp, r4\n"
+    "  ldr   r4, [r0, #12]\n"
+    "  msr   psplim, r4\n"
+    "  adr   lr, user_done\n"
+    "  orr   lr, lr, #1\n"
+    "  mov   r0, r2\n"
+    "  mov   r1, r3\n"
+    "  mrs   r4, control\n"
+    "  orr   r4, r4, #1\n"
+    "  msr   control, r4\n"
+    "  isb\n"
+    "  mov   r2, #0\n"
+    "  mov   r3, #0\n"
+    "  mov   r4, #0\n"
+    "  bx    r12\n"
+    ".previous\n");
+
+extern "C" uint32_t user_enter (user_t* u, uint32_t fn, uint32_t a0, uint32_t a1);
+
+/* The table the app gets: one small function per call, in flash. */
+template <uint32_t N>
+__attribute__ ((naked)) static void
+user_stub (void)
+{
+  __asm__ volatile ("movw r12, %0\n\tb.w user_gate" ::"i"(N));
+}
+
+template <size_t... I>
+constexpr std::array<void (*) (void), sizeof...(I)>
+user_stubs (std::index_sequence<I...>)
+{
+  return { &user_stub<I>... };
+}
+static constexpr auto s_user_api = user_stubs (std::make_index_sequence<kUserApiN>{});
+
+/* libunix's errno (__errno): per thread, in the OS; for an app in user mode
+ * a word of its own stack block. The app's code calls this directly. */
+__attribute__ ((naked)) static int*
+user_errno_call (void)
+{
+  __asm__ volatile ("movw r12, %0\n\tb.w user_gate" ::"i"(kUserOpErrno));
+}
+
+static int*
+app_errno (void)
+{
+  return user_unpriv () ? user_errno_call () : __errno ();
+}
+
+/* May the process use [a, last]? (write: for writing) */
+static bool
+user_mem_ok (const user_t* u, uint32_t a, uint32_t last, bool write)
+{
+  if (!write && a >= kFlashBase && last < kFlashBase + 0x01000000u)
+    return true;
+  for (uint32_t i = 0u; i < kUserRegions; ++i)
+    if (a >= u->lo[i] && last < u->hi[i])
+      return true;
+  return false;
+}
+
+/* Of the `room` bytes at a, those before the end of its block (a string). */
+static uint32_t
+user_mem_room (const user_t* u, uint32_t a, uint32_t room)
+{
+  for (uint32_t i = 0u; i < kUserRegions; ++i)
+    if (a >= u->lo[i] && a < u->hi[i] && u->hi[i] - a < room)
+      return u->hi[i] - a;
+  return room;
+}
+
+/* proc_launch, before the thread is made: the OS stack, the regions, and
+ * what the app reads at the top of its stack: the command line, errno. */
+static bool
+user_prepare (proc_slot_t* p)
+{
+  static_assert (sizeof (user_t) % 4u == 0u);
+  struct top_t
+  {
+    unix_args_t args;
+    int         err;
+  };
+  p->kstack = pool_take (kUserStackBytes);
+  p->user   = reinterpret_cast<user_t*> (blk_alloc (pool (), sizeof (user_t)));
+  if (p->kstack == nullptr || p->user == nullptr || p->stack_sz < 512u)
+    return false;
+  user_t* const u = p->user;
+  std::memset (u, 0, sizeof *u);
+  unsigned n   = 0u;
+  auto     add = [&] (const volatile void* b, uint32_t len) {
+    const uint32_t lo = static_cast<uint32_t> (reinterpret_cast<uintptr_t> (b));
+    if (b == nullptr || len == 0u)
+      return true;
+    if (n >= kUserRegions || (lo & 31u) != 0u)
+      return false;
+    u->lo[n]   = lo;
+    u->hi[n++] = (lo + len + 31u) & ~31u;
+    return true;
+  };
+  /* A block of its own is a multiple of 32 bytes: rounding up stays in it. */
+  if (!add (p->stack_lo, p->stack_sz) || !add (p->blk, p->blk_len)
+      || !add (p->globals_blk, p->globals_len)
+      || !add (p->lib_win >= 0 ? proc_lib_window_ensure (p) : nullptr, kLibWindow))
+    return false;
+
+  memstat_fill (p->stack_lo, p->stack_sz);
+  const uint32_t top = static_cast<uint32_t> (reinterpret_cast<uintptr_t> (p->stack_lo)) + p->stack_sz;
+  top_t* const   t   = reinterpret_cast<top_t*> ((top - sizeof (top_t)) & ~7u);
+  t->args            = p->args;
+  for (uint32_t i = 0u; i < p->args.argc; ++i)
+    t->args.argv[i] = t->args.str + (p->args.argv[i] - p->args.str);
+  t->err  = 0;
+  u->err  = static_cast<uint32_t> (reinterpret_cast<uintptr_t> (&t->err));
+  p->arg  = static_cast<uint32_t> (reinterpret_cast<uintptr_t> (&t->args));
+  u->top  = p->arg;
+  /* A switch saves up to 100 bytes (r4-r11, s16-s31) below the frame, with
+   * privilege: they must fit above the bottom of the block. */
+  u->ulim = (static_cast<uint32_t> (reinterpret_cast<uintptr_t> (p->stack_lo)) + 4u + 100u + 7u) & ~7u;
+  u->klim = (static_cast<uint32_t> (reinterpret_cast<uintptr_t> (p->kstack)) + 4u + 7u) & ~7u;
+  u->plim = u->klim;
+  if (p->lib_hdr != nullptr)
+    p->lib_hdr->sys = static_cast<uint32_t> (reinterpret_cast<uintptr_t> (&s_user_api));
+  if (p->unix_sys != nullptr)
+    *p->unix_sys = static_cast<uint32_t> (reinterpret_cast<uintptr_t> (&s_user_api));
+  return true;
+}
+
+/* The app's thread, first: from here the switches know it. */
+static void
+user_begin (proc_slot_t* p)
+{
+  scheduler::kernel_critical_section scs;
+  p->user->th                        = &this_thread::thread ();
+  g_user_procs                       = g_user_procs + 1u;
+  s_user_cur[port_cpu_id () & 1u]    = p->user;
+  user_mpu_load (p->user);
+}
+
+/* Its memory goes (elf_release): no thread of it runs any more. */
+static void
+user_release (proc_slot_t* p)
+{
+  if (p->user != nullptr)
+    {
+      scheduler::kernel_critical_section scs;
+      if (p->user->th != nullptr)
+        g_user_procs = g_user_procs - 1u;
+      p->user->th = nullptr;
+    }
+  user_t* const u = p->user;
+  p->user         = nullptr;
+  blk_free (pool (), u);
+  blk_free (pool (), p->kstack);
+  p->kstack    = nullptr;
+  p->want_user = false;
+}
+
+#endif /* USER_MODE */
+
+/* Code of the app, called by the OS in the app's own thread. */
+static uint32_t
+app_call (proc_slot_t* p, uint32_t fn, uint32_t a0, uint32_t a1)
+{
+#if USER_MODE
+  if (p->user != nullptr)
+    {
+      p->user->usp = p->user->top;
+      return user_enter (p->user, fn, a0, a1);
+    }
+#else
+  (void)p;
+#endif
+  return reinterpret_cast<uint32_t (*) (uint32_t, uint32_t)> (fn) (a0, a1);
+}

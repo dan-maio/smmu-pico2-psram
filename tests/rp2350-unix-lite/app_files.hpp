@@ -101,6 +101,10 @@ user_range_ok (proc_slot_t* p, uint32_t a, uint32_t len, bool write)
         }
       return true;
     }
+#if USER_MODE
+  if (p->user != nullptr)
+    return user_mem_ok (p->user, a, last, write);
+#endif
   if (a >= 0x20000000u && last < 0x20082000u)
     return true;
 #if !defined(PICO2_NO_PSRAM)
@@ -116,7 +120,12 @@ user_str_ok (proc_slot_t* p, uint32_t a)
 {
   for (uint32_t n = 0u; n < 0x10000u;)
     {
-      const uint32_t at = a + n, room = 0x1000u - (at & 0xFFFu);
+      const uint32_t at   = a + n;
+      uint32_t       room = 0x1000u - (at & 0xFFFu);
+#if USER_MODE
+      if (p->user != nullptr)
+        room = user_mem_room (p->user, at, room);
+#endif
       if (!user_range_ok (p, at, room, false))
         return false;
       const char* s = reinterpret_cast<const char*> (static_cast<uintptr_t> (at));

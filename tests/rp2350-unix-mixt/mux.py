@@ -223,7 +223,14 @@ def read_mux_until(
     return ch_text, opened, closed
 
 
-def wait_for_idle_prompt(fd: int, parser: MuxParser, timeout: float = 300.0,
+def exit_ok(out: str, app: str, base: int) -> bool:
+    """Did APP end with its success code, BASE + its ASID? The ASID grows with
+    every process since boot, so the code has no fixed first digit."""
+    m = re.search(r"asid=(\d+)\s*\]\s+" + re.escape(app) + r"\s+\(exit 0x([0-9a-f]+)\)", out)
+    return m is not None and int(m.group(2), 16) == base + int(m.group(1))
+
+
+def wait_for_idle_prompt(fd: int, parser: MuxParser, timeout: float = 600.0,
                          quiet_s: float = 2.0) -> bool:
     """Wait until the board sits at the shell prompt.
 
@@ -370,7 +377,7 @@ def run_test(dev: str) -> int:
         rv = "riscv" in SHELL_PROMPT
         smp = "smp-riscv.elf" if rv else "smp-arm.elf"
         smp_tag = "SMP-RV" if rv else "SMPAPP"
-        smp_rc = "0xe" if rv else "0x4"  # exit 0xE00 / 0x400 + asid
+        smp_base = 0xE00 if rv else 0x400  # its exit code: this + its ASID
 
         # Test 1: Non-blocking `exec <smp>` -> prompt returns immediately, then `kill <smp>`!
         write_slow(fd, f"exec {smp}\r")
@@ -383,8 +390,10 @@ def run_test(dev: str) -> int:
         write_slow(fd, f"kill {smp}\r")
         r1k = read_mux_until(fd, parser, PROMPT, timeout=6.0, end_only=True)
         r1, op1, cl1 = merge_mux(r1a, r1b, r1p, r1k)
-        chk("killed [" in r1k[0][0] and "cpus=0+1" in r1k[0][0] and f"exit {smp_rc}" in r1k[0][0],
-            f"kill {smp} stopped dual-core app cleanly (`cpus=0+1`, `exit {smp_rc}xx`)", repr(r1k[0][0]))
+        m_asid = re.search(r"asid=(\d+)", r1k[0][0])
+        smp_rc = f"0x{smp_base + (int(m_asid.group(1)) if m_asid else 0):x}"
+        chk("killed [" in r1k[0][0] and "cpus=0+1" in r1k[0][0] and exit_ok(r1k[0][0], smp, smp_base),
+            f"kill {smp} stopped dual-core app cleanly (`cpus=0+1`, `exit {smp_rc}`)", repr(r1k[0][0]))
         chk(len(op1) == 1 and op1[0][0] == 1 and smp in op1[0][1],
             f"dynamically opened ONLY tty1 for {smp}", repr(op1))
         chk(len(cl1) == 1 and cl1[0][0] == 1 and f"K:{smp_rc}" in cl1[0][1],
@@ -407,7 +416,7 @@ def run_test(dev: str) -> int:
         write_slow(fd, "kill prod-arm.elf cons-arm.elf\r")
         ri_k = read_mux_until(fd, parser, PROMPT, timeout=6.0, end_only=True)
         r_ipc, op_ipc, _ = merge_mux(ri1, ri2, ri_shm, ri_k)
-        chk("exit 0x5" in ri_k[0][0] and "exit 0x6" in ri_k[0][0],
+        chk(exit_ok(ri_k[0][0], "prod-arm.elf", 0x500) and exit_ok(ri_k[0][0], "cons-arm.elf", 0x600),
             "kill prod-arm.elf cons-arm.elf stopped both IPC apps in one command", repr(ri_k[0][0]))
         ipc_by = {info.split(":", 1)[1]: ch for ch, info in op_ipc if ":" in info}
         p_ch = ipc_by.get("prod-arm.elf", -1)

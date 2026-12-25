@@ -1013,7 +1013,13 @@ extern "C"
             f.has_va = true;
             f.va     = reg (0xE000ED38u);
           }
-        if (cfsr & 0xFF00u)
+        if ((cfsr & 0x82u) == 0x82u) /* MMARVALID, DACCVIOL */
+          {
+            f.has_va = true;
+            f.va     = reg (0xE000ED34u);
+            f.what   = "access to memory that is not its own";
+          }
+        else if (cfsr & 0xFF00u)
           f.what = (cfsr & (1u << 8)) ? "execution at a bad address" : "bus error";
         else if (cfsr & (1u << 25))
           f.what = "division by zero";
@@ -1035,6 +1041,7 @@ extern "C"
     nf[3] = nf[4] = nf[5] = 0u;
     nf[6]                 = f.entry & ~1u;
     nf[7]                 = 1u << 24; /* Thumb, no IT block */
+    reg (0xE000ED24u) &= ~(1u << 15); /* SHCSR.SVCALLPENDED: an svc whose stacking faulted waits */
     reg (0xE000EF34u) &= ~1u;         /* FPCCR.LSPACT: no lazy save into the old frame */
     __asm__ volatile ("msr psp, %0" ::"r"(nf));
     *exc_return |= 1u << 4;           /* a frame without FP registers */
@@ -1077,12 +1084,23 @@ extern "C"
   /* The kernel's hook at each switch: the next thread's stack limit, so a
    * thread that overflows its stack faults at once (UsageFault, STKOF).
    * The word below it keeps µOS++'s magic, which it also checks. */
+  bool tlb_port_switch_in (void* th, uint32_t lim);
+
   void
   os_rtos_thread_switch_in_hook (os::rtos::thread* th)
   {
     const uint32_t lim
         = (reinterpret_cast<uintptr_t> (th->stack ().bottom ()) + 4u + 7u) & ~7u;
-    __asm__ volatile ("msr psplim, %0" ::"r"(lim));
+    if (!tlb_port_switch_in (th, lim))
+      __asm__ volatile ("msr psplim, %0" ::"r"(lim));
+  }
+
+  /* A system with threads in user mode sets PSPLIM, CONTROL.nPRIV and the
+   * MPU here (and returns true). */
+  __attribute__ ((weak)) bool
+  tlb_port_switch_in (void*, uint32_t)
+  {
+    return false;
   }
 
   __attribute__ ((weak)) bool

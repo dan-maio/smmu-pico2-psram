@@ -93,6 +93,7 @@ default `0` (no cap).
 | Stack 16 KB, heap 8 KB, second-thread stack 4 KB, unless the app declares other sizes with `UNIX_APP_NEEDS` (Section 13) | `exec` sizes the app's heap/stack pool blocks from the declaration |
 | A file name `name-arm.elf` / `name-riscv.elf` (at most 63 characters; with libraries `name-lib1-lib2-arm.elf`), e.g. `tpc-riscv.elf` | the convention for every app (`libraries.md`); the board's FAT32 code reads long names in the root folder |
 | Check `sys_should_stop()` in long loops | that is how `kill` and Ctrl-C stop an app |
+| Runs with full privilege, unless started with `exec -u` or declared with `UNIX_APP_NEEDS (.flags = UNIX_NEEDS_USER)` (native apps, ARM root) | in user mode only its own memory can be used; no second thread, `malloc`, `new` or µOS++ API yet (`TLB-SMMU-MIXT.md`, 6.4) |
 | **Portable to host Linux:** guard `unix.h` / `unix_abi.h` with `#ifdef __linux__` and include `tests/rp2350-unix-mixt/host/unix_host.h` on Linux; guard `UNIX_APP_NEEDS`; keep target-only behavior in small `#ifdef __linux__` blocks | every app and library must also build and run on the Linux host (`make -C tests/rp2350-unix-mixt/host test`; Section 2.1) |
 
 **Threads exist only for apps of the root's ISA.** A guest app runs on
@@ -1122,7 +1123,7 @@ One per app; any of the fields, e.g. `UNIX_APP_NEEDS (.stack = 8192,
 .thread_stack = 2048);` for smaller stacks.
 
 - It writes a 28-byte version-2 record `unix_needs_t` (`unix_abi.h`: magic,
-  version, `stack`, `heap`, `thread_stack`, `flags` (0), a reserved field;
+  version, `stack`, `heap`, `thread_stack`, `flags` (0, or `UNIX_NEEDS_USER`), a reserved field;
   v1 is accepted) in the section
   `.unix_needs`; `exec` reads it from the file. A field left out (0) takes
   the default of `os_config.json`.

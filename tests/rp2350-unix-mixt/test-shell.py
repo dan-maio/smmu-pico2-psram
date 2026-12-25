@@ -45,6 +45,13 @@ def open_serial(dev: str, baud: int = termios.B115200) -> int:
     return fd
 
 
+def exit_ok(out: str, app: str, base: int) -> bool:
+    """Did APP end with its success code, BASE + its ASID? The ASID grows with
+    every process since boot, so the code has no fixed first digit."""
+    m = re.search(r"asid=(\d+)\s*\]\s+" + re.escape(app) + r"\s+\(exit 0x([0-9a-f]+)\)", out)
+    return m is not None and int(m.group(2), 16) == base + int(m.group(1))
+
+
 def read_until(fd: int, needle: str, timeout: float = 8.0, end_only: bool = False) -> str:
     buf = []
     more = 0  # ls pauses answered with RETURN
@@ -170,7 +177,7 @@ def main() -> int:
         # are not the live prompt, and sending commands into a running test
         # desynchronises the whole shell test.
         last_rx = time.monotonic()
-        quiet_deadline = time.monotonic() + 300.0
+        quiet_deadline = time.monotonic() + 600.0
         while time.monotonic() < quiet_deadline:
             r, _, _ = select.select([fd], [], [], 0.2)
             if r:
@@ -205,15 +212,15 @@ def main() -> int:
             ("write SH.TXT Interactive_FAT32_Test_OK!", "wrote 26 bytes", "write creates /SH.TXT on FAT32"),
             ("cat SH.TXT", "Interactive_FAT32_Test_OK!", "cat reads back /SH.TXT"),
             ("exec hello-arm.elf", "started [", "exec starts /hello-arm.elf in background & returns prompt"),
-            # HELLO returns 0x100 + its ASID (0x121 for ASID 33); an error is
-            # negative (exit 0xffff...), so "(exit 0x1" with 3 digits is success.
-            ("wait", "hello-arm.elf  (exit 0x1", "wait reaps finished /hello-arm.elf cleanly"),
+            # HELLO returns 0x100 + its ASID, PROD 0x500 +, CONS 0x600 +; an
+            # error is negative (exit 0xffff...).
+            ("wait", {"hello-arm.elf": 0x100}, "wait reaps finished /hello-arm.elf cleanly"),
             ("cat HELLO.LOG", "OK", "cat verifies /HELLO.LOG written by PIC app"),
             (f"exec {smp}", "started [", f"exec starts /{smp} in background & returns prompt"),
             (f"kill {smp}", "cpus=0+1", f"kill {smp} stops dual-core app cleanly"),
             ("spawn prod-arm.elf cons-arm.elf", "spawned 2 app(s)", "spawn starts PROD + CONS in background"),
             ("shm", "0x6ff00000", "shm shows live 'ipc0' @ 0x6ff00000"),
-            ("kill prod-arm.elf cons-arm.elf", "exit 0x6", "kill stops both prod-arm.elf and cons-arm.elf"),
+            ("kill prod-arm.elf cons-arm.elf", {"prod-arm.elf": 0x500, "cons-arm.elf": 0x600}, "kill stops both prod-arm.elf and cons-arm.elf"),
             ("shm rm ipc0", "unlinked 'ipc0'", "shm rm ipc0 reclaims shared frames"),
             (f"spawn hello-arm.elf vmem-arm.elf {smp}", "spawned 3 app(s)", "spawn starts 3 concurrent apps in background"),
             ("kill all", "killed [", "kill all stops all running apps cleanly"),
@@ -252,13 +259,18 @@ def main() -> int:
                 ok = (PROMPT in out) and found
             else:
                 out = send_cmd(fd, cmd)
+                if isinstance(expect, dict) and cmd.startswith("kill") and "killed [" not in out:
+                    # That was the rest of the command before it, read only up
+                    # to its marker (shm): this one's answer comes now.
+                    out += read_until(fd, PROMPT, end_only=True)
                 if cmd == "ls":
                     if "huge-arm.elf" in out:
                         has_huge = True
                 # Strip trailing prompt for clean display
                 body = out[: out.rfind("\n") + 1] if out.endswith(PROMPT) else out
-                # "re:..." is a regular expression; else a substring.
-                found = (re.search(expect[3:], out) is not None) if expect.startswith("re:") else (expect in out)
+                # {app: base}: exit codes; "re:...": a regular expression;
+                # else a substring.
+                found = all(exit_ok(out, a, b) for a, b in expect.items()) if isinstance(expect, dict) else (re.search(expect[3:], out) is not None) if expect.startswith("re:") else (expect in out)
                 ok = (PROMPT in out) and found
             tag = "PASS" if ok else "FAIL"
             if ok:

@@ -202,6 +202,8 @@ namespace os
 #include <cstdlib>
 #include <cstring>
 #include <initializer_list>
+#include <array>
+#include <utility>
 
 using namespace os::rtos;
 
@@ -418,6 +420,15 @@ constexpr unsigned kRxRingSize        = 64u;
 
 constexpr unsigned kProcFds = 8u; /* descriptors of a process */
 
+/* User mode (user_mode.hpp): native apps of the ARM root, on request. */
+#define USER_MODE (!ROOT_RV)
+#if USER_MODE
+constexpr unsigned kUserRegions    = 5u;    /* MPU regions 3..7: a process's blocks */
+constexpr uint32_t kUserStackBytes = 4096u; /* the stack its system calls run on */
+struct user_t;
+static volatile uint32_t g_user_procs = 0u;
+#endif
+
 struct proc_slot_t
 {
   /* Its block of the SRAM pool (step 2): what the loader places (globals;
@@ -562,6 +573,12 @@ struct proc_slot_t
   /* True while the OS makes a µOS++ object of its own in this process's
    * thread (its second thread): the memory then comes from the OS heap. */
   volatile bool  kalloc;
+  /* User mode (user_mode.hpp): asked for; its state (null: it runs with
+   * full privilege); the OS's stack for its thread; where its __unix_sys is. */
+  bool           want_user;
+  struct user_t* user;
+  uint8_t*       kstack;
+  uint32_t*      unix_sys;
 };
 
 /* Process descriptors are allocated from the SRAM pool on admission and
@@ -1393,6 +1410,10 @@ extern "C"
 APP_RT_SYMBOLS (APP_RT_DECL)
 #undef APP_RT_DECL
 
+#if USER_MODE
+static int* app_errno (void); /* user_mode.hpp */
+#endif
+
 /* What .ELF apps can import, by name (their undefined symbols). The OS API
  * itself stays the sys table passed to app_entry. */
 struct app_export_t
@@ -1419,6 +1440,9 @@ static const app_export_t g_app_exports[] = {
   APP_EXPORT ("free", app_free),
   APP_EXPORT ("__assert_func", app_assert_func),
   APP_EXPORT ("abort", app_abort),
+#if USER_MODE
+  APP_EXPORT ("__errno", app_errno),
+#endif
   APP_EXPORT ("__unix_exit", app_unix_exit), /* libc-arm.lib's _exit */
   APP_EXPORT ("calloc", app_calloc),
   APP_EXPORT ("realloc", app_realloc),
@@ -4687,13 +4711,14 @@ struct app_needs_t
 {
   uint32_t stack, heap, thread_stack;
   bool     declared;      /* the file has a valid record */
+  bool     user;          /* it asks for user mode */
 };
 
 static app_needs_t
 elf_needs (const elf_view& f)
 {
   app_needs_t n{ DEFAULT_STACK_KB * 1024u, DEFAULT_HEAP_KB * 1024u, THREAD_STACK_KB * 1024u,
-                 false };
+                 false, false };
   const uint32_t shoff = f.rd32 (32u), shentsize = f.rd16 (46u), shnum = f.rd16 (48u),
                  shstrndx = f.rd16 (50u);
   const uint32_t strtab = (shstrndx < shnum) ? f.rd32 (shoff + shstrndx * shentsize + 16u) : 0u;
@@ -4719,6 +4744,7 @@ elf_needs (const elf_view& f)
           || (r.version != 1u && r.version != UNIX_NEEDS_VERSION))
         break;
       n.declared = true;
+      n.user     = (r.flags & UNIX_NEEDS_USER) != 0u;
       if (r.stack)
         n.stack = r.stack;
       if (r.heap)
@@ -6046,6 +6072,7 @@ cache_setup (unsigned slot, const flash_dir_ent& e, const flash_obj_hdr& h, uint
       p->heap_hi = p->blk + nd.heap;
     }
   cache_set_unix_sys (data_blk, h.unix_sys_off, h.has_unix_sys != 0u, guest);
+  p->unix_sys = h.has_unix_sys != 0u ? reinterpret_cast<uint32_t*> (data_blk + h.unix_sys_off) : nullptr;
   cache_register_exidx (p->code_base, h.code_bytes, e.extent, h.app_exidx_off,
                         h.app_exidx_count);
   return 0;
@@ -6497,10 +6524,18 @@ cache_start (unsigned slot, const char* filename, const cache_hit_t& hit,
 
 /* The slot is given up: drop the app's unwind tables (registered by the
  * loader if the app has any). */
+#if USER_MODE
+static void user_release (proc_slot_t* p); /* user_mode.hpp */
+#endif
+static uint32_t app_call (proc_slot_t* p, uint32_t fn, uint32_t a0, uint32_t a1);
+
 static void
 elf_release (proc_slot_t* p)
 {
   s_free_pid = static_cast<uint16_t> (p->pid);
+#if USER_MODE
+  user_release (p);
+#endif
   if (p->is_elf)
     dl_exidx_unregister (p->code_base);
   if (p->lib_code_base != 0u)
@@ -6539,14 +6574,14 @@ elf_release (proc_slot_t* p)
 }
 
 static void
-run_array (uint32_t base, uint32_t count, bool reverse)
+run_array (proc_slot_t* p, uint32_t base, uint32_t count, bool reverse)
 {
   const uint32_t* a = reinterpret_cast<const uint32_t*> (base);
   for (uint32_t i = 0u; i < count; ++i)
     {
       const uint32_t f = a[reverse ? count - 1u - i : i];
       if (f != 0u && f != 0xFFFFFFFFu)
-        reinterpret_cast<void (*) (void)> (f) ();
+        (void)app_call (p, f, 0u, 0u);
     }
 }
 
@@ -6559,7 +6594,7 @@ lib_run_init (proc_slot_t* p)
     return;
   const lib_hdr_t* h = p->lib_hdr;
   for (unsigned i = 0u; i < h->nlibs; ++i)
-    run_array (h->rt[i].init_base, h->rt[i].init_count, false);
+    run_array (p, h->rt[i].init_base, h->rt[i].init_count, false);
 }
 
 /* ... and their destructors after the app's, in reverse. */
@@ -6570,7 +6605,7 @@ lib_run_fini (proc_slot_t* p)
     return;
   const lib_hdr_t* h = p->lib_hdr;
   for (unsigned i = h->nlibs; i > 0u; --i)
-    run_array (h->rt[i - 1u].fini_base, h->rt[i - 1u].fini_count, true);
+    run_array (p, h->rt[i - 1u].fini_base, h->rt[i - 1u].fini_count, true);
 }
 
 /* In the app's own thread: constructors before app_entry ... */
@@ -6580,7 +6615,7 @@ elf_run_init (proc_slot_t* p)
   const uint32_t* a = reinterpret_cast<const uint32_t*> (p->init_base);
   for (uint32_t i = 0u; i < p->init_count; ++i)
     if (a[i] != 0u && a[i] != 0xFFFFFFFFu)
-      reinterpret_cast<void (*) (void)> (a[i]) ();
+      (void)app_call (p, a[i], 0u, 0u);
 }
 
 /* ... and destructors after it: the atexit list, then .fini_array, both in
@@ -6598,7 +6633,7 @@ elf_run_fini (proc_slot_t* p)
   const uint32_t* a = reinterpret_cast<const uint32_t*> (p->fini_base);
   for (uint32_t i = p->fini_count; i > 0u; --i)
     if (a[i - 1u] != 0u && a[i - 1u] != 0xFFFFFFFFu)
-      reinterpret_cast<void (*) (void)> (a[i - 1u]) ();
+      (void)app_call (p, a[i - 1u], 0u, 0u);
 }
 
 /* Dynamically allocate a PTY channel (1..kMaxAppTtys) the first time an app
@@ -7124,6 +7159,8 @@ extern const unix_api_t g_unix_api = {
   sys_flash_map,      sys_flash_mmap, sys_flash_mmap_rw, sys_call
 };
 
+#include "user_mode.hpp" /* apps without privilege */
+
 /* -------------------------------------------------------------------------
  * Process & worker thread trampolines (unpinned SMP across Core 0 + Core 1)
  * ------------------------------------------------------------------------- */
@@ -7232,14 +7269,22 @@ proc_trampoline (void* arg)
   cpu_sync_i ();
 
   uintptr_t     entry_addr = p->code_base + p->entry_off;
-  upic_entry_fn entry      = reinterpret_cast<upic_entry_fn> (entry_addr | ENTRY_ISA_BIT);
+  const void*   api        = &g_unix_api;
+#if USER_MODE
+  if (p->user != nullptr)
+    {
+      api = &s_user_api;
+      user_begin (p);
+    }
+#endif
 
   if (p->is_elf)
     {
       lib_run_init (p); /* its libraries' constructors, then its own, */
       elf_run_init (p); /* in the app's own thread */
     }
-  int rc = entry (&g_unix_api, p->arg);
+  int rc = static_cast<int> (app_call (p, static_cast<uint32_t> (entry_addr | ENTRY_ISA_BIT),
+                                       static_cast<uint32_t> (reinterpret_cast<uintptr_t> (api)), p->arg));
   if (p->is_elf)
     {
       elf_run_fini (p); /* global destructors, then its libraries' */
@@ -7879,6 +7924,10 @@ crc32_view (const elf_view& v, uint32_t* out)
   return true;
 }
 
+#if USER_MODE
+static bool s_exec_user = false; /* exec -u */
+#endif
+
 static int
 proc_spawn_inner (unsigned slot, const char* filename, int nargs, char* const* args)
 {
@@ -7985,6 +8034,14 @@ proc_spawn_inner (unsigned slot, const char* filename, int nargs, char* const* a
                   const bool is_guest_app = (machine == 243u) != (ROOT_RV != 0);
                   app_needs_t nd = elf_needs (app);
                   memstat_size (filename, is_guest_app, nd);
+#if USER_MODE
+                  if (s_exec_user && is_guest_app)
+                    {
+                      shprintf ("exec: -u: '%s' is a guest: only native apps can run in user mode\n", filename);
+                      return -3;
+                    }
+                  p->want_user = !is_guest_app && (nd.user || s_exec_user);
+#endif
                     {
                       uint32_t fcr = 0u;
                       if (crc32_view (app, &fcr))
@@ -8217,6 +8274,21 @@ proc_launch (unsigned slot, const char* filename, int nargs, char* const* args,
   thread::attributes attr = thread::initializer;
   attr.th_stack_address    = p->stack_lo;
   attr.th_stack_size_bytes = p->stack_sz;
+#if USER_MODE
+  if (p->want_user)
+    {
+      if (!user_prepare (p))
+        {
+          tlb_space_destroy (&p->space);
+          elf_release (p);
+          p->active = false;
+          shprintf ("exec: no SRAM for the OS stack of an app in user mode\n");
+          return -6;
+        }
+      attr.th_stack_address    = p->kstack; /* the app's own is for user mode */
+      attr.th_stack_size_bytes = kUserStackBytes;
+    }
+#endif
   {
     os_alloc_scope oas; /* exec may come from an app's thread */
     p->th[0] = new thread (p->name, proc_trampoline, p, attr);
@@ -8509,7 +8581,7 @@ memstat_print (void)
       else
         std::snprintf (ts, sizeof ts, "-");
       app_needs_t nd{ DEFAULT_STACK_KB * 1024u, DEFAULT_HEAP_KB * 1024u, THREAD_STACK_KB * 1024u,
-                      false };
+                      false, false };
       if (e.learned)
         {
           nd.stack = memstat_stack_for (e.learn_stack, e.guest);
@@ -9345,6 +9417,9 @@ cmd_maps (const char* who)
     line ("heap (grown)", addr_of (p->xheap[i].lo),
           static_cast<uint32_t> (p->xheap[i].hi - p->xheap[i].lo));
   line ("stack", addr_of (p->stack_lo), p->stack_sz);
+#if USER_MODE
+  line ("its OS stack: it runs in user mode", addr_of (p->kstack), p->kstack ? kUserStackBytes : 0u);
+#endif
   line ("stack of its second thread", addr_of (p->tstack), p->tstack ? p->tstack_sz : 0u);
   tlb_map_info_t m;
   for (uint32_t i = 0u; tlb_map_info (&p->space, i, &m); ++i)
@@ -10814,7 +10889,7 @@ run_simple_cmd (const char* line)
       shprintf ("    ps\n");
       shprintf ("    maps <pid|name>\n");
       shprintf ("    shm [rm <n>|clear]\n");
-      shprintf ("    exec [-l lib]... <bin> [args]\n");
+      shprintf ("    exec [-u] [-l lib]... <bin> [args]\n");
       shprintf ("    <cmd> > <f>, >> <f>, < <f>, <cmd> | <bin> [args]\n");
       shprintf ("    spawn <b1> [b2..]\n");
       shprintf ("    kill [-9] <pid|name|all> [...]\n");
@@ -10957,6 +11032,17 @@ run_simple_cmd (const char* line)
        * args become argv[1..] of main (argc, argv). */
       int a = 1;
       s_pick.n = 0u;
+      /* -u: in user mode (user_mode.hpp). */
+      const bool user = std::strcmp (argv[a], "-u") == 0;
+      if (user)
+        a++;
+#if !USER_MODE
+      if (user)
+        {
+          shprintf ("  exec: -u: the RISC-V root has no user mode yet\n");
+          return -1;
+        }
+#endif
       uint32_t key = 2166136261u;
       for (; a + 1 < argc && std::strcmp (argv[a], "-l") == 0; a += 2)
         {
@@ -10970,11 +11056,17 @@ run_simple_cmd (const char* line)
         }
       if (a >= argc)
         {
-          shprintf ("  usage: exec [-l lib]... <bin> [args]\n");
+          shprintf ("  usage: exec [-u] [-l lib]... <bin> [args]\n");
           return -1;
         }
       s_pick.key = s_pick.n == 0u ? 0u : (key != 0u ? key : 1u);
+#if USER_MODE
+      s_exec_user = user;
+#endif
       const int rc = proc_spawn (static_cast<unsigned> (slot), argv[a], argc - a - 1, argv + a + 1);
+#if USER_MODE
+      s_exec_user = false;
+#endif
       s_pick.n   = 0u;
       s_pick.key = 0u;
       if (rc != 0)

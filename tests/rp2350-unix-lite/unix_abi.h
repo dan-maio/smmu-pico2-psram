@@ -42,6 +42,9 @@ extern "C" {
  * left 0 takes the OS's default (os_config.json). Sizes in bytes. */
 #define UNIX_NEEDS_MAGIC   0x4E58554Eu /* "NUXN" */
 #define UNIX_NEEDS_VERSION 2u
+/* flags: run it without privilege (user mode). ARM root, native apps; it has
+ * no effect elsewhere yet. No second thread, malloc, new or µOS++ API. */
+#define UNIX_NEEDS_USER    1u
 typedef struct unix_needs
 {
   uint32_t magic;        /* UNIX_NEEDS_MAGIC */
@@ -49,7 +52,7 @@ typedef struct unix_needs
   uint32_t stack;        /* main-thread stack (at most 64 KB) */
   uint32_t heap;         /* initial malloc / new heap (both ISAs; guests grow via RV_RPC_HEAP_GROW) */
   uint32_t thread_stack; /* second-thread stack, taken at thread_create (at most 64 KB) */
-  uint32_t flags;        /* 0 (code always runs from flash) */
+  uint32_t flags;        /* 0, or UNIX_NEEDS_USER */
   uint32_t reserved;     /* version 2: 0 */
 } unix_needs_t;
 

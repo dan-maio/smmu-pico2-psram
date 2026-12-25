@@ -392,7 +392,7 @@ transport (local hook vs mailbox RPC) and scheduling/thread availability.
 
 ## 8. What the self-test covers on each root
 
-- **ARM root: 406 pass / 0 fail** with `--all`. They include
+- **ARM root: 434 pass / 0 fail** with `--all`. They include
   `cppdemo-arm.elf` and `cppeh-arm.elf`
   (native), `oper-arm.elf` + `oper-riscv.elf` (one native, one guest),
   `uosapi-arm.elf`, the µOS++ API (4 checks: the app, its exit, the OS
@@ -677,8 +677,9 @@ heap and stack use the pool.
   - the slot heap is a simple first-fit list (no size classes);
   - in SRAM, nothing stops an app from writing into another slot or into
     the OS;
-  - no code was found that drops privilege: apps run with the kernel's
-    privilege.
+  - apps run with the kernel's privilege, except a native app of the ARM
+    root started with `exec -u` (user mode, `TLB-SMMU-MIXT.md` 6.4), which
+    can reach only its own memory.
 - **Why:**
   - The MPU (ARM) and PMP (RISC-V) are used only for the virtual-memory
     trap window.
@@ -686,9 +687,9 @@ heap and stack use the pool.
 - **What is isolated:** each app's virtual memory (`0x6xxxxxxx`) is
   private to it (its own ASID), and shared memory is explicit.
 - **How to relax:**
-  - MPU/PMP regions per app (its slot only) and unprivileged apps would
-    protect the OS, at the cost of a trap per OS call and region
-    reprogramming at each switch.
+  - User mode does this on the ARM root, with MPU regions per app, one
+    trap per OS call and new regions at each switch. The RISC-V root
+    (PMP) and the guests do not have it yet.
   - A better allocator is easy, but the heap is small.
 
 ### 9.16 `rx` / `tx` need a free pool block

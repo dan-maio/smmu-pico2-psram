@@ -361,6 +361,101 @@ swap_race_test (void)
     (void)tlb_munmap (big, most + 4096u);
 }
 
+#if USER_MODE
+/* User mode (exec -u): the same apps work without privilege; what they may
+ * not touch ends them, and stays as it was. */
+static void
+user_test (void)
+{
+#define ST_G "guard-arm.elf"
+  if (!need (27, "user mode", { ST_G, "files-arm.elf" }))
+    return;
+  static volatile uint32_t probe[64];
+  char                     a[32];
+  const uint32_t           used0 = blk_used (pool ());
+  probe[32]                      = 0x600DF00Du;
+  auto arg = [&a] (const char* how, uint32_t at) {
+    std::snprintf (a, sizeof a, "%s %lx", how, static_cast<unsigned long> (at));
+    return a;
+  };
+  const uint32_t mine = addr_of (&probe[32]);
+  int            rc   = app_run_rc (ST_G, arg ("poke", mine));
+  check (rc == 0 && probe[32] == 0xBADC0DEu, "user mode: without it, an app can write to the OS's memory");
+  probe[32] = 0x600DF00Du;
+  check (app_run_rc (ST_G, "mem", "-u") == 0, "user mode: " ST_G " mem works in it");
+  check (app_run_rc (ST_G, "atomic", "-u") == 0, "user mode: " ST_G " atomic works in it");
+  rc = app_run_rc ("files-arm.elf", nullptr, "-u");
+  check (rc == 0, ST_MSG ("user mode: files-arm.elf works in it (%d failed)", rc));
+  check (line_rc ("exec -u files-arm.elf gen 300 > ST1.TXT", "gen") == 0
+             && line_rc ("exec -u files-arm.elf sum < ST1.TXT", "sum") == 300,
+         "user mode: redirection, and the exit code");
+  (void)run_shell_cmd ("rm ST*.TXT");
+  for (const char* how : { "wild", "bus", "ill", "over" })
+    {
+      rc = app_run_rc (ST_G, how, "-u");
+      check (rc == -kSigFault, ST_MSG ("user mode: %s: the fault ends the app (exit %d)", how, rc));
+    }
+  for (const char* how : { "peek", "poke", "osread", "osvread", "osadd", "oswrite", "svc", "priv", "sp" })
+    {
+      rc = app_run_rc (ST_G, arg (how, mine), "-u");
+      check (rc == -kSigFault && probe[32] == 0x600DF00Du,
+             ST_MSG ("user mode: %s at the OS's memory: ended (exit %d), nothing changed", how, rc));
+    }
+  struct
+  {
+    const char* what;
+    uint32_t    at;
+  } const other[] = { { "a peripheral (UART0)", 0x40070018u }, { "the MPU", 0xE000ED94u },
+                      { "the SIO", 0xD0000000u }, { "the boot ROM", 0x00000010u } };
+  for (const auto& o : other)
+    {
+      rc = app_run_rc (ST_G, arg ("peek", o.at), "-u");
+      check (rc == -kSigFault, ST_MSG ("user mode: a read of %s: ended (exit %d)", o.what, rc));
+    }
+  /* The exit code of one app while others run (the shell's "wait" would wait
+   * for those too). */
+  auto beside = [] (const char* app, const char* args) {
+    if (run_shell_cmd (ST_MSG ("exec -u %s %s", app, args)) != 0)
+      return -999;
+    const proc_slot_t* q = nullptr;
+    for (unsigned i = 0u; i < kMaxProcSlots; ++i)
+      if (proc_at (i)->active && proc_at (i)->user != nullptr
+          && proc_at (i)->args.argc > 2u && std::strcmp (proc_at (i)->name, app) == 0)
+        q = proc_at (i);
+    for (unsigned t = 0u; q != nullptr && !q->done && t < 2000u; ++t)
+      sysclock.sleep_for (5);
+    return q != nullptr && q->done ? static_cast<int> (q->exit_code) : -998;
+  };
+  /* Another app's stack, while that one runs. */
+  bool               ok = run_shell_cmd ("exec files-arm.elf gen 1000000 > ST1.TXT") == 0;
+  const proc_slot_t* o  = proc_by_name ("files-arm.elf");
+  rc = ok && o != nullptr ? beside (ST_G, arg ("poke", addr_of (o->stack_lo) + 64u)) : 0;
+  check (rc == -kSigFault, ST_MSG ("user mode: another app's stack: ended (exit %d)", rc));
+  (void)run_shell_cmd ("kill -9 all");
+  (void)run_shell_cmd ("rm ST*.TXT");
+  for (const char* how : { "spin", "sleep" })
+    {
+      ok = run_shell_cmd (ST_MSG ("exec -u " ST_G " %s", how)) == 0;
+      sysclock.sleep_for (30);
+      (void)run_shell_cmd ("kill -9 " ST_G);
+      check (ok && proc_by_name (ST_G) == nullptr, ST_MSG ("user mode: %s: kill -9 ends it", how));
+    }
+  /* Several at once, with and without privilege, on both cores: each switch
+   * changes the MPU and the privilege. */
+  unsigned bad = 0u;
+  for (unsigned n = 0u; n < 20u; ++n)
+    {
+      ok = run_shell_cmd ("exec -u " ST_G " spin") == 0 && run_shell_cmd ("exec " ST_G " spin") == 0;
+      ok = ok && beside ("files-arm.elf", "gen 50") == 0;
+      (void)run_shell_cmd ("kill -9 all");
+      bad += ok ? 0u : 1u;
+    }
+  check (bad == 0u && g_user_procs == 0u, ST_MSG ("user mode: 20 times three apps at once (%u failed)", bad));
+  check (blk_used (pool ()) == used0 && probe[32] == 0x600DF00Du, "user mode: all the pool memory came back");
+#undef ST_G
+}
+#endif
+
 static void
 maps_test (void)
 {
@@ -385,6 +480,10 @@ sys_selftest (void)
   free_frames_test ("files");
   redir_test ();
   free_frames_test ("pipes");
+#if USER_MODE
+  user_test ();
+  free_frames_test ("user mode");
+#endif
   maps_test ();
   join_beside_guest_test ();
   core1_switch_test ();
