@@ -16,6 +16,10 @@ SECTIONS {
         KEEP(*(.vectors))
         KEEP(*(.embedded_block))
         *(.reset)
+        /* libtlb_smmu runs from SRAM (.data below: the trap path must not
+         * wait for the flash), but its calls that are not on that path. */
+        *tlb_shm.c.*(.text .text.*)
+        *tlb_vma.c.*(.text.tlb_m* .text.tlb_vmalloc* .text.tlb_vfree .text.find_free_va_l*)
         *(EXCLUDE_FILE(*/tlb_smmu/src/*) .after_vectors)
         *(EXCLUDE_FILE(*/tlb_smmu/src/*) .text*)
         *(.rodata*)

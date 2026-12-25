@@ -5,6 +5,7 @@
 #ifndef TLB_SMMU_PORT_H_
 #define TLB_SMMU_PORT_H_
 
+#include <stdbool.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -20,6 +21,10 @@ uint32_t tlb_port_lock (void);
 /* Release global tlb_smmu spinlock + restore PRIMASK. */
 void tlb_port_unlock (uint32_t saved);
 
+/* The SD card's lock (backend_sd*.cpp), taken after tlb_port_lock (). */
+uint32_t tlb_port_sd_lock (void);
+void     tlb_port_sd_unlock (uint32_t saved);
+
 /* Current CPU core index (0 .. TLB_MAX_CPUS - 1). */
 unsigned tlb_port_cpu_id (void);
 
@@ -30,6 +35,30 @@ struct tlb_space* tlb_port_current_space (void);
 /* Fatal unresolved fault hook (only called if segv_hook is NULL or returns 0). */
 __attribute__ ((noreturn)) void tlb_port_panic (const struct tlb_fault_info* info,
                                                 const char* msg);
+
+/* A fault no one could serve, taken in thread mode. The system may end just
+ * the app that did it: fill entry, stack and arg[] and return true, and the
+ * trap returns into entry (arg[0], arg[1], arg[2]) with interrupts on. On
+ * RISC-V the stack does not change: entry must move sp itself (arg[0] is
+ * the stack). Weak: false, and the fault is reported and stops the system.
+ * Called in the trap, without tlb_port_lock (). */
+typedef struct tlb_app_fault
+{
+  uint32_t    pc, lr, sp;
+  uint32_t    va;       /* the address, if has_va */
+  bool        has_va;
+  bool        write;
+  bool        overflow; /* the stack limit was hit (ARM PSPLIM) */
+  bool        irq_on;   /* interrupts were enabled where it faulted */
+  const char* what;     /* a static string */
+  uint32_t    entry, stack, arg[3];
+} tlb_app_fault_t;
+bool tlb_port_app_fault (tlb_app_fault_t* f);
+
+/* Cortex-M: the same, from the exception frame; on true the fault status is
+ * cleared, PSP and *exc_return lead into the app's ending. Weak: false. */
+bool tlb_port_arm_app_fault (uint32_t* frame, uint32_t* exc_return, const char* what,
+                             bool has_va, uint32_t va, bool write);
 
 /* Weak unhandled exception chain targets called from tlb_fault_m33.S. */
 void tlb_memmanage_unhandled (void);

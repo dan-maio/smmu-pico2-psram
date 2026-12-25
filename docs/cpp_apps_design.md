@@ -29,7 +29,7 @@ Process admission is OS-decided up to `MAX_PROC_SLOTS = 16`.
 | RISC-V C apps | guests on Core 1 (`rv_sup`) | native |
 | ARM C++ apps (globals, `new`, exceptions, RTTI) | native, runtime in the OS | guests, runtime in `arm_sup` |
 | RISC-V C++ apps (globals, `new`, exceptions, RTTI) | guests, runtime in `rv_sup` (Section 7.3) | native, runtime in the OS (Section 7.3) |
-| Board | `--all`: boot self-test 348 pass / 0 fail | `--all`: 341 pass / 0 fail |
+| Board | `--all`: boot self-test 405 pass / 0 fail | `--all`: 399 pass / 0 fail |
 
 Numbers marked *measured* come from the code or from builds with the
 project's compilers (`xpacks/.bin`).
@@ -448,7 +448,7 @@ only when room is needed. Big data goes to VMEM. See
 | | ARM root | RISC-V root |
 |---|---|---|
 | RAM in the linker script | 496 KB (top 16 KB: `rv_sup` 8 KB, mailbox, its stack) | 488 KB (top 24 KB: `arm_sup` 20 KB, mailbox, its stack) |
-| guest supervisor | `rv_sup.bin`, 5,724 B in SRAM (the supervisor and the C core of RISC-V guests: heap, exit, errno, atexit), and `rv_sup_xip.bin`, 33,864 B, in flash at `0x103F0000` (libsupc++, libgcc's DWARF unwinder, their frame tables) | `arm_sup.bin`, 19,064 B: the supervisor and the C++ runtime of ARM guests (libsupc++, the unwinder; built with `-ffunction-sections -Wl,--gc-sections`) |
+| guest supervisor | `rv_sup.bin`, 6,320 B in SRAM (the supervisor and the C core of RISC-V guests: heap, exit, errno, atexit), and `rv_sup_xip.bin`, 34,100 B, in flash at `0x103F0000` (libsupc++, libgcc's DWARF unwinder, their frame tables) | `arm_sup.bin`, 19,268 B: the supervisor and the C++ runtime of ARM guests (libsupc++, the unwinder; built with `-ffunction-sections -Wl,--gc-sections`) |
 | C++ runtime in the kernel | the full libsupc++ and the ARM EHABI unwinder, about 10 KB of flash | the full libsupc++ and libgcc's DWARF unwinder, about 32 KB of flash, with the kernel's frame tables (registered at boot) |
 | what is left | 3,640 B spare between the boot stack and the `rv_sup` slot (the µOS++ heap is a fixed 32 KB, peak use ~28.4 KB) | the µOS++ heap: 53,968 B with the 12 KB main-thread stack (peak use 45,696 B over `--all`) |
 
@@ -492,7 +492,7 @@ The self-test's C++ group (2 checks per app): `exec cppdemo-arm.elf` /
 `cppeh-arm.elf`, then `wait`; the app returns the number of its failed checks,
 so exit 0 is a pass.
 
-**Board** (`--all`, 60 apps and 44 libraries): ARM root 348 pass / 0 fail; RISC-V root 341 pass / 0 fail. Both include
+**Board** (`--all`, 64 apps and 44 libraries): ARM root 405 pass / 0 fail; RISC-V root 399 pass / 0 fail. Both include
 a C++ app that ends the hard way (an uncaught exception; out of memory in `new`, after `new (std::nothrow)` returned null), for each ISA: then another app in its slot and the app normally again (6 checks per ISA, plus 1 for the guest: its heap grew from Core 0 and all came back; plus 1 on the RISC-V root: no ended process keeps unwind tables). The RISC-V C++ library apps (`cyc-fmif-c1-c2-cpp3`,
 `eh-cppeh-ehx`: a throw in `cppeh` caught in `ehx`, `sh-cppsh`, `sa`, `sb`,
 `nl`) pass natively on the RISC-V root and as guests with `rv_sup` on the

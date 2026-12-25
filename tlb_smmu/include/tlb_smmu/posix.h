@@ -69,6 +69,10 @@ int tlb_madvise (void* addr, size_t len, int advice);
 void* tlb_mmap_in (tlb_space_t* sp, void* addr, size_t len, uint32_t prot,
                    uint32_t flags, const void* be_or_ptr, uint32_t offset);
 int   tlb_munmap_in (tlb_space_t* sp, void* addr, size_t len);
+/* Only memory of sp's own mappings; WILLNEED: at most TLB_WILLNEED_MAX pages
+ * (more would evict each other), the lock released after each. */
+#define TLB_WILLNEED_MAX 16u
+int   tlb_madvise_in (tlb_space_t* sp, void* addr, size_t len, int advice);
 
 /* Linux-style vmalloc / vfree:
  * Allocates `bytes` (rounded to 4 KB) of demand-zero virtual memory in the

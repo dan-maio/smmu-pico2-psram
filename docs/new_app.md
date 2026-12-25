@@ -406,6 +406,7 @@ slots on Core 1.
 | keyboard input from its window | `getc`, `getc_nonblock` | `getchar`, `sys_getc_nonblock` |
 | virtual memory | `mmap`, `munmap`, `mprotect`, `vmalloc`, `vfree`, `vread`, `vwrite` | `mmap`, `munmap`, `mprotect`, `sys_vmalloc`, ... |
 | files on the SD card (FAT32, long names) | `read_file`, `write_file` | `sys_read_file`, `sys_write_file` |
+| files and pipes as descriptors | `call` (`U_CALL_*`) | `open`, `close`, `read`, `write`, `lseek`, `pipe`, `unlink`, `isatty`, `madvise`, `sys_fsize`; `errno` |
 | threads and time | `thread_create`, `thread_join`, `sleep_ms`, `yield`, `cycles` | `sys_thread_create`, `sys_thread_join`, `usleep`, `sleep`, `sched_yield`, `sys_cycles` |
 | shared memory between apps | `shm_open`, `shm_close`, `shm_unlink`, `atomic_add` | `sys_shm_*`, `sys_atomic_add` |
 | who / where am I | `getpid`, `getcpu`, `getasid` | `getpid`, `sched_getcpu`, `sys_getasid` |

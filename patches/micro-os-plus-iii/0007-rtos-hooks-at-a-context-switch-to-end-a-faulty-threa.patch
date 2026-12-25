@@ -1,0 +1,140 @@
+From f4846f04b51f1d5c72a7cfcfdd528c2ee31d7c58 Mon Sep 17 00:00:00 2001
+From: dan <dan.maio56@gmail.com>
+Date: Fri, 25 Dec 2026 09:06:40 +0200
+Subject: [PATCH] rtos: hooks at a context switch, to end a faulty thread, not
+ the system
+
+os_rtos_thread_switch_out_hook (thread, frame, magic_ok) is called for a
+running thread that is switched out, instead of the abort on a damaged
+stack bottom: the application may edit the saved context, so that the
+thread goes to a clean end. The weak default returns magic_ok: false
+stops the system, as before.
+
+os_rtos_thread_switch_in_hook (thread) is called for the thread picked to
+run, so a port can set the stack limit register (PSPLIM).
+
+thread::acquired_mutexes () tells how many mutexes a thread owns: one that
+owns any must not be ended from outside.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ include/cmsis-plus/rtos/os-thread.h | 45 +++++++++++++++++++++++++++--
+ src/rtos/os-core.cpp                | 18 ++++++++++++
+ 2 files changed, 60 insertions(+), 3 deletions(-)
+
+diff --git a/include/cmsis-plus/rtos/os-thread.h b/include/cmsis-plus/rtos/os-thread.h
+index 439ded1e..de082d89 100644
+--- a/include/cmsis-plus/rtos/os-thread.h
++++ b/include/cmsis-plus/rtos/os-thread.h
+@@ -65,6 +65,33 @@ os_rtos_idle_actions (void);
+  */
+ #pragma GCC diagnostic pop
+ 
++namespace os
++{
++  namespace rtos
++  {
++    class thread;
++  }
++}
++
++/**
++ * @brief Called at a context switch for the thread being switched out, if
++ * it is still running (not blocked), in handler mode, with the kernel lock
++ * held. `frame` is its saved context, `magic_ok` tells if the bottom of its
++ * stack is intact. Return false to stop the system (the default for a
++ * damaged stack). Weak.
++ */
++extern "C" bool
++os_rtos_thread_switch_out_hook (os::rtos::thread* th, void* frame,
++                                bool magic_ok);
++
++/**
++ * @brief Called at a context switch for the thread picked to run next, in
++ * handler mode, with the kernel lock held. Weak, does nothing by default
++ * (a port can set the stack limit register here).
++ */
++extern "C" void
++os_rtos_thread_switch_in_hook (os::rtos::thread* th);
++
+ namespace os
+ {
+   namespace rtos
+@@ -1306,6 +1333,15 @@ namespace os
+       result_t
+       flags_raise (flags::mask_t mask, flags::mask_t* oflags = nullptr);
+ 
++      /**
++       * @brief The number of mutexes this thread owns.
++       */
++      std::size_t
++      acquired_mutexes (void) const
++      {
++        return acquired_mutexes_;
++      }
++
+       flags::mask_t
+       flags_get (flags::mask_t mask,
+                  flags::mode_t mode = flags::mode::all | flags::mode::clear);
+@@ -2440,9 +2476,12 @@ namespace os
+               // Ready state set in above link().
+             }
+ 
+-          // Simple test to verify that the old thread
+-          // did not underflow the stack.
+-          if (!stack ().check_bottom_magic ())
++          // Verify that the old thread did not underflow the stack. The
++          // hook may deal with a thread that did (or that must end) by
++          // editing its saved context; by default it only reports the test.
++          if (!os_rtos_thread_switch_out_hook (
++                  this, context_.port_.stack_ptr,
++                  stack ().check_bottom_magic ()))
+             {
+               // The `\n` is intentional, to make the message more readable,
+               // since it can occur inside another message.
+diff --git a/src/rtos/os-core.cpp b/src/rtos/os-core.cpp
+index a5fae25b..ade533d0 100644
+--- a/src/rtos/os-core.cpp
++++ b/src/rtos/os-core.cpp
+@@ -40,6 +40,17 @@ namespace
+ #endif /* defined(OS_HAS_INTERRUPTS_STACK) */
+ } // namespace
+ 
++extern "C" bool __attribute__ ((weak))
++os_rtos_thread_switch_out_hook (os::rtos::thread*, void*, bool magic_ok)
++{
++  return magic_ok;
++}
++
++extern "C" void __attribute__ ((weak))
++os_rtos_thread_switch_in_hook (os::rtos::thread*)
++{
++}
++
+ namespace os
+ {
+   /**
+@@ -689,6 +700,11 @@ namespace os
+                   }
+               }
+ 
++            if (scheduler::current_thread_[cpu] != nullptr)
++              {
++                os_rtos_thread_switch_in_hook (scheduler::current_thread_[cpu]);
++              }
++
+             instrumentation::thread::active (scheduler::current_thread_[cpu]);
+ #else
+             instrumentation::thread::suspended (
+@@ -701,6 +717,8 @@ namespace os
+             scheduler::current_thread_
+                 = scheduler::ready_threads_list_.unlink_head ();
+ 
++            os_rtos_thread_switch_in_hook (scheduler::current_thread_);
++
+             instrumentation::thread::active (scheduler::current_thread_);
+ #endif /* defined(OS_USE_SMP_SCHEDULER) */
+           }
+-- 
+2.56.1
+

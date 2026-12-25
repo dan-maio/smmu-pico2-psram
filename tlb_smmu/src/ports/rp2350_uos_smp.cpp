@@ -31,6 +31,7 @@ extern "C"
   void     port_smp_core0_ipi_enable (void);
 }
 
+#include <tlb_smmu/port.h>
 #include <tlb_smmu/uos_smp.h>
 #include "../tlb_internal.h"
 
@@ -49,6 +50,7 @@ namespace
 
   constexpr uint32_t kSioCpuid       = 0xD0000000u;
   constexpr uint32_t kSioSpinlock31  = 0xD0000100u + 31u * 4u;
+  constexpr uint32_t kSioSpinlock30  = 0xD0000100u + 30u * 4u; /* the SD card */
   constexpr uint32_t kQmiM1Timing    = 0x400D0020u;
   constexpr uint32_t kPsramCached    = 0x11000000u;
   constexpr uint32_t kPsramUncached  = 0x15000000u;
@@ -494,6 +496,26 @@ extern "C"
   {
     __asm__ volatile ("dmb" ::: "memory");
     reg (kSioSpinlock31) = 1u;
+    __asm__ volatile ("msr primask, %0" ::"r"(saved) : "memory");
+  }
+
+  uint32_t
+  tlb_port_sd_lock (void)
+  {
+    uint32_t primask;
+    __asm__ volatile ("mrs %0, primask\n\tcpsid i" : "=r"(primask) :: "memory");
+    while (reg (kSioSpinlock30) == 0u)
+      {
+      }
+    __asm__ volatile ("dmb" ::: "memory");
+    return primask;
+  }
+
+  void
+  tlb_port_sd_unlock (uint32_t saved)
+  {
+    __asm__ volatile ("dmb" ::: "memory");
+    reg (kSioSpinlock30) = 1u;
     __asm__ volatile ("msr primask, %0" ::"r"(saved) : "memory");
   }
 
@@ -960,55 +982,112 @@ extern "C"
       __asm__ volatile ("wfi");
   }
 
-  __attribute__ ((naked)) void
-  BusFault_Handler (void)
+  /* A fault in thread mode that nothing could serve: if the system can end
+   * just the app that did it (tlb_port_app_fault), a new exception frame at
+   * the top of the thread's stack leads there. PSP may be useless (the
+   * stack limit was hit while stacking), so nothing is taken from it but
+   * the PC and LR to report. */
+  bool
+  tlb_port_arm_app_fault (uint32_t* frame, uint32_t* exc_return, const char* what,
+                          bool has_va, uint32_t va, bool write)
   {
-    __asm__ volatile ("tst lr, #4\n\t"
-                      "ite eq\n\t"
-                      "mrseq r0, msp\n\t"
-                      "mrsne r0, psp\n\t"
-                      "ldr r1, =1f\n\t"
-                      "b fault_report\n\t"
-                      "1: .asciz \"BUSFAULT\"\n\t"
-                      ".align 2\n\t");
+    if ((*exc_return & 0xCu) != 0xCu) /* not thread mode on PSP */
+      return false;
+    const uint32_t cfsr = reg (0xE000ED28u);
+    uint32_t       primask, basepri;
+    __asm__ volatile ("mrs %0, primask\n\tmrs %1, basepri" : "=r"(primask), "=r"(basepri));
+    tlb_app_fault_t f{};
+    f.overflow = (cfsr & ((1u << 20) | (1u << 12) | (1u << 4))) != 0u; /* STKOF, STKERR, MSTKERR */
+    f.pc       = f.overflow ? 0u : frame[6];
+    f.lr       = f.overflow ? 0u : frame[5];
+    f.sp       = reinterpret_cast<uintptr_t> (frame);
+    f.va       = va;
+    f.has_va   = has_va;
+    f.write    = write;
+    f.irq_on   = primask == 0u && basepri == 0u;
+    f.what     = f.overflow ? "stack overflow" : what;
+    if (!f.overflow && !has_va)
+      {
+        if (cfsr & (1u << 15)) /* BFARVALID */
+          {
+            f.has_va = true;
+            f.va     = reg (0xE000ED38u);
+          }
+        if (cfsr & 0xFF00u)
+          f.what = (cfsr & (1u << 8)) ? "execution at a bad address" : "bus error";
+        else if (cfsr & (1u << 25))
+          f.what = "division by zero";
+        else if (cfsr & (1u << 24))
+          f.what = "misaligned access";
+        else if (cfsr & (1u << 17))
+          f.what = "jump to a bad address";
+        else if (cfsr & (1u << 16))
+          f.what = "illegal instruction";
+        else if (cfsr & 1u)
+          f.what = "execution at a bad address";
+      }
+    if (!tlb_port_app_fault (&f))
+      return false;
+    uint32_t* nf = reinterpret_cast<uint32_t*> ((f.stack - 32u) & ~7u);
+    nf[0]        = f.arg[0];
+    nf[1]        = f.arg[1];
+    nf[2]        = f.arg[2];
+    nf[3] = nf[4] = nf[5] = 0u;
+    nf[6]                 = f.entry & ~1u;
+    nf[7]                 = 1u << 24; /* Thumb, no IT block */
+    reg (0xE000EF34u) &= ~1u;         /* FPCCR.LSPACT: no lazy save into the old frame */
+    __asm__ volatile ("msr psp, %0" ::"r"(nf));
+    *exc_return |= 1u << 4;           /* a frame without FP registers */
+    reg (0xE000ED28u) = cfsr;         /* write one to clear */
+    reg (0xE000ED2Cu) = 1u << 30;     /* HFSR.FORCED */
+    __asm__ volatile ("dsb\n\tisb" ::: "memory");
+    return true;
   }
 
-  __attribute__ ((naked)) void
-  UsageFault_Handler (void)
+  /* From the handlers below: the EXC_RETURN to leave with, or no return. */
+  uint32_t
+  fault_common (uint32_t* frame, const char* which, uint32_t exc_return)
   {
-    __asm__ volatile ("tst lr, #4\n\t"
-                      "ite eq\n\t"
-                      "mrseq r0, msp\n\t"
-                      "mrsne r0, psp\n\t"
-                      "ldr r1, =1f\n\t"
-                      "b fault_report\n\t"
-                      "1: .asciz \"USAGEFAULT\"\n\t"
-                      ".align 2\n\t");
+    if (!tlb_port_arm_app_fault (frame, &exc_return, which, false, 0u, false))
+      fault_report (reinterpret_cast<unsigned long*> (frame), which);
+    return exc_return;
   }
 
-  __attribute__ ((naked)) void
-  tlb_memmanage_unhandled (void)
+#define FAULT_HANDLER(name, text)                                             \
+  __attribute__ ((naked)) void name (void)                                    \
+  {                                                                           \
+    __asm__ volatile ("tst lr, #4\n\t"                                        \
+                      "ite eq\n\t"                                            \
+                      "mrseq r0, msp\n\t"                                     \
+                      "mrsne r0, psp\n\t"                                     \
+                      "ldr r1, =1f\n\t"                                       \
+                      "mov r2, lr\n\t"                                        \
+                      "bl fault_common\n\t"                                   \
+                      "bx r0\n\t"                                             \
+                      ".ltorg\n\t"                                            \
+                      "1: .asciz \"" text "\"\n\t"                            \
+                      ".align 2\n\t");                                        \
+  }
+  FAULT_HANDLER (BusFault_Handler, "BUSFAULT")
+  FAULT_HANDLER (UsageFault_Handler, "USAGEFAULT")
+  FAULT_HANDLER (tlb_memmanage_unhandled, "MEMMANAGE")
+  FAULT_HANDLER (tlb_hardfault_unhandled, "HARDFAULT")
+#undef FAULT_HANDLER
+
+  /* The kernel's hook at each switch: the next thread's stack limit, so a
+   * thread that overflows its stack faults at once (UsageFault, STKOF).
+   * The word below it keeps µOS++'s magic, which it also checks. */
+  void
+  os_rtos_thread_switch_in_hook (os::rtos::thread* th)
   {
-    __asm__ volatile ("tst lr, #4\n\t"
-                      "ite eq\n\t"
-                      "mrseq r0, msp\n\t"
-                      "mrsne r0, psp\n\t"
-                      "ldr r1, =1f\n\t"
-                      "b fault_report\n\t"
-                      "1: .asciz \"MEMMANAGE\"\n\t"
-                      ".align 2\n\t");
+    const uint32_t lim
+        = (reinterpret_cast<uintptr_t> (th->stack ().bottom ()) + 4u + 7u) & ~7u;
+    __asm__ volatile ("msr psplim, %0" ::"r"(lim));
   }
 
-  __attribute__ ((naked)) void
-  tlb_hardfault_unhandled (void)
+  __attribute__ ((weak)) bool
+  tlb_port_app_fault (tlb_app_fault_t*)
   {
-    __asm__ volatile ("tst lr, #4\n\t"
-                      "ite eq\n\t"
-                      "mrseq r0, msp\n\t"
-                      "mrsne r0, psp\n\t"
-                      "ldr r1, =1f\n\t"
-                      "b fault_report\n\t"
-                      "1: .asciz \"HARDFAULT\"\n\t"
-                      ".align 2\n\t");
+    return false;
   }
 }

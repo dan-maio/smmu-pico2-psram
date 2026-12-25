@@ -16,6 +16,7 @@
  */
 
 #include <tlb_smmu/backend.h>
+#include <tlb_smmu/port.h>
 
 #if defined(__riscv)
 #include <led.hpp>
@@ -802,8 +803,8 @@ namespace
 
 extern "C"
 {
-  int
-  tlb_sd_read_sectors (uint32_t lba, uint32_t count, void* dst)
+  static int
+  sd_read_raw (uint32_t lba, uint32_t count, void* dst)
   {
     if (!dst || count == 0u)
       return -1;
@@ -850,8 +851,8 @@ extern "C"
     return ok ? 0 : -2;
   }
 
-  int
-  tlb_sd_write_sectors (uint32_t lba, uint32_t count, const void* src)
+  static int
+  sd_write_raw (uint32_t lba, uint32_t count, const void* src)
   {
     if (!src || count == 0u)
       return -1;
@@ -901,6 +902,30 @@ extern "C"
 
     sd_led_idle ();
     return ok ? 0 : -2;
+  }
+
+  /* The card has a lock of its own (SIO spinlock 30, interrupts masked):
+   * a file transfer does not hold tlb_port_lock (), so the other core's
+   * page-table hits and misses go on meanwhile. Order: tlb_port_lock ()
+   * first (swap transfers run inside it), then this one; file code takes
+   * only this one. The buffer must not be in the window: a fault in here
+   * would wait for the card for ever. */
+  int
+  tlb_sd_read_sectors (uint32_t lba, uint32_t count, void* dst)
+  {
+    const uint32_t s = tlb_port_sd_lock ();
+    const int      r = sd_read_raw (lba, count, dst);
+    tlb_port_sd_unlock (s);
+    return r;
+  }
+
+  int
+  tlb_sd_write_sectors (uint32_t lba, uint32_t count, const void* src)
+  {
+    const uint32_t s = tlb_port_sd_lock ();
+    const int      r = sd_write_raw (lba, count, src);
+    tlb_port_sd_unlock (s);
+    return r;
   }
 
   int

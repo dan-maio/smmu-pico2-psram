@@ -27,6 +27,7 @@ SECTIONS {
         *libsupc++.a:*(.text .text.* .rodata .rodata.* .srodata .srodata.*)
         *libgcc.a:*(.text .text.* .rodata .rodata.* .srodata .srodata.*)
         *unwind-dw2-fde.o(.text .text.* .rodata .rodata.* .srodata .srodata.*)
+        *(.xip_text)
         . = ALIGN(4);
         /* The frame tables (registered at start, rv_rt.c), then the
          * C++ exception tables. */

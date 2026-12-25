@@ -127,7 +127,7 @@ VMEM. Section 2.8 and `docs/big_code_and_data.md` explain it, with the
 | Virtual address window | 256 MB (`0x60000000`–`0x6FFFFFFF`), 4 KB pages | 255 MB private / ASID + 1 MB global SHM |
 | Page tables & Soft-TLB | 2-level demand `L1 → L2` (PSRAM) + per-core 32-entry 2-way ASID TLB | `~2.12 µs` TLB hit (`2.13×` vs 1-entry cache), `0 B` SRAM for L2 |
 | 3-tier memory backing | 64–388 KB SRAM cache ARM / 64–344 KB RISC-V (97/86 frames idle) + **5.5 / 6.5 MiB PSRAM swap** (1,400/1,656 usable 4 KB slots after top bitmap) + **1 GB microSD** | PSRAM **56.3 / 44.9 MB/s** (ARM), **54.1 / 43.5 MB/s** (RV32); SD **3.44 MB/s** SPI1 (default) / **4.93 MB/s** opt-in PIO 4-bit SDIO |
-| Dual-root SMP + cross-ISA | Unpinned µOS++ IIIe SMP; live `ARCHSEL` Core 1 switch | boot self-test with all 60 apps and 44 libraries: 348 checks on ARM, 341 on RISC-V |
+| Dual-root SMP + cross-ISA | Unpinned µOS++ IIIe SMP; live `ARCHSEL` Core 1 switch | boot self-test with all 64 apps and 44 libraries: 405 checks on ARM, 399 on RISC-V |
 | Code in flash | Apps and libraries linked from the SD card into the 12 MB flash app store at the first `exec`, run XIP, one copy per running instance | `bigcpp` (C++ app + 3 shared libraries, 2 MB of data in VMEM): 24/24 checks native and guest on both roots; benchmarks in `docs/big_code_and_data.md` |
 | Real 1000×1000 float solvers | `mat-arm.elf` (6.4 MB, hw FPU) & `mat-riscv.elf` (4.0 MB, soft-float) | **23.6 s** (`mat-arm`) & **13.4 s** (`mat-riscv`), `max\|x-x_true\| < 5e-6 PASS`, `0` SD wear |
 
@@ -164,7 +164,7 @@ VMEM. Section 2.8 and `docs/big_code_and_data.md` explain it, with the
 - `uos_smp.h`
 - ports `rp2350_uos_smp.cpp` and `rp2350_uos_smp_rv.cpp`
 
-*Explanation: Threads are not pinned to one core; µOS++ SMP schedules them on either core. Core 1 can be switched between ISAs at runtime through the `ARCHSEL` register. The full `--all` boot self-test passes 348 checks on ARM and 341 on RISC-V.*
+*Explanation: Threads are not pinned to one core; µOS++ SMP schedules them on either core. Core 1 can be switched between ISAs at runtime through the `ARCHSEL` register. The full `--all` boot self-test passes 405 checks on ARM and 399 on RISC-V.*
 
 *Codebase involved:*
 
@@ -739,7 +739,7 @@ Arm apps (`.ELF`, `e_machine` = ARM) run natively as unpinned SMP threads
 
 Launching a RISC-V app takes Core 1 offline via
   `scheduler::cpu_online(1, false)`, loads the Hazard3 guest supervisor
-  (`rv_sup.bin`, 5,724 B at `0x2007C000`; its C++ runtime runs from flash at
+  (`rv_sup.bin`, 6,320 B at `0x2007C000`; its C++ runtime runs from flash at
   `0x103F0000`), sets `ARCHSEL = 0x2`, resets Core 1, and
   serves its syscalls/VRAM traps through the shared `0x2007F000` mailbox.
 
@@ -1174,7 +1174,7 @@ folder, and CMake recompiles only what the change affects:
 | `SYS_KHZ` | `250000` | RP2350 system clock (`250 MHz`); PSRAM QMI auto-tunes to `125 MHz` |
 | `SD_PIO_SDIO` | `OFF` (`--spi`) | `OFF` = hardware `SPI1` (default, zero power-cycle quirks); `ON` = opt-in `PIO0` 4-bit SDIO (`--sdio`) |
 | `SD_SPI_MHZ` | `42` (`41.66 MHz`) | microSD bus clock (`25`, `32`, or `42` MHz) |
-| `INTERACTIVE_SHELL` | `ON` (presets, `shell.sh`) | `ON` = run the boot self-test (348 checks on ARM, 341 on RISC-V) then open interactive board shell; `OFF` = automated exit via `run.sh` |
+| `INTERACTIVE_SHELL` | `ON` (presets, `shell.sh`) | `ON` = run the boot self-test (405 checks on ARM, 399 on RISC-V) then open interactive board shell; `OFF` = automated exit via `run.sh` |
 | `frames_kb` (`os_config.json`, not `-D`) | `128` | TLB frames; with the pool, one SRAM arena the TLB uses except what the pool holds (`frames_min_kb`, 64: the TLB's floor) |
 | `UNIX_SWAP_KIND` | `TLB_SWAP_TIERED` | PSRAM fast swap (nominal 5.5/6.5 MiB, 1,400/1,656 usable 4 KB slots) + 1 GB microSD cold spill (override with `-DEXTRA_DEFS=UNIX_SWAP_KIND=TLB_SWAP_SDCARD` or `TLB_SWAP_PSRAM`) |
 
@@ -1284,7 +1284,7 @@ folder, and CMake recompiles only what the change affects:
    Then `cmake/seed-apps.py` packs them into `build/<root>/gen/seed_apps.h`
    (`seed_apps_rv.h` for the RISC-V root), so the board seeds FAT32
    Partition 1 at boot. Only the apps chosen with `APPS` / `EXTRA_APPS` are
-   built in (`shell.sh`: none by default; `--all`: all 60 apps and 44 libraries).
+   built in (`shell.sh`: none by default; `--all`: all 64 apps and 44 libraries).
 
 *Codebase involved:*
 
@@ -1431,10 +1431,10 @@ SECTIONS {
 *Explanation: The RP2350 boot ROM reads a small metadata block at the start of the image to choose CPU architecture and boot behavior before running any code. Keeping it in Flash ensures the ROM can find it.*
 
 - **Top-of-SRAM reservation:** `RAM` stops at `496K` (`0x2007C000`) on the ARM
-  root (leaving 16 KB: 8 KB `rv_sup` slot (5,724 B; its C++ runtime is the
+  root (leaving 16 KB: 8 KB `rv_sup` slot (6,320 B; its C++ runtime is the
   separate `rv_sup_xip` in flash), 4 KB gap, mailbox, and guest stack) and at
   `488K` (`0x2007A000`) on the RISC-V root (leaving 24 KB: 20 KB `arm_sup`
-  slot (19,064 B), mailbox, and guest stack).
+  slot (19,268 B), mailbox, and guest stack).
 
 *Codebase involved:*
 
@@ -1678,7 +1678,7 @@ cd ../../..                        # back to the repository root
 
 *Explanation: `make` builds the same source twice, once per ISA, into two `.ELF` files. The host tool sends each over UART to the board's FAT32 filesystem; then the shell runs both at once, one natively and one as a guest on Core 1. A new app: copy the folder, rename, and change the source and the Makefile's names; step by step in `docs/new_app.md`.*
 
-## 6.5 Built-In Apps and Libraries (60 `.elf` and 44 `.lib` files)
+## 6.5 Built-In Apps and Libraries (64 `.elf` and 44 `.lib` files)
 
 When built in (`shell.sh --all`, or `--apps`), every boot seeds these apps
 onto FAT32 Partition 1: the 20 built-in apps (7 ARM + 7 RISC-V from `rp2350-unix-lite`; `mat-arm`/`mat-riscv` and the portable C++ `smp_mat_cpp_arm`/`smp_mat_cpp_rv` from `rp2350-unix-mixt/solver`; the portable C++ SHM producer/consumer loop `shm_cpp_prod-arm`/`shm_cpp_cons-riscv` from `rp2350-unix-mixt/shm_cpp`, which exits on `'x'` sent or received), and 11
@@ -2098,7 +2098,7 @@ optimized step by step:
 
 *Explanation: This is the ordinary filesystem partition where applications and user files live, separate from raw swap storage.*
 
-- **Guest Supervisor:** A small resident monitor (`rv_sup.bin`, 5,724 B, or `arm_sup.bin`, 19,064 B with the C++ runtime of ARM guests) loaded into top SRAM when Core 1 switches to the opposite ISA; it runs guest apps cooperatively and forwards their syscalls and VRAM traps through the shared `0x2007F000` mailbox.
+- **Guest Supervisor:** A small resident monitor (`rv_sup.bin`, 6,320 B, or `arm_sup.bin`, 19,268 B with the C++ runtime of ARM guests) loaded into top SRAM when Core 1 switches to the opposite ISA; it runs guest apps cooperatively and forwards their syscalls and VRAM traps through the shared `0x2007F000` mailbox.
 
 *Codebase involved:*
 

@@ -5,6 +5,8 @@
 
 #include "tlb_internal.h"
 
+#include <tlb_smmu/port.h>
+
 #include <string.h>
 
 #define G tlb_g
@@ -666,6 +668,7 @@ tlb_fault_dispatch (tlb_exc_t* x)
       tlb_fault_info_t info = { 0 };
       info.cpu              = (uint8_t)cpu;
       info.asid             = lookup_asid;
+      tlb_prepare_l (cur, mmfar);
       int reason
           = tlb_emulate_l (x, frame, (uint32_t)frame + fsize, fp_ext, &info);
       tlb_port_unlock (s);
@@ -675,6 +678,10 @@ tlb_fault_dispatch (tlb_exc_t* x)
           if (info.va == 0u)
             info.va = mmfar;
           tlb_last_fault = info;
+          if (tlb_port_arm_app_fault (frame, &x->exc_return,
+                                      info.write ? "invalid write" : "invalid read",
+                                      true, info.va, info.write != 0u))
+            return 0; /* returns into the app's ending */
           tlb_port_panic (&info, reason == TLB_FAULT_UNSUPPORTED
                                      ? "tlb_smmu: instruction not emulated"
                                      : "tlb_smmu: unresolved fault");
@@ -685,4 +692,18 @@ tlb_fault_dispatch (tlb_exc_t* x)
   if (x->kind != 0u)
     REG32 (SCB_HFSR) = HFSR_FORCED;
   return 0;
+}
+
+/* No system above to end an app (posix tests, other ports): not handled. */
+__attribute__ ((weak)) bool
+tlb_port_arm_app_fault (uint32_t* frame, uint32_t* exc_return, const char* what,
+                        bool has_va, uint32_t va, bool write)
+{
+  (void)frame;
+  (void)exc_return;
+  (void)what;
+  (void)has_va;
+  (void)va;
+  (void)write;
+  return false;
 }

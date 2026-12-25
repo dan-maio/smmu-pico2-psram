@@ -288,6 +288,8 @@ mux_emit (unsigned ch, const char* s)
     }
 }
 
+static bool sh_out_write (const char* s); /* app_files.hpp: ls > f, cat f | app */
+
 static void
 shprintf (const char* fmt, ...)
 {
@@ -296,7 +298,8 @@ shprintf (const char* fmt, ...)
   va_start (ap, fmt);
   std::vsnprintf (buf, sizeof (buf), fmt, ap);
   va_end (ap);
-  mux_emit (0u, buf);
+  if (!sh_out_write (buf))
+    mux_emit (0u, buf);
 }
 
 /* -------------------------------------------------------------------------
@@ -318,6 +321,15 @@ TLB_VRAM_BSS static uint32_t g_kbuf_vram[4u << 20];
 
 static fat32_vol_t g_fs;
 static mutex       s_fs_mtx{ "fs" };
+/* Holds s_fs_mtx: every fat32_* call is made with it (they share a cached
+ * FAT sector). */
+struct fs_lock
+{
+  fs_lock () { s_fs_mtx.lock (); }
+  ~fs_lock () { s_fs_mtx.unlock (); }
+  fs_lock (const fs_lock&)            = delete;
+  fs_lock& operator= (const fs_lock&) = delete;
+};
 static int         s_pass = 0;
 static int         s_fail = 0;
 static int         s_skip = 0;
@@ -404,6 +416,8 @@ constexpr unsigned kHeapGrowRegions   = 7u;
 constexpr uint32_t kHeapGrowMin       = 8u * 1024u;
 constexpr unsigned kRxRingSize        = 64u;
 
+constexpr unsigned kProcFds = 8u; /* descriptors of a process */
+
 struct proc_slot_t
 {
   /* Its block of the SRAM pool (step 2): what the loader places (globals;
@@ -451,6 +465,18 @@ struct proc_slot_t
   volatile bool  done;
   uint32_t       t_run0, t_run1; /* sysclock ticks (ms): launched, done (bench) */
   volatile bool  stop_req;
+  /* It must end by force (app_end.hpp): the signal (0: no), why and where,
+   * the threads (bits) already on their way out. */
+  volatile uint8_t  sig;
+  volatile uint16_t ending;
+  uint8_t        end_tries;
+  bool           sig_has_va;
+  const char*    sig_what;
+  uint32_t       sig_pc, sig_va;
+  /* app_files.hpp: its descriptors (0: free; 0-2: the terminal), and its
+   * threads (bits) that wait for an event. */
+  uint32_t          fds[kProcFds];
+  volatile uint32_t io_waits;
   volatile int   exit_code;
   volatile bool  active;
   /* Per-process interactive keyboard input ring buffer (routed by tty_ch). */
@@ -551,6 +577,16 @@ proc_at (unsigned i)
 {
   return (i < kMaxProcSlots && s_procs[i] != nullptr) ? s_procs[i] : &s_proc_dead;
 }
+/* app_files.hpp */
+static void    io_wait (uint32_t ms);
+static void    io_wake (void);
+static bool    user_str (proc_slot_t* p, const char* s);
+static bool    user_buf (proc_slot_t* p, const volatile void* b, uint32_t len, bool write);
+static void    app_puts (proc_slot_t* p, const char* s);
+static int     app_getc_nb (proc_slot_t* p);
+static int32_t app_call (proc_slot_t* p, uint32_t op, uint32_t a, uint32_t b, uint32_t c);
+static int32_t sys_call (uint32_t op, uint32_t a, uint32_t b, uint32_t c);
+static void    fd_launch (proc_slot_t* p);
 static proc_slot_t* proc_desc_acquire (unsigned slot);
 static void         proc_desc_release (unsigned slot);
 static void memstat_fill (void* lo, uint32_t len);  /* memstat, below */
@@ -562,6 +598,8 @@ static thread*          g_shell_thread      = nullptr;
 static thread*          g_guest_proxy_thread   = nullptr;
 static uint8_t          s_guest_proxy_stack[4096] __attribute__ ((aligned (8)));
 static volatile bool    g_core1_is_guest    = false;
+/* What kill waits for an app that was asked to stop, then it uses force. */
+constexpr unsigned      kKillPatienceMs     = 10000u;
 
 /* No thread is ever pinned (µOS++ SMP style: every thread keeps AFF=0+1).
  * While Core 1 runs another ISA it is taken out of scheduling with
@@ -860,6 +898,7 @@ app_fatal (const char* what)
           p->worker_rc = -1;
           cpu_mb ();
           p->worker_done = true;
+          io_wake ();
         }
       else if (cur == p->th[0])
         {
@@ -868,6 +907,7 @@ app_fatal (const char* what)
           p->t_run1    = static_cast<uint32_t> (sysclock.now ());
           cpu_mb ();
           p->done = true;
+          io_wake ();
         }
       else
         {
@@ -919,12 +959,14 @@ app_unix_exit (int code)
           p->t_run1    = static_cast<uint32_t> (sysclock.now ());
           cpu_mb ();
           p->done = true;
+          io_wake ();
         }
       else if (cur == p->th[1])
         {
           p->worker_rc = code;
           cpu_mb ();
           p->worker_done = true;
+          io_wake ();
         }
       else
         {
@@ -6590,12 +6632,6 @@ proc_ensure_tty_for (proc_slot_t* p)
   return ch;
 }
 
-static unsigned
-current_proc_channel (void)
-{
-  return proc_ensure_tty_for (current_proc ());
-}
-
 static void
 proc_release_tty (proc_slot_t* p, int exit_code, bool killed = false)
 {
@@ -6653,6 +6689,7 @@ rx_push_byte_l (unsigned ch, uint8_t b)
             {
               proc_at (i)->rx_buf[proc_at (i)->rx_head] = b;
               proc_at (i)->rx_head                    = next;
+              io_wake ();
             }
           return;
         }
@@ -6792,25 +6829,31 @@ proc_inject_rx_str (const char* app_name, const char* s)
 static void
 sys_puts (const char* s)
 {
-  mux_emit (current_proc_channel (), s ? s : "");
+  proc_slot_t* p = current_proc ();
+  if (s != nullptr && user_str (p, s))
+    app_puts (p, s);
 }
 
 static void
 sys_put_hex (const char* p, uint32_t v)
 {
   char buf[128];
+  if (p != nullptr && !user_str (current_proc (), p))
+    return;
   std::snprintf (buf, sizeof (buf), "%s0x%08lx\n", p ? p : "",
                  static_cast<unsigned long> (v));
-  mux_emit (current_proc_channel (), buf);
+  app_puts (current_proc (), buf);
 }
 
 static void
 sys_put_dec (const char* p, uint32_t v)
 {
   char buf[128];
+  if (p != nullptr && !user_str (current_proc (), p))
+    return;
   std::snprintf (buf, sizeof (buf), "%s%lu\n", p ? p : "",
                  static_cast<unsigned long> (v));
-  mux_emit (current_proc_channel (), buf);
+  app_puts (current_proc (), buf);
 }
 
 static void*
@@ -6881,6 +6924,9 @@ sys_cycles (void)
 static int
 sys_write_file (const char* name, const void* data, uint32_t len)
 {
+  proc_slot_t* p = current_proc ();
+  if (!user_str (p, name) || !user_buf (p, data, len, false))
+    return -U_EFAULT;
   s_fs_mtx.lock ();
   int r = fat32_write_file (&g_fs, name, data, len);
   s_fs_mtx.unlock ();
@@ -6890,6 +6936,10 @@ sys_write_file (const char* name, const void* data, uint32_t len)
 static int
 sys_read_file (const char* name, void* dst, uint32_t max_len, uint32_t* out_len)
 {
+  proc_slot_t* p = current_proc ();
+  if (!user_str (p, name) || !user_buf (p, dst, max_len, true)
+      || (out_len != nullptr && !user_buf (p, out_len, 4u, true)))
+    return -U_EFAULT;
   s_fs_mtx.lock ();
   int r = fat32_read_file (&g_fs, name, dst, max_len, out_len);
   s_fs_mtx.unlock ();
@@ -6905,11 +6955,14 @@ sys_yield (void)
   this_thread::yield ();
 }
 
+static void app_end_stay (proc_slot_t* p); /* app_end.hpp */
+
 static void
 sys_sleep_ms (uint32_t ms)
 {
   CODE_SAFE_POINT ();
   sysclock.sleep_for (ms);
+  app_end_stay (current_proc ());
 }
 
 static int
@@ -6923,19 +6976,19 @@ sys_should_stop (void)
 static void*
 sys_shm_open (const char* name, size_t bytes, uint32_t flags)
 {
-  return tlb_shm_open (name, bytes, flags);
+  return user_str (current_proc (), name) ? tlb_shm_open (name, bytes, flags) : nullptr;
 }
 
 static int
 sys_shm_close (const char* name)
 {
-  return tlb_shm_close (name);
+  return user_str (current_proc (), name) ? tlb_shm_close (name) : -1;
 }
 
 static int
 sys_shm_unlink (const char* name)
 {
-  return tlb_shm_unlink (name);
+  return user_str (current_proc (), name) ? tlb_shm_unlink (name) : -1;
 }
 
 static int
@@ -6959,7 +7012,8 @@ proc_rx_pop_for (proc_slot_t* p)
 static int
 sys_getc_nonblock (void)
 {
-  return proc_rx_pop_for (current_proc ());
+  const int c = app_getc_nb (current_proc ());
+  return c >= 0 ? c : -1;
 }
 
 static int
@@ -6968,13 +7022,16 @@ sys_getc (void)
   proc_slot_t* p = current_proc ();
   if (!p)
     return -1;
-  (void)current_proc_channel (); /* ensure dynamic PTY is open for input! */
   while (!p->stop_req)
     {
-      int c = sys_getc_nonblock ();
+      const int c = app_getc_nb (p); /* opens its terminal if it needs one */
       if (c >= 0)
         return c;
-      sysclock.sleep_for (5);
+      if (c == -2) /* the end of the file or pipe it reads */
+        break;
+      /* A key wakes it (rx_push_byte_l); 5 ms: while nobody else reads the
+       * UART (the shell in "wait"). */
+      io_wait (p->fds[0] == 0u ? 5u : 50u);
     }
   return -1;
 }
@@ -6988,6 +7045,18 @@ sys_atomic_add (volatile uint32_t* addr, uint32_t delta)
       uint32_t old_v = 0u;
       (void)tlb_space_amo (tlb_current_space (), va, 0x00u, delta, &old_v);
       return old_v;
+    }
+  if (!ROOT_RV || va - 0x20000000u >= 0x82000u)
+    {
+      /* Exclusive access (ldrex/strex, amo) does not work in PSRAM, where an
+       * app's globals may be, and in SRAM not between two Cortex-M33 (their
+       * ACTLR.EXTEXCLALL is 0; with 1, strex to PSRAM would never succeed).
+       * libtlb_smmu's lock, which the guests take too. */
+      const uint32_t s   = tlb_port_lock ();
+      const uint32_t old = *addr;
+      *addr              = old + delta;
+      tlb_port_unlock (s);
+      return old;
     }
   return __atomic_fetch_add (addr, delta, __ATOMIC_SEQ_CST);
 }
@@ -7050,7 +7119,7 @@ extern const unix_api_t g_unix_api = {
   sys_thread_join,   sys_sleep_ms,   sys_should_stop, sys_shm_open,
   sys_shm_close,     sys_shm_unlink, sys_getc,       sys_getc_nonblock,
   sys_atomic_add,     sys_vread,      sys_vwrite,
-  sys_flash_map,      sys_flash_mmap, sys_flash_mmap_rw
+  sys_flash_map,      sys_flash_mmap, sys_flash_mmap_rw, sys_call
 };
 
 /* -------------------------------------------------------------------------
@@ -7072,6 +7141,7 @@ worker_trampoline (void* arg)
   p->worker_rc                     = rc;
   cpu_mb ();
   p->worker_done = true;
+  io_wake ();
   return nullptr;
 }
 
@@ -7124,9 +7194,12 @@ sys_thread_join (int tid)
   if (!p || tid != 1 || !p->worker_active)
     return -1;
 
+  /* Not thread::join (): that waits for the idle thread to clean up, and with
+   * a guest on Core 1 the proxy leaves Core 0 no idle time. */
   while (!p->worker_done)
-    sysclock.sleep_for (1);
-  sysclock.sleep_for (2);
+    io_wait (20u);
+  sysclock.sleep_for (2); /* it leaves its stack */
+  app_end_stay (p);
 
   int rc = p->worker_rc;
   tlb_uos_unbind_thread (p->th[1]);
@@ -7179,6 +7252,7 @@ proc_trampoline (void* arg)
   p->t_run1                        = static_cast<uint32_t> (sysclock.now ());
   cpu_mb ();
   p->done = true;
+  io_wake ();
   return nullptr;
 }
 
@@ -7448,6 +7522,26 @@ proc_for_guest_task (unsigned task)
 }
 
 /* Core 0 RPC proxy thread servicing the Core 1 guest's syscalls & VRAM traps. */
+/* A guest's request with pointers in it is served by the proxy thread in the
+ * guest's address space: its pointers may be into the window. */
+struct guest_space_t
+{
+  const bool on;
+  guest_space_t (proc_slot_t* p, uint32_t op)
+      : on (op == RV_RPC_CALL || op == RV_RPC_READ_FILE || op == RV_RPC_WRITE_FILE
+            || op == RV_RPC_SHM_OPEN || op == RV_RPC_SHM_CLOSE || op == RV_RPC_SHM_UNLINK
+            || op == RV_RPC_FLASH_MAP || op == RV_RPC_FLASH_MMAP)
+  {
+    if (on)
+      (void)tlb_uos_bind_thread (&this_thread::thread (), &p->space);
+  }
+  ~guest_space_t ()
+  {
+    if (on)
+      tlb_uos_unbind_thread (&this_thread::thread ());
+  }
+};
+
 static void*
 guest_proxy_func (void*)
 {
@@ -7470,9 +7564,20 @@ guest_proxy_func (void*)
               && b->tasks[gp->guest_task].state == RV_TASK_DONE)
             {
               gp->exit_code = b->tasks[gp->guest_task].exit_code;
+              /* kill -9 and its own exit at the same time: it was killed */
+              if (b->tasks[gp->guest_task].stop_req == 2u && gp->exit_code != -99)
+                gp->exit_code = -9;
               gp->t_run1    = static_cast<uint32_t> (sysclock.now ());
+              if (gp->exit_code == -99) /* a fault: what the supervisor noted */
+                {
+                  gp->sig_pc     = b->bad_mepc;
+                  gp->sig_va     = b->bad_va;
+                  gp->sig_has_va = b->bad_va != 0u;
+                  gp->sig_what   = "a guest's invalid access or instruction";
+                }
               cpu_mb ();
               gp->done = true;
+              io_wake ();
             }
         }
 
@@ -7491,40 +7596,9 @@ guest_proxy_func (void*)
 
           if (p)
             {
+              guest_space_t in_its_space (p, b->rpc_op);
               switch (b->rpc_op)
                 {
-                case RV_RPC_PUTS:
-                  {
-                    const char* s = reinterpret_cast<const char*> (
-                        static_cast<uintptr_t> (b->rpc_a0));
-                    mux_emit (proc_ensure_tty_for (p), s ? s : "");
-                    ret = 0;
-                    break;
-                  }
-                case RV_RPC_PUT_HEX:
-                  {
-                    const char* pfx = reinterpret_cast<const char*> (
-                        static_cast<uintptr_t> (b->rpc_a0));
-                    char buf[128];
-                    std::snprintf (buf, sizeof (buf), "%s0x%08lx\n",
-                                   pfx ? pfx : "",
-                                   static_cast<unsigned long> (b->rpc_a1));
-                    mux_emit (proc_ensure_tty_for (p), buf);
-                    ret = 0;
-                    break;
-                  }
-                case RV_RPC_PUT_DEC:
-                  {
-                    const char* pfx = reinterpret_cast<const char*> (
-                        static_cast<uintptr_t> (b->rpc_a0));
-                    char buf[128];
-                    std::snprintf (buf, sizeof (buf), "%s%lu\n",
-                                   pfx ? pfx : "",
-                                   static_cast<unsigned long> (b->rpc_a1));
-                    mux_emit (proc_ensure_tty_for (p), buf);
-                    ret = 0;
-                    break;
-                  }
                 case RV_RPC_MMAP:
                   {
                     void* r = tlb_mmap_in (
@@ -7629,9 +7703,9 @@ guest_proxy_func (void*)
                         static_cast<uintptr_t> (b->rpc_a0));
                     const void* dt = reinterpret_cast<const void*> (
                         static_cast<uintptr_t> (b->rpc_a1));
-                    s_fs_mtx.lock ();
-                    ret = fat32_write_file (&g_fs, nm, dt, b->rpc_a2);
-                    s_fs_mtx.unlock ();
+                    ret = -U_EFAULT;
+                    if (user_str (p, nm) && user_buf (p, dt, b->rpc_a2, false))
+                      ret = (fs_lock{}, fat32_write_file (&g_fs, nm, dt, b->rpc_a2));
                     break;
                   }
                 case RV_RPC_READ_FILE:
@@ -7641,9 +7715,9 @@ guest_proxy_func (void*)
                     void* dst = reinterpret_cast<void*> (
                         static_cast<uintptr_t> (b->rpc_a1));
                     uint32_t got = 0u;
-                    s_fs_mtx.lock ();
-                    ret = fat32_read_file (&g_fs, nm, dst, b->rpc_a2, &got);
-                    s_fs_mtx.unlock ();
+                    ret = -U_EFAULT;
+                    if (user_str (p, nm) && user_buf (p, dst, b->rpc_a2, true))
+                      ret = (fs_lock{}, fat32_read_file (&g_fs, nm, dst, b->rpc_a2, &got));
                     out = got;
                     break;
                   }
@@ -7666,7 +7740,10 @@ guest_proxy_func (void*)
                       static_cast<uintptr_t> (b->rpc_a0)));
                   break;
                 case RV_RPC_GETC_NONBLOCK:
-                  ret = proc_rx_pop_for (p);
+                  ret = app_getc_nb (p); /* -1: none yet, -2: the end */
+                  break;
+                case RV_RPC_CALL:
+                  ret = app_call (p, b->rpc_a0, b->rpc_a1, b->rpc_a2, b->rpc_a3);
                   break;
                 case RV_RPC_VMEM_READ:
                   {
@@ -7997,6 +8074,12 @@ proc_launch (unsigned slot, const char* filename, int nargs, char* const* args,
   p->t_run0        = static_cast<uint32_t> (sysclock.now ());
   p->t_run1        = p->t_run0;
   p->stop_req      = false;
+  p->sig           = 0u;
+  p->sig_what      = nullptr;
+  p->ending        = 0u;
+  p->end_tries     = 0u;
+  p->io_waits      = 0u;
+  fd_launch (p);
   p->exit_code     = -999;
   p->heap_used     = 0u;
   p->heap_peak     = 0u;
@@ -8438,12 +8521,17 @@ memstat_print (void)
 }
 
 /* Reap a single finished process slot (caller ensures p->done == true). */
+#include "app_end.hpp" /* faults and kill -9 */
+static void proc_reap_finished (void);
+#include "app_files.hpp" /* files, pipes, redirection, waiting for events */
+
 static int
 proc_reap_slot (unsigned slot, uint8_t* out_cpu_mask = nullptr,
                 bool killed = false)
 {
   proc_slot_t* p = proc_at (slot);
   memstat_note (p, killed);
+  app_end_report (p);
   /* Stack-overflow runtime guard: µOS++ fills a thread's stack with
    * kStackMagic at start; if the bottom word is clobbered the app ran
    * past its stack. memstat already records usage post-hoc; this flags
@@ -8463,6 +8551,7 @@ proc_reap_slot (unsigned slot, uint8_t* out_cpu_mask = nullptr,
       if (out_cpu_mask)
         *out_cpu_mask = 2u; /* Core 1 (the guest ISA) */
       int rc = p->exit_code;
+      fd_close_all (p);
       proc_release_tty (p, rc, killed);
       tlb_space_destroy (&p->space);
       elf_release (p); /* an .ELF guest: its unwind tables, if any */
@@ -8482,11 +8571,20 @@ proc_reap_slot (unsigned slot, uint8_t* out_cpu_mask = nullptr,
       return rc;
     }
 
+  const bool was_done = p->done; /* its exit code is final */
+  const int  done_rc  = p->exit_code;
   if (p->worker_active && p->th[1])
     {
-      while (!p->worker_done)
+      for (unsigned ms = 0u; !p->worker_done; ms += 2u)
         {
           tlb_uos_flush_core1_fault ();
+          if (p->sig != 0u)
+            app_end_push (p);
+          else if (killed && ms >= kKillPatienceMs)
+            {
+              scheduler::kernel_critical_section scs;
+              app_end_mark (p, kSigKill, "killed", 0u, false, 0u);
+            }
           sysclock.sleep_for (2);
         }
       sysclock.sleep_for (4);
@@ -8495,19 +8593,31 @@ proc_reap_slot (unsigned slot, uint8_t* out_cpu_mask = nullptr,
       p->th[1]         = nullptr;
       p->worker_active = false;
     }
+#if ELF_NATIVE_RT
+  if (p->sig != 0u)
+    uos_proc_end (p); /* its µOS++ threads and timers */
+#endif
+  if (p->sig != 0u)
+    app_end_first (p);
   sysclock.sleep_for (4);
   tlb_uos_flush_core1_fault ();
+  fd_close_all (p);
 
   if (out_cpu_mask)
     *out_cpu_mask = static_cast<uint8_t> ((p->seen_cpu[0] ? 1u : 0u)
                                           | (p->seen_cpu[1] ? 2u : 0u));
 
-  int rc = p->exit_code;
+  int rc = was_done ? done_rc : p->exit_code;
   proc_release_tty (p, rc, killed);
   tlb_uos_unbind_thread (p->th[0]);
   tlb_space_destroy (&p->space);
   delete p->th[0];
   p->th[0]  = nullptr;
+  if (p->sig != 0u)
+    {
+      scheduler::kernel_critical_section scs;
+      g_ending = g_ending - 1u;
+    }
   elf_release (p);
   p->active = false;
   proc_desc_release (slot);
@@ -8623,9 +8733,16 @@ static int
 cmd_kill (int argc, char* argv[])
 {
   proc_reap_finished ();
+  bool force = false;
+  if (argc >= 2 && (std::strcmp (argv[1], "-9") == 0 || std::strcmp (argv[1], "-KILL") == 0))
+    {
+      force = true;
+      argc--;
+      argv++;
+    }
   if (argc < 2)
     {
-      shprintf ("  usage: kill <pid|name|all> [pid2|name2 ...]\n");
+      shprintf ("  usage: kill [-9] <pid|name|all> [pid2|name2 ...]\n");
       return -1;
     }
 
@@ -8683,26 +8800,39 @@ cmd_kill (int argc, char* argv[])
       }
   cpu_mb ();
 
-  for (unsigned waited = 0u;; waited += 5u)
+  const uint32_t t0     = static_cast<uint32_t> (sysclock.now ());
+  bool           warned = false;
+  for (;;)
     {
+      const uint32_t waited = static_cast<uint32_t> (sysclock.now ()) - t0;
       bool all_done = true;
       for (unsigned i = 0u; i < kMaxProcSlots; ++i)
         if (target[i] && proc_at (i)->active && !proc_at (i)->done)
           all_done = false;
       if (all_done)
         break;
-      if (waited == 3000u)
+      if (waited >= kKillPatienceMs && !force)
         {
           for (unsigned i = 0u; i < kMaxProcSlots; ++i)
             if (target[i] && proc_at (i)->active && !proc_at (i)->done)
-              shprintf ("  kill: still waiting for [pid=%lu] %s%s\n",
+              shprintf ("  kill: [pid=%lu] %s%s did not stop when asked: ended by force\n",
                         static_cast<unsigned long> (proc_at (i)->pid), proc_at (i)->name,
                         proc_at (i)->is_guest ? " (guest)" : "");
+          force = true;
+        }
+      if (waited >= 10000u && !warned)
+        {
+          warned = true;
+          shprintf ("  kill: still waiting (it holds an OS lock?)\n");
           if (g_core1_is_guest)
             guest_bridge_dump ("kill");
         }
+      if (force)
+        for (unsigned i = 0u; i < kMaxProcSlots; ++i)
+          if (target[i] && proc_at (i)->active && !proc_at (i)->done)
+            app_end_force (proc_at (i));
       tlb_uos_flush_core1_fault ();
-      sysclock.sleep_for (5);
+      io_wait (5u);
     }
 
   bool all_ok = true;
@@ -8769,7 +8899,7 @@ cmd_wait (void)
               }
           cpu_mb ();
         }
-      sysclock.sleep_for (5);
+      io_wait (5u);
     }
   return all_ok ? 0 : -1;
 }
@@ -8864,7 +8994,7 @@ cmd_rm (const char* arg)
 {
   if (!std::strpbrk (arg, "*?"))
     {
-      int r = fat32_remove_file (&g_fs, arg);
+      int r = (fs_lock{}, fat32_remove_file (&g_fs, arg));
       if (r == 0)
         shprintf ("  removed /%s\n", arg);
       else
@@ -8878,11 +9008,11 @@ cmd_rm (const char* arg)
       m.pat  = arg;
       m.n    = 0u;
       m.more = false;
-      if (fat32_list_root (&g_fs, rm_match_cb, &m) < 0)
+      if ((fs_lock{}, fat32_list_root (&g_fs, rm_match_cb, &m)) < 0)
         break;
       unsigned gone = 0u;
       for (unsigned i = 0u; i < m.n; ++i)
-        if (fat32_remove_file (&g_fs, m.names[i]) == 0)
+        if ((fs_lock{}, fat32_remove_file (&g_fs, m.names[i])) == 0)
           {
             shprintf ("  removed /%s\n", m.names[i]);
             removed++;
@@ -8901,6 +9031,10 @@ cmd_rm (const char* arg)
             failed ? ", some failed" : (removed ? "" : " (no match)"));
   return removed ? 0 : -1;
 }
+
+/* Free frames the self-test itself had written to (guard over on the RISC-V
+ * root, selftest_sys.hpp). */
+static uint32_t s_poison_known = 0u;
 
 /* The frame checks (docs/dynamic_design.md 5.1, diagnosis): frames whose
  * page does not point back, evictions refused for that, free frames found
@@ -8929,7 +9063,7 @@ frames_check_report (Pr pr)
         pr ("               last: frame %lu (+%lu), how it was freed unknown (why %lu)\n",
             f, o, static_cast<unsigned long> (st.poison_why));
     }
-  return bad == 0u && st.stale_frames == 0u && st.poison_bad == 0u;
+  return bad == 0u && st.stale_frames == 0u && st.poison_bad == s_poison_known;
 }
 
 static void
@@ -9165,6 +9299,52 @@ cmd_ps (void)
                   static_cast<unsigned> (proc_at (i)->space.asid),
                   proc_at (i)->done ? "ZOMBIE" : "RUN", proc_at (i)->name);
       }
+}
+
+/* maps PID: the memory of a process: its blocks in SRAM and PSRAM, its
+ * mappings in the window, how much of each is in an SRAM frame or the swap. */
+static int
+cmd_maps (const char* who)
+{
+  proc_reap_finished ();
+  proc_slot_t* p = nullptr;
+  for (unsigned i = 0u; i < kMaxProcSlots; ++i)
+    if (proc_at (i)->active
+        && (is_all_digits (who) ? proc_at (i)->pid == std::strtoul (who, nullptr, 10)
+                                : proc_name_matches (proc_at (i)->name, who)))
+      p = proc_at (i);
+  if (p == nullptr)
+    {
+      shprintf ("  maps: no process '%s'\n", who);
+      return -1;
+    }
+  auto line = [] (const char* what, uint32_t at, uint32_t len) {
+    if (len != 0u && at != 0u)
+      shprintf ("  %08lx-%08lx  %6lu KB  %s\n", static_cast<unsigned long> (at),
+                static_cast<unsigned long> (at + len),
+                static_cast<unsigned long> ((len + 1023u) >> 10), what);
+  };
+  shprintf ("  %s (pid %lu, asid %u)\n", p->name, static_cast<unsigned long> (p->pid),
+            static_cast<unsigned> (p->space.asid));
+  line ("code", p->code_base, p->code_len);
+  line ("globals", addr_of (p->globals_blk), p->globals_len);
+  line ("heap", addr_of (p->heap_lo), static_cast<uint32_t> (p->heap_hi - p->heap_lo));
+  for (unsigned i = 0u; i < p->nxheap && i < kHeapGrowRegions; ++i)
+    line ("heap (grown)", addr_of (p->xheap[i].lo),
+          static_cast<uint32_t> (p->xheap[i].hi - p->xheap[i].lo));
+  line ("stack", addr_of (p->stack_lo), p->stack_sz);
+  line ("stack of its second thread", addr_of (p->tstack), p->tstack ? p->tstack_sz : 0u);
+  tlb_map_info_t m;
+  for (uint32_t i = 0u; tlb_map_info (&p->space, i, &m); ++i)
+    shprintf ("  %08lx-%08lx  %6lu KB  %c%c %s  in frames %lu KB, in swap %lu KB\n",
+              static_cast<unsigned long> (m.start), static_cast<unsigned long> (m.end),
+              static_cast<unsigned long> ((m.end - m.start) >> 10),
+              (m.prot & TLB_PROT_READ) ? 'r' : '-', (m.prot & TLB_PROT_WRITE) ? 'w' : '-',
+              m.src_kind == TLB_SRC_ANON ? "anonymous"
+              : m.src_kind == TLB_SRC_DIRECT ? "of flash or RAM" : "of a device",
+              static_cast<unsigned long> (m.resident * 4u),
+              static_cast<unsigned long> (m.swapped * 4u));
+  return 0;
 }
 
 static void
@@ -9411,7 +9591,7 @@ cmd_rx (const char* fname, uint32_t expected_size)
                        static_cast<unsigned long> (full_crc));
               return -3;
             }
-          int wr = fat32_write_file (&g_fs, fname, xbuf, got);
+          int wr = (fs_lock{}, fat32_write_file (&g_fs, fname, xbuf, got));
           if (wr != 0)
             {
               aprintf ("RX_ERR fat32 write failed (%d)\n", wr);
@@ -9438,8 +9618,7 @@ cmd_tx (const char* fname)
       aprintf ("TX_ERR no free SRAM in the pool for the transfer\n");
       return -1;
     }
-  if (fat32_read_file (&g_fs, fname, xbuf, xfer_sz, &flen)
-      != 0)
+  if ((fs_lock{}, fat32_read_file (&g_fs, fname, xbuf, xfer_sz, &flen)) != 0)
     {
       aprintf ("TX_ERR cannot open '%s'\n", fname);
       return -1;
@@ -9648,7 +9827,6 @@ flash_put (const char* file, const char* name)
   return 0;
 }
 
-static int run_shell_cmd (const char* line, bool echo_prompt = true);
 
 /* Run an app to its end; its exit code (-999: it did not start). */
 static int
@@ -10549,12 +10727,49 @@ sys_flash_mmap_rw (const char* name, uint32_t* size)
   return flash_mmap_for (current_proc (), name, size, true);
 }
 
+/* cat FILE: all of it, to the terminal or to where the output goes. */
 static int
-run_shell_cmd (const char* line, bool echo_prompt)
+cmd_cat (const char* name)
 {
-  if (echo_prompt)
-    shprintf (SHELL_PROMPT "%s\n", line);
+  char last = '\n';
+  auto cb   = [] (const uint8_t* d, uint32_t n, void* ctx) {
+    char t[65];
+    for (uint32_t i = 0u; i < n;)
+      {
+        uint32_t k = 0u;
+        while (k < 64u && i < n)
+          t[k++] = static_cast<char> (d[i++]);
+        t[k] = '\0';
+        shprintf ("%s", t);
+      }
+    *static_cast<char*> (ctx) = static_cast<char> (d[n - 1u]);
+    return 0;
+  };
+  /* In pieces, so that a reader of the pipe can use the card meanwhile. */
+  uint32_t  d = 0u;
+  const int r = file_open (name, U_O_RDONLY, &d);
+  if (r != 0)
+    {
+      shprintf ("  cat: cannot open '%s'%s\n", name, r == -U_EBUSY ? ": it is being written" : "");
+      return -1;
+    }
+  uint8_t b[128];
+  int32_t n;
+  while ((n = (fd_lock{}, fd_read_l (d, b, sizeof b))) > 0)
+    (void)cb (b, static_cast<uint32_t> (n), &last);
+  {
+    fd_lock l;
+    (void)fd_unref_l (d);
+  }
+  if (last != '\n' && s_sh_out == 0u)
+    shprintf ("\n");
+  return n < 0 ? -1 : 0;
+}
 
+/* One command; run_shell_cmd (app_files.hpp) has taken out > < and |. */
+static int
+run_simple_cmd (const char* line)
+{
   char buf[320]; /* spawn with process-slot names */
   std::snprintf (buf, sizeof (buf), "%s", line);
 
@@ -10585,10 +10800,12 @@ run_shell_cmd (const char* line, bool echo_prompt)
       shprintf ("    tx <f>\n");
       shprintf ("    free\n");
       shprintf ("    ps\n");
+      shprintf ("    maps <pid|name>\n");
       shprintf ("    shm [rm <n>|clear]\n");
       shprintf ("    exec [-l lib]... <bin> [args]\n");
+      shprintf ("    <cmd> > <f>, >> <f>, < <f>, <cmd> | <bin> [args]\n");
       shprintf ("    spawn <b1> [b2..]\n");
-      shprintf ("    kill <pid|name|all> [...]\n");
+      shprintf ("    kill [-9] <pid|name|all> [...]\n");
       shprintf ("    wait\n");
       shprintf ("    mux [on|off]\n");
       shprintf ("    vtest\n");
@@ -10636,7 +10853,7 @@ run_shell_cmd (const char* line, bool echo_prompt)
   if (std::strcmp (argv[0], "echo") == 0)
     {
       const char* text = (argc >= 2) ? std::strstr (line, argv[1]) : "";
-      shprintf ("  %s\n", text ? text : "");
+      shprintf (s_sh_out != 0u ? "%s\n" : "  %s\n", text ? text : ""); /* to a file: as it is */
       return 0;
     }
   if (std::strcmp (argv[0], "uname") == 0)
@@ -10665,33 +10882,22 @@ run_shell_cmd (const char* line, bool echo_prompt)
   if (std::strcmp (argv[0], "ls") == 0)
     {
       unsigned lines = 0u;
-      int      n     = fat32_list_root (&g_fs, ls_cb, &lines);
+      int      n     = (fs_lock{}, fat32_list_root (&g_fs, ls_cb, &lines));
       shprintf ("  (%d entries on %lu MiB FAT32 Partition 1)\n", n,
                 static_cast<unsigned long> (g_fs.part_sectors / 2048u));
       return (n >= 0) ? 0 : -1;
     }
   if (std::strcmp (argv[0], "cat") == 0 && argc >= 2)
     {
-      char     tmp[256];
-      uint32_t got = 0u;
-      if (fat32_read_file (&g_fs, argv[1], tmp, sizeof (tmp) - 1u, &got) != 0)
-        {
-          shprintf ("  cat: cannot open '%s'\n", argv[1]);
-          return -1;
-        }
-      tmp[got] = '\0';
-      shprintf ("  %s", tmp);
-      if (got == 0u || tmp[got - 1u] != '\n')
-        shprintf ("\n");
-      return 0;
+      return cmd_cat (argv[1]);
     }
   if (std::strcmp (argv[0], "write") == 0 && argc >= 3)
     {
       const char* text = std::strstr (line, argv[2]);
       if (!text)
         text = argv[2];
-      int r = fat32_write_file (&g_fs, argv[1], text,
-                                static_cast<uint32_t> (std::strlen (text)));
+      int r = (fs_lock{}, fat32_write_file (&g_fs, argv[1], text,
+                                            static_cast<uint32_t> (std::strlen (text))));
       if (r == 0)
         shprintf ("  wrote %u bytes to /%s\n",
                   static_cast<unsigned> (std::strlen (text)), argv[1]);
@@ -10715,6 +10921,8 @@ run_shell_cmd (const char* line, bool echo_prompt)
       cmd_ps ();
       return 0;
     }
+  if (std::strcmp (argv[0], "maps") == 0 && argc >= 2)
+    return cmd_maps (argv[1]);
   if (std::strcmp (argv[0], "kill") == 0)
     {
       return cmd_kill (argc, argv);
@@ -11228,6 +11436,8 @@ interactive_uart_loop (void)
         }
     }
 }
+
+#include "selftest_sys.hpp" /* faults, kill -9, files, pipes */
 #endif
 
 /* -------------------------------------------------------------------------
@@ -11739,6 +11949,9 @@ os_main (int argc, char* argv[])
    * the card that define them (and what those import), and links them.
    * Only the app file is needed here: a missing library is the exec's
    * failure ("symbol not found"). The app returns its failed checks. */
+  /* Faults, kill -9, files, pipes, redirection (selftest_sys.hpp). */
+  sys_selftest ();
+
   auto lib_test = [&] (const char* app) {
     char what[64];
     std::snprintf (what, sizeof what, "libraries %s", app);

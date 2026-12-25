@@ -124,6 +124,7 @@ def main():
         ("mat_rv", 0, ("PASS",)),
         ("smp_mat_cpp", 0, ("[SMP-MAT] done:", "PASS", "0 check(s) failed")),
         ("uosapi", 0, ("failed checks = 0",)),
+        ("files", 0, (" 0 failed",)),
     ]
     for name, rc, markers in finite:
         record(run(bin_dir, run_dir, name, expect_rc=rc, markers=markers,

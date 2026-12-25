@@ -41,6 +41,58 @@ mprotect (void* addr, size_t len, int prot)
   return SYS->mprotect (addr, len, (uint32_t)prot);
 }
 
+/* A result of call (): below 0 it is minus an errno. */
+static int
+ret (int32_t r)
+{
+  if (r >= 0)
+    return r;
+  errno = -r;
+  return -1;
+}
+#define P(x) ((uint32_t)(uintptr_t)(x))
+
+int
+madvise (void* addr, size_t len, int advice)
+{
+  return ret (SYS->call (U_CALL_MADVISE, P (addr), len,
+                         advice == MADV_DONTNEED ? U_MADV_DONTNEED : (uint32_t)advice));
+}
+int
+open (const char* name, int flags, ...)
+{
+  uint32_t f = (uint32_t)flags & 3u;
+  f |= (flags & O_CREAT) ? U_O_CREAT : 0u;
+  f |= (flags & O_TRUNC) ? U_O_TRUNC : 0u;
+  f |= (flags & O_APPEND) ? U_O_APPEND : 0u;
+  f |= (flags & O_EXCL) ? U_O_EXCL : 0u;
+  return ret (SYS->call (U_CALL_OPEN, P (name), f, 0u));
+}
+int close (int fd) { return ret (SYS->call (U_CALL_CLOSE, (uint32_t)fd, 0u, 0u)); }
+int
+read (int fd, void* buf, size_t n)
+{
+  return ret (SYS->call (U_CALL_READ, (uint32_t)fd, P (buf), n));
+}
+int
+write (int fd, const void* buf, size_t n)
+{
+  return ret (SYS->call (U_CALL_WRITE, (uint32_t)fd, P (buf), n));
+}
+long
+lseek (int fd, long off, int whence)
+{
+  return ret (SYS->call (U_CALL_LSEEK, (uint32_t)fd, (uint32_t)off, (uint32_t)whence));
+}
+int pipe (int fd[2]) { return ret (SYS->call (U_CALL_PIPE, P (fd), 0u, 0u)); }
+int unlink (const char* name) { return ret (SYS->call (U_CALL_UNLINK, P (name), 0u, 0u)); }
+long sys_fsize (int fd) { return ret (SYS->call (U_CALL_FSIZE, (uint32_t)fd, 0u, 0u)); }
+int
+isatty (int fd)
+{
+  return SYS->call (U_CALL_FSIZE, (uint32_t)fd, 0u, 0u) == -U_ENOTTY;
+}
+
 void* sys_vmalloc (size_t bytes) { return SYS->vmalloc (bytes); }
 void sys_vfree (void* ptr) { SYS->vfree (ptr); }
 uint32_t sys_getasid (void) { return SYS->getasid (); }

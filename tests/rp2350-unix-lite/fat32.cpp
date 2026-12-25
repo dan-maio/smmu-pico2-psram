@@ -1,9 +1,14 @@
 /*
  * fat32.cpp - Minimal bare-metal FAT32 filesystem driver on MBR Partition 1.
  *
- * Every SD sector transfer acquires tlb_port_lock() (RP2350 SIO spinlock 31)
- * so Core 0 FAT32 filesystem operations and Core 1 libtlb_smmu.a microSD swap
- * transfers share SPI1 cleanly with zero bus contention or corruption.
+ * The SD driver has a lock of its own (tlb_port_sd_lock (), SIO spinlock 30),
+ * so file transfers and libtlb_smmu.a's swap transfers share the card. The
+ * callers serialise the file system itself (main.cpp: s_fs_mtx).
+ *
+ * One FAT sector is cached (512 B), written back when another one is needed
+ * and at the end of each call that changes the FAT: a chain is followed, or
+ * a file written, with one transfer per 128 clusters instead of one or more
+ * per cluster.
  */
 
 #include "fat32.h"
@@ -18,6 +23,7 @@
 namespace
 {
   constexpr uint32_t kEocMark = 0x0FFFFFF8u;
+  using dir_pos_t             = fat32_dir_pos_t;
 
   inline uint16_t
   le16 (const uint8_t* p)
@@ -49,27 +55,34 @@ namespace
     p[3] = static_cast<uint8_t> (v >> 24);
   }
 
-  /* SPI1-safe sector read/write serialized under tlb_port_lock(). */
+  /* Sector read/write, one retry (the SD driver locks the card). */
   int
   sd_read_locked (uint32_t lba, uint32_t count, void* dst)
   {
-    uint32_t s = tlb_port_lock ();
-    int      r = tlb_sd_read_sectors (lba, count, dst);
+    int r = tlb_sd_read_sectors (lba, count, dst);
     if (r != 0)
       r = tlb_sd_read_sectors (lba, count, dst);
-    tlb_port_unlock (s);
     return r;
   }
 
   int
   sd_write_locked (uint32_t lba, uint32_t count, const void* src)
   {
-    uint32_t s = tlb_port_lock ();
-    int      r = tlb_sd_write_sectors (lba, count, src);
+    int r = tlb_sd_write_sectors (lba, count, src);
     if (r != 0)
       r = tlb_sd_write_sectors (lba, count, src);
-    tlb_port_unlock (s);
     return r;
+  }
+
+  /* The longest transfer into or from a file's buffer in one command: the
+   * interrupts of the core are masked for as long. */
+  constexpr uint32_t kMaxRun = 8u;
+
+  /* The window of libtlb_smmu: never a buffer for the SD driver. */
+  inline bool
+  in_window (const void* p)
+  {
+    return (static_cast<uint32_t> (reinterpret_cast<uintptr_t> (p)) >> 28) == 6u;
   }
 
   inline uint32_t
@@ -78,35 +91,57 @@ namespace
     return v->data_lba + (clus - 2u) * v->secs_per_clus;
   }
 
+  /* The cached FAT sector: number in the FAT (kNoSec: none), its volume. */
+  constexpr uint32_t kNoSec = 0xFFFFFFFFu;
+  uint8_t            s_fat[512] __attribute__ ((aligned (4)));
+  uint32_t           s_fat_sec   = kNoSec;
+  bool               s_fat_dirty = false;
+
+  int
+  fat_flush (const fat32_vol_t* v)
+  {
+    if (!s_fat_dirty)
+      return 0;
+    for (uint8_t f = 0u; f < v->num_fats; ++f)
+      if (sd_write_locked (v->fat_lba + static_cast<uint32_t> (f) * v->secs_per_fat + s_fat_sec,
+                           1u, s_fat)
+          != 0)
+        return -2;
+    s_fat_dirty = false;
+    return 0;
+  }
+
+  int
+  fat_load (const fat32_vol_t* v, uint32_t sec)
+  {
+    if (sec == s_fat_sec)
+      return 0;
+    if (fat_flush (v) != 0)
+      return -2;
+    s_fat_sec = kNoSec;
+    if (sd_read_locked (v->fat_lba + sec, 1u, s_fat) != 0)
+      return -1;
+    s_fat_sec = sec;
+    return 0;
+  }
+
   int
   fat_get (const fat32_vol_t* v, uint32_t clus, uint32_t* next_out)
   {
-    uint8_t  sec[512];
-    uint32_t fat_sec = v->fat_lba + (clus / 128u);
-    uint32_t fat_off = (clus % 128u) * 4u;
-    if (sd_read_locked (fat_sec, 1u, sec) != 0)
+    if (clus >= v->total_clus + 2u || fat_load (v, clus / 128u) != 0)
       return -1;
-    *next_out = le32 (sec + fat_off) & 0x0FFFFFFFu;
+    *next_out = le32 (s_fat + (clus % 128u) * 4u) & 0x0FFFFFFFu;
     return 0;
   }
 
   int
   fat_set (const fat32_vol_t* v, uint32_t clus, uint32_t val)
   {
-    uint8_t  sec[512];
-    uint32_t rel_sec = clus / 128u;
-    uint32_t fat_off = (clus % 128u) * 4u;
-    if (sd_read_locked (v->fat_lba + rel_sec, 1u, sec) != 0)
+    if (clus >= v->total_clus + 2u || fat_load (v, clus / 128u) != 0)
       return -1;
-    uint32_t cur = le32 (sec + fat_off);
-    put_le32 (sec + fat_off, (cur & 0xF0000000u) | (val & 0x0FFFFFFFu));
-    for (uint8_t f = 0u; f < v->num_fats; ++f)
-      {
-        uint32_t lba = v->fat_lba + static_cast<uint32_t> (f) * v->secs_per_fat
-                       + rel_sec;
-        if (sd_write_locked (lba, 1u, sec) != 0)
-          return -2;
-      }
+    uint8_t* e = s_fat + (clus % 128u) * 4u;
+    put_le32 (e, (le32 (e) & 0xF0000000u) | (val & 0x0FFFFFFFu));
+    s_fat_dirty = true;
     return 0;
   }
 
@@ -127,7 +162,6 @@ namespace
   int
   fat_alloc_clus (const fat32_vol_t* v, uint32_t hint, uint32_t* out_clus)
   {
-    uint8_t  sec[512];
     uint32_t start_sec = (hint >= 2u ? hint : 2u) / 128u;
     uint32_t max_secs  = v->secs_per_fat;
     /* Scan first 256 FAT sectors (32,768 clusters = 512+ MB) for a free slot. */
@@ -137,14 +171,14 @@ namespace
     for (uint32_t s_off = 0u; s_off < max_secs; ++s_off)
       {
         uint32_t rel = (start_sec + s_off) % max_secs;
-        if (sd_read_locked (v->fat_lba + rel, 1u, sec) != 0)
+        if (fat_load (v, rel) != 0)
           return -1;
         for (uint32_t i = 0u; i < 128u; ++i)
           {
             uint32_t c = rel * 128u + i;
             if (c < 2u || c >= v->total_clus + 2u)
               continue;
-            if ((le32 (sec + i * 4u) & 0x0FFFFFFFu) == 0u)
+            if ((le32 (s_fat + i * 4u) & 0x0FFFFFFFu) == 0u)
               {
                 if (fat_set (v, c, 0x0FFFFFFFu) != 0)
                   return -2;
@@ -154,6 +188,35 @@ namespace
           }
       }
     return -3;
+  }
+
+  /* How many sectors from sector `s` of cluster `*clus` on follow each other
+   * on the card, up to `want`; the clusters may be consecutive. */
+  uint32_t
+  run_of (const fat32_vol_t* v, uint32_t clus, uint32_t s, uint32_t want)
+  {
+    uint32_t n = v->secs_per_clus - s;
+    while (n < want)
+      {
+        uint32_t next = 0u;
+        if (fat_get (v, clus, &next) != 0 || next != clus + 1u)
+          break;
+        clus = next;
+        n += v->secs_per_clus;
+      }
+    return n < want ? n : want;
+  }
+
+  /* The open files (fat32_fh_t), so that nothing else changes one. */
+  fat32_fh_t* s_open = nullptr;
+
+  bool
+  is_open (dir_pos_t p, bool writers_only)
+  {
+    for (const fat32_fh_t* f = s_open; f; f = f->next)
+      if (f->sfn.lba == p.lba && f->sfn.idx == p.idx && (f->write || !writers_only))
+        return true;
+    return false;
   }
 
   void
@@ -186,11 +249,7 @@ namespace
   /* Where the 13 characters of an LFN entry are. */
   constexpr uint8_t kLfnOff[kLfnChars] = { 1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30 };
 
-  struct dir_pos
-  {
-    uint32_t lba;
-    uint32_t idx; /* 0..15 */
-  };
+  using dir_pos = dir_pos_t;
 
   /* A file's directory entries: its 8.3 entry and its LFN entries. */
   struct dir_hit
@@ -510,6 +569,8 @@ extern "C"
     if (!vol)
       return -1;
     std::memset (vol, 0, sizeof (*vol));
+    s_fat_sec   = kNoSec;
+    s_fat_dirty = false;
 
     uint8_t mbr[512];
     if (sd_read_locked (0u, 1u, mbr) != 0)
@@ -611,8 +672,6 @@ extern "C"
     *count = n;
     if (n > cap)
       return -5;
-    uint8_t  fatsec[512];
-    uint32_t fat_lba = 0xFFFFFFFFu;
     uint32_t clus    = f->first_clus;
     for (uint32_t i = 0u; i < n; ++i)
       {
@@ -621,14 +680,9 @@ extern "C"
         map[i] = clus;
         if (i + 1u == n)
           break;
-        const uint32_t lba = f->vol->fat_lba + clus / 128u;
-        if (lba != fat_lba)
-          {
-            if (sd_read_locked (lba, 1u, fatsec) != 0)
-              return -4;
-            fat_lba = lba;
-          }
-        const uint32_t next = le32 (fatsec + (clus % 128u) * 4u) & 0x0FFFFFFFu;
+        uint32_t next = 0u;
+        if (fat_get (f->vol, clus, &next) != 0)
+          return -4;
         if (next >= kEocMark)
           return -4;
         clus = next;
@@ -709,19 +763,30 @@ extern "C"
     uint8_t* out     = static_cast<uint8_t*> (dst);
     uint8_t  sec[512];
 
+    const bool direct = !in_window (dst) && !in_window (out + to_read);
+    uint32_t   s      = 0u;
     while (rem > 0u && clus >= 2u && clus < kEocMark)
       {
-        uint32_t base = clus_to_lba (vol, clus);
-        for (uint32_t s = 0u; s < vol->secs_per_clus && rem > 0u; ++s)
+        const uint32_t lba  = clus_to_lba (vol, clus) + s;
+        uint32_t       nsec = 1u, chunk = (rem < 512u) ? rem : 512u;
+        if (direct && rem >= 512u)
           {
-            if (sd_read_locked (base + s, 1u, sec) != 0)
+            /* Whole sectors straight into the buffer, several at once. */
+            nsec  = rem / 512u;
+            nsec  = run_of (vol, clus, s, nsec < kMaxRun ? nsec : kMaxRun);
+            chunk = nsec * 512u;
+            if (sd_read_locked (lba, nsec, out) != 0)
               return -3;
-            uint32_t chunk = (rem < 512u) ? rem : 512u;
-            std::memcpy (out, sec, chunk);
-            out += chunk;
-            rem -= chunk;
           }
-        if (rem > 0u)
+        else
+          {
+            if (sd_read_locked (lba, 1u, sec) != 0)
+              return -3;
+            std::memcpy (out, sec, chunk);
+          }
+        out += chunk;
+        rem -= chunk;
+        for (s += nsec; s >= vol->secs_per_clus && rem > 0u; s -= vol->secs_per_clus)
           {
             uint32_t next = 0u;
             if (fat_get (vol, clus, &next) != 0)
@@ -798,6 +863,8 @@ extern "C"
     unsigned nlfn = 0u;
     if (f < 0)
       return -2;
+    if (f == 1 && is_open (h.sfn, false))
+      return -8; /* open: fat32_fh_open () */
     if (f == 1)
       {
         uint32_t old_clus = (static_cast<uint32_t> (le16 (h.e + 20)) << 16)
@@ -835,6 +902,7 @@ extern "C"
           {
             if (first_clus)
               fat_free_chain (vol, first_clus);
+            (void)fat_flush (vol);
             return -4;
           }
         if (first_clus == 0u)
@@ -843,21 +911,37 @@ extern "C"
           (void)fat_set (vol, prev_clus, c);
         prev_clus = c;
 
-        uint32_t base = clus_to_lba (vol, c);
-        for (uint32_t s = 0u; s < vol->secs_per_clus; ++s)
+        /* Its sectors; the rest of the last one is zeros, the rest of the
+         * last cluster stays as it is (past the end of the file). */
+        const uint32_t base = clus_to_lba (vol, c);
+        for (uint32_t s = 0u; s < vol->secs_per_clus && rem > 0u;)
           {
-            std::memset (sec, 0, sizeof (sec));
-            if (rem > 0u)
+            uint32_t nsec = 1u, chunk = (rem < 512u) ? rem : 512u;
+            int      w;
+            if (!in_window (in) && !in_window (in + rem) && rem >= 512u)
               {
-                uint32_t chunk = (rem < 512u) ? rem : 512u;
-                std::memcpy (sec, in, chunk);
-                in += chunk;
-                rem -= chunk;
+                nsec = rem / 512u;
+                nsec = nsec < kMaxRun ? nsec : kMaxRun;
+                if (nsec > vol->secs_per_clus - s)
+                  nsec = vol->secs_per_clus - s;
+                chunk = nsec * 512u;
+                w     = sd_write_locked (base + s, nsec, in);
               }
-            if (sd_write_locked (base + s, 1u, sec) != 0)
+            else
+              {
+                std::memset (sec, 0, sizeof (sec));
+                std::memcpy (sec, in, chunk);
+                w = sd_write_locked (base + s, 1u, sec);
+              }
+            if (w != 0)
               return -5;
+            in += chunk;
+            rem -= chunk;
+            s += nsec;
           }
       }
+    if (fat_flush (vol) != 0)
+      return -5;
 
     /* The LFN entries (last part first), then the 8.3 entry. */
     uint8_t e[32];
@@ -903,15 +987,261 @@ extern "C"
     dir_hit h;
     if (find_name (vol, name, &h) <= 0)
       return -2;
+    if (is_open (h.sfn, false))
+      return -8;
 
     uint32_t first_clus = (static_cast<uint32_t> (le16 (h.e + 20)) << 16)
                           | le16 (h.e + 26);
     if (first_clus >= 2u)
       fat_free_chain (vol, first_clus);
+    if (fat_flush (vol) != 0)
+      return -4;
 
     for (unsigned k = 0u; k < h.nlfn; ++k)
       if (dir_delete (h.lfn[k]) != 0)
         return -3;
     return dir_delete (h.sfn);
+  }
+
+  /* ---- Open files: reads and writes at any place, append. One sector is
+   * buffered; whole sectors go straight between the card and the caller's
+   * buffer (one in the window goes through the sector buffer). ---- */
+
+  /* The buffered sector to the card, if changed. */
+  static int
+  fh_flush_sec (fat32_fh_t* f)
+  {
+    if (!f->dirty)
+      return 0;
+    if (sd_write_locked (f->buf_lba, 1u, f->buf) != 0)
+      return -5;
+    f->dirty = false;
+    return 0;
+  }
+
+  /* The sector (lba) that holds offset off, a file's or, with `grow`, a new
+   * one at its end; *left: whole sectors that follow each other from it. */
+  static int
+  fh_seek (fat32_fh_t* f, uint32_t off, bool grow, uint32_t want, uint32_t* lba, uint32_t* left)
+  {
+    const fat32_vol_t* v  = f->vol;
+    const uint32_t     cb = v->secs_per_clus * 512u;
+    const uint32_t     ci = off / cb;
+    if (f->first_clus < 2u)
+      {
+        uint32_t c = 0u;
+        if (!grow || fat_alloc_clus (v, 3u, &c) != 0)
+          return -4;
+        f->first_clus = c;
+        f->cur_clus   = 0u;
+        f->meta       = true;
+      }
+    if (f->cur_clus < 2u || ci < f->cur_ci)
+      {
+        f->cur_clus = f->first_clus;
+        f->cur_ci   = 0u;
+      }
+    while (f->cur_ci < ci)
+      {
+        uint32_t next = 0u;
+        if (fat_get (v, f->cur_clus, &next) != 0)
+          return -4;
+        if (next < 2u || next >= kEocMark)
+          {
+            if (!grow || fat_alloc_clus (v, f->cur_clus + 1u, &next) != 0
+                || fat_set (v, f->cur_clus, next) != 0)
+              return -4;
+          }
+        f->cur_clus = next;
+        f->cur_ci++;
+      }
+    const uint32_t s = (off % cb) / 512u;
+    *lba             = clus_to_lba (v, f->cur_clus) + s;
+    *left            = run_of (v, f->cur_clus, s, want);
+    return 0;
+  }
+
+  int
+  fat32_fh_open (const fat32_vol_t* vol, const char* name, unsigned mode, fat32_fh_t* f)
+  {
+    if (!vol || !vol->mounted || !name || !f)
+      return -1;
+    char nb[FAT32_NAME_MAX];
+    name = norm_name (name, nb);
+    const bool wr = (mode & FAT32_O_WRITE) != 0u;
+    dir_hit    h;
+    int        r = find_name (vol, name, &h);
+    if (r < 0)
+      return -2;
+    if (r == 1 && ((h.e[11] & 0x10u) != 0u || is_open (h.sfn, !wr)))
+      return -8; /* a folder, or open: many readers, or one writer */
+    if (r == 0 || (mode & FAT32_O_TRUNC) != 0u)
+      {
+        if (!wr || (r == 0 && (mode & FAT32_O_CREAT) == 0u))
+          return -2;
+        r = fat32_write_file (vol, name, nullptr, 0u);
+        if (r != 0)
+          return r;
+        if (find_name (vol, name, &h) != 1)
+          return -2;
+      }
+    std::memset (f, 0, sizeof *f);
+    f->vol        = vol;
+    f->sfn        = h.sfn;
+    f->size       = le32 (h.e + 28);
+    f->first_clus = (static_cast<uint32_t> (le16 (h.e + 20)) << 16) | le16 (h.e + 26);
+    f->write      = wr;
+    f->buf_lba    = kNoSec;
+    f->next       = s_open;
+    s_open        = f;
+    return 0;
+  }
+
+  int32_t
+  fat32_fh_read (fat32_fh_t* f, uint32_t off, void* dst, uint32_t len)
+  {
+    if (off >= f->size)
+      return 0;
+    if (len > f->size - off)
+      len = f->size - off;
+    uint8_t*   out    = static_cast<uint8_t*> (dst);
+    const bool direct = !in_window (out) && !in_window (out + len);
+    uint32_t   done   = 0u;
+    while (done < len)
+      {
+        const uint32_t in_sec = off % 512u, rem = len - done;
+        const uint32_t want   = (direct && in_sec == 0u && rem >= 512u) ? rem / 512u : 1u;
+        uint32_t       lba = 0u, nsec = 0u;
+        int            r = fh_seek (f, off, false, want < kMaxRun ? want : kMaxRun, &lba, &nsec);
+        if (r != 0)
+          return r;
+        uint32_t n;
+        if (direct && in_sec == 0u && rem >= 512u
+            && !(f->buf_lba - lba < nsec)) /* not over the buffered sector */
+          {
+            if (sd_read_locked (lba, nsec, out + done) != 0)
+              return -3;
+            n = nsec * 512u;
+          }
+        else
+          {
+            if (f->buf_lba != lba)
+              {
+                if (fh_flush_sec (f) != 0)
+                  return -5;
+                f->buf_lba = kNoSec;
+                if (sd_read_locked (lba, 1u, f->buf) != 0)
+                  return -3;
+                f->buf_lba = lba;
+              }
+            n = 512u - in_sec;
+            n = n < rem ? n : rem;
+            std::memcpy (out + done, f->buf + in_sec, n);
+          }
+        off += n;
+        done += n;
+      }
+    return static_cast<int32_t> (done);
+  }
+
+  int32_t
+  fat32_fh_write (fat32_fh_t* f, uint32_t off, const void* src, uint32_t len)
+  {
+    if (!f->write || off > f->size || len > 0x7FFFFFFFu - off)
+      return -1;
+    const uint8_t* in     = static_cast<const uint8_t*> (src);
+    const bool     direct = !in_window (in) && !in_window (in + len);
+    uint32_t       done   = 0u;
+    while (done < len)
+      {
+        const uint32_t in_sec = off % 512u, rem = len - done;
+        const uint32_t want   = (direct && in_sec == 0u && rem >= 512u) ? rem / 512u : 1u;
+        uint32_t       lba = 0u, nsec = 0u;
+        int            r = fh_seek (f, off, true, want < kMaxRun ? want : kMaxRun, &lba, &nsec);
+        if (r != 0)
+          return done ? static_cast<int32_t> (done) : r; /* the card is full */
+        uint32_t n;
+        if (direct && in_sec == 0u && rem >= 512u)
+          {
+            if (f->buf_lba - lba < nsec)
+              {
+                f->buf_lba = kNoSec; /* all of it is written now */
+                f->dirty   = false;
+              }
+            if (sd_write_locked (lba, nsec, in + done) != 0)
+              return -5;
+            n = nsec * 512u;
+          }
+        else
+          {
+            n = 512u - in_sec;
+            n = n < rem ? n : rem;
+            if (f->buf_lba != lba)
+              {
+                if (fh_flush_sec (f) != 0)
+                  return -5;
+                f->buf_lba = kNoSec;
+                if (off - in_sec >= f->size) /* a new sector */
+                  std::memset (f->buf, 0, sizeof f->buf);
+                else if (sd_read_locked (lba, 1u, f->buf) != 0)
+                  return -3;
+                f->buf_lba = lba;
+              }
+            std::memcpy (f->buf + in_sec, in + done, n);
+            f->dirty = true;
+          }
+        off += n;
+        done += n;
+        if (off > f->size)
+          {
+            f->size = off;
+            f->meta = true;
+          }
+      }
+    return static_cast<int32_t> (done);
+  }
+
+  int
+  fat32_fh_sync (fat32_fh_t* f)
+  {
+    int r = fh_flush_sec (f);
+    if (fat_flush (f->vol) != 0 && r == 0)
+      r = -5;
+    if (f->meta && r == 0)
+      {
+        uint8_t sec[512];
+        if (sd_read_locked (f->sfn.lba, 1u, sec) != 0)
+          return -3;
+        uint8_t* e = sec + f->sfn.idx * 32u;
+        put_le16 (e + 20, static_cast<uint16_t> (f->first_clus >> 16));
+        put_le16 (e + 26, static_cast<uint16_t> (f->first_clus & 0xFFFFu));
+        put_le32 (e + 28, f->size);
+        if (sd_write_locked (f->sfn.lba, 1u, sec) != 0)
+          return -5;
+        f->meta = false;
+      }
+    return r;
+  }
+
+  int
+  fat32_fh_close (fat32_fh_t* f)
+  {
+    const int r = f->write ? fat32_fh_sync (f) : 0;
+    for (fat32_fh_t** p = &s_open; *p; p = &(*p)->next)
+      if (*p == f)
+        {
+          *p = f->next;
+          break;
+        }
+    return r;
+  }
+
+  unsigned
+  fat32_open_count (void)
+  {
+    unsigned n = 0u;
+    for (const fat32_fh_t* f = s_open; f; f = f->next)
+      n++;
+    return n;
   }
 }

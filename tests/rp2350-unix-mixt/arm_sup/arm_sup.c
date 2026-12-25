@@ -21,6 +21,7 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include <string.h>
 
 extern void arm_ctx_switch (uint32_t** old_sp, uint32_t* new_sp);
 extern void arm_task_trampoline (void);
@@ -230,57 +231,37 @@ set_s (emu_t* e, unsigned i, uint32_t v)
     e->f[8u + i] = v;
 }
 
+/* One request to Core 0 for an access to the window. */
+static __attribute__ ((noinline)) uint32_t
+mem_rpc (emu_t* e, uint32_t op, uint32_t va, uint32_t a1, uint32_t a2)
+{
+  uint32_t out = 0u;
+  if (e->failed)
+    return out;
+  if ((va - 0x60000000u) >= 0x10000000u || arm_rpc (op, va, a1, a2, 0u, &out) != 0)
+    {
+      e->failed  = true;
+      e->fail_va = va;
+    }
+  return out;
+}
+
 static uint32_t
 mem_op (emu_t* e, uint32_t va, unsigned size, bool write, uint32_t v)
 {
-  if (e->failed)
-    return 0u;
-  if ((va - 0x60000000u) >= 0x10000000u)
-    {
-      e->failed  = true;
-      e->fail_va = va;
-      return 0u;
-    }
-  uint32_t out = 0u;
-  int32_t  rc  = write ? arm_rpc (RV_RPC_VMEM_WRITE, va, size, v, 0u, 0)
-                       : arm_rpc (RV_RPC_VMEM_READ, va, size, 0u, 0u, &out);
-  if (rc != 0)
-    {
-      e->failed  = true;
-      e->fail_va = va;
-      return 0u;
-    }
-  return out;
+  return mem_rpc (e, write ? RV_RPC_VMEM_WRITE : RV_RPC_VMEM_READ, va, size, v);
 }
 
 static uint32_t
 mem_lr (emu_t* e, uint32_t va)
 {
-  if (e->failed)
-    return 0u;
-  uint32_t out = 0u;
-  if (arm_rpc (RV_RPC_VMEM_LR, va, 0u, 0u, 0u, &out) != 0)
-    {
-      e->failed  = true;
-      e->fail_va = va;
-      return 0u;
-    }
-  return out;
+  return mem_rpc (e, RV_RPC_VMEM_LR, va, 0u, 0u);
 }
 
 static uint32_t
 mem_sc (emu_t* e, uint32_t va, uint32_t v)
 {
-  if (e->failed)
-    return 1u;
-  uint32_t st = 1u;
-  if (arm_rpc (RV_RPC_VMEM_SC, va, v, 0u, 0u, &st) != 0)
-    {
-      e->failed  = true;
-      e->fail_va = va;
-      return 1u;
-    }
-  return st;
+  return mem_rpc (e, RV_RPC_VMEM_SC, va, v, 0u);
 }
 
 static uint32_t
@@ -567,6 +548,17 @@ it_advance (uint32_t* xpsr)
           | ((it & 0xFCu) << 8);
 }
 
+/* Return from the exception into arm_task_finish (slot, rc). */
+static __attribute__ ((noinline)) void
+end_task_at (uint32_t* frame, uint32_t rc)
+{
+  frame[0] = g_cur_slot;
+  frame[1] = rc;
+  frame[5] = 0u; /* lr: arm_task_finish never returns */
+  frame[6] = (uint32_t)(uintptr_t)arm_task_finish & ~1u;
+  frame[7] = (frame[7] & (1u << 9)) | (1u << 24); /* keep the stack-align bit; Thumb, no IT */
+}
+
 void
 arm_fault_handler (arm_exc_t* x)
 {
@@ -630,42 +622,89 @@ arm_fault_handler (arm_exc_t* x)
   REG32 (SCB_CFSR) = REG32 (SCB_CFSR); /* write-1-to-clear */
   if (x->kind == 1u)
     REG32 (SCB_HFSR) = HFSR_FORCED;
-  frame[0] = g_cur_slot;
-  frame[1] = (uint32_t)-99;
-  frame[5] = 0u; /* lr: arm_task_finish never returns */
-  frame[6] = (uint32_t)(uintptr_t)arm_task_finish & ~1u;
-  frame[7] = (frame[7] & (1u << 9)) | (1u << 24); /* keep the stack-align bit; Thumb, no IT */
+  end_task_at (frame, (uint32_t)-99);
+}
+
+/* SysTick, 50 Hz: end the running task if it must (stop_req 2, kill -9) and
+ * is in its own code, not in the supervisor. */
+void
+arm_tick_handler (uint32_t* frame)
+{
+  if (GUEST_BRIDGE->tasks[g_cur_slot].stop_req != 2u || !g_task_live[g_cur_slot]
+      || frame[6] - APP_STORE_BASE >= APP_STORE_MB * 0x100000u)
+    return;
+  end_task_at (frame, (uint32_t)-9);
 }
 
 /* -------------------------------------------------------------------------
  * Native ARM unix_api_t Syscall Table (forwards over 0x2007F000 to RV32 Root)
  * ------------------------------------------------------------------------- */
 
+static void arm_sys_sleep_ms (uint32_t ms);
+static int  arm_sys_should_stop (void);
+
+/* Files and pipes: the other core never waits, this task does. */
+static int32_t
+arm_sys_call (uint32_t op, uint32_t a, uint32_t b, uint32_t c)
+{
+  uint32_t done = 0u; /* a write: the bytes that are out */
+  for (;;)
+    {
+      int32_t r = arm_rpc (RV_RPC_CALL, op, a, b, c, 0);
+      if (r == -U_EAGAIN)
+        {
+          r = -U_EINTR;
+          if (!arm_sys_should_stop ())
+            {
+              arm_sys_sleep_ms (2u);
+              continue;
+            }
+        }
+      else if (op == U_CALL_WRITE && r > 0)
+        {
+          done += (uint32_t)r;
+          b += (uint32_t)r;
+          c -= (uint32_t)r;
+          if (c != 0u)
+            continue;
+        }
+      return done ? (int32_t)done : r;
+    }
+}
+
 static void
 arm_sys_puts (const char* s)
 {
-  (void)arm_rpc (RV_RPC_PUTS, (uint32_t)(uintptr_t)s, 0u, 0u, 0u, 0);
+  if (s)
+    (void)arm_sys_call (U_CALL_WRITE, 1u, (uint32_t)(uintptr_t)s, strlen (s));
 }
 
 static void
 arm_sys_put_hex (const char* p, uint32_t v)
 {
-  (void)arm_rpc (RV_RPC_PUT_HEX, (uint32_t)(uintptr_t)p, v, 0u, 0u, 0);
+  (void)arm_sys_call (GUEST_CALL_PUT_HEX, (uint32_t)(uintptr_t)p, v, 0u);
 }
 
 static void
 arm_sys_put_dec (const char* p, uint32_t v)
 {
-  (void)arm_rpc (RV_RPC_PUT_DEC, (uint32_t)(uintptr_t)p, v, 0u, 0u, 0);
+  (void)arm_sys_call (GUEST_CALL_PUT_DEC, (uint32_t)(uintptr_t)p, v, 0u);
+}
+
+/* A call whose answer is rpc_out. */
+static __attribute__ ((noinline)) uint32_t
+rpc_out (uint32_t op, uint32_t a, uint32_t b, uint32_t c, uint32_t d)
+{
+  uint32_t out = 0u;
+  (void)arm_rpc (op, a, b, c, d, &out);
+  return out;
 }
 
 static void*
 arm_sys_mmap (void* addr, size_t len, uint32_t prot, uint32_t flags)
 {
-  uint32_t out = 0u;
-  (void)arm_rpc (RV_RPC_MMAP, (uint32_t)(uintptr_t)addr, (uint32_t)len, prot,
-                 flags, &out);
-  return (void*)(uintptr_t)out;
+  return (void*)(uintptr_t)rpc_out (RV_RPC_MMAP, (uint32_t)(uintptr_t)addr, (uint32_t)len, prot,
+                                    flags);
 }
 
 static int
@@ -685,9 +724,7 @@ arm_sys_mprotect (void* addr, size_t len, uint32_t prot)
 static void*
 arm_sys_vmalloc (size_t bytes)
 {
-  uint32_t out = 0u;
-  (void)arm_rpc (RV_RPC_VMALLOC, (uint32_t)bytes, 0u, 0u, 0u, &out);
-  return (void*)(uintptr_t)out;
+  return (void*)(uintptr_t)rpc_out (RV_RPC_VMALLOC, (uint32_t)bytes, 0u, 0u, 0u);
 }
 
 static void
@@ -699,9 +736,7 @@ arm_sys_vfree (void* ptr)
 static uint32_t
 arm_sys_getpid (void)
 {
-  uint32_t out = 0u;
-  (void)arm_rpc (RV_RPC_GETPID, 0u, 0u, 0u, 0u, &out);
-  return out;
+  return rpc_out (RV_RPC_GETPID, 0u, 0u, 0u, 0u);
 }
 
 static uint32_t
@@ -713,9 +748,7 @@ arm_sys_getcpu (void)
 static uint32_t
 arm_sys_getasid (void)
 {
-  uint32_t out = 0u;
-  (void)arm_rpc (RV_RPC_GETASID, 0u, 0u, 0u, 0u, &out);
-  return out;
+  return rpc_out (RV_RPC_GETASID, 0u, 0u, 0u, 0u);
 }
 
 static uint32_t
@@ -781,10 +814,8 @@ arm_sys_should_stop (void)
 static void*
 arm_sys_shm_open (const char* name, size_t bytes, uint32_t flags)
 {
-  uint32_t out = 0u;
-  (void)arm_rpc (RV_RPC_SHM_OPEN, (uint32_t)(uintptr_t)name, (uint32_t)bytes,
-                 flags, 0u, &out);
-  return (void*)(uintptr_t)out;
+  return (void*)(uintptr_t)rpc_out (RV_RPC_SHM_OPEN, (uint32_t)(uintptr_t)name, (uint32_t)bytes,
+                 flags, 0u);
 }
 
 static int
@@ -804,7 +835,8 @@ arm_sys_shm_unlink (const char* name)
 static int
 arm_sys_getc_nonblock (void)
 {
-  return (int)arm_rpc (RV_RPC_GETC_NONBLOCK, 0u, 0u, 0u, 0u, 0);
+  int c = (int)arm_rpc (RV_RPC_GETC_NONBLOCK, 0u, 0u, 0u, 0u, 0);
+  return c >= 0 ? c : -1;
 }
 
 static int
@@ -812,9 +844,11 @@ arm_sys_getc (void)
 {
   while (!GUEST_BRIDGE->tasks[g_cur_slot].stop_req)
     {
-      int c = arm_sys_getc_nonblock ();
+      int c = (int)arm_rpc (RV_RPC_GETC_NONBLOCK, 0u, 0u, 0u, 0u, 0);
       if (c >= 0)
         return c;
+      if (c == -2) /* the end of the file or pipe it reads */
+        break;
       arm_sys_sleep_ms (5u);
     }
   return -1;
@@ -825,10 +859,19 @@ arm_sys_atomic_add (volatile uint32_t* addr, uint32_t delta)
 {
   uint32_t va = (uint32_t)(uintptr_t)addr;
   if ((va - 0x60000000u) < 0x10000000u)
+    return rpc_out (RV_RPC_VMEM_AMO, va, 0x00u, delta, 0u);
+  if (va - 0x20000000u >= 0x82000u)
     {
-      uint32_t old_v = 0u;
-      (void)arm_rpc (RV_RPC_VMEM_AMO, va, 0x00u, delta, 0u, &old_v);
-      return old_v;
+      /* Not in SRAM: exclusive access does not work there (PSRAM); SIO
+       * spinlock 31, tlb_smmu's. */
+      while (REG32 (0xD000017Cu) == 0u)
+        ;
+      __asm__ volatile ("dmb" ::: "memory");
+      const uint32_t old = *addr;
+      *addr              = old + delta;
+      __asm__ volatile ("dmb" ::: "memory");
+      REG32 (0xD000017Cu) = 1u;
+      return old;
     }
   return __atomic_fetch_add (addr, delta, __ATOMIC_SEQ_CST);
 }
@@ -847,25 +890,11 @@ arm_sys_vwrite (void* va, const void* src, uint32_t len)
                        (uint32_t)(uintptr_t)src, len, 0u, 0);
 }
 
-static const void*
-arm_sys_flash_map (const char* name, uint32_t* size)
+static __attribute__ ((noinline)) void*
+flash_view (uint32_t op, const char* name, uint32_t* size, uint32_t rw)
 {
   uint32_t out = 0u;
-  int32_t  sz  = arm_rpc (RV_RPC_FLASH_MAP, (uint32_t)(uintptr_t)name,
-                          0u, 0u, 0u, &out);
-  if (sz < 0)
-    return 0;
-  if (size)
-    *size = (uint32_t)sz;
-  return (const void*)(uintptr_t)out;
-}
-
-static void*
-arm_sys_flash_mmap_w (const char* name, uint32_t* size, uint32_t rw)
-{
-  uint32_t out = 0u;
-  int32_t  sz  = arm_rpc (RV_RPC_FLASH_MMAP, (uint32_t)(uintptr_t)name,
-                          rw, 0u, 0u, &out);
+  int32_t  sz  = arm_rpc (op, (uint32_t)(uintptr_t)name, rw, 0u, 0u, &out);
   if (sz < 0)
     return 0;
   if (size)
@@ -873,16 +902,22 @@ arm_sys_flash_mmap_w (const char* name, uint32_t* size, uint32_t rw)
   return (void*)(uintptr_t)out;
 }
 
+static const void*
+arm_sys_flash_map (const char* name, uint32_t* size)
+{
+  return flash_view (RV_RPC_FLASH_MAP, name, size, 0u);
+}
+
 static void*
 arm_sys_flash_mmap (const char* name, uint32_t* size)
 {
-  return arm_sys_flash_mmap_w (name, size, 0u);
+  return flash_view (RV_RPC_FLASH_MMAP, name, size, 0u);
 }
 
 static void*
 arm_sys_flash_mmap_rw (const char* name, uint32_t* size)
 {
-  return arm_sys_flash_mmap_w (name, size, 1u);
+  return flash_view (RV_RPC_FLASH_MMAP, name, size, 1u);
 }
 
 const unix_api_t g_arm_api = { /* also vector word 8 (Core 0 reads it) */
@@ -895,17 +930,24 @@ const unix_api_t g_arm_api = { /* also vector word 8 (Core 0 reads it) */
   arm_sys_should_stop,   arm_sys_shm_open,      arm_sys_shm_close,
   arm_sys_shm_unlink,    arm_sys_getc,          arm_sys_getc_nonblock,
   arm_sys_atomic_add,    arm_sys_vread,         arm_sys_vwrite,
-  arm_sys_flash_map,     arm_sys_flash_mmap,    arm_sys_flash_mmap_rw
+  arm_sys_flash_map,     arm_sys_flash_mmap,    arm_sys_flash_mmap_rw,
+  arm_sys_call
 };
 
-void
-arm_task_finish (uint32_t slot, int32_t rc)
+static __attribute__ ((noinline)) void
+arm_task_end (uint32_t slot, int32_t rc)
 {
   g_task_live[slot]                 = 0u;
   g_task_sleeping[slot]             = 0u;
   GUEST_BRIDGE->tasks[slot].exit_code = rc;
   __asm__ volatile ("dmb" ::: "memory");
   GUEST_BRIDGE->tasks[slot].state   = RV_TASK_DONE;
+}
+
+void
+arm_task_finish (uint32_t slot, int32_t rc)
+{
+  arm_task_end (slot, rc);
   arm_ctx_switch (&g_task_sp[slot], g_sched_sp);
 }
 
@@ -946,6 +988,15 @@ arm_sup_main (void)
   __asm__ volatile ("dmb" ::: "memory");
   b->sup_alive = ARM_SUP_ALIVE_MAGIC;
 
+  /* SysTick every 20 ms at 250 MHz, lowest priority. A prime number of
+   * cycles: against a loop of any length it moves on at each tick, and so
+   * finds the task in its own code at some time. */
+  REG32 (0xE000ED20u) |= 0xFF000000u;
+  REG32 (0xE000E014u) = 4999999u - 1u;
+  REG32 (0xE000E018u) = 0u;
+  REG32 (0xE000E010u) = 7u;
+  __asm__ volatile ("cpsie i");
+
   uint32_t rr = 0u;
   for (;;)
     {
@@ -973,6 +1024,14 @@ arm_sup_main (void)
           uint32_t idx = (rr + step) % RV_MAX_TASKS;
           if (!g_task_live[idx])
             continue;
+          /* kill -9: a task that is switched out is at a safe point, so it
+           * just does not run again. The interrupt alone will not do: it must
+           * find the task in its own code, where one that sleeps hardly is. */
+          if (b->tasks[idx].stop_req == 2u)
+            {
+              arm_task_end (idx, -9);
+              continue;
+            }
           if (g_task_sleeping[idx])
             {
               if (b->tasks[idx].stop_req

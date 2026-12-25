@@ -8,8 +8,9 @@
  *
  *   fd 0       the app's terminal, cooked: echo, backspace, a line at a time
  *   fd 1, 2    the app's terminal
- *   fd 3...    files of the SD card's root folder, read whole at open and
- *              written whole at close (fflush/fclose): at most kFiles open
+ *              (or the file or pipe the shell gave: exec a > f, exec a | b)
+ *   fd 3...    files of the SD card's root folder and pipes: the OS's
+ *              descriptors, 8 per process, these three included
  *   exit       ends the process (atexit functions, destructors, then the
  *              libraries' destructors: what a return from main does)
  *
@@ -111,46 +112,6 @@ void _malloc_stats_r (struct _reent* r) { (void)r; }
 int _malloc_trim_r (struct _reent* r, size_t pad) { (void)r; (void)pad; return 0; }
 int _mallopt_r (struct _reent* r, int p, int v) { (void)r; (void)p; (void)v; return 0; }
 
-/* ---- files: the whole file in a heap buffer while it is open ---- */
-
-enum { kFiles = 8, kFirstFd = 3 };
-
-typedef struct
-{
-  char     name[64];
-  uint8_t* buf;
-  uint32_t len, cap, pos;
-  int      flags;
-  int      dirty;
-  int      used;
-} nl_file_t;
-
-static nl_file_t s_files[kFiles];
-
-static nl_file_t*
-file_of (int fd)
-{
-  if (fd < kFirstFd || fd >= kFirstFd + kFiles || !s_files[fd - kFirstFd].used)
-    return NULL;
-  return &s_files[fd - kFirstFd];
-}
-
-static int
-file_grow (nl_file_t* f, uint32_t need)
-{
-  if (need <= f->cap)
-    return 0;
-  uint32_t cap = f->cap ? f->cap : 512u;
-  while (cap < need)
-    cap *= 2u;
-  uint8_t* b = (uint8_t*)realloc (f->buf, cap);
-  if (b == NULL)
-    return -1;
-  f->buf = b;
-  f->cap = cap;
-  return 0;
-}
-
 /* errno: what runs the app gives (the OS's, per thread; a guest
  * supervisor's), as the app's: newlib's own __errno is left out. On ARM
  * newlib calls this one (its calls are short, this long). */
@@ -162,125 +123,50 @@ __nl_errno (void)
 }
 #endif
 
-/* Read the whole file: a buffer that doubles until the file fits. */
+/* ---- files and pipes: the OS's descriptors (call (), unix_abi.h) ---- */
+
 static int
-file_load (nl_file_t* f)
+ret (int32_t r)
 {
-  uint32_t cap = 1024u;
-  for (;;)
-    {
-      if (file_grow (f, cap) != 0)
-        return -ENOMEM;
-      uint32_t got = 0u;
-      int      r   = SYS->read_file (f->name, f->buf, f->cap, &got);
-      if (r == -2)
-        return -ENOENT;
-      if (r != 0)
-        return -EIO;
-      if (got < f->cap)
-        {
-          f->len = got;
-          return 0;
-        }
-      cap = f->cap * 2u;
-    }
+  if (r >= 0)
+    return r;
+  errno = -r; /* newlib's numbers are the same */
+  return -1;
 }
 
 static int
-file_flush (nl_file_t* f)
+is_tty (int fd)
 {
-  if (!f->dirty)
-    return 0;
-  if (SYS->write_file (f->name, f->buf ? f->buf : (const uint8_t*)"", f->len) != 0)
-    return -EIO;
-  f->dirty = 0;
-  return 0;
+  return SYS->call (U_CALL_FSIZE, (uint32_t)fd, 0u, 0u) == -U_ENOTTY;
 }
 
 int
 _open (const char* name, int flags, int mode)
 {
   (void)mode;
-  int i = 0;
-  while (i < kFiles && s_files[i].used)
-    i++;
-  if (i == kFiles)
-    {
-      errno = EMFILE;
-      return -1;
-    }
-  if (name == NULL || strlen (name) >= sizeof s_files[i].name)
-    {
-      errno = ENAMETOOLONG;
-      return -1;
-    }
-  nl_file_t* f = &s_files[i];
-  memset (f, 0, sizeof *f);
-  strcpy (f->name, name);
-  f->flags = flags;
-  int r    = (flags & O_TRUNC) ? -ENOENT : file_load (f);
-  if (r == -ENOENT && (flags & O_CREAT))
-    {
-      f->len   = 0u;
-      f->dirty = 1; /* created even if nothing is written */
-      r        = 0;
-    }
-  else if (r == 0 && (flags & O_CREAT) && (flags & O_EXCL))
-    r = -EEXIST;
-  if (r != 0)
-    {
-      free (f->buf);
-      f->buf = NULL;
-      errno  = -r;
-      return -1;
-    }
-  f->used = 1;
-  return kFirstFd + i;
+  if (name == NULL)
+    return ret (-EFAULT);
+  uint32_t f = (uint32_t)flags & 3u;
+  f |= (flags & O_CREAT) ? U_O_CREAT : 0u;
+  f |= (flags & O_TRUNC) ? U_O_TRUNC : 0u;
+  f |= (flags & O_APPEND) ? U_O_APPEND : 0u;
+  f |= (flags & O_EXCL) ? U_O_EXCL : 0u;
+  return ret (SYS->call (U_CALL_OPEN, (uint32_t)(uintptr_t)name, f, 0u));
 }
 
 int
 _close (int fd)
 {
-  if (fd >= 0 && fd < kFirstFd)
-    return 0;
-  nl_file_t* f = file_of (fd);
-  if (f == NULL)
-    {
-      errno = EBADF;
-      return -1;
-    }
-  int r = file_flush (f);
-  free (f->buf);
-  memset (f, 0, sizeof *f);
-  if (r != 0)
-    {
-      errno = -r;
-      return -1;
-    }
-  return 0;
+  return ret (SYS->call (U_CALL_CLOSE, (uint32_t)fd, 0u, 0u));
+}
+
+int
+pipe (int fd[2])
+{
+  return ret (SYS->call (U_CALL_PIPE, (uint32_t)(uintptr_t)fd, 0u, 0u));
 }
 
 /* ---- the terminal ---- */
-
-static int
-tty_write (const char* p, int n)
-{
-  char chunk[65];
-  int  done = 0;
-  while (done < n)
-    {
-      int k = 0;
-      while (k < 64 && done < n)
-        {
-          char c = p[done++];
-          if (c != '\0') /* puts stops at a NUL: drop it */
-            chunk[k++] = c;
-        }
-      chunk[k] = '\0';
-      SYS->puts (chunk);
-    }
-  return n;
-}
 
 /* A line at a time, as a cooked terminal: echo, backspace; Enter (CR or
  * LF) ends the line, given as "\n"; Ctrl-D on an empty line: end of file. */
@@ -320,96 +206,49 @@ tty_read (char* p, int n)
 int
 _write (int fd, const void* buf, size_t n)
 {
-  if (fd == 1 || fd == 2)
-    return tty_write ((const char*)buf, (int)n);
-  nl_file_t* f = file_of (fd);
-  if (f == NULL || (f->flags & O_ACCMODE) == O_RDONLY)
-    {
-      errno = EBADF;
-      return -1;
-    }
-  if (f->flags & O_APPEND)
-    f->pos = f->len;
-  if (file_grow (f, f->pos + (uint32_t)n) != 0)
-    {
-      errno = ENOSPC;
-      return -1;
-    }
-  if (f->pos > f->len)
-    memset (f->buf + f->len, 0, f->pos - f->len);
-  memcpy (f->buf + f->pos, buf, n);
-  f->pos += (uint32_t)n;
-  if (f->pos > f->len)
-    f->len = f->pos;
-  f->dirty = 1;
-  return (int)n;
+  return ret (SYS->call (U_CALL_WRITE, (uint32_t)fd, (uint32_t)(uintptr_t)buf, n));
 }
 
 int
 _read (int fd, void* buf, size_t n)
 {
-  if (fd == 0)
+  if (fd == 0 && is_tty (0))
     return tty_read ((char*)buf, (int)n);
-  nl_file_t* f = file_of (fd);
-  if (f == NULL || (f->flags & O_ACCMODE) == O_WRONLY)
-    {
-      errno = EBADF;
-      return -1;
-    }
-  uint32_t left = f->pos < f->len ? f->len - f->pos : 0u;
-  uint32_t k    = (uint32_t)n < left ? (uint32_t)n : left;
-  memcpy (buf, f->buf + f->pos, k);
-  f->pos += k;
-  return (int)k;
+  return ret (SYS->call (U_CALL_READ, (uint32_t)fd, (uint32_t)(uintptr_t)buf, n));
 }
 
 off_t
 _lseek (int fd, off_t off, int whence)
 {
-  nl_file_t* f = file_of (fd);
-  if (f == NULL)
-    {
-      errno = (fd >= 0 && fd < kFirstFd) ? ESPIPE : EBADF;
-      return -1;
-    }
-  long base = whence == SEEK_SET ? 0 : whence == SEEK_CUR ? (long)f->pos : (long)f->len;
-  long p    = base + (long)off;
-  if (p < 0 || (whence != SEEK_SET && whence != SEEK_CUR && whence != SEEK_END))
-    {
-      errno = EINVAL;
-      return -1;
-    }
-  f->pos = (uint32_t)p;
-  return (off_t)p;
+  return (off_t)ret (SYS->call (U_CALL_LSEEK, (uint32_t)fd, (uint32_t)off, (uint32_t)whence));
 }
 
 int
 _fstat (int fd, struct stat* st)
 {
   memset (st, 0, sizeof *st);
-  if (fd >= 0 && fd < kFirstFd)
+  const int32_t r = SYS->call (U_CALL_FSIZE, (uint32_t)fd, 0u, 0u);
+  if (r == -U_ENOTTY)
+    st->st_mode = S_IFCHR;
+  else if (r == -U_ESPIPE)
+    st->st_mode = S_IFIFO;
+  else if (r < 0)
+    return ret (r);
+  else
     {
-      st->st_mode = S_IFCHR;
-      return 0;
+      st->st_mode    = S_IFREG | 0644;
+      st->st_size    = (off_t)r;
+      st->st_blksize = 512;
     }
-  nl_file_t* f = file_of (fd);
-  if (f == NULL)
-    {
-      errno = EBADF;
-      return -1;
-    }
-  st->st_mode    = S_IFREG | 0644;
-  st->st_size    = (off_t)f->len;
-  st->st_blksize = 512;
   return 0;
 }
 
 int
 _isatty (int fd)
 {
-  if (fd >= 0 && fd < kFirstFd)
+  if (is_tty (fd))
     return 1;
-  errno = file_of (fd) ? ENOTTY : EBADF;
+  errno = ENOTTY;
   return 0;
 }
 
@@ -464,7 +303,10 @@ nosys (void)
   errno = ENOSYS;
   return -1;
 }
-int _unlink (const char* n) { (void)n; return nosys (); }
+int _unlink (const char* n)
+{
+  return ret (SYS->call (U_CALL_UNLINK, (uint32_t)(uintptr_t)n, 0u, 0u));
+}
 int _link (const char* a, const char* b) { (void)a; (void)b; return nosys (); }
 int _mkdir (const char* n, mode_t m) { (void)n; (void)m; return nosys (); }
 int _fork (void) { return nosys (); }
@@ -521,14 +363,11 @@ __asm__ (".section .rodata.nl_init_bounds,\"a\"\n"
          "__fini_array_start:\n__fini_array_end:\n"
          ".previous\n");
 
-/* At the process's end (the library's destructor): what stdio still holds,
- * and the files left open. */
+/* At the process's end (the library's destructor): what stdio still holds.
+ * The OS closes the files left open. */
 __attribute__ ((destructor)) static void
 nl_end (void)
 {
   fflush (NULL);
-  for (int i = 0; i < kFiles; ++i)
-    if (s_files[i].used)
-      (void)_close (kFirstFd + i);
 }
 #endif /* !__linux__ */

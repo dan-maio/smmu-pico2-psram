@@ -64,13 +64,13 @@ the decisions that were open at the time.
 | µOS++ heap | 32 KB (peak use ~28.4 KB) | `unix.ld` |
 | boot stack | 8 KB | `unix.ld` |
 | spare | ~3.6 KB (3,640 B) | |
-| top: `rv_sup` 8 KB slot (uses 5,724 B), 4 KB gap, mailbox 1 KB, guest stack 3 KB | 16 KB | `unix.ld`, `guest_bridge.h` |
+| top: `rv_sup` 8 KB slot (uses 6,320 B), 4 KB gap, mailbox 1 KB, guest stack 3 KB | 16 KB | `unix.ld`, `guest_bridge.h` |
 
 The swap bitmap (32 KB for a 1 GB swap, 1 bit per 4 KB) is no longer in SRAM:
 the port reserves it at the top of PSRAM at boot (§5.6). The RISC-V root is
 the same with a 216 KB pool (its `s_sram` arena is 344 KB), the µOS++ heap as
 the rest (53,968 B with the 12 KB main-thread stack, peak 45,696 B over the
-`--all` self-test), and `arm_sup` (19,064 B in a 20 KB slot) at the top.
+`--all` self-test), and `arm_sup` (19,268 B in a 20 KB slot) at the top.
 
 **So, of about 500 KB, the big allocations are**: the shared SRAM arena
 388 / 344 KB (`frames_kb` 128 + pool 260 / 216 KB; the TLB keeps a 64 KB

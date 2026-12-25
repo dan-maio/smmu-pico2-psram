@@ -79,6 +79,42 @@ int  fat32_write_file (const fat32_vol_t* vol, const char* name,
                        const void* src, uint32_t len);
 int  fat32_remove_file (const fat32_vol_t* vol, const char* name);
 
+/* Open files: reads, writes and appends at any offset (not past the end).
+ * Many readers or one writer per file; fat32_write_file and
+ * fat32_remove_file refuse an open one (-8). The caller keeps the handle
+ * where it is until fat32_fh_close. */
+#define FAT32_O_WRITE 1u
+#define FAT32_O_CREAT 2u
+#define FAT32_O_TRUNC 4u
+
+typedef struct fat32_dir_pos
+{
+  uint32_t lba;
+  uint32_t idx; /* 0..15 */
+} fat32_dir_pos_t;
+
+typedef struct fat32_fh
+{
+  struct fat32_fh*   next;
+  const fat32_vol_t* vol;
+  fat32_dir_pos_t    sfn; /* its directory entry */
+  uint32_t           size;
+  uint32_t           first_clus;
+  uint32_t           cur_ci, cur_clus; /* where the last access was */
+  uint32_t           buf_lba;
+  bool               write;
+  bool               dirty; /* buf */
+  bool               meta;  /* size or first_clus: the directory entry */
+  uint8_t            buf[512] __attribute__ ((aligned (4)));
+} fat32_fh_t;
+
+int     fat32_fh_open (const fat32_vol_t* vol, const char* name, unsigned mode, fat32_fh_t* f);
+int32_t fat32_fh_read (fat32_fh_t* f, uint32_t off, void* dst, uint32_t len);
+int32_t fat32_fh_write (fat32_fh_t* f, uint32_t off, const void* src, uint32_t len);
+int     fat32_fh_sync (fat32_fh_t* f);
+int     fat32_fh_close (fat32_fh_t* f);
+unsigned fat32_open_count (void); /* files open now */
+
 #ifdef __cplusplus
 }
 #endif

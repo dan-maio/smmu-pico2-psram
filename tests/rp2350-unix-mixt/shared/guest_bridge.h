@@ -44,9 +44,7 @@
 enum
 {
   RV_RPC_NONE          = 0u,
-  RV_RPC_PUTS          = 1u,
-  RV_RPC_PUT_HEX       = 2u,
-  RV_RPC_PUT_DEC       = 3u,
+  /* 1-3: puts, put_hex, put_dec go through RV_RPC_CALL */
   RV_RPC_MMAP          = 4u,
   RV_RPC_MUNMAP        = 5u,
   RV_RPC_MPROTECT      = 6u,
@@ -59,7 +57,7 @@ enum
   RV_RPC_SHM_OPEN      = 13u,
   RV_RPC_SHM_CLOSE     = 14u,
   RV_RPC_SHM_UNLINK    = 15u,
-  RV_RPC_GETC_NONBLOCK = 16u,
+  RV_RPC_GETC_NONBLOCK = 16u, /* rpc_ret=byte, -1: none yet, -2: the end */
   /* Virtual memory fault emulation (0x60000000 - 0x6FFFFFFF via libtlb_smmu) */
   RV_RPC_VMEM_READ     = 20u, /* a0=va, a1=size(1/2/4) -> rpc_out=val */
   RV_RPC_VMEM_WRITE    = 21u, /* a0=va, a1=size(1/2/4), a2=val */
@@ -74,7 +72,13 @@ enum
   RV_RPC_HEAP_GROW     = 29u, /* a0=bytes needed -> rpc_out=a new heap region
                                  for the task, rpc_ret=its size (<= 0: none);
                                  the OS frees it when the process ends */
+  RV_RPC_CALL          = 30u, /* a0=U_CALL_* (unix_abi.h), a1..a3 -> rpc_ret;
+                                 -U_EAGAIN: ask again later (it never waits) */
 };
+
+/* Operations of RV_RPC_CALL besides unix_abi.h's U_CALL_*. */
+#define GUEST_CALL_PUT_HEX 64u /* prefix, value */
+#define GUEST_CALL_PUT_DEC 65u
 
 enum
 {
@@ -92,7 +96,8 @@ typedef struct rv_task_slot
   volatile uint32_t cmd;       /* Core 0 writes 1 to start, Core 1 clears to 0 */
   volatile uint32_t state;     /* RV_TASK_IDLE / RUNNING / DONE */
   volatile int32_t  exit_code; /* set by Core 1 before state = DONE */
-  volatile uint32_t stop_req;  /* Core 0 writes 1 to kill/stop */
+  volatile uint32_t stop_req;  /* Core 0 writes 1 to kill/stop, 2 to end it
+                                  by force (kill -9) */
   /* Set by Core 0: the slot heap (arm_sup), the app's constructors and
    * destructors (both supervisors) and its ARM unwind table (arm_sup). */
   uint32_t          heap_lo;     /* [heap_lo, heap_hi): the app's heap */

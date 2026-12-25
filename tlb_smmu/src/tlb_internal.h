@@ -136,6 +136,9 @@ void       tlb_vma_remove_l (tlb_space_t* sp, uint32_t start, uint32_t end);
 int  tlb_touch_l (tlb_space_t* sp_hint, uint32_t va, bool write,
                   uint8_t** out_phys, tlb_pte_t** out_pte,
                   tlb_space_t** out_owner);
+/* Before an access from the outside: the slow part (swap I/O), with the lock
+ * released meanwhile. No pointers into the tables across it. */
+void tlb_prepare_l (tlb_space_t* sp_hint, uint32_t va);
 int  tlb_access_l (uint32_t va, unsigned size, bool write, uint32_t* val);
 int  tlb_map_range_l (tlb_space_t* sp, uint32_t va, uint32_t len,
                       uint32_t prot, tlb_src_t src, const void* direct,

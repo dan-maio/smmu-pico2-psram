@@ -56,6 +56,7 @@ namespace
   using rp2350::reg;
 
   constexpr uint32_t kSioSpinlock31  = 0xD0000100u + 31u * 4u;
+  constexpr uint32_t kSioSpinlock30  = 0xD0000100u + 30u * 4u; /* the SD card */
   constexpr uint32_t kQmiM1Timing    = 0x400D0020u;
   constexpr uint32_t kPsramCached    = 0x11000000u;
   constexpr uint32_t kPsramUncached  = 0x15000000u;
@@ -477,6 +478,27 @@ extern "C"
     __asm__ volatile ("fence iorw, iorw" ::: "memory");
     reg (kSioSpinlock31) = 1u;
     if (state & 8u)
+      __asm__ volatile ("csrsi mstatus, 8" ::: "memory");
+  }
+
+  uint32_t
+  tlb_port_sd_lock (void)
+  {
+    uint32_t mstatus;
+    __asm__ volatile ("csrrci %0, mstatus, 8" : "=r"(mstatus) :: "memory");
+    while (reg (kSioSpinlock30) == 0u)
+      {
+      }
+    __asm__ volatile ("fence iorw, iorw" ::: "memory");
+    return mstatus;
+  }
+
+  void
+  tlb_port_sd_unlock (uint32_t saved)
+  {
+    __asm__ volatile ("fence iorw, iorw" ::: "memory");
+    reg (kSioSpinlock30) = 1u;
+    if (saved & 8u)
       __asm__ volatile ("csrsi mstatus, 8" ::: "memory");
   }
 

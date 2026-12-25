@@ -86,6 +86,61 @@ void* mmap (void* addr, size_t len, int prot, int flags, int fd, long off);
 int   munmap (void* addr, size_t len);
 int   mprotect (void* addr, size_t len, int prot);
 
+int   madvise (void* addr, size_t len, int advice);
+#define MADV_NORMAL   0
+#define MADV_WILLNEED 1 /* read the pages in now (at most 16) */
+#define MADV_DONTNEED 4 /* forget them: anonymous memory reads as 0 */
+
+/* ---- fcntl.h / unistd.h: files of the card's root folder, pipes --------
+ * 0, 1, 2: the terminal, or what the shell gave (exec a > f, exec a | b). A
+ * failed call returns -1 and sets errno. One writer or several readers of a
+ * file at a time (else EBUSY). At most 8 descriptors, those three included. */
+#ifndef O_RDONLY
+#define O_RDONLY 0
+#define O_WRONLY 1
+#define O_RDWR   2
+#define O_APPEND 0x0008
+#define O_CREAT  0x0200
+#define O_TRUNC  0x0400
+#define O_EXCL   0x0800
+#endif
+#ifndef SEEK_SET
+#define SEEK_SET 0
+#define SEEK_CUR 1
+#define SEEK_END 2
+#endif
+int  open (const char* name, int flags, ...);
+int  close (int fd);
+int  read (int fd, void* buf, size_t n);        /* 0: the end */
+int  write (int fd, const void* buf, size_t n);
+long lseek (int fd, long off, int whence);
+int  pipe (int fd[2]);                          /* [0] to read, [1] to write */
+int  unlink (const char* name);
+int  isatty (int fd);
+long sys_fsize (int fd);                        /* bytes; -1: not a file */
+int* __errno (void); /* the OS's, per thread */
+#ifndef errno
+#define errno (*__errno ())
+#endif
+#ifndef ENOENT /* <errno.h>'s numbers */
+#define ENOENT U_ENOENT
+#define EINTR  U_EINTR
+#define EIO    U_EIO
+#define EBADF  U_EBADF
+#define EAGAIN U_EAGAIN
+#define ENOMEM U_ENOMEM
+#define EFAULT U_EFAULT
+#define EBUSY  U_EBUSY
+#define EEXIST U_EEXIST
+#define EINVAL U_EINVAL
+#define EMFILE U_EMFILE
+#define ENOTTY U_ENOTTY
+#define ENOSPC U_ENOSPC
+#define ESPIPE U_ESPIPE
+#define EPIPE  U_EPIPE
+#define ENOSYS U_ENOSYS
+#endif
+
 /* ---- this OS: no standard equivalent ------------------------------------ */
 void*    sys_vmalloc (size_t bytes);  /* in the 0x60000000 VRAM window */
 void     sys_vfree (void* ptr);

@@ -35,7 +35,7 @@ set (ARM_SUP_CFLAGS ${ARM_CPU} -Os -ffreestanding -nostdlib -Wall -Wextra
 
 set (RV_ARCH -march=rv32imac_zicsr_zifencei_zba_zbb_zbs -mabi=ilp32)
 set (RV_SUP_CFLAGS ${RV_ARCH} -Os -ffreestanding -nostdlib -Wall -Wextra
-                   -I${CMAKE_CURRENT_BINARY_DIR}/gen)
+                   -I${CMAKE_CURRENT_BINARY_DIR}/gen -I${PROJECT_SOURCE_DIR}/tlb_smmu/include)
 
 # sup_bin (<name> ARM|RV SOURCES <src...> DEPENDS <hdr...> FLAGS <...>
 #          LIBS <...>) builds the guest supervisor ${APPS_DIR}/<name>.bin, a

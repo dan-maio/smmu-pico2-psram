@@ -112,14 +112,14 @@ editing the JSON triggers reconfigure. Missing/non-numeric values fail.
     heap `.heap` `0x200711C8` +`0x8000` (32 KB) to `0x200791C8`, boot stack
     `0x200791C8` +`0x2000` to `0x2007B1C8`; `rv_sup` 8 KB at `0x2007C000`;
     mailbox `0x2007F000`; stack top `0x20080000`; 104-file `--all` image
-    `__flash_image_end = 0x1024608c`; `.rv_sup_xip` at `0x103F0000`.
+    `__flash_image_end = 0x10264de8`; `.rv_sup_xip` at `0x103F0000`.
   - RISC-V root: RAM ends `0x2007A000`; `arm_sup` 20 KB at
     `0x2007A000`; 12 KB OS main-thread stack from the heap; µOS++ heap
     from `0x2006CD30` to limit `0x2007A000` (53,968 B);
-    `__flash_image_end = 0x10257d00`.
-  - Seeded files `--all`: `SEED_NAPPS = 104` = 60 `.elf` (20 built-in +
+    `__flash_image_end = 0x10277e90`.
+  - Seeded files `--all`: `SEED_NAPPS = 104` = 64 `.elf` (20 built-in +
     18 standalone examples + 22 library test apps) + 44 `.lib` (22 per
-    ISA). Boot self-test `--all`: ARM 348 pass / 0 fail; RISC-V 341 pass / 0 fail. Always record
+    ISA). Boot self-test `--all`: ARM 405 pass / 0 fail; RISC-V 399 pass / 0 fail. Always record
     actual board output. Host gate `tests/rp2350-unix-mixt/host` 43/43.
     Optional `huge` fixture is built separately and added with `--app`,
     not in `--all`.
@@ -282,8 +282,8 @@ less.
   - Test apps: 11 per ISA (22 total): `myl-fmif-myl1-myl2`, `pc-prov-cons`,
     `cyc-fmif-c1-c2-cpp3`, `eh-cppeh-ehx`, `sh-cppsh`, `sa`, `sb`, `cb`,
     `shx`, `nl`, `alt`.
-- Total `--all`: **60 `.elf` + 44 `.lib` = 104 seeded files**
-  (`SEED_NAPPS 104u` in generated headers), matching README.
+- Total `--all`: **64 `.elf` + 44 `.lib` = 108 seeded files**
+  (`SEED_NAPPS 108u` in generated headers), matching README.
 - `--all` standalone/library files are built by Makefiles only; CMake
   embeds them via `EXTRA_APPS` as data arrays, not CMake source targets.
 - `README.md` sections 6.4/7.7/8 are the primary current counts/tree

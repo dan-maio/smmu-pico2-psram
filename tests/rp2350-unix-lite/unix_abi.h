@@ -102,7 +102,51 @@ typedef struct unix_api
   /* A private writable VRAM view (copy-on-write: a written page goes to
    * swap like any other; the file in flash never changes). */
   void*       (*flash_mmap_rw) (const char* name, uint32_t* size);
+  /* Files, pipes and what comes later: operation op (U_CALL_*) with up to
+   * three arguments; the result, or minus an error number (U_E*). */
+  int32_t     (*call) (uint32_t op, uint32_t a, uint32_t b, uint32_t c);
 } unix_api_t;
+
+/* Operations of call (). A process has 8 descriptors; 0, 1 and 2 are its
+ * terminal unless the shell gave it a file or a pipe. */
+#define U_CALL_OPEN    1u /* name, U_O_* -> descriptor */
+#define U_CALL_CLOSE   2u /* fd */
+#define U_CALL_READ    3u /* fd, buffer, length -> bytes; 0: the end */
+#define U_CALL_WRITE   4u /* fd, buffer, length -> bytes */
+#define U_CALL_LSEEK   5u /* fd, offset, 0 set / 1 current / 2 end -> position */
+#define U_CALL_PIPE    6u /* int fd[2]: [0] to read, [1] to write */
+#define U_CALL_FSIZE   7u /* fd -> bytes; -U_ENOTTY, -U_ESPIPE: not a file */
+#define U_CALL_UNLINK  8u /* name */
+#define U_CALL_MADVISE 9u /* address, length, U_MADV_* */
+
+#define U_O_RDONLY 0u
+#define U_O_WRONLY 1u
+#define U_O_RDWR   2u
+#define U_O_CREAT  (1u << 4)
+#define U_O_TRUNC  (1u << 5)
+#define U_O_APPEND (1u << 6)
+#define U_O_EXCL   (1u << 7)
+
+#define U_MADV_NORMAL   0u
+#define U_MADV_WILLNEED 1u /* read the pages in now (at most 16) */
+#define U_MADV_DONTNEED 2u /* forget them: anonymous memory reads as 0 */
+
+#define U_ENOENT 2
+#define U_EINTR  4
+#define U_EIO    5
+#define U_EBADF  9
+#define U_EAGAIN 11
+#define U_ENOMEM 12
+#define U_EFAULT 14
+#define U_EBUSY  16
+#define U_EEXIST 17
+#define U_EINVAL 22
+#define U_EMFILE 24
+#define U_ENOTTY 25
+#define U_ENOSPC 28
+#define U_ESPIPE 29
+#define U_EPIPE  32
+#define U_ENOSYS 88
 
 typedef int (*upic_entry_fn) (const unix_api_t* sys, uint32_t arg);
 

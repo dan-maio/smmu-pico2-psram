@@ -16,7 +16,10 @@
 #include "../unix_abi.h"
 #include "rv_bridge.h"
 
+#include <tlb_smmu/rv_decode.h>
+
 #include <stdint.h>
+#include <string.h>
 
 extern void rv_ctx_switch (uint32_t** old_sp, uint32_t* new_sp);
 extern void rv_task_trampoline (void);
@@ -102,12 +105,7 @@ rv_yield_to_sched (void)
  * RV32I + RV32C + RV32A Load/Store/AMO Trap Emulator (0x60000000-0x6FFFFFFF)
  * ------------------------------------------------------------------------- */
 
-static inline int32_t
-sext (uint32_t v, unsigned bits)
-{
-  uint32_t m = 1u << (bits - 1u);
-  return (int32_t)((v ^ m) - m);
-}
+void rv_task_finish (uint32_t slot, int32_t rc);
 
 static void
 rv_abort_task (uint32_t* regs, uint32_t mcause, uint32_t va, uint32_t insn)
@@ -127,232 +125,185 @@ rv_abort_task (uint32_t* regs, uint32_t mcause, uint32_t va, uint32_t insn)
   rv_ctx_switch (&g_task_sp[g_cur_slot], g_sched_sp);
 }
 
+/* One access at any alignment (the hart traps on a misaligned one: byte by
+ * byte), in the window (Core 0 serves it) or in plain memory. 0: done. */
+static int
+rv_mem_op (uint32_t va, uint32_t size, int write, uint32_t* val)
+{
+  const int win = (va - 0x60000000u) < 0x10000000u;
+  if (win && (va & (size - 1u)) == 0u)
+    return write ? rv_rpc (RV_RPC_VMEM_WRITE, va, size, *val, 0u, 0)
+                 : rv_rpc (RV_RPC_VMEM_READ, va, size, 0u, 0u, val);
+  if (!win && !(va >= 0x10000000u && va < 0x12000000u)
+      && !(va >= 0x20000000u && va < 0x20082000u))
+    return -1;
+  uint32_t v = write ? *val : 0u;
+  for (uint32_t i = 0u; i < size; ++i)
+    {
+      uint32_t b = (v >> (8u * i)) & 0xFFu;
+      if (win)
+        {
+          const int rc = write ? rv_rpc (RV_RPC_VMEM_WRITE, va + i, 1u, b, 0u, 0)
+                               : rv_rpc (RV_RPC_VMEM_READ, va + i, 1u, 0u, 0u, &b);
+          if (rc != 0)
+            return rc;
+        }
+      else if (write)
+        ((volatile uint8_t*)(uintptr_t)va)[i] = (uint8_t)b;
+      else
+        b = ((volatile uint8_t*)(uintptr_t)va)[i];
+      if (!write)
+        v |= (b & 0xFFu) << (8u * i);
+    }
+  if (!write)
+    *val = v;
+  return 0;
+}
+
+/* SIO spinlock 31, tlb_smmu's: exclusive access does not work on PSRAM. */
+static uint32_t
+rv_psram_amo (uint32_t va, uint32_t f5, uint32_t v)
+{
+  volatile uint32_t* p = (volatile uint32_t*)(uintptr_t)va;
+  while (*(volatile uint32_t*)0xD000017Cu == 0u)
+    ;
+  __asm__ volatile ("fence rw,rw" ::: "memory");
+  const uint32_t old = *p;
+  *p                 = rv_amo_op (f5, old, v);
+  __asm__ volatile ("fence rw,rw" ::: "memory");
+  *(volatile uint32_t*)0xD000017Cu = 1u;
+  return old;
+}
+
 void
 rv_trap_handler (uint32_t* regs)
 {
-  uint32_t mepc   = regs[32];
-  uint32_t mcause = regs[33];
+  const uint32_t mepc = regs[32], mcause = regs[33];
 
-  /* Only emulate synchronous Load Access Fault (5) and Store/AMO Fault (7). */
-  if (mcause != 5u && mcause != 7u)
+  if (mcause == 0x80000003u)
+    {
+      /* Software interrupt, from Core 0: end the running task if it must
+       * (stop_req 2, kill -9) and is in its own code, not in here. */
+      *(volatile uint32_t*)RV_SIO_SOFTIRQ = RV_SOFTIRQ_CORE1_CLR;
+      if (RV_BRIDGE->tasks[g_cur_slot].stop_req == 2u && g_task_live[g_cur_slot]
+          && mepc - APP_STORE_BASE < APP_STORE_MB * 0x100000u)
+        {
+          regs[32] = (uint32_t)(uintptr_t)rv_task_finish;
+          regs[10] = g_cur_slot;
+          regs[11] = (uint32_t)-9;
+          regs[1]  = 0u;
+        }
+      return;
+    }
+
+  /* Loads, stores and atomics: access faults (5, 7: the window, atomics on
+   * PSRAM) and misaligned ones (4, 6). */
+  rv_mem_insn_t d;
+  if (mcause < 4u || mcause > 7u || !rv_decode_mem (mepc, regs, regs[2], &d))
     {
       rv_abort_task (regs, mcause, 0u, 0u);
       return;
     }
 
-  uint16_t h0 = *(const uint16_t*)(uintptr_t)mepc;
-  uint32_t va = 0u;
-
-  if ((h0 & 3u) != 3u)
+  const int win = (d.va - 0x60000000u) < 0x10000000u;
+  uint32_t  v   = regs[d.rs2];
+  int       rc  = -1;
+  switch (d.op)
     {
-      /* 16-bit compressed RV32C load/store instruction. */
-      uint32_t q  = h0 & 3u;
-      uint32_t op = (h0 >> 13) & 7u;
-      if (q == 0u && (op == 2u || op == 6u))
+    case RV_OP_LOAD:
+    case RV_OP_STORE:
+      if (win || (d.va & (d.size - 1u)) != 0u) /* else a real bus fault */
+        rc = rv_mem_op (d.va, d.size, d.op == RV_OP_STORE, &v);
+      v = rv_load_ext (&d, v);
+      break;
+    case RV_OP_LR:
+      if (win)
+        rc = rv_rpc (RV_RPC_VMEM_READ, d.va, 4u, 0u, 0u, &v);
+      break;
+    case RV_OP_SC:
+      if (win)
         {
-          /* C.LW (op=2) / C.SW (op=6): uimm[5:3]=12:10, [2]=6, [6]=5 */
-          uint32_t rs1 = 8u + ((h0 >> 7) & 7u);
-          uint32_t rd2 = 8u + ((h0 >> 2) & 7u);
-          uint32_t imm = (((h0 >> 6) & 1u) << 2) | (((h0 >> 10) & 7u) << 3)
-                         | (((h0 >> 5) & 1u) << 6);
-          va = regs[rs1] + imm;
-          if ((va - 0x60000000u) >= 0x10000000u)
-            {
-              rv_abort_task (regs, mcause, va, h0);
-              return;
-            }
-          if (op == 2u)
-            {
-              uint32_t val = 0u;
-              if (rv_rpc (RV_RPC_VMEM_READ, va, 4u, 0u, 0u, &val) != 0)
-                {
-                  rv_abort_task (regs, mcause, va, h0);
-                  return;
-                }
-              regs[rd2] = val;
-            }
-          else
-            {
-              if (rv_rpc (RV_RPC_VMEM_WRITE, va, 4u, regs[rd2], 0u, 0) != 0)
-                {
-                  rv_abort_task (regs, mcause, va, h0);
-                  return;
-                }
-            }
-          RV_BRIDGE->fault_count++;
-          regs[32] = mepc + 2u;
-          return;
+          v  = rv_rpc (RV_RPC_VMEM_WRITE, d.va, 4u, v, 0u, 0) != 0;
+          rc = 0;
         }
-      if (q == 2u && op == 2u)
+      break;
+    default:
+      if (win)
+        rc = rv_rpc (RV_RPC_VMEM_AMO, d.va, d.f5, v, 0u, &v);
+      else if (d.va - 0x11000000u < 0x01000000u && (d.va & 3u) == 0u)
         {
-          /* C.LWSP: uimm[5]=12, [4:2]=6:4, [7:6]=3:2 */
-          uint32_t rd  = (h0 >> 7) & 31u;
-          uint32_t imm = (((h0 >> 4) & 7u) << 2) | (((h0 >> 12) & 1u) << 5)
-                         | (((h0 >> 2) & 3u) << 6);
-          va = regs[2] + imm;
-          if ((va - 0x60000000u) >= 0x10000000u)
-            {
-              rv_abort_task (regs, mcause, va, h0);
-              return;
-            }
-          uint32_t val = 0u;
-          if (rv_rpc (RV_RPC_VMEM_READ, va, 4u, 0u, 0u, &val) != 0)
-            {
-              rv_abort_task (regs, mcause, va, h0);
-              return;
-            }
-          if (rd != 0u)
-            regs[rd] = val;
-          RV_BRIDGE->fault_count++;
-          regs[32] = mepc + 2u;
-          return;
+          v  = rv_psram_amo (d.va, d.f5, v);
+          rc = 0;
         }
-      if (q == 2u && op == 6u)
-        {
-          /* C.SWSP: uimm[5:2]=12:9, [7:6]=8:7 */
-          uint32_t rs2 = (h0 >> 2) & 31u;
-          uint32_t imm = (((h0 >> 9) & 15u) << 2) | (((h0 >> 7) & 3u) << 6);
-          va           = regs[2] + imm;
-          if ((va - 0x60000000u) >= 0x10000000u)
-            {
-              rv_abort_task (regs, mcause, va, h0);
-              return;
-            }
-          if (rv_rpc (RV_RPC_VMEM_WRITE, va, 4u, regs[rs2], 0u, 0) != 0)
-            {
-              rv_abort_task (regs, mcause, va, h0);
-              return;
-            }
-          RV_BRIDGE->fault_count++;
-          regs[32] = mepc + 2u;
-          return;
-        }
-      rv_abort_task (regs, mcause, 0u, h0);
+      break;
+    }
+  if (rc != 0)
+    {
+      rv_abort_task (regs, mcause, d.va, d.insn);
       return;
     }
-
-  /* 32-bit RV32I / RV32A instruction. */
-  uint16_t h1   = *(const uint16_t*)(uintptr_t)(mepc + 2u);
-  uint32_t insn = (uint32_t)h0 | ((uint32_t)h1 << 16);
-  uint32_t opc  = insn & 0x7Fu;
-  uint32_t rd   = (insn >> 7) & 31u;
-  uint32_t f3   = (insn >> 12) & 7u;
-  uint32_t rs1  = (insn >> 15) & 31u;
-  uint32_t rs2  = (insn >> 20) & 31u;
-
-  if (opc == 0x03u) /* LOAD: LB, LH, LW, LBU, LHU */
-    {
-      int32_t  imm  = sext (insn >> 20, 12u);
-      uint32_t size = (f3 == 0u || f3 == 4u) ? 1u : ((f3 == 1u || f3 == 5u) ? 2u : 4u);
-      va            = regs[rs1] + (uint32_t)imm;
-      if ((va - 0x60000000u) >= 0x10000000u)
-        {
-          rv_abort_task (regs, mcause, va, insn);
-          return;
-        }
-      uint32_t val = 0u;
-      if (rv_rpc (RV_RPC_VMEM_READ, va, size, 0u, 0u, &val) != 0)
-        {
-          rv_abort_task (regs, mcause, va, insn);
-          return;
-        }
-      if (f3 == 0u)
-        val = (uint32_t)sext (val & 0xFFu, 8u);
-      else if (f3 == 1u)
-        val = (uint32_t)sext (val & 0xFFFFu, 16u);
-      if (rd != 0u)
-        regs[rd] = val;
-      RV_BRIDGE->fault_count++;
-      regs[32] = mepc + 4u;
-      return;
-    }
-
-  if (opc == 0x23u) /* STORE: SB, SH, SW */
-    {
-      uint32_t simm = ((insn >> 7) & 0x1Fu) | (((insn >> 25) & 0x7Fu) << 5);
-      int32_t  imm  = sext (simm, 12u);
-      uint32_t size = (f3 == 0u) ? 1u : ((f3 == 1u) ? 2u : 4u);
-      va            = regs[rs1] + (uint32_t)imm;
-      if ((va - 0x60000000u) >= 0x10000000u)
-        {
-          rv_abort_task (regs, mcause, va, insn);
-          return;
-        }
-      if (rv_rpc (RV_RPC_VMEM_WRITE, va, size, regs[rs2], 0u, 0) != 0)
-        {
-          rv_abort_task (regs, mcause, va, insn);
-          return;
-        }
-      RV_BRIDGE->fault_count++;
-      regs[32] = mepc + 4u;
-      return;
-    }
-
-  if (opc == 0x2Fu && f3 == 2u) /* RV32A: LR.W, SC.W, AMO*.W */
-    {
-      uint32_t f5 = (insn >> 27) & 0x1Fu;
-      va          = regs[rs1];
-      if ((va - 0x60000000u) >= 0x10000000u)
-        {
-          rv_abort_task (regs, mcause, va, insn);
-          return;
-        }
-      if (f5 == 0x02u) /* LR.W */
-        {
-          uint32_t val = 0u;
-          if (rv_rpc (RV_RPC_VMEM_READ, va, 4u, 0u, 0u, &val) != 0)
-            {
-              rv_abort_task (regs, mcause, va, insn);
-              return;
-            }
-          if (rd != 0u)
-            regs[rd] = val;
-        }
-      else if (f5 == 0x03u) /* SC.W */
-        {
-          int32_t rc = rv_rpc (RV_RPC_VMEM_WRITE, va, 4u, regs[rs2], 0u, 0);
-          if (rd != 0u)
-            regs[rd] = (rc == 0) ? 0u : 1u;
-        }
-      else /* AMOADD / AMOSWAP / AMOXOR / AMOAND / AMOOR / AMOMIN / AMOMAX */
-        {
-          uint32_t old_v = 0u;
-          if (rv_rpc (RV_RPC_VMEM_AMO, va, f5, regs[rs2], 0u, &old_v) != 0)
-            {
-              rv_abort_task (regs, mcause, va, insn);
-              return;
-            }
-          if (rd != 0u)
-            regs[rd] = old_v;
-        }
-      RV_BRIDGE->fault_count++;
-      regs[32] = mepc + 4u;
-      return;
-    }
-
-  rv_abort_task (regs, mcause, va, insn);
+  if (d.op != RV_OP_STORE && d.rd != 0u)
+    regs[d.rd] = v;
+  RV_BRIDGE->fault_count++;
+  regs[32] = mepc + d.len;
 }
 
 /* -------------------------------------------------------------------------
  * Native RISC-V unix_api_t Syscall Table (forwards to Core 0 ARM proxy!)
  * ------------------------------------------------------------------------- */
 
-static void
+static void rv_sys_sleep_ms (uint32_t ms);
+static int  rv_sys_should_stop (void);
+
+/* In flash, with the C++ runtime: only task code runs it. */
+#define XIP __attribute__ ((section (".xip_text"), noinline))
+
+/* Files and pipes: the other core never waits, this task does. */
+XIP static int32_t
+rv_sys_call (uint32_t op, uint32_t a, uint32_t b, uint32_t c)
+{
+  uint32_t done = 0u; /* a write: the bytes that are out */
+  for (;;)
+    {
+      int32_t r = rv_rpc (RV_RPC_CALL, op, a, b, c, 0);
+      if (r == -U_EAGAIN)
+        {
+          r = -U_EINTR;
+          if (!rv_sys_should_stop ())
+            {
+              rv_sys_sleep_ms (2u);
+              continue;
+            }
+        }
+      else if (op == U_CALL_WRITE && r > 0)
+        {
+          done += (uint32_t)r;
+          b += (uint32_t)r;
+          c -= (uint32_t)r;
+          if (c != 0u)
+            continue;
+        }
+      return done ? (int32_t)done : r;
+    }
+}
+
+XIP static void
 rv_sys_puts (const char* s)
 {
-  (void)rv_rpc (RV_RPC_PUTS, (uint32_t)(uintptr_t)s, 0u, 0u, 0u, 0);
+  if (s)
+    (void)rv_sys_call (U_CALL_WRITE, 1u, (uint32_t)(uintptr_t)s, strlen (s));
 }
 
-static void
+XIP static void
 rv_sys_put_hex (const char* p, uint32_t v)
 {
-  (void)rv_rpc (RV_RPC_PUT_HEX, (uint32_t)(uintptr_t)p, v, 0u, 0u, 0);
+  (void)rv_sys_call (GUEST_CALL_PUT_HEX, (uint32_t)(uintptr_t)p, v, 0u);
 }
 
-static void
+XIP static void
 rv_sys_put_dec (const char* p, uint32_t v)
 {
-  (void)rv_rpc (RV_RPC_PUT_DEC, (uint32_t)(uintptr_t)p, v, 0u, 0u, 0);
+  (void)rv_sys_call (GUEST_CALL_PUT_DEC, (uint32_t)(uintptr_t)p, v, 0u);
 }
 
 static void*
@@ -476,7 +427,7 @@ rv_sys_should_stop (void)
   return RV_BRIDGE->tasks[g_cur_slot].stop_req ? 1 : 0;
 }
 
-static void*
+XIP static void*
 rv_sys_shm_open (const char* name, size_t bytes, uint32_t flags)
 {
   uint32_t out = 0u;
@@ -485,7 +436,7 @@ rv_sys_shm_open (const char* name, size_t bytes, uint32_t flags)
   return (void*)(uintptr_t)out;
 }
 
-static int
+XIP static int
 rv_sys_shm_close (const char* name)
 {
   return (int)rv_rpc (RV_RPC_SHM_CLOSE, (uint32_t)(uintptr_t)name, 0u, 0u, 0u,
@@ -502,7 +453,8 @@ rv_sys_shm_unlink (const char* name)
 static int
 rv_sys_getc_nonblock (void)
 {
-  return (int)rv_rpc (RV_RPC_GETC_NONBLOCK, 0u, 0u, 0u, 0u, 0);
+  int c = (int)rv_rpc (RV_RPC_GETC_NONBLOCK, 0u, 0u, 0u, 0u, 0);
+  return c >= 0 ? c : -1;
 }
 
 static int
@@ -510,9 +462,11 @@ rv_sys_getc (void)
 {
   while (!RV_BRIDGE->tasks[g_cur_slot].stop_req)
     {
-      int c = rv_sys_getc_nonblock ();
+      int c = (int)rv_rpc (RV_RPC_GETC_NONBLOCK, 0u, 0u, 0u, 0u, 0);
       if (c >= 0)
         return c;
+      if (c == -2) /* the end of the file or pipe it reads */
+        break;
       rv_sys_sleep_ms (5u);
     }
   return -1;
@@ -528,6 +482,8 @@ rv_sys_atomic_add (volatile uint32_t* addr, uint32_t delta)
       (void)rv_rpc (RV_RPC_VMEM_AMO, va, 0x00u, delta, 0u, &old_v);
       return old_v;
     }
+  if (va - 0x20000000u >= 0x82000u) /* not in SRAM: no exclusive access */
+    return rv_psram_amo (va, 0x00u, delta);
   return __atomic_fetch_add (addr, delta, __ATOMIC_SEQ_CST);
 }
 
@@ -593,12 +549,12 @@ const unix_api_t g_rv_api = {
   rv_sys_should_stop,   rv_sys_shm_open,      rv_sys_shm_close,
   rv_sys_shm_unlink,    rv_sys_getc,          rv_sys_getc_nonblock,
   rv_sys_atomic_add,    rv_sys_vread,         rv_sys_vwrite,
-  rv_sys_flash_map,     rv_sys_flash_mmap,    rv_sys_flash_mmap_rw
+  rv_sys_flash_map,     rv_sys_flash_mmap,    rv_sys_flash_mmap_rw,
+  rv_sys_call
 };
 
-/* Called from rv_task_trampoline when a RISC-V PIC app returns! */
-void
-rv_task_finish (uint32_t slot, int32_t rc)
+static void
+rv_task_end (uint32_t slot, int32_t rc)
 {
   rv_rt_task_drop (slot); /* the frame tables its destructors did not drop */
   g_task_live[slot]             = 0u;
@@ -606,6 +562,13 @@ rv_task_finish (uint32_t slot, int32_t rc)
   RV_BRIDGE->tasks[slot].exit_code = rc;
   __asm__ volatile ("fence w,w" ::: "memory");
   RV_BRIDGE->tasks[slot].state  = RV_TASK_DONE;
+}
+
+/* Called from rv_task_trampoline when a RISC-V PIC app returns! */
+void
+rv_task_finish (uint32_t slot, int32_t rc)
+{
+  rv_task_end (slot, rc);
   rv_ctx_switch (&g_task_sp[slot], g_sched_sp);
 }
 
@@ -643,9 +606,13 @@ rv_sup_main (void)
   __asm__ volatile ("fence w,w" ::: "memory");
   b->sup_alive = RV_SUP_ALIVE_MAGIC;
 
+  __asm__ volatile ("csrw mie, %0" ::"r"(8u)); /* MSIE: rv_trap_handler */
+
   uint32_t rr = 0u;
   for (;;)
     {
+      /* Again at each turn: an aborted task leaves its trap without mret. */
+      __asm__ volatile ("csrsi mstatus, 8");
       if (b->sup_halt_req)
         {
           /* Parked for a flash write on Core 0 (XIP is off): stay in this
@@ -674,6 +641,14 @@ rv_sup_main (void)
           uint32_t idx = (rr + step) % RV_MAX_TASKS;
           if (!g_task_live[idx])
             continue;
+          /* kill -9: a task that is switched out is at a safe point, so it
+           * just does not run again. The interrupt alone will not do: it must
+           * find the task in its own code, where one that sleeps hardly is. */
+          if (b->tasks[idx].stop_req == 2u)
+            {
+              rv_task_end (idx, -9);
+              continue;
+            }
           if (g_task_sleeping[idx])
             {
               /* Wake early if stop_req was set (instant kill!) or timer elapsed. */

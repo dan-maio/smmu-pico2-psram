@@ -123,6 +123,7 @@ series) into the patch folder, and check as above.
 | 0004 | Cortex-M PSRAM driver: really drain the direct-mode RX FIFO | `(void) reg (QMI_DIRECT_RX);` does not read a volatile register in C++, so a byte stayed in the FIFO after each reset command and after the ID read's header. The RISC-V driver already read it correctly | 17 Dec 2026, Step 2 (`506ed2f`) | yes: ARM root, PSRAM detection at boot |
 | 0005 | Cortex-M multicore: no `++` on a `volatile` guard counter | C++20 `-Wvolatile`, as 0003 | 17 Dec 2026, growing heaps (`24c7dee`) | yes: ARM root, Core 1 launch |
 | 0006 | a mutex constructed before the scheduler takes no kernel lock | a static mutex is built before `main()`; its constructor entered the scheduler's critical section (on SMP the hardware spinlock), which Core 1, still in its boot ROM, can hold: the boot deadlocked in the first static mutex | 17 Dec 2026, Steps 3–5 (`575537e`), with the first static mutexes of the flash writer | yes: every boot |
+| 0007 | hooks at a context switch: `os_rtos_thread_switch_out_hook`, `os_rtos_thread_switch_in_hook`; `thread::acquired_mutexes ()` | a thread with a damaged stack stopped the whole system; now the application may send it to a clean end, and set the stack limit register (`PSPLIM`) of the next one. The weak defaults do what the kernel did before | 25 Dec 2026 | yes: `app_end.hpp` (faults, `kill -9`), every context switch |
 
 # 4. The SCL patches (`patches/SCL-shared-new/`)
 

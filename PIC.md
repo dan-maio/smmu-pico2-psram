@@ -132,7 +132,7 @@ Consequently:
 The raw `.lib` file is already one flash copy; what is duplicated is the
 **linked unit**. For a library used in all live slots there can be one unit
 per live slot (up to 16), each with its own code and its own export table. In the built-in
-test set (`--all`: 60 apps, 44 libraries) this is still well inside the
+test set (`--all`: 64 apps, 44 libraries) this is still well inside the
 12 MB app store, but the duplication is real and grows with the number of
 slots and large libraries. (`libc-arm.lib` alone is 215,408 B = 210 KB
 as a file, about 122 KB of code and about 5 KB of globals.)

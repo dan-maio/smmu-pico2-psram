@@ -686,8 +686,8 @@ OS), `__errno`, `__unix_exit`, `__unix_sys` (ARM: also
 
 | Call | Does |
 |---|---|
-| `_open`, `_close`, `_read`, `_write`, `_lseek`, `_fstat`, `_stat` | files of the card, at most 8 open (fd 3 and up): a file is read whole at open, kept in the heap, written whole at close (`O_CREAT`, `O_TRUNC`, `O_EXCL`, `O_APPEND`) |
-| fd 0, 1, 2 | the process's terminal: output in 64-byte pieces; input cooked (echo, backspace, Enter, Ctrl-D on an empty line is end of file) |
+| `_open`, `_close`, `_read`, `_write`, `_lseek`, `_fstat`, `_stat` | files of the card, the OS's descriptors (8 per process, 3 and up are free): read and written in place, nothing is kept in the heap (`O_CREAT`, `O_TRUNC`, `O_EXCL`, `O_APPEND`) |
+| fd 0, 1, 2 | the process's terminal, unless the shell gave a file or a pipe: output in 64-byte pieces; input cooked (echo, backspace, Enter, Ctrl-D on an empty line is end of file) |
 | `_exit`, `_kill` (to itself) | `__unix_exit`: the app's destructors, then the libraries', then the end of the process |
 | `_sbrk` | `ENOMEM`: the heap is the OS's |
 | `_getpid`, `_isatty` | the process's |
@@ -776,7 +776,7 @@ copies (at most one per slot) and
 `shc`'s global fixed-VA entries (one per ISA, fixed VA in the window, and
 a two-address-space test proving private pages and an unchanged flash
 template). The library test apps are 22 (`shx` for the fixed-VA flavor,
-`alt` for `exec -l`), so a clean `--all` build seeds 104 files (60 `.elf`
+`alt` for `exec -l`), so a clean `--all` build seeds 108 files (64 `.elf`
 + 44 `.lib`, `bigcpp`'s included). The self-test
 and `test-shell.py` also spawn two different apps concurrently on the same
 global `shc` entry (`cb-arm.elf` + `shx-arm.elf`, and

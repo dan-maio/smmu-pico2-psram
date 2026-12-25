@@ -329,6 +329,74 @@ swap_free_l (uint32_t slot)
 }
 
 /* =========================================================================
+ * Swap I/O with the lock released (tlb_prepare_l)
+ *
+ * A core that must wait for the swap device gives up tlb_port_lock () for as
+ * long, so the other core's accesses go on. It keeps its interrupts masked
+ * (its thread does not move) and says in io[core] what it is doing:
+ *   IO_IN   page vpn of space is being read from its slot into frame, which
+ *           nobody else knows yet;
+ *   IO_OUT  page vpn of space is resident in frame, its copy is being
+ *           written to its slot; it stays usable (a write marks it dirty
+ *           again, and it is then not evicted).
+ * Only these pages are special. What would pull them away (unmap, discard,
+ * msync, a new mapping, lending the frame) waits for the I/O to end:
+ * io_relax_l () lets the lock go for a moment. The core that does the I/O
+ * is running it, with its interrupts masked, so the wait is short and never
+ * for a thread that has been switched out.
+ * ========================================================================= */
+
+enum { IO_NONE = 0, IO_IN, IO_OUT };
+
+static struct
+{
+  uint8_t      kind;
+  bool         stale; /* IO_IN: the page came in another way meanwhile */
+  uint16_t     frame;
+  tlb_space_t* space;
+  uint32_t     vpn;
+} s_io[TLB_MAX_CPUS];
+
+/* Let the other core have the lock. The caller holds it, interrupts masked;
+ * they stay so (1: no saved state has them on, on either ISA). */
+static void
+io_relax_l (void)
+{
+  tlb_port_unlock (1u);
+  for (volatile unsigned i = 0u; i < 20u; ++i)
+    {
+    }
+  (void)tlb_port_lock ();
+}
+
+static bool
+io_frame_l (uint32_t first, uint32_t n)
+{
+  for (unsigned c = 0u; c < TLB_MAX_CPUS; ++c)
+    if (s_io[c].kind != IO_NONE && s_io[c].frame - first < n)
+      return true;
+  return false;
+}
+
+static bool
+io_page_l (const tlb_space_t* sp, uint32_t vpn, uint32_t n)
+{
+  for (unsigned c = 0u; c < TLB_MAX_CPUS; ++c)
+    if (s_io[c].kind != IO_NONE && s_io[c].space == sp && s_io[c].vpn - vpn < n)
+      return true;
+  return false;
+}
+
+/* No I/O on these pages; none starts while the lock is held. The lock may
+ * have been released: call it before anything is looked up. */
+static void
+io_quiesce_l (const tlb_space_t* sp, uint32_t vpn, uint32_t n)
+{
+  while (io_page_l (sp, vpn, n))
+    io_relax_l ();
+}
+
+/* =========================================================================
  * Frame allocation & Clock eviction
  * ========================================================================= */
 
@@ -432,12 +500,67 @@ frame_poison_check_l (uint32_t idx)
       G.st.poison_bad++;
       G.st.poison_frame = idx;
       G.st.poison_off   = i * 4u;
+      G.st.poison_val   = w[i];
       G.st.poison_why   = hd ? (w[0] & 0xFFu) : 0xFFu;
       G.st.poison_tag   = hd ? w[1] : 0u;
     }
 #else
   (void)idx;
 #endif
+}
+
+/* Clock replacement across up to 2 full sweeps (second chance): the page to
+ * evict, its frame in *out; null: none. */
+static tlb_pte_t*
+victim_pick_l (uint32_t* out)
+{
+  const uint32_t n = G.cfg.nframes;
+  for (uint32_t sweep = 0u; sweep < 2u * n; ++sweep)
+    {
+      uint32_t          idx = G.clock_hand;
+      tlb_frame_meta_t* fm  = &G.frames[idx];
+      G.clock_hand          = (idx + 1u < n) ? (idx + 1u) : 0u;
+
+      if (!fm->used || fm->pin_count > 0u || io_frame_l (idx, 1u))
+        continue;
+
+      tlb_pte_t* vpte = tlb_pte_get_l (fm->space, fm->vpn, false);
+      if (!vpte || !(vpte->flags & TLB_PTE_PRESENT) || vpte->frame != idx)
+        continue;
+
+      if (vpte->flags & TLB_PTE_ACCESSED)
+        {
+          vpte->flags &= (uint8_t)~TLB_PTE_ACCESSED;
+          continue;
+        }
+
+      /* If no swap exists, cannot evict a dirty anonymous/private page! */
+      if ((vpte->flags & TLB_PTE_DIRTY) && !G.cfg.swap)
+        {
+          uint32_t   vva  = G.cfg.window_base + (fm->vpn << TLB_PAGE_SHIFT);
+          tlb_vma_t* vvma = tlb_vma_find_l (fm->space, vva);
+          if (!(vpte->src_kind == TLB_SRC_BACKEND && vvma && vvma->shared
+                && vvma->backend && vvma->backend->write_page))
+            continue;
+        }
+      *out = idx;
+      return vpte;
+    }
+  return NULL;
+}
+
+/* The page has left frame idx, which the caller now owns. */
+static void
+victim_detach_l (uint32_t idx, tlb_pte_t* vpte)
+{
+  tlb_frame_meta_t* fm = &G.frames[idx];
+  vpte->flags &= (uint8_t)~TLB_PTE_PRESENT;
+  vpte->frame = 0u;
+  G.st.evictions++;
+  fm->space     = NULL;
+  fm->vpn       = 0u;
+  fm->pin_count = 0u;
+  fm->used      = 1u;
 }
 
 static int
@@ -462,60 +585,24 @@ frame_alloc_l (uint16_t* out_fidx)
         }
     }
 
-  /* Clock replacement across up to 2 full sweeps (second chance). */
-  for (uint32_t sweep = 0u; sweep < 2u * n; ++sweep)
+  uint32_t   idx;
+  tlb_pte_t* vpte = victim_pick_l (&idx);
+  if (!vpte)
+    return TLB_E_NOMEM;
+  tlb_frame_meta_t* fm = &G.frames[idx];
+
+  /* Shoot down victim from ALL cores' Software TLBs before detaching. */
+  tlb_shootdown_page_l (fm->space->asid, fm->vpn);
+
+  if (vpte->flags & TLB_PTE_DIRTY)
     {
-      uint32_t          idx = G.clock_hand;
-      tlb_frame_meta_t* fm  = &G.frames[idx];
-      G.clock_hand          = (idx + 1u < n) ? (idx + 1u) : 0u;
-
-      if (!fm->used || fm->pin_count > 0u)
-        continue;
-
-      tlb_pte_t* vpte = tlb_pte_get_l (fm->space, fm->vpn, false);
-      if (!vpte || !(vpte->flags & TLB_PTE_PRESENT) || vpte->frame != idx)
-        continue;
-
-      if (vpte->flags & TLB_PTE_ACCESSED)
-        {
-          vpte->flags &= (uint8_t)~TLB_PTE_ACCESSED;
-          continue;
-        }
-
-      /* If no swap exists, cannot evict a dirty anonymous/private page! */
-      if ((vpte->flags & TLB_PTE_DIRTY) && !G.cfg.swap)
-        {
-          uint32_t   vva  = G.cfg.window_base + (fm->vpn << TLB_PAGE_SHIFT);
-          tlb_vma_t* vvma = tlb_vma_find_l (fm->space, vva);
-          if (!(vpte->src_kind == TLB_SRC_BACKEND && vvma && vvma->shared
-                && vvma->backend && vvma->backend->write_page))
-            continue;
-        }
-
-      /* Shoot down victim from ALL cores' Software TLBs before detaching. */
-      tlb_shootdown_page_l (fm->space->asid, fm->vpn);
-
-      if (vpte->flags & TLB_PTE_DIRTY)
-        {
-          int rc = writeback_page_l (fm->space, fm->vpn, vpte,
-                                     tlb_frame_ptr ((uint16_t)idx));
-          if (rc != TLB_OK)
-            return rc;
-        }
-
-      vpte->flags &= (uint8_t)~TLB_PTE_PRESENT;
-      vpte->frame = 0u;
-      G.st.evictions++;
-
-      fm->space     = NULL;
-      fm->vpn       = 0u;
-      fm->pin_count = 0u;
-      fm->used      = 1u;
-      *out_fidx     = (uint16_t)idx;
-      return TLB_OK;
+      int rc = writeback_page_l (fm->space, fm->vpn, vpte, tlb_frame_ptr ((uint16_t)idx));
+      if (rc != TLB_OK)
+        return rc;
     }
-
-  return TLB_E_NOMEM;
+  victim_detach_l (idx, vpte);
+  *out_fidx = (uint16_t)idx;
+  return TLB_OK;
 }
 
 static void frame_release_l (uint16_t fidx);
@@ -527,7 +614,7 @@ static bool
 evict_frame_l (uint32_t idx)
 {
   tlb_frame_meta_t* fm = &G.frames[idx];
-  if (fm->space == NULL || fm->pin_count > 0u)
+  if (fm->space == NULL || fm->pin_count > 0u || io_frame_l (idx, 1u))
     return false;
   tlb_pte_t* vpte = tlb_pte_get_l (fm->space, fm->vpn, false);
   /* Its page must point back to it: else the record is stale, and evicting
@@ -583,6 +670,8 @@ tlb_frames_lend (uint32_t first, uint32_t n)
       tlb_port_unlock (s);
       return TLB_E_INVAL;
     }
+  while (io_frame_l (first, n))
+    io_relax_l ();
   uint32_t fresh = 0u;
   for (uint32_t i = first; i < first + n; ++i)
     fresh += (G.frames[i].lent == 0u) ? 1u : 0u;
@@ -859,6 +948,11 @@ tlb_touch_l (tlb_space_t* sp_hint, uint32_t va, bool write,
       G.frames[fidx].vpn   = vpn;
       pte->frame           = fidx;
       pte->flags |= TLB_PTE_PRESENT;
+      /* The other core may be reading the same page (tlb_prepare_l): its
+       * copy is not wanted any more. */
+      for (unsigned c = 0u; c < TLB_MAX_CPUS; ++c)
+        if (s_io[c].kind == IO_IN && s_io[c].space == owner && s_io[c].vpn == vpn)
+          s_io[c].stale = true;
     }
 
   /* 4. Handle Copy-on-Write break on first write. */
@@ -886,6 +980,159 @@ tlb_touch_l (tlb_space_t* sp_hint, uint32_t va, bool write,
   if (out_owner)
     *out_owner = owner;
   return TLB_OK;
+}
+
+/* Write the clock's next victim to the swap with the lock released, if it is
+ * dirty and there is no free frame; its frame, which the caller then owns,
+ * or -1: the ordinary way will do. */
+static int
+prepare_frame_l (unsigned cpu)
+{
+  for (unsigned tries = 0u; tries < 4u; ++tries)
+    {
+      uint16_t fidx;
+      if (G.free_frames > 0u)
+        return frame_alloc_l (&fidx) == TLB_OK ? (int)fidx : -1;
+      uint32_t   idx;
+      tlb_pte_t* vpte = victim_pick_l (&idx);
+      if (!vpte)
+        return -1;
+      tlb_frame_meta_t* fm  = &G.frames[idx];
+      tlb_space_t*      vsp = fm->space;
+      const uint32_t    vpn = fm->vpn;
+      if (!(vpte->flags & TLB_PTE_DIRTY))
+        {
+          tlb_shootdown_page_l (vsp->asid, vpn);
+          victim_detach_l (idx, vpte);
+          return (int)idx;
+        }
+      if (vpte->src_kind == TLB_SRC_BACKEND || !G.cfg.swap || !G.cfg.swap->write_page)
+        {
+          vpte->flags |= TLB_PTE_ACCESSED; /* a shared file's page: not here */
+          return -1;
+        }
+      uint32_t slot;
+      if (vpte->flags & TLB_PTE_SWAPPED)
+        slot = vpte->backing;
+      else
+        {
+          if (swap_alloc_l (&slot) != TLB_OK)
+            return -1;
+          vpte->backing = slot;
+          vpte->flags |= TLB_PTE_SWAPPED;
+        }
+      vpte->flags &= (uint8_t)~TLB_PTE_DIRTY;
+      s_io[cpu].space = vsp;
+      s_io[cpu].vpn   = vpn;
+      s_io[cpu].frame = (uint16_t)idx;
+      s_io[cpu].kind  = IO_OUT;
+      tlb_port_unlock (1u);
+      const int rc = G.cfg.swap->write_page (G.cfg.swap->ctx, slot << TLB_PAGE_SHIFT,
+                                             tlb_frame_ptr ((uint16_t)idx), TLB_PAGE_SIZE);
+      (void)tlb_port_lock ();
+      s_io[cpu].kind = IO_NONE;
+      /* The page is still there: whoever takes pages away has waited. */
+      vpte = tlb_pte_get_l (vsp, vpn, false);
+      if (rc != 0)
+        {
+          vpte->flags |= TLB_PTE_DIRTY;
+          return -1;
+        }
+      G.st.swap_outs++;
+      if ((vpte->flags & TLB_PTE_DIRTY) || fm->pin_count > 0u)
+        continue; /* used meanwhile: another victim */
+      tlb_shootdown_page_l (vsp->asid, vpn);
+      victim_detach_l (idx, vpte);
+      return (int)idx;
+    }
+  return -1;
+}
+
+/* Before an access to va, with the lock held and interrupts masked: if the
+ * page has to come from the swap, or a dirty one must leave to make room,
+ * do that now, with the lock released meanwhile. Afterwards the access is
+ * made as always (tlb_touch_l): it finds the page there, or does what is
+ * left to do itself. The caller must not hold pointers into the tables. */
+void
+tlb_prepare_l (tlb_space_t* sp_hint, uint32_t va)
+{
+  if (!tlb_in_window (va))
+    return;
+  const uint32_t vpn = (va - G.cfg.window_base) >> TLB_PAGE_SHIFT;
+  const unsigned cpu = tlb_port_cpu_id ();
+  tlb_space_t*   sp  = sp_hint ? sp_hint : tlb_port_current_space ();
+
+  if (G.tlb_active_ways > 0u)
+    {
+      const uint16_t   asid = sp ? sp->asid : 0u;
+      const tlb_set_t* set  = &G.tlb[cpu][tlb_set_index (asid, vpn)];
+      const uint32_t   tag  = tlb_make_tag (asid, vpn);
+      if (set->way[0].tag == tag || set->way[1].tag == tag)
+        return;
+    }
+
+  int frame = -1;
+  for (;;)
+    {
+      tlb_pte_t* pte = sp ? tlb_pte_get_l (sp, vpn, false) : NULL;
+      if (!pte || !(pte->flags & TLB_PTE_VALID))
+        {
+          if (sp && tlb_vma_find_l (sp, va))
+            pte = NULL; /* its first touch */
+          else
+            {
+              sp  = &G.global;
+              pte = tlb_pte_get_l (sp, vpn, false);
+              if ((!pte || !(pte->flags & TLB_PTE_VALID)) && !tlb_vma_find_l (sp, va))
+                break; /* nothing there: a fault */
+            }
+        }
+      if (pte && (pte->flags & TLB_PTE_PRESENT))
+        break;
+      if (io_page_l (sp, vpn, 1u)) /* the other core is reading it */
+        {
+          if (frame >= 0) /* no frame without an owner while the lock is free */
+            {
+              frame_release_l ((uint16_t)frame);
+              frame = -1;
+            }
+          io_relax_l ();
+          continue;
+        }
+      if (frame < 0)
+        {
+          frame = prepare_frame_l (cpu);
+          if (frame < 0)
+            return;
+          continue; /* the lock was released: look again */
+        }
+      if (!pte || !(pte->flags & TLB_PTE_SWAPPED) || !G.cfg.swap || !G.cfg.swap->read_page)
+        break; /* zeros, or a copy: quick */
+
+      const uint32_t slot = pte->backing;
+      s_io[cpu].space     = sp;
+      s_io[cpu].vpn       = vpn;
+      s_io[cpu].frame     = (uint16_t)frame;
+      s_io[cpu].stale     = false;
+      s_io[cpu].kind      = IO_IN;
+      tlb_port_unlock (1u);
+      const int rc = G.cfg.swap->read_page (G.cfg.swap->ctx, slot << TLB_PAGE_SHIFT,
+                                            tlb_frame_ptr ((uint16_t)frame), TLB_PAGE_SIZE);
+      (void)tlb_port_lock ();
+      s_io[cpu].kind = IO_NONE;
+      if (rc != 0 || s_io[cpu].stale)
+        break;
+      pte                   = tlb_pte_get_l (sp, vpn, false);
+      G.frames[frame].space = sp;
+      G.frames[frame].vpn   = vpn;
+      pte->frame            = (uint16_t)frame;
+      pte->flags |= TLB_PTE_PRESENT;
+      G.st.swap_ins++;
+      G.st.unlocked_ins++;
+      return;
+    }
+  if (frame >= 0)
+    frame_release_l ((uint16_t)frame);
 }
 
 /* =========================================================================
@@ -972,8 +1219,9 @@ tlb_space_access (tlb_space_t* sp, uint32_t va, unsigned size, bool write,
 {
   if (!G.ready || !val || (size != 1u && size != 2u && size != 4u))
     return TLB_E_INVAL;
-  uint32_t s  = tlb_port_lock ();
-  int      rc = tlb_access_in_l (sp, va, size, write, val);
+  uint32_t s = tlb_port_lock ();
+  tlb_prepare_l (sp, va);
+  int rc = tlb_access_in_l (sp, va, size, write, val);
   tlb_port_unlock (s);
   return rc;
 }
@@ -985,6 +1233,7 @@ tlb_space_amo (tlb_space_t* sp, uint32_t va, uint32_t funct5, uint32_t operand,
   if (!G.ready || (va & 3u) != 0u)
     return TLB_E_INVAL;
   uint32_t s = tlb_port_lock ();
+  tlb_prepare_l (sp, va);
   uint8_t* p;
   int      rc = tlb_touch_l (sp, va, true, &p, NULL, NULL);
   if (rc != TLB_OK)
@@ -1029,8 +1278,9 @@ tlb_space_lr (tlb_space_t* sp, unsigned cpu_tag, uint32_t va, uint32_t* val_out)
 {
   if (!G.ready || !val_out || (va & 3u) != 0u)
     return TLB_E_INVAL;
-  uint32_t s  = tlb_port_lock ();
-  int      rc = tlb_access_in_l (sp, va, 4u, false, val_out);
+  uint32_t s = tlb_port_lock ();
+  tlb_prepare_l (sp, va);
+  int rc = tlb_access_in_l (sp, va, 4u, false, val_out);
   if (rc == TLB_OK)
     tlb_excl_set_l (cpu_tag, va);
   tlb_port_unlock (s);
@@ -1116,6 +1366,7 @@ tlb_map_range_l (tlb_space_t* sp, uint32_t va, uint32_t len, uint32_t prot,
     return TLB_E_INVAL;
   if (src == TLB_SRC_BACKEND && !backend)
     return TLB_E_INVAL;
+  io_quiesce_l (sp, (va - G.cfg.window_base) >> TLB_PAGE_SHIFT, len >> TLB_PAGE_SHIFT);
 
   /* Record VMA only — L2 page tables and PTEs are allocated lazily on first
    * fault (Linux demand paging), so mapping 128 MB is O(1) and uses 0 bytes
@@ -1165,6 +1416,7 @@ tlb_unmap_range_l (tlb_space_t* sp, uint32_t va, uint32_t len)
   /* Skip unallocated 1 MB L1 slots in O(1) so unmapping 128 MB is instant! */
   uint32_t vpn     = (va - G.cfg.window_base) >> TLB_PAGE_SHIFT;
   uint32_t end_vpn = vpn + (len >> TLB_PAGE_SHIFT);
+  io_quiesce_l (sp, vpn, end_vpn - vpn);
   while (vpn < end_vpn)
     {
       uint32_t l1_i = vpn >> TLB_L2_BITS;
@@ -1247,6 +1499,7 @@ tlb_sync_range_l (tlb_space_t* sp, uint32_t va, uint32_t len)
 
   uint32_t first_vpn = (va - G.cfg.window_base) >> TLB_PAGE_SHIFT;
   uint32_t count     = len >> TLB_PAGE_SHIFT;
+  io_quiesce_l (sp, first_vpn, count);
 
   for (uint32_t i = 0u; i < count; ++i)
     {
@@ -1272,6 +1525,7 @@ tlb_discard_range_l (tlb_space_t* sp, uint32_t va, uint32_t len)
 
   uint32_t first_vpn = (va - G.cfg.window_base) >> TLB_PAGE_SHIFT;
   uint32_t count     = len >> TLB_PAGE_SHIFT;
+  io_quiesce_l (sp, first_vpn, count);
 
   for (uint32_t i = 0u; i < count; ++i)
     {
@@ -1318,6 +1572,7 @@ tlb_init (const tlb_config_t* cfg)
     return TLB_E_INVAL;
 
   memset (&G, 0, sizeof (G));
+  memset (s_io, 0, sizeof (s_io));
   G.cfg             = *cfg;
   G.npages          = cfg->window_size >> TLB_PAGE_SHIFT;
   G.free_frames     = cfg->nframes;
@@ -1535,6 +1790,7 @@ tlb_read (tlb_space_t* sp, uint32_t va, void* dst, uint32_t len)
   while (len > 0u)
     {
       uint8_t* p;
+      tlb_prepare_l (sp, va);
       int      r = tlb_touch_l (sp, va, false, &p, NULL, NULL);
       if (r != TLB_OK)
         {
@@ -1561,6 +1817,7 @@ tlb_write (tlb_space_t* sp, uint32_t va, const void* src, uint32_t len)
   while (len > 0u)
     {
       uint8_t* p;
+      tlb_prepare_l (sp, va);
       int      r = tlb_touch_l (sp, va, true, &p, NULL, NULL);
       if (r != TLB_OK)
         {
@@ -1642,6 +1899,47 @@ tlb_stats_reset (void)
   memset (&G.st, 0, sizeof (G.st));
   G.st.l2_in_use = l2_in_use;
   tlb_port_unlock (s);
+}
+
+bool
+tlb_map_info (tlb_space_t* sp, uint32_t i, tlb_map_info_t* out)
+{
+  uint32_t s  = tlb_port_lock ();
+  bool     ok = false;
+  for (uint32_t k = 0u; sp && sp->vmas && k < sp->vma_hw; ++k)
+    {
+      const tlb_vma_t* v = &sp->vmas[k];
+      if (!v->in_use || i-- != 0u)
+        continue;
+      memset (out, 0, sizeof (*out));
+      out->start    = v->start;
+      out->end      = v->end;
+      out->prot     = v->prot;
+      out->src_kind = v->src_kind;
+      out->shared   = v->shared;
+      uint32_t       vpn = (v->start - G.cfg.window_base) >> TLB_PAGE_SHIFT;
+      const uint32_t end = (v->end - G.cfg.window_base) >> TLB_PAGE_SHIFT;
+      while (vpn < end)
+        {
+          const tlb_l2_table_t* l2 = sp->l1t ? sp->l1t->l2[vpn >> TLB_L2_BITS] : NULL;
+          if (!l2)
+            {
+              vpn = ((vpn >> TLB_L2_BITS) + 1u) << TLB_L2_BITS;
+              continue;
+            }
+          const uint8_t fl = l2->pte[vpn & TLB_L2_MASK].flags;
+          if (fl & TLB_PTE_VALID)
+            {
+              out->resident += (fl & TLB_PTE_PRESENT) ? 1u : 0u;
+              out->swapped += (fl & TLB_PTE_SWAPPED) ? 1u : 0u;
+            }
+          vpn++;
+        }
+      ok = true;
+      break;
+    }
+  tlb_port_unlock (s);
+  return ok;
 }
 
 void

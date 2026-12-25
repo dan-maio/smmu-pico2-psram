@@ -90,7 +90,7 @@ reset the probe's internal UART ring buffer automatically on open (Section 6.5.8
 | **Root** | The ISA the OS kernel runs on, on **both** cores, most of the time |
 | **Native app** | An app built for the root's ISA. It runs as normal OS threads, on either core |
 | **Guest app** | An app built for the other ISA. It runs only on Core 1, after Core 1 has been switched |
-| **Guest supervisor** | Small resident monitor loaded onto Core 1 when Core 1 switches ISA: `rv_sup` 5,724 B in SRAM + `rv_sup_xip` 33,864 B in flash at `0x103F0000` (ARM root), or `arm_sup` 19,064 B in a 20 KB slot (RISC-V root). It runs guest apps and forwards syscalls/VRAM traps to Core 0 over the mailbox |
+| **Guest supervisor** | Small resident monitor loaded onto Core 1 when Core 1 switches ISA: `rv_sup` 6,320 B in SRAM + `rv_sup_xip` 34,100 B in flash at `0x103F0000` (ARM root), or `arm_sup` 19,268 B in a 20 KB slot (RISC-V root). It runs guest apps and forwards syscalls/VRAM traps to Core 0 over the mailbox |
 | **`ARCHSEL`** | The register (`0x40120158`) that chooses the ISA of each socket at its next reset. Bit 0 = Core 0, bit 1 = Core 1; `0` = Arm, `1` = RISC-V. `ARCHSEL_STATUS` (`0x4012015C`) shows what is running now |
 | **µOS++ IIIe SMP** | The real-time kernel. "SMP" means one shared list of ready threads, served by both cores |
 | **Unpinned** | A thread may run on any core (`AFF=0+1` in `ps`). In this OS **no thread is ever pinned** |
@@ -110,14 +110,14 @@ reset the probe's internal UART ring buffer automatically on open (Section 6.5.8
 | `ARCHSEL` with a guest app running | `0x2` (Core 1 = RISC-V) | `0x1` (Core 1 = Arm) |
 | Native apps | ARM `.elf` (`*-arm.elf`, `e_machine` 40) | RISC-V `.elf` (`*-riscv.elf`, `e_machine` 243) |
 | Guest apps | RISC-V `.elf` (`*-riscv.elf`) | ARM `.elf` (`*-arm.elf`) |
-| Guest supervisor | `rv_sup.bin`, 5,724 B, at `0x2007C000`, and `rv_sup_xip.bin`, 33,864 B, in flash at `0x103F0000` (the C/C++ runtime of RISC-V guests) | `arm_sup.bin`, 19,064 B (with the C++ runtime of ARM guests), at `0x2007A000` |
+| Guest supervisor | `rv_sup.bin`, 6,320 B, at `0x2007C000`, and `rv_sup_xip.bin`, 34,100 B, in flash at `0x103F0000` (the C/C++ runtime of RISC-V guests) | `arm_sup.bin`, 19,268 B (with the C++ runtime of ARM guests), at `0x2007A000` |
 | Wake-up between cores (IPI) | SIO FIFO interrupt | CLINT `msip` software interrupt |
 | Shell prompt | `rp2350-arm:/# ` | `rp2350-riscv:/# ` |
 | Banner line | `RP2350-UnixLite -- ARM ROOT (2x ARM Cortex-M33, 250 MHz)` | `RP2350-UnixLite -- RISC-V ROOT (2x Hazard3 RV32, 250 MHz)` |
 | CMake preset → build folder | `arm` → `build/arm/` | `riscv` → `build/riscv/` |
 | ELF | `rp2350-unix-lite.elf` | `rp2350-unix-mixt-rv.elf` |
 | Boot self-test with the 20 built-in apps (board, 250 MHz) | **75/75 PASS** before steps 3–5 on the then-32-frame build (`0` SD err, `32/32` frames free; current default is 128 KB = 97 frames); steps 3–5 add 3 checks that need no other app | **75/75 PASS** before steps 3–5 on the then-32-frame build (`0` SD err, `32/32` frames free; current default is 128 KB = 86 frames); the same 3 checks added |
-| Boot self-test with all 60 apps and 44 libraries, `--all` (board, 250 MHz) | **348 pass / 0 fail** | **341 pass / 0 fail** |
+| Boot self-test with all 64 apps and 44 libraries, `--all` (board, 250 MHz) | **405 pass / 0 fail** | **399 pass / 0 fail** |
 
 Both roots share the guest mailbox at `0x2007F000` (1 KB) and the guest
 stack top at `0x20080000`.
@@ -540,7 +540,8 @@ Prompt `rp2350-arm:/# ` (ARM root) or `rp2350-riscv:/# ` (RISC-V root), full lin
 | `exec <bin> [arg]` | start one app in the background (native or guest, decided by its header) |
 | `spawn <b1> [b2..]` | start several apps at once; admission is OS-decided up to `MAX_PROC_SLOTS = 16` (`max_procs` optional cap, default 0) |
 | `ps` | processes: PID, ARCH, TTY, threads, affinity, ASID, state |
-| `kill <pid>`, `kill <name>`, `kill all` (several allowed) | ask apps to stop (they see `should_stop()`), then reap them |
+| `maps <pid or name>` | the memory of a process: code, globals, heap, stacks, and each mapping in the window with how much of it is in SRAM frames and in the swap |
+| `kill <pid>`, `kill <name>`, `kill all` (several allowed), `kill -9 ...` | ask apps to stop (they see `should_stop()`), then reap them; one that has not ended after 10 s, or any with `-9`, is ended by force |
 | `wait` | wait until all apps have finished (`Ctrl-C` aborts) |
 | `shm`, `shm rm <name>`, `shm clear` | list / remove shared-memory segments |
 | `flash` (or `flash ls`), `flash rm <name> [...]`, `flash clear`, `flash put <file> [name]`, `flash test`, `flash stress` | the flash app store: list the cached apps and data files (and the cache hits / misses), drop entries, store a FAT32 file as a data file, run the flash writer's self-test on the scratch sector (`stress`: 50 times) |
@@ -578,6 +579,37 @@ rp2350-arm:/# kill all
 rp2350-arm:/# shm rm ipc0
 rp2350-arm:/# spawn mat-arm.elf mat-riscv.elf       # the two solvers together, one window each
 ```
+
+### Files, pipes and redirection
+
+A command line can send an app's descriptor 1 to a file or to another app:
+
+| Form | Meaning |
+|---|---|
+| `cmd > file`, `cmd >> file` | write its output to a new file, or add it to the end of one |
+| `exec app < file` | descriptor 0 reads the file |
+| `cmd \| app \| app` | a 1 KB pipe between each two; native and guest apps can be mixed; the first may be a shell command (`cat F \| app`) |
+
+Leave a space on both sides of `|`, `<`, `>` and `>>`. A file has many readers or one
+writer (else `EBUSY`), and an open file cannot be removed. An app that writes to a pipe
+nobody reads any more is asked to stop.
+
+### When an app misbehaves
+
+An access outside its memory, an illegal instruction, a stack overflow or a
+bad pointer given to the OS ends **that app**, with a line such as
+
+```text
+[guard-arm.elf] fault: bus error at 0x65432100, pc 0x1031724a (its code + 0x24a): ended (pid 3)
+```
+
+The exit code is -11 (0xfffffff5), for a guest -99 (0xffffff9d), after `kill -9` it is -9.
+`kill` asks; an app that has not ended after 10 s is ended by force. `kill -9` does not ask.
+Limits: a fault while the kernel is locked, or in OS code that holds a mutex, still stops
+the system (what the mutex protects may be half changed); a guest's stack has no
+overflow check; on the RISC-V root an overflow is seen only at the next thread switch,
+so the app may already have written below its stack; apps run privileged, so a wild write into the OS's own SRAM is not
+caught. The test app is `tests/rp2350-unix-mixt/guard`.
 
 ## 6.5 Terminals per app: the serial line, multiplexing and `mux.py`
 
@@ -1145,6 +1177,7 @@ from `exec NAME args`).
 | Atomics | `atomic_add(addr, delta)` | correct between Arm and RISC-V apps; use it for counters in shared memory |
 | Block copy | `vread(va, dst, len)`, `vwrite(va, src, len)` | copy a whole block between VRAM and a stack buffer in **one** call; returns 0 on success (Section 8.4) |
 | Files | `write_file(name83, data, len)`, `read_file(name83, dst, max, &got)` | FAT32 partition 1 |
+| Files and pipes | `call(op, a, b, c)`: open, close, read, write, lseek, pipe, unlink, size, madvise | descriptors shared by native and guest apps, 8 per process; 0 and 1 are the terminal unless the shell gave a file or a pipe; a negative result is `-errno`. libunix has them as `open`, `read`, ... |
 | Identity | `getpid`, `getcpu`, `getasid`, `cycles` | `getcpu` tells which core runs you now |
 | Threads | `thread_create(fn, arg)` (returns 1), `thread_join(1)` | one extra thread per app, **native apps only**; a guest app gets `-1` |
 | Time / control | `sleep_ms`, `yield`, `should_stop` | |

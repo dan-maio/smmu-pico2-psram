@@ -23,8 +23,8 @@
 # onto the card only with one of these (built into the image and written at
 # every boot), or with --push (copied once, no reflash):
 #   --all                              # all apps: the 20 built-in ones + the other apps and libraries
-#                                      # CALC, OPER, TPC, TPC-SPLIT, CPPDEMO, CPPEH, UOSAPI, FMAP, BIG, BIGCPP (make in
-#                                      # calc/, oper/, tpc/, tpc-split/, cppdemo/, cppeh/, uosapi/, fmap/, big/, bigcpp/)
+#                                      # CALC, OPER, GUARD, FILES, TPC, TPC-SPLIT, CPPDEMO, CPPEH, UOSAPI, FMAP, BIG, BIGCPP (make in
+#                                      # calc/, oper/, guard/, files/, tpc/, tpc-split/, cppdemo/, cppeh/, uosapi/, fmap/, big/, bigcpp/)
 #   --apps "hello-arm mat-arm mat-riscv"  # only these built-in apps
 #   --app ~/x/myapp-arm.elf            # add your own prebuilt app or library (repeatable)
 #   e.g. ./shell.sh --root arm --apps "hello-arm hello-riscv" --app ../myapp-arm.elf
@@ -190,7 +190,7 @@ if [ "$MODE" = "flash" ]; then
     # All apps: the built-in ones, plus the standalone examples (built here,
     # .elf apps) and the libraries (libs/: .lib files and their test apps).
     APPS="all"
-    for d in calc oper tpc tpc-split cppdemo cppeh uosapi fmap big libs bigcpp; do
+    for d in calc oper guard files tpc tpc-split cppdemo cppeh uosapi fmap big libs bigcpp; do
       make -s -C "$TOOLS_DIR/$d"
       for f in "$(pwd)/$TOOLS_DIR/$d"/*.elf "$(pwd)/$TOOLS_DIR/$d"/*.lib; do
         [ -e "$f" ] || continue

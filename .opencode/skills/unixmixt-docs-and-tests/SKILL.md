@@ -69,8 +69,8 @@ headers, `main.cpp`) before copying them.
 3. Current baseline (verified 22 Dec 2026):
    - 20 built-in apps; 18 standalone examples; 22 library test apps;
      44 libraries (22 per ISA, 3 of them `bigcpp`'s); `--all` seeds
-     **60 `.elf` + 44 `.lib` = 104 files** (`SEED_NAPPS 104u`).
-   - `--all` image ends: ARM `0x1024608c`; RISC-V `0x10257d00` (rebuild and
+     **64 `.elf` + 44 `.lib` = 108 files** (`SEED_NAPPS 108u`).
+   - `--all` image ends: ARM `0x10264de8`; RISC-V `0x10277e90` (rebuild and
      read maps after changes). `rv_sup_xip` at `0x103F0000` size `0x8448`.
    - SRAM arena ARM 388 KB (97 frames) / RV 344 KB (86), floor 64 KB (16),
      max pool 324/280 KB; dynamic process admission up to
@@ -83,9 +83,9 @@ headers, `main.cpp`) before copying them.
    - ARM `.bss` ends `0x200711c4`, heap `0x200711c8`–`0x200791c8`, boot
      stack 8 KB to `0x2007b1c8`; RISC-V heap `0x2006cd30`–`0x2007a000`
      = 53,968 B.
-   - Board boot self-test with `--all`: ARM 348 pass / 0 fail; RISC-V 341 pass / 0 fail.
+   - Board boot self-test with `--all`: ARM 405 pass / 0 fail; RISC-V 399 pass / 0 fail.
      Always record actual board output.
-   - Host gate currently 43 checks (includes `huge` and `bigcpp`). Run and
+   - Host gate currently 44 checks (includes `huge` and `bigcpp`). Run and
      report actual summary lines.
    - `test-shell.py` covers shell/FAT32, apps, `shm_cpp` pair, shared
      libraries; `--mat` adds 3 long solvers; exact count printed in summary.

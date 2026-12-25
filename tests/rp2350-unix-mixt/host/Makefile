@@ -36,7 +36,7 @@ APP_BINS := \
   $(BIN)/big $(BIN)/huge $(BIN)/calc $(BIN)/cppdemo $(BIN)/cppeh $(BIN)/fmap \
   $(BIN)/bigcpp $(BIN)/oper $(BIN)/tpc $(BIN)/tsnd $(BIN)/trcv \
   $(BIN)/mat_arm $(BIN)/mat_rv $(BIN)/smp_mat_cpp \
-  $(BIN)/shm_cpp_prod_arm $(BIN)/shm_cpp_cons_riscv $(BIN)/uosapi
+  $(BIN)/shm_cpp_prod_arm $(BIN)/shm_cpp_cons_riscv $(BIN)/uosapi $(BIN)/files
 
 LIB_SOS := \
   $(LIB)/libfmiface.so $(LIB)/libmylib1.so $(LIB)/libmylib2.so \
@@ -132,6 +132,9 @@ $(BIN)/shm_cpp_cons_riscv: $(M)/shm_cpp/cons.cpp $(M)/shm_cpp/shm_cpp.h $(M)/hos
 
 $(BIN)/uosapi: $(M)/uosapi/uosapi.cpp $(M)/host/unix_host.h | $(BIN)
 	$(CXX) $(CXXFLAGS) $(LDFLAGS) $< $(LDLIBS) -o $@
+
+$(BIN)/files: $(M)/files/files.c $(M)/host/unix_host.h | $(BIN)
+	$(CC) $(CFLAGS) $(LDFLAGS) $< $(LDLIBS) -o $@
 
 # ---- host shared libraries (fixtures) ---------------------------------
 $(LIB)/libfmiface.so: $(LIBS)/fmiface/fmiface.c | $(LIB)

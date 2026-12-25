@@ -27,7 +27,7 @@ arm_sup_vectors:
     .word arm_unhandled_entry + 1  /* 12: DebugMon */
     .word 0                        /* 13 */
     .word arm_unhandled_entry + 1  /* 14: PendSV */
-    .word arm_unhandled_entry + 1  /* 15: SysTick */
+    .word arm_systick_entry + 1    /* 15: SysTick (kill -9) */
 
 .section .arm_start, "ax"
 .align 2
@@ -118,6 +118,16 @@ arm_fault_common:
     ldmia sp!, {r4-r11}
     add  sp, sp, #8         /* skip saved msp, psp */
     pop  {r0, pc}           /* restore exc_return into pc -> exception return */
+
+.align 2
+.globl arm_systick_entry
+.thumb_func
+arm_systick_entry:
+    tst  lr, #4
+    ite  eq
+    mrseq r0, msp
+    mrsne r0, psp
+    b    arm_tick_handler
 
 /* void arm_ctx_switch (uint32_t** old_sp, uint32_t* new_sp) */
 .align 2

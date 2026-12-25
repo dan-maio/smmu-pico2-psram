@@ -2,7 +2,8 @@
  * backend_memory.c - direct RAM / QSPI PSRAM page backend for tlb_smmu.
  *
  * On RP2350 hardware builds (ARM Cortex-M33 & Hazard3 RISC-V), aligned 4 KB
- * page copies use RP2350 DMA Channel 0 (32-bit unthrottled burst) to avoid
+ * page copies use RP2350 DMA (32-bit unthrottled burst; channel 0 for Core 0,
+ * 1 for Core 1: both may copy at once, tlb_prepare_l) to avoid
  * CPU load/store & XIP-flash bus contention on QMI.
  */
 
@@ -17,18 +18,19 @@
 #define RP2350_RESETS_RESET_DONE (*(volatile uint32_t*)0x40020008u)
 #define RP2350_RESET_DMA_BIT     (1u << 2)
 
-#define RP2350_DMA_CH0_BASE      0x50000000u
-#define RP2350_DMA_CH0_READ      (*(volatile uint32_t*)(RP2350_DMA_CH0_BASE + 0x00u))
-#define RP2350_DMA_CH0_WRITE     (*(volatile uint32_t*)(RP2350_DMA_CH0_BASE + 0x04u))
-#define RP2350_DMA_CH0_COUNT     (*(volatile uint32_t*)(RP2350_DMA_CH0_BASE + 0x08u))
-#define RP2350_DMA_CH0_CTRL_TRIG (*(volatile uint32_t*)(RP2350_DMA_CH0_BASE + 0x0Cu))
+#define RP2350_SIO_CPUID         (*(volatile uint32_t*)0xD0000000u)
+#define RP2350_DMA_CH_BASE       (0x50000000u + 0x40u * (RP2350_SIO_CPUID & 1u))
+#define RP2350_DMA_READ(ch)      (*(volatile uint32_t*)(ch + 0x00u))
+#define RP2350_DMA_WRITE(ch)     (*(volatile uint32_t*)(ch + 0x04u))
+#define RP2350_DMA_COUNT(ch)     (*(volatile uint32_t*)(ch + 0x08u))
+#define RP2350_DMA_CTRL_TRIG(ch) (*(volatile uint32_t*)(ch + 0x0Cu))
 
 /* RP2350 DMA_CH0_CTRL_TRIG bitfields (verified against pico-sdk rp2350/dma.h):
  *   EN=0, HIGH_PRIORITY=1, DATA_SIZE=3:2 (2=32-bit), INCR_READ=4,
- *   INCR_WRITE=6, CHAIN_TO=16:13 (0=self/no chain), TREQ_SEL=22:17 (63=FORCE),
+ *   INCR_WRITE=6, CHAIN_TO=16:13 (itself: no chain), TREQ_SEL=22:17 (63=FORCE),
  *   IRQ_QUIET=23, BUSY=26. */
-#define RP2350_DMA_CTRL_MEM32                                                 \
-  ((1u << 0) | (1u << 1) | (2u << 2) | (1u << 4) | (1u << 6) | (0u << 13)     \
+#define RP2350_DMA_CTRL_MEM32(ch)                                                 \
+  ((1u << 0) | (1u << 1) | (2u << 2) | (1u << 4) | (1u << 6) | (((ch) & 0x40u) << 7) \
    | (63u << 17) | (1u << 23))
 #define RP2350_DMA_CTRL_BUSY (1u << 26)
 
@@ -63,16 +65,17 @@ tlb_mem_copy_fast (void* dst, const void* src, uint32_t size)
   uintptr_t s = (uintptr_t)src;
   if (size >= 64u && ((d | s | size) & 3u) == 0u)
     {
+      const uint32_t ch = RP2350_DMA_CH_BASE;
       dma_ensure_init ();
       dma_mb ();
-      while ((RP2350_DMA_CH0_CTRL_TRIG & RP2350_DMA_CTRL_BUSY) != 0u)
+      while ((RP2350_DMA_CTRL_TRIG (ch) & RP2350_DMA_CTRL_BUSY) != 0u)
         {
         }
-      RP2350_DMA_CH0_READ      = (uint32_t)s;
-      RP2350_DMA_CH0_WRITE     = (uint32_t)d;
-      RP2350_DMA_CH0_COUNT     = size >> 2;
-      RP2350_DMA_CH0_CTRL_TRIG = RP2350_DMA_CTRL_MEM32;
-      while ((RP2350_DMA_CH0_CTRL_TRIG & RP2350_DMA_CTRL_BUSY) != 0u)
+      RP2350_DMA_READ (ch)      = (uint32_t)s;
+      RP2350_DMA_WRITE (ch)     = (uint32_t)d;
+      RP2350_DMA_COUNT (ch)     = size >> 2;
+      RP2350_DMA_CTRL_TRIG (ch) = RP2350_DMA_CTRL_MEM32 (ch);
+      while ((RP2350_DMA_CTRL_TRIG (ch) & RP2350_DMA_CTRL_BUSY) != 0u)
         {
         }
       dma_mb ();

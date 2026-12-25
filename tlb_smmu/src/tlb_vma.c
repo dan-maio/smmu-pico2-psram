@@ -221,6 +221,15 @@ tlb_mmap_in (tlb_space_t* sp_explicit, void* addr, size_t len, uint32_t prot,
   uint32_t     s  = tlb_port_lock ();
   tlb_space_t* sp = resolve_target_space_l (sp_explicit, flags);
 
+  /* More anonymous memory than there could ever be room for (swap still free,
+   * and the frames): refused now, not by a fault later. */
+  if (src == TLB_SRC_ANON
+      && (alen >> TLB_PAGE_SHIFT) > G.nslots - G.used_swap_slots + G.cfg.nframes)
+    {
+      tlb_port_unlock (s);
+      return TLB_MAP_FAILED;
+    }
+
   uint32_t va = (uint32_t)(uintptr_t)addr;
   uint32_t guard_extra = (flags & TLB_MAP_GUARD) ? TLB_PAGE_SIZE : 0u;
 
@@ -337,33 +346,55 @@ tlb_msync (void* addr, size_t len)
 }
 
 int
+tlb_madvise_in (tlb_space_t* sp, void* addr, size_t len, int advice)
+{
+  const uint32_t a = (uint32_t)(uintptr_t)addr;
+  if (!G.ready || !sp || !addr || len == 0u || !tlb_in_window (a)
+      || len > G.cfg.window_size - (a - G.cfg.window_base))
+    return TLB_E_INVAL;
+  /* DONTNEED: only the pages the range covers entirely. */
+  uint32_t va  = advice == TLB_MADV_DONTNEED ? page_align_up (a) : page_align_down (a);
+  uint32_t end = advice == TLB_MADV_DONTNEED ? page_align_down (a + (uint32_t)len)
+                                             : page_align_up (a + (uint32_t)len);
+  if (advice != TLB_MADV_DONTNEED && advice != TLB_MADV_WILLNEED)
+    return advice == TLB_MADV_NORMAL ? TLB_OK : TLB_E_INVAL;
+  if (advice == TLB_MADV_WILLNEED && end - va > TLB_WILLNEED_MAX * TLB_PAGE_SIZE)
+    end = va + TLB_WILLNEED_MAX * TLB_PAGE_SIZE;
+
+  int rc = TLB_OK;
+  while (va < end && rc == TLB_OK)
+    {
+      uint32_t   s = tlb_port_lock ();
+      tlb_vma_t* v = tlb_vma_find_l (sp, va);
+      if (!v)
+        rc = TLB_E_INVAL;
+      else if (advice == TLB_MADV_WILLNEED)
+        {
+          tlb_prepare_l (sp, va);
+          rc = tlb_touch_l (sp, va, false, NULL, NULL, NULL);
+          va += TLB_PAGE_SIZE;
+        }
+      else
+        {
+          const uint32_t e = v->end < end ? v->end : end;
+          rc               = tlb_discard_range_l (sp, va, e - va);
+          va               = e;
+        }
+      tlb_port_unlock (s);
+    }
+  return rc;
+}
+
+int
 tlb_madvise (void* addr, size_t len, int advice)
 {
-  if (!G.ready || !addr || len == 0u)
+  if (!G.ready || !addr)
     return TLB_E_INVAL;
-  uint32_t va   = page_align_down ((uint32_t)(uintptr_t)addr);
-  uint32_t alen = page_align_up ((uint32_t)len);
-
   uint32_t     s   = tlb_port_lock ();
   tlb_space_t* cur = tlb_port_current_space ();
-  tlb_space_t* sp  = (cur && tlb_vma_find_l (cur, va)) ? cur : &G.global;
-  int          rc  = TLB_OK;
-
-  if (advice == TLB_MADV_DONTNEED)
-    {
-      rc = tlb_discard_range_l (sp, va, alen);
-    }
-  else if (advice == TLB_MADV_WILLNEED)
-    {
-      for (uint32_t off = 0u; off < alen; off += TLB_PAGE_SIZE)
-        {
-          rc = tlb_touch_l (sp, va + off, false, NULL, NULL, NULL);
-          if (rc != TLB_OK)
-            break;
-        }
-    }
+  tlb_space_t* sp  = (cur && tlb_vma_find_l (cur, (uint32_t)(uintptr_t)addr)) ? cur : &G.global;
   tlb_port_unlock (s);
-  return rc;
+  return tlb_madvise_in (sp, addr, len, advice);
 }
 
 void*

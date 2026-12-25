@@ -282,6 +282,7 @@ typedef struct tlb_stats
   uint32_t evictions;
   uint32_t swap_outs;
   uint32_t swap_ins;
+  uint32_t unlocked_ins; /* of those, read with the lock released */
   uint32_t l2_allocs;
   uint32_t l2_frees;
   uint32_t l2_in_use;
@@ -293,6 +294,7 @@ typedef struct tlb_stats
   uint32_t stale_frames;  /* evictions refused: the frame's page does not point back to it */
   uint32_t poison_bad;    /* free frames found written while free (TLB_POISON_FREE) */
   uint32_t poison_frame;  /* the last such frame, its first changed byte, */
+  uint32_t poison_val;    /* what is there now, */
   uint32_t poison_off;    /* and how it became free: 1 a page released, */
   uint32_t poison_why;    /* 2 the pool gave it back, 0xFF unknown (tag overwritten) */
   uint32_t poison_tag;    /* why 1: ASID << 16 | vpn & 0xFFFF; why 2: the
@@ -319,6 +321,17 @@ void         tlb_frames_set_min (uint32_t n);
 /* Every used frame's page points back to it, and no frame is both used
  * and lent: the number of frames that break that (0: consistent). */
 uint32_t     tlb_frames_check (void);
+
+/* Mapping i (0, 1, ...) of a space, and its pages: how many are in an SRAM
+ * frame, how many have a copy in the swap (a page can be both). False: there
+ * are not so many. */
+typedef struct tlb_map_info
+{
+  uint32_t start, end;
+  uint8_t  prot, src_kind, shared;
+  uint32_t resident, swapped;
+} tlb_map_info_t;
+bool         tlb_map_info (tlb_space_t* sp, uint32_t i, tlb_map_info_t* out);
 /* The tag the next tlb_frames_return records in the frames it frees (for
  * the written-while-free report). */
 void         tlb_frames_free_tag (uint32_t tag);

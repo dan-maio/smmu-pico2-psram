@@ -1,0 +1,176 @@
+/*
+ * guard.c - an app that misbehaves on purpose, one way per argument, to test
+ * that the OS ends the app and goes on (docs/TLB-SMMU-MIXT.md), and that
+ * unusual but legal accesses work:
+ *
+ *   atomic   two threads add to a global with sys_atomic_add
+ *   mem      byte, halfword and misaligned accesses in the 256 MB window,
+ *            in the globals (PSRAM or SRAM) and on the stack
+ *   wild     writes to an address of the window it never mapped
+ *   bus      reads an address with nothing behind it
+ *   ill      runs an illegal instruction
+ *   over     recurses until its stack is used up
+ *   tfault   its second thread faults while the first one sleeps
+ *   spin     loops for ever, and never asks if it should stop
+ *   tspin    its second thread does, the first one waits for it
+ *   sleep    sleeps for ever, and never asks if it should stop
+ *
+ * Exit code: 0 (atomic, mem: the number of wrong results); the others do
+ * not return.
+ */
+#include <unix.h>
+
+UNIX_APP_NEEDS (.stack = 4096, .thread_stack = 2048);
+
+static volatile uint32_t g_count;
+static volatile uint8_t  g_bytes[64];
+static int               g_bad;
+
+#define ADDS 20000u
+
+static int
+adder (void* arg)
+{
+  (void)arg;
+  for (uint32_t i = 0u; i < ADDS; ++i)
+    (void)sys_atomic_add (&g_count, 1u);
+  return 0;
+}
+
+static void
+expect (const char* where, uint32_t got, uint32_t want)
+{
+  if (got == want)
+    return;
+  g_bad++;
+  printf ("guard: %s: got 0x%x, not 0x%x\n", where, (unsigned)got, (unsigned)want);
+}
+
+/* What a plain C program does with bytes at any address. */
+static void
+bytes_at (const char* where, volatile uint8_t* p)
+{
+  for (uint32_t i = 0u; i < 16u; ++i)
+    p[i] = (uint8_t)(0xF0u + i);
+  expect (where, p[1], 0xF1u);
+  expect (where, (uint32_t)(int32_t) * (volatile int8_t*)&p[3], 0xFFFFFFF3u);
+  expect (where, *(volatile uint16_t*)&p[2], 0xF3F2u);
+  expect (where, (uint32_t)(int32_t) * (volatile int16_t*)&p[2], 0xFFFFF3F2u);
+  expect (where, *(volatile uint16_t*)&p[5], 0xF6F5u);             /* misaligned */
+  expect (where, (uint32_t)(int32_t) * (volatile int16_t*)&p[5], 0xFFFFF6F5u);
+  expect (where, *(volatile uint32_t*)&p[1], 0xF4F3F2F1u);
+  *(volatile uint32_t*)&p[7] = 0x44332211u;
+  expect (where, p[6], 0xF6u);
+  expect (where, *(volatile uint32_t*)&p[8], 0xFB443322u);
+  *(volatile uint16_t*)&p[9] = 0xBEEFu;
+  expect (where, *(volatile uint32_t*)&p[8], 0xFBBEEF22u);
+  *(volatile uint16_t*)&p[14] = 0x1234u;
+  expect (where, *(volatile uint32_t*)&p[12], 0x1234FDFCu);
+}
+
+static int
+mem (void)
+{
+  volatile uint8_t  s[32];
+  volatile uint8_t* v = sys_vmalloc (3u * 4096u);
+  if (!v)
+    return 1;
+  bytes_at ("stack", s);
+  bytes_at ("globals", g_bytes);
+  bytes_at ("window", v);
+  bytes_at ("window, across two pages", v + 4096u - 9u);
+  /* A string in the window, given to the OS and to printf. */
+  char* t = (char*)v + 4096 - 4;
+  strcpy (t, "guard: a string in the window\n");
+  printf ("%s", t);
+  expect ("strlen", (uint32_t)strlen (t), 30u);
+  sys_vfree ((void*)v);
+  return g_bad;
+}
+
+__attribute__ ((noinline)) static uint32_t
+deeper (uint32_t n)
+{
+  volatile uint32_t a[16];
+  for (uint32_t i = 0u; i < 16u; ++i)
+    a[i] = n + i;
+#if defined(__riscv)
+  /* No stack limit register: the OS sees the overflow at the next thread
+   * switch. Wait for it here, 16 KB down, before the OS's data is reached. */
+  static uint32_t top;
+  if (n == 0u)
+    top = (uint32_t)(uintptr_t)a;
+  while (top - (uint32_t)(uintptr_t)a > 16384u)
+    {
+    }
+#endif
+  return deeper (n + 1u) + a[n & 15u];
+}
+
+static int
+bad_write (void* arg)
+{
+  (void)arg;
+  *(volatile uint32_t*)0x65432100u = 1u;
+  return 0;
+}
+
+static int
+spin (void* arg)
+{
+  volatile uint32_t* n = arg;
+  for (;;)
+    *n = *n + 1u;
+  return 0;
+}
+
+int
+main (int argc, char** argv)
+{
+  const char* how = argc > 1 ? argv[1] : "";
+  if (strcmp (how, "atomic") == 0)
+    {
+      const int t = sys_thread_create (adder, 0);
+      adder (0);
+      if (t >= 0)
+        sys_thread_join (t);
+      const uint32_t want = (t >= 0) ? 2u * ADDS : ADDS;
+      printf ("guard: %u of %u additions\n", (unsigned)g_count, (unsigned)want);
+      return g_count == want ? 0 : 1;
+    }
+  if (strcmp (how, "mem") == 0)
+    return mem ();
+  if (strcmp (how, "wild") == 0)
+    bad_write (0);
+  else if (strcmp (how, "bus") == 0)
+    return (int)*(volatile uint32_t*)0x30000000u;
+  else if (strcmp (how, "ill") == 0)
+#if defined(__riscv)
+    __asm__ volatile (".half 0");
+#else
+    __asm__ volatile ("udf #1");
+#endif
+  else if (strcmp (how, "over") == 0)
+    return (int)deeper (0u);
+  else if (strcmp (how, "tfault") == 0)
+    {
+      if (sys_thread_create (bad_write, 0) < 0)
+        bad_write (0); /* a guest has one thread */
+      for (;;)
+        usleep (1000000u);
+    }
+  else if (strcmp (how, "spin") == 0)
+    spin ((void*)&g_count);
+  else if (strcmp (how, "tspin") == 0)
+    {
+      const int t = sys_thread_create (spin, (void*)&g_count);
+      if (t < 0)
+        spin ((void*)&g_count);
+      return sys_thread_join (t);
+    }
+  else if (strcmp (how, "sleep") == 0)
+    for (;;)
+      usleep (1000000u);
+  printf ("usage: guard atomic|mem|wild|bus|ill|over|tfault|spin|tspin|sleep\n");
+  return 100;
+}
