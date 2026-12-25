@@ -7271,20 +7271,32 @@ proc_trampoline (void* arg)
  *       2. cpu_online (1, true): Core 1 schedules threads again.
  * ------------------------------------------------------------------------- */
 
+/* Reset Core 1 with the kernel lock held here. A core that runs only its
+ * idle thread still takes that lock for moments (its tick, the idle loop):
+ * reset just then, it would hold it for ever and Core 0 would stop. */
+static void
+core1_reset (void)
+{
+  constexpr uint32_t kPsmFrceOff      = rp2350::PSM_BASE + 0x04u;
+  constexpr uint32_t kPsmFrceOffProc1 = 1u << 24;
+
+  {
+    os::rtos::interrupts::critical_section ics;
+    rp2350::reg (kPsmFrceOff) |= kPsmFrceOffProc1;
+    while ((rp2350::reg (kPsmFrceOff) & kPsmFrceOffProc1) == 0u)
+      {
+      }
+  }
+  rp2350::reg (kPsmFrceOff) &= ~kPsmFrceOffProc1;
+}
+
 #if ROOT_RV
 /* Reset Core 1 and run the bootrom launch handshake from a Hazard3 Core 0
  * (raw SIO FIFO; h3_unblock() wakes a core parked in the bootrom). */
 static void
 launch_core1_raw (uint32_t vec_or_mtvec, uint32_t sp, uint32_t entry)
 {
-  constexpr uint32_t kPsmFrceOff      = rp2350::PSM_BASE + 0x04u;
-  constexpr uint32_t kPsmFrceOffProc1 = 1u << 24;
-
-  rp2350::reg (kPsmFrceOff) |= kPsmFrceOffProc1;
-  while ((rp2350::reg (kPsmFrceOff) & kPsmFrceOffProc1) == 0u)
-    {
-    }
-  rp2350::reg (kPsmFrceOff) &= ~kPsmFrceOffProc1;
+  core1_reset ();
 
   while (rp2350::reg (rp2350::SIO_FIFO_ST) & rp2350::FIFO_ST_VLD)
     {
@@ -7331,16 +7343,9 @@ launch_core1_raw (uint32_t vec_or_mtvec, uint32_t sp, uint32_t entry)
 static void
 launch_core1_raw (uint32_t vec_or_mtvec, uint32_t sp, uint32_t entry)
 {
-  constexpr uint32_t kPsmFrceOff      = rp2350::PSM_BASE + 0x04u;
-  constexpr uint32_t kPsmFrceOffProc1 = 1u << 24;
-
   const uint32_t cmd_seq[6] = { 0u, 0u, 1u, vec_or_mtvec, sp, entry };
 
-  rp2350::reg (kPsmFrceOff) |= kPsmFrceOffProc1;
-  while ((rp2350::reg (kPsmFrceOff) & kPsmFrceOffProc1) == 0u)
-    {
-    }
-  rp2350::reg (kPsmFrceOff) &= ~kPsmFrceOffProc1;
+  core1_reset ();
 
   while (multicore::fifo_read_valid ())
     {
