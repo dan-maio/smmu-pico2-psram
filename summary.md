@@ -52,8 +52,8 @@ undefined symbols.
 | Code | runs only from flash (XIP): one copy per running app in the app store, linked from the SD card at `exec` with only the libraries it needs |
 | Flash app store | 12 MB at `0x10400000`–`0x10FFFFFF` |
 | Seeded files (`--all`) | 108 files: 64 `.elf` + 44 `.lib` (22 libraries per ISA) |
-| ARM kernel image end | `0x10264de8` (108 seeded files) |
-| RISC-V kernel image end | `0x10277e90` (108 seeded files) |
+| ARM kernel image end | `0x10268304` (108 seeded files) |
+| RISC-V kernel image end | `0x1027b4d0` (108 seeded files) |
 | `rv_sup` | 6,320 B SRAM at `0x2007C000`; 34,100 B `rv_sup_xip` at `0x103F0000` |
 | `arm_sup` | 19,268 B SRAM at `0x2007A000` (20 KB slot) |
 | Host portability gate | 44 passed, 0 failed (includes the `huge` fixture) |
@@ -616,8 +616,8 @@ The next `exec` prints the fixed-VA link line and creates a new global
   streamed loader byte-for-byte with the RAM split loader on ARM/RISC-V,
   ARM exidx, data and `huge` fixtures.
 - Board (Waveshare RP2350-PiZero, `--all`, 108 seeded files): boot
-  self-test `check()` framework: ARM root `405 pass / 0 fail`, RISC-V
-  root `399 pass / 0 fail` (25 December, read over SWD). `--test` board suites
+  self-test `check()` framework: ARM root `406 pass / 0 fail`, RISC-V
+  root `400 pass / 0 fail` (25 December, read over SWD). `--test` board suites
   (24 December, not repeated on this board since): ARM root
   `mux.py --test` 19/19 pass and `test-shell.py` 46/46 pass; RISC-V root
   `test-shell.py` 45/46 pass (the single `help` failure is a test-harness

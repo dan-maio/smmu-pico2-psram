@@ -190,6 +190,34 @@ redir_test (void)
 #undef ST_G
 }
 
+/* Core 1 to the guest ISA and back, many times. It is reset while its idle
+ * thread runs, and that takes the kernel lock for moments: a switch that
+ * does not mind it stops the system here (the last line is the "..." one).
+ * The reset would come at the same moment of Core 1's tick each time, so it
+ * is moved in small steps over a whole one. */
+static void
+core1_switch_test (void)
+{
+  constexpr unsigned kTurns = 300u;
+  shprintf ("  Core 1: %u switches to the guest ISA and back ...\n", kTurns);
+  const uint32_t t0 = static_cast<uint32_t> (sysclock.now ());
+  unsigned       n  = 0u;
+  s_switch_quiet    = true;
+  while (n < kTurns)
+    {
+      s_switch_wait = app_cpu_hz () / 1000u / kTurns * n;
+      if (core1_enter_guest () != 0)
+        break;
+      core1_leave_guest ();
+      n++;
+    }
+  s_switch_wait  = 0u;
+  s_switch_quiet = false;
+  check (n == kTurns && !g_core1_is_guest && scheduler::cpu_online (1u),
+         ST_MSG ("Core 1 switched to the guest ISA and back %u times (%lu ms)", n,
+                 static_cast<unsigned long> (static_cast<uint32_t> (sysclock.now ()) - t0)));
+}
+
 /* A guest on Core 1 leaves Core 0 no idle time (its proxy only yields): a
  * native app must still get its second thread back and end. */
 static void
@@ -359,6 +387,7 @@ sys_selftest (void)
   free_frames_test ("pipes");
   maps_test ();
   join_beside_guest_test ();
+  core1_switch_test ();
   swap_race_test ();
   free_frames_test ("swap");
 }

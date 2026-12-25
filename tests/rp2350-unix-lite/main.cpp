@@ -614,6 +614,8 @@ kick_other_cpu (void)
 }
 static unsigned         g_guest_active_count   = 0u;
 static uint32_t         g_guest_switches = 0u;
+static bool             s_switch_quiet   = false; /* the self-test: no message per switch, */
+static uint32_t         s_switch_wait    = 0u;    /* and cycles to wait before the reset */
 
 /* Look up calling process slot by µOS++ thread pointer (CPU-independent!). */
 static proc_slot_t*
@@ -7280,6 +7282,9 @@ core1_reset (void)
   constexpr uint32_t kPsmFrceOff      = rp2350::PSM_BASE + 0x04u;
   constexpr uint32_t kPsmFrceOffProc1 = 1u << 24;
 
+  for (const uint32_t c0 = app_cycles (); app_cycles () - c0 < s_switch_wait;)
+    {
+    }
   {
     os::rtos::interrupts::critical_section ics;
     rp2350::reg (kPsmFrceOff) |= kPsmFrceOffProc1;
@@ -7465,7 +7470,8 @@ core1_enter_guest (void)
 
   g_core1_is_guest = true;
   g_guest_switches++;
-  shprintf ("  [hetero] Core 1 switched: " NATIVE_CPU " -> " GUEST_CPU " (ARCHSEL=0x%lx)\n",
+  if (!s_switch_quiet)
+    shprintf ("  [hetero] Core 1 switched: " NATIVE_CPU " -> " GUEST_CPU " (ARCHSEL=0x%lx)\n",
             static_cast<unsigned long> (rp2350::reg (RP2350_ARCHSEL_STATUS) & 3u));
   return 0;
 }
@@ -7504,7 +7510,8 @@ core1_leave_guest (void)
   port_smp_ipi (1u);
 
   g_guest_switches++;
-  shprintf ("  [hetero] Core 1 restored: " GUEST_CPU " -> " NATIVE_CPU " SMP "
+  if (!s_switch_quiet)
+    shprintf ("  [hetero] Core 1 restored: " GUEST_CPU " -> " NATIVE_CPU " SMP "
             "(ARCHSEL=0x%lx, guest_traps=%lu)\n",
             static_cast<unsigned long> (rp2350::reg (RP2350_ARCHSEL_STATUS) & 3u),
             static_cast<unsigned long> (guest_faults));

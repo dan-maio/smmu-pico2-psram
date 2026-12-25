@@ -231,7 +231,7 @@ exact code result for the current full-size card.
 
 | Flash range | Size / end | Use |
 |---|---|---|
-| `0x10000000`–`0x10264de8` (ARM) / `0x10277e90` (RISC-V) | ~2.39 MB ARM with the 108-file `--all` build | Kernel image: vectors, `IMAGE_DEF`, OS text/rodata, µOS++ export table, embedded seed arrays for built-in apps/libraries |
+| `0x10000000`–`0x10268304` (ARM) / `0x1027b4d0` (RISC-V) | ~2.41 MB ARM with the 108-file `--all` build | Kernel image: vectors, `IMAGE_DEF`, OS text/rodata, µOS++ export table, embedded seed arrays for built-in apps/libraries |
 | up to `0x103F0000` | 64 KB slot | ARM root: `rv_sup_xip` = RISC-V guest C++ runtime (libsupc++ + DWARF unwinder), **34,100 B used** |
 | `0x10400000`–`0x10404000` | 16 KB | App-store directory copy 0 (256 × 64 B slots; slot 0 is the superblock, 255 usable entries) |
 | `0x10404000`–`0x10408000` | 16 KB | App-store directory copy 1 (alternate copy; newer valid generation wins) |
@@ -920,7 +920,7 @@ mailbox round trip (use `sys_vread`/`sys_vwrite` for bulk data).
 | Shared memory | 16 named segments, 1 MB total region, names < 24 chars |
 | FAT32 names / transfer | 63-char long names; push limit 216 KB (221,184 B) per file; seeded `.lib` ≤ 1 MB; seeded app ≤ 12 MB |
 | UART | 115200 8N1; one line; 8 app windows; 64 B input ring per app |
-| Boot self-test `--all` (108 seeded files) | ARM: 405 pass / 0 fail; RISC-V: 399 pass / 0 fail |
+| Boot self-test `--all` (108 seeded files) | ARM: 406 pass / 0 fail; RISC-V: 400 pass / 0 fail |
 | Host portability gate | **44 passed / 0 failed**, including stream-reloc and `huge` fixture |
 | `bigcpp` (native + guest, cold + cached) | 24 checks, 0 failed on host and on both roots; timings in `docs/big_code_and_data.md` |
 
@@ -1163,7 +1163,7 @@ gets its own flash copy.
 | Max libraries cached per app group | 16 entries (15 libraries + app); dynamic library files on card (no fixed 24-file cap) |
 | `huge` fixture | Optional, not in `--all`: 8,000 functions + 32,768-word table; loaded ~306,944 B ARM / ~363,614 B RISC-V; files **587,388 B / 687,192 B**; can be added with `--app`; not default-seeded |
 | Small app size examples | `oper` 4,808/20,976 B file, 3,068/7,940 B placed; `tpc` 6,972/24,136, 3,336/8,912; `mat` 9,144/29,824, 5,464/10,880; `cppdemo` 6,268/3,000; `cppeh` 7,608/3,592 |
-| Validation | Host gate **44 passed/0 failed** (includes host `huge` and stream-reloc byte-for-byte tests); `bigcpp` 24/0 on host and both roots; board `--all` self-test ARM 405 pass / 0 fail, RISC-V 399 pass / 0 fail |
+| Validation | Host gate **44 passed/0 failed** (includes host `huge` and stream-reloc byte-for-byte tests); `bigcpp` 24/0 on host and both roots; board `--all` self-test ARM 406 pass / 0 fail, RISC-V 400 pass / 0 fail |
 
 # 6. How the four modules cooperate during one `exec`
 
@@ -1199,7 +1199,7 @@ gets its own flash copy.
 
 | Medium | What lives there | Who uses it | Persistence / concurrency | Capacity / limit |
 |---|---|---|---|---:|
-| **Flash (16 MB)** | Kernel image XIP, embedded seed arrays, `rv_sup_xip`, 12 MB app store (directory, cached app/lib extents, raw `.lib`, data files, scratch) | CPU XIP / Core 0 loader / Core 1 guest runtime | Persistent; written on cache miss, `flash put`, directory commit; Core 1 parked during write | 16 MB total; current `--all` image ends `0x10264de8` / `0x10277e90` (~2.27/2.34 MiB); `rv_sup_xip` 34,100 B of 64 KB; store 12 MB |
+| **Flash (16 MB)** | Kernel image XIP, embedded seed arrays, `rv_sup_xip`, 12 MB app store (directory, cached app/lib extents, raw `.lib`, data files, scratch) | CPU XIP / Core 0 loader / Core 1 guest runtime | Persistent; written on cache miss, `flash put`, directory commit; Core 1 parked during write | 16 MB total; current `--all` image ends `0x10268304` / `0x1027b4d0` (~2.27/2.34 MiB); `rv_sup_xip` 34,100 B of 64 KB; store 12 MB |
 | **SRAM (520 KB)** | Hot MMU/TLB/flash-writer code, kernel `.data/.bss`, stacks, heap 32 KB / 53,968 B (RISC-V with 12 KB main-thread stack), `s_procs[16]` pointer table + pool-allocated descriptors (~900 B each), `s_sram` arena 388/344 KB (frames + pool), supervisors + mailbox, TLB/SHM/store state | Both cores; SMMU frames; process pool; supervisors | Volatile; hot code/data copied from flash at boot; pool/frames dynamic | 520 KB total; lower 512 KB used; top 8 KB unused; floor 64 KB frames; pool max 324/280 KB |
 | **PSRAM (8 MB)** | 512 KB L2/L1/VMA tables, 512 KB app area (256 KB temp workspace + 256 KB Cache Data), 512 KB library-window pool (8 × 64 KB runtime), ARM 1 MB heap; PSRAM fast swap 5.5/6.5 MB nominal and top 32 KB swap bitmap | CPU cached alias + DMA uncached alias | Persistent only while powered (contents invalid after power); swap pages hold dirty VRAM state | 8 MB; default fast slots 1,400/1,656 after bitmap; ARM heap 0 on RV; 8 × 64 KB library windows; arena/metadata taken from swap |
 | **microSD** | Partition 1 FAT32: `.elf` apps, `.lib` libraries, user/log/data source files; Partition 2 raw cold swap up to 1 GB | OS FAT32 driver and SMMU SD backend, both under TLB/SD lock | Persistent across reboot; swap content invalid/reset at boot; FAT files persist | FAT names up to 63 chars; swap 1 GB nominal, ~1,023.75 MiB minus guard; bitmap max 262,144 slots total; SD 41.66 MHz default |
@@ -1263,7 +1263,7 @@ guarantees for every workload.
 | `mat-riscv` solo 1000×1000, 4.0 MB working set, guest on ARM root | **13.44 s** (was 15.23 s); **0 SD wear** fits 5.5/6.5 MB PSRAM tier |
 | `spawn mat-arm mat-riscv` concurrent 10.4 MB | `mat-riscv` ~35.87 s (measured at 62.5 MHz while mat-arm ran); automatic SD spill **8,090 reads / 809 writes, 0 errors** |
 | Flash sector erase | up to **~81 ms** per sector (Board spin/park cost) |
-| Boot self-test `--all` (108 seeded files) | ARM 405 pass / 0 fail; RISC-V 399 pass / 0 fail |
+| Boot self-test `--all` (108 seeded files) | ARM 406 pass / 0 fail; RISC-V 400 pass / 0 fail |
 | Host portability + stream-reloc gate | **44 passed / 0 failed** |
 
 # 10. Why the design is shaped this way
@@ -1391,7 +1391,7 @@ the code/build values:
    85 VMAs, 16 tables/SHM/process spaces, 15 libraries/app, 64 sections,
    64 KB stack cap, 12 MB app store, 48 cached apps, 1 GB swap total.
 10. The system is verified by a 44-test host gate, the `bigcpp` suite and
-    board self-tests (ARM 405 pass / 0 fail, RISC-V 399 pass / 0 fail with `--all`);
+    board self-tests (ARM 406 pass / 0 fail, RISC-V 400 pass / 0 fail with `--all`);
     measured PSRAM DMA is ~71–92 µs per 4 KB page and SD SPI1 ~1.2–2.1 ms,
     which explains why the fast tier is PSRAM and SD is only the cold safety
     net.

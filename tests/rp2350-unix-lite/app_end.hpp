@@ -218,8 +218,8 @@ app_end_push (proc_slot_t* p)
        * on one clock, and this is called at whole milliseconds. */
       static uint32_t phase = 0u;
       phase                 = (phase + 37u) & 511u;
-      for (volatile uint32_t i = phase; i != 0u; i = i - 1u)
-        ;
+      for (uint32_t i = phase; i != 0u; --i)
+        __asm__ volatile ("nop");
       if (g_core1_is_guest)
         rp2350::reg (RV_SIO_SOFTIRQ) = RV_SOFTIRQ_CORE1_SET;
 #endif

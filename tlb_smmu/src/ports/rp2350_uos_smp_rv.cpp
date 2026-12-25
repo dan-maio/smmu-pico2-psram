@@ -30,6 +30,9 @@ extern "C"
   void           riscv_secondary_trampoline (void);
   void           riscv_trap_entry (void);
   extern void (*volatile riscv_secondary_c_entry) (void);
+  extern volatile std::uint32_t riscv_trap_nesting[];
+  extern volatile bool          riscv_port_pending[];
+  extern volatile bool          riscv_port_yield_deferred[];
 }
 
 #include <tlb_smmu/uos_smp.h>
@@ -845,6 +848,12 @@ extern "C"
 
     if (s_idle1_rv_obj)
       s_idle1_rv_obj->reset_context (secondary_idle_rv_func);
+
+    /* Core 1 may have been reset inside a trap (its tick): the kernel's
+     * count of nested traps would stay, and its first switch be refused. */
+    riscv_trap_nesting[1]        = 0;
+    riscv_port_pending[1]        = false;
+    riscv_port_yield_deferred[1] = false;
 
     g_core1_pmp_done        = false;
     g_core1_pmp_req         = true;
