@@ -1,0 +1,28 @@
+From ba3f8fe138a7f6a98bd44142f8147f1929557631 Mon Sep 17 00:00:00 2001
+From: dan <dan.maio56@gmail.com>
+Date: Fri, 25 Dec 2026 20:54:09 +0200
+Subject: [PATCH] riscv-pico2: core 1 starts with mscratch 0
+
+The port's trap entry (RISCV_USER_MODE) reads there whether the hart was
+in U-mode.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+---
+ tests/platforms/riscv-pico2/src/secondary.S | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/tests/platforms/riscv-pico2/src/secondary.S b/tests/platforms/riscv-pico2/src/secondary.S
+index 0dd5d30c..1f493994 100644
+--- a/tests/platforms/riscv-pico2/src/secondary.S
++++ b/tests/platforms/riscv-pico2/src/secondary.S
+@@ -22,6 +22,7 @@ riscv_secondary_trampoline:
+ 	.option pop
+ 	la	t0, riscv_trap_entry
+ 	csrw	mtvec, t0
++	csrw	mscratch, zero	/* M-mode (trap.S, RISCV_USER_MODE) */
+ 	mv	tp, zero
+ 	fence.i
+ 	la	t0, riscv_secondary_c_entry
+-- 
+2.56.1
+

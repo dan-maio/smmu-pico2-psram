@@ -52,8 +52,8 @@ undefined symbols.
 | Code | runs only from flash (XIP): one copy per running app in the app store, linked from the SD card at `exec` with only the libraries it needs |
 | Flash app store | 12 MB at `0x10400000`–`0x10FFFFFF` |
 | Seeded files (`--all`) | 108 files: 64 `.elf` + 44 `.lib` (22 libraries per ISA) |
-| ARM kernel image end | `0x10269e2c` (108 seeded files) |
-| RISC-V kernel image end | `0x1027bbb8` (108 seeded files) |
+| ARM kernel image end | `0x10269fe0` (108 seeded files) |
+| RISC-V kernel image end | `0x1027d5c8` (108 seeded files) |
 | `rv_sup` | 6,320 B SRAM at `0x2007C000`; 34,100 B `rv_sup_xip` at `0x103F0000` |
 | `arm_sup` | 19,268 B SRAM at `0x2007A000` (20 KB slot) |
 | Host portability gate | 44 passed, 0 failed (includes the `huge` fixture) |
@@ -618,15 +618,15 @@ The next `exec` prints the fixed-VA link line and creates a new global
   ARM exidx, data and `huge` fixtures.
 - Board (Waveshare RP2350-PiZero, `--all`, 108 seeded files): boot
   self-test `check()` framework: ARM root `434 pass / 0 fail`, RISC-V
-  root `400 pass / 0 fail` (25 December, read over SWD). `--test` board suites
-  over the XV-Link serial port (25 December, code of commit `41293d4`): on
+  root `428 pass / 0 fail` (25 December, read over SWD). `--test` board suites
+  over the XV-Link serial port (25 December, with user mode): on
   each root `mux.py --test` 19/19 pass and `test-shell.py` 46/46 pass. `bigcpp` runs
   native and as a guest on both roots, cold and cached
   (`docs/big_code_and_data.md`).
-- User mode, first stage (ARM root, `exec -u` or `UNIX_NEEDS_USER`): a native
+- User mode, first stage (both roots, `exec -u` or `UNIX_NEEDS_USER`): a native
   app without privilege reaches only the flash, its own blocks and the window;
-  28 checks in the ARM self-test (`docs/TLB-SMMU-MIXT.md`, 6.4). Not yet: the
-  RISC-V root, guests, a second thread, `malloc` / `new`, the µOS++ API.
+  28 checks in each root's self-test (`docs/TLB-SMMU-MIXT.md`, 6.4). Not yet:
+  guests, a second thread, `malloc` / `new`, the µOS++ API.
 - Dynamic process admission: the `--all` self-test spawns 12 concurrent
   `case` apps on both roots (6 native + 6 guests) with `max_procs = 0`;
   each instance gets its own flash copy.

@@ -89,7 +89,8 @@ app_end_main (proc_slot_t* p, uint32_t idx)
 app_end_entry (uint32_t, proc_slot_t*, uint32_t)
 {
 #if ROOT_RV
-  __asm__ volatile ("mv sp, a0\n\tmv a0, a1\n\tmv a1, a2\n\tli ra, 0\n\ttail %0" ::"i"(app_end_main));
+  __asm__ volatile ("mv sp, a0\n\t.option push\n\t.option norelax\n\tla gp, __global_pointer$\n\t.option pop\n\t"
+                    "mv tp, zero\n\tmv a0, a1\n\tmv a1, a2\n\tli ra, 0\n\ttail %0" ::"i"(app_end_main));
 #else
   __asm__ volatile ("mov sp, r0\n\tmov r0, r1\n\tmov r1, r2\n\tmovs r2, #0\n\tmov lr, r2\n\tb %0"
                     ::"i"(app_end_main));
@@ -134,7 +135,7 @@ tlb_port_app_fault (tlb_app_fault_t* f)
 #if USER_MODE
   /* In user mode it holds nothing of the OS's, wherever its pc is. */
   const bool in_user = user_unpriv ();
-  const bool its_own = user_on_stack (reinterpret_cast<void*> (static_cast<uintptr_t> (f->sp)));
+  const bool its_own = !ROOT_RV && user_on_stack (reinterpret_cast<void*> (static_cast<uintptr_t> (f->sp)));
 #else
   constexpr bool in_user = false, its_own = false;
 #endif
@@ -149,7 +150,7 @@ tlb_port_app_fault (tlb_app_fault_t* f)
       hi = lo + p->stack_sz;
     }
   const char*  what = f->what;
-  if (f->sp < lo || f->sp > hi + 16u)
+  if (f->sp < lo || f->sp > hi + 16u || (ROOT_RV && in_user && f->has_va && f->va - lo < 32u))
     what = "stack overflow";
   app_end_mark (p, kSigFault, what, f->pc, f->has_va, f->va);
   p->ending = static_cast<uint16_t> (p->ending | (1u << idx));
@@ -173,8 +174,8 @@ extern "C" bool
 os_rtos_thread_switch_out_hook (thread* t, void* frame, bool magic_ok)
 {
 #if USER_MODE
-  const bool in_user = user_unpriv ();
-  const bool its_own = user_on_stack (frame); /* the app's stack: also at both ends of a system call */
+  const bool in_user = ROOT_RV ? (static_cast<uint32_t*> (frame)[32] & (3u << 11)) == 0u : user_unpriv ();
+  const bool its_own = !ROOT_RV && user_on_stack (frame); /* the app's stack: also at both ends of a system call */
 #else
   constexpr bool its_own = false;
   constexpr bool in_user = false;
@@ -215,6 +216,11 @@ os_rtos_thread_switch_out_hook (thread* t, void* frame, bool magic_ok)
   w[10] = stack_top_of (t);
   w[11] = static_cast<uint32_t> (reinterpret_cast<uintptr_t> (p));
   w[12] = idx;
+  if (in_user)
+    {
+      w[2] = w[10]; /* to the OS: M-mode, on its stack */
+      w[32] |= 3u << 11;
+    }
 #else
   hw[0] = stack_top_of (t);
   hw[1] = static_cast<uint32_t> (reinterpret_cast<uintptr_t> (p));

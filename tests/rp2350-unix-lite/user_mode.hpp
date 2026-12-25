@@ -46,6 +46,7 @@ constexpr uint32_t kUserApiN    = sizeof (unix_api_t) / 4u;
 
 static user_t* volatile s_user_cur[2]; /* the user-mode process each core runs */
 
+#if !ROOT_RV
 static bool
 user_unpriv (void)
 {
@@ -116,6 +117,106 @@ tlb_port_switch_in (void* th, uint32_t lim)
   return true;
 }
 
+#else
+/* RISC-V. In a trap: was it taken in U-mode? */
+static bool
+user_unpriv (void)
+{
+  uint32_t m;
+  __asm__ volatile ("csrr %0, mstatus" : "=r"(m));
+  return (m & (3u << 11)) == 0u;
+}
+
+/* PMP entries 2..6 of this hart are a small TLB of the app's blocks: an
+ * entry is a power of two, a block is not, so a fault loads the largest
+ * piece of the block that holds the address (tlb_port_user_access). */
+constexpr unsigned kPmpUser = 5u;
+static uint32_t    s_pmp_addr[2][kPmpUser]; /* what the entries hold; 0: off */
+static uint8_t     s_pmp_next[2];
+
+static void
+pmp_set (unsigned i, uint32_t addr)
+{
+  const uint32_t cfg = addr != 0u ? 0x1Eu : 0u; /* NAPOT, read, write */
+  switch (i)
+    {
+#define PMP_ONE(n, a, c, sh)                                                             \
+  case n:                                                                                \
+    __asm__ volatile ("csrc " c ", %0\n\tcsrw " a ", %1\n\tcsrs " c ", %2"               \
+                      ::"r"(0xFFu << sh), "r"(addr), "r"(cfg << sh) : "memory");         \
+    break;
+      PMP_ONE (0, "pmpaddr2", "pmpcfg0", 16)
+      PMP_ONE (1, "pmpaddr3", "pmpcfg0", 24)
+      PMP_ONE (2, "pmpaddr4", "pmpcfg1", 0)
+      PMP_ONE (3, "pmpaddr5", "pmpcfg1", 8)
+      PMP_ONE (4, "pmpaddr6", "pmpcfg1", 16)
+#undef PMP_ONE
+    }
+}
+
+/* This hart now runs u: none of the pieces of the one before. */
+static void
+user_mpu_load (const user_t*)
+{
+  const unsigned h = port_cpu_id () & 1u;
+  for (unsigned i = 0u; i < kPmpUser; ++i)
+    if (s_pmp_addr[h][i] != 0u)
+      {
+        s_pmp_addr[h][i] = 0u;
+        pmp_set (i, 0u);
+      }
+}
+
+static bool user_mem_ok (const user_t* u, uint32_t a, uint32_t last, bool write);
+
+/* In a trap from U-mode, an access outside the window (tlb_emulate_rv.c). */
+extern "C" int
+tlb_port_user_access (uint32_t va, uint32_t size, bool write)
+{
+  const unsigned      h = port_cpu_id () & 1u;
+  const user_t* const u = s_user_cur[h];
+  if (u == nullptr || va + size < va || !user_mem_ok (u, va, va + size - 1u, write))
+    return 0;
+  for (uint32_t i = 0u; i < kUserRegions; ++i)
+    if (va >= u->lo[i] && va < u->hi[i])
+      {
+        uint32_t len = 32u;
+        for (;;)
+          {
+            const uint32_t b = va & ~(2u * len - 1u);
+            if (b < u->lo[i] || b + 2u * len > u->hi[i])
+              break;
+            len *= 2u;
+          }
+        const uint32_t addr = ((va & ~(len - 1u)) >> 2) | ((len >> 3) - 1u);
+        for (unsigned k = 0u; k < kPmpUser; ++k)
+          if (s_pmp_addr[h][k] == addr)
+            return 1; /* it is there: misaligned, an AMO on PSRAM, or the bus */
+        const unsigned k = s_pmp_next[h];
+        s_pmp_next[h]    = static_cast<uint8_t> ((k + 1u) % kPmpUser);
+        s_pmp_addr[h][k] = addr;
+        pmp_set (k, addr);
+        return 2;
+      }
+  return 1;
+}
+
+/* From the kernel's switch, in the trap, the kernel locked. */
+extern "C" void
+riscv_port_switch_in_hook (thread* th)
+{
+  const unsigned h = port_cpu_id () & 1u;
+  user_t*        u = nullptr;
+  for (unsigned i = 0u; g_user_procs != 0u && i < kMaxProcSlots; ++i)
+    if (proc_at (i)->user != nullptr && proc_at (i)->user->th == th)
+      u = proc_at (i)->user;
+  if (u != nullptr && u != s_user_cur[h])
+    user_mpu_load (u);
+  s_user_cur[h] = u;
+}
+
+#endif
+
 /* Is sp in the stack block of the app this core runs in user mode? */
 static bool
 user_on_stack (const void* sp)
@@ -125,6 +226,7 @@ user_on_stack (const void* sp)
   return u != nullptr && a >= u->lo[0] && a < u->hi[0]; /* user_prepare: the stack is the first */
 }
 
+#if !ROOT_RV
 /* The running thread (of the caller's core) goes to the OS's side: it ends.
  * In a handler. `lim`: the limit for the stack it goes on with. */
 static void
@@ -136,10 +238,15 @@ user_leave (uint32_t lim)
                     ::"r"(lim) : "r3", "memory");
 }
 
+#endif
+
+#if !ROOT_RV
 extern "C" void     user_gate_ok (void);
 extern "C" uint32_t fault_common (uint32_t* frame, const char* which, uint32_t exc_return); /* rp2350_uos_smp.cpp */
+#endif
 static bool         user_str (proc_slot_t* p, const char* s);                              /* app_files.hpp */
 
+#if !ROOT_RV
 /* An svc: from the gate, the thread goes on after it with privilege, and
  * with its user_t in r12. From anywhere else it is an illegal instruction. */
 extern "C" uint32_t
@@ -168,6 +275,32 @@ SVC_Handler (void)
                     "bl user_svc\n\t"
                     "bx r0\n\t");
 }
+
+#else
+extern "C" void user_sys (void);
+extern "C" void user_ret (void);
+
+/* An ecall in U-mode, from anywhere: the trap returns to user_sys, in
+ * M-mode, on the thread's OS stack: from there on it is a call like any. */
+extern "C" bool
+tlb_port_user_ecall (uint32_t* x)
+{
+  user_t* const u = s_user_cur[port_cpu_id () & 1u];
+  if (u == nullptr)
+    return false;
+  u->op  = x[17];
+  u->usp = x[2];
+  u->lr  = x[0] + 4u;
+  x[14]  = static_cast<uint32_t> (reinterpret_cast<uintptr_t> (u));
+  x[2]   = u->ksp;
+  __asm__ volatile ("mv %0, gp" : "=r"(x[3])); /* the OS's: the app may have changed its own */
+  x[4] = 0u;
+  x[0]   = static_cast<uint32_t> (reinterpret_cast<uintptr_t> (u->op == kUserOpRet ? user_ret : user_sys));
+  x[32] |= 3u << 11;
+  return true;
+}
+
+#endif
 
 /* A system call, on the OS's stack, privileged. What the app passes is
  * checked by the calls themselves (user_buf, user_str). */
@@ -199,6 +332,7 @@ user_dispatch (uint32_t a, uint32_t b, uint32_t c, uint32_t d, user_t* u)
   return reinterpret_cast<fn4> (reinterpret_cast<const uint32_t*> (&g_unix_api)[n]) (a, b, c, d);
 }
 
+#if !ROOT_RV
 /* user_gate: r0-r3 the arguments, r12 the operation. The app may jump to
  * any instruction of it, or of the OS: without privilege that gives it
  * nothing. user_gate_ok is reached with privilege only through the svc.
@@ -284,6 +418,78 @@ __asm__ (
     "  bx    r12\n"
     ".previous\n");
 
+#else
+/* user_sys: a0-a3 the arguments, a4 = u; sp is u->ksp. The callee-saved
+ * registers and ra are the app's and come back as they were.
+ *
+ * user_enter (u, fn, a0, a1): calls fn (a0, a1) in U-mode and returns what
+ * it returns: fn comes back to user_done, whose ecall goes to user_ret with
+ * sp = u->ksp, where the registers were saved. While the hart is in U-mode
+ * mscratch is u->ksp: a trap puts its frame below it (trap.S). */
+__asm__ (
+    ".section .text.user_gate, \"ax\"\n"
+    ".align 2\n"
+    "user_done:\n"
+    "  li    a7, 0x100\n"
+    "  ecall\n"
+    ".global user_sys\n.type user_sys, @function\n"
+    "user_sys:\n"
+    "  addi  sp, sp, -16\n"
+    "  sw    a4, 0(sp)\n"
+    "  sw    ra, 4(sp)\n" /* the app's: its stub returns with it */
+    "  call  user_dispatch\n"
+    "  lw    a4, 0(sp)\n"
+    "  lw    ra, 4(sp)\n"
+    "  addi  sp, sp, 16\n"
+    "  csrci mstatus, 8\n"
+    "  lw    t0, 16(a4)\n"
+    "  csrw  mepc, t0\n"
+    "  csrw  mscratch, sp\n"
+    "  li    t0, 0x1800\n"
+    "  csrc  mstatus, t0\n"
+    "  li    t0, 0x80\n"
+    "  csrs  mstatus, t0\n"
+    "  lw    sp, 8(a4)\n"
+    "  lw    tp, 12(a4)\n"
+    "  li    a1, 0\n"
+    "2:\n"
+    "  li    t0, 0\n  li t1, 0\n  li t2, 0\n  li t3, 0\n  li t4, 0\n  li t5, 0\n  li t6, 0\n"
+    "  li    a2, 0\n  li a3, 0\n  li a4, 0\n  li a5, 0\n  li a6, 0\n  li a7, 0\n"
+    "  mret\n"
+    ".global user_ret\n.type user_ret, @function\n"
+    "user_ret:\n"
+    "  lw    ra, 0(sp)\n  lw s0, 4(sp)\n  lw s1, 8(sp)\n  lw s2, 12(sp)\n  lw s3, 16(sp)\n"
+    "  lw    s4, 20(sp)\n  lw s5, 24(sp)\n  lw s6, 28(sp)\n  lw s7, 32(sp)\n  lw s8, 36(sp)\n"
+    "  lw    s9, 40(sp)\n  lw s10, 44(sp)\n  lw s11, 48(sp)\n  lw tp, 52(sp)\n"
+    "  .option push\n  .option norelax\n  la gp, __global_pointer$\n  .option pop\n"
+    "  addi  sp, sp, 64\n"
+    "  ret\n"
+    ".global user_enter\n.type user_enter, @function\n"
+    "user_enter:\n"
+    "  addi  sp, sp, -64\n"
+    "  sw    ra, 0(sp)\n  sw s0, 4(sp)\n  sw s1, 8(sp)\n  sw s2, 12(sp)\n  sw s3, 16(sp)\n"
+    "  sw    s4, 20(sp)\n  sw s5, 24(sp)\n  sw s6, 28(sp)\n  sw s7, 32(sp)\n  sw s8, 36(sp)\n"
+    "  sw    s9, 40(sp)\n  sw s10, 44(sp)\n  sw s11, 48(sp)\n  sw tp, 52(sp)\n"
+    "  csrci mstatus, 8\n"
+    "  sw    sp, 0(a0)\n"
+    "  csrw  mscratch, sp\n"
+    "  csrw  mepc, a1\n"
+    "  li    t0, 0x1800\n"
+    "  csrc  mstatus, t0\n"
+    "  li    t0, 0x80\n"
+    "  csrs  mstatus, t0\n"
+    "  lw    sp, 8(a0)\n"
+    "  lw    tp, 12(a0)\n" /* ulim: the address of its errno */
+    "  la    ra, user_done\n"
+    "  mv    a0, a2\n"
+    "  mv    a1, a3\n"
+    "  li    s0, 0\n  li s1, 0\n  li s2, 0\n  li s3, 0\n  li s4, 0\n  li s5, 0\n"
+    "  li    s6, 0\n  li s7, 0\n  li s8, 0\n  li s9, 0\n  li s10, 0\n  li s11, 0\n"
+    "  j     2b\n"
+    ".previous\n");
+
+#endif
+
 extern "C" uint32_t user_enter (user_t* u, uint32_t fn, uint32_t a0, uint32_t a1);
 
 /* The table the app gets: one small function per call, in flash. */
@@ -291,7 +497,11 @@ template <uint32_t N>
 __attribute__ ((naked)) static void
 user_stub (void)
 {
+#if ROOT_RV
+  __asm__ volatile ("li a7, %0\n\tecall\n\tret" ::"i"(N));
+#else
   __asm__ volatile ("movw r12, %0\n\tb.w user_gate" ::"i"(N));
+#endif
 }
 
 template <size_t... I>
@@ -302,6 +512,7 @@ user_stubs (std::index_sequence<I...>)
 }
 static constexpr auto s_user_api = user_stubs (std::make_index_sequence<kUserApiN>{});
 
+#if !ROOT_RV
 /* libunix's errno (__errno): per thread, in the OS; for an app in user mode
  * a word of its own stack block. The app's code calls this directly. */
 __attribute__ ((naked)) static int*
@@ -315,6 +526,18 @@ app_errno (void)
 {
   return user_unpriv () ? user_errno_call () : __errno ();
 }
+
+#else
+/* The same: which mode the code is in cannot be read in U-mode, but tp is 0
+ * in every thread of the OS, and user_enter puts the address there. */
+static int*
+app_errno (void)
+{
+  int* e;
+  __asm__ volatile ("mv %0, tp" : "=r"(e));
+  return e != nullptr ? e : __errno ();
+}
+#endif
 
 /* May the process use [a, last]? (write: for writing) */
 static bool
@@ -374,7 +597,7 @@ user_prepare (proc_slot_t* p)
 
   memstat_fill (p->stack_lo, p->stack_sz);
   const uint32_t top = static_cast<uint32_t> (reinterpret_cast<uintptr_t> (p->stack_lo)) + p->stack_sz;
-  top_t* const   t   = reinterpret_cast<top_t*> ((top - sizeof (top_t)) & ~7u);
+  top_t* const   t   = reinterpret_cast<top_t*> ((top - sizeof (top_t)) & ~15u);
   t->args            = p->args;
   for (uint32_t i = 0u; i < p->args.argc; ++i)
     t->args.argv[i] = t->args.str + (p->args.argv[i] - p->args.str);
@@ -382,11 +605,17 @@ user_prepare (proc_slot_t* p)
   u->err  = static_cast<uint32_t> (reinterpret_cast<uintptr_t> (&t->err));
   p->arg  = static_cast<uint32_t> (reinterpret_cast<uintptr_t> (&t->args));
   u->top  = p->arg;
+#if ROOT_RV
+  /* No stack limit register: 32 bytes at the bottom that are not its own. */
+  u->lo[0] += 32u;
+  u->ulim = u->err;
+#else
   /* A switch saves up to 100 bytes (r4-r11, s16-s31) below the frame, with
    * privilege: they must fit above the bottom of the block. */
   u->ulim = (static_cast<uint32_t> (reinterpret_cast<uintptr_t> (p->stack_lo)) + 4u + 100u + 7u) & ~7u;
   u->klim = (static_cast<uint32_t> (reinterpret_cast<uintptr_t> (p->kstack)) + 4u + 7u) & ~7u;
   u->plim = u->klim;
+#endif
   if (p->lib_hdr != nullptr)
     p->lib_hdr->sys = static_cast<uint32_t> (reinterpret_cast<uintptr_t> (&s_user_api));
   if (p->unix_sys != nullptr)

@@ -421,7 +421,7 @@ constexpr unsigned kRxRingSize        = 64u;
 constexpr unsigned kProcFds = 8u; /* descriptors of a process */
 
 /* User mode (user_mode.hpp): native apps of the ARM root, on request. */
-#define USER_MODE (!ROOT_RV)
+#define USER_MODE 1
 #if USER_MODE
 constexpr unsigned kUserRegions    = 5u;    /* MPU regions 3..7: a process's blocks */
 constexpr uint32_t kUserStackBytes = 4096u; /* the stack its system calls run on */
@@ -12333,8 +12333,13 @@ os_main (int argc, char* argv[])
       check (run_shell_cmd ("ps") == 0, "cmd: ps (" N_SMP " running live)");
       {
         /* Its 2 threads sleep 20 ms per step and are woken by the clock CPU;
-         * wake placement must still put them on both cores. */
+         * wake placement must still put them on both cores. A thread that
+         * wakes alone goes to the idle one, always the same: only when both
+         * are busy at once is the other used, so give them time for that. */
         proc_slot_t* sp = proc_by_name (N_SMP);
+        for (unsigned t = 0u; sp != nullptr && t < 100u
+                              && (sp->getcpu_n[0] == 0u || sp->getcpu_n[1] == 0u); ++t)
+          sysclock.sleep_for (50);
         unsigned long n0 = sp ? sp->getcpu_n[0] : 0ul;
         unsigned long n1 = sp ? sp->getcpu_n[1] : 0ul;
         aprintf ("  sched: " N_SMP " getcpu() answered cpu=0 x%lu, cpu=1 x%lu\n",

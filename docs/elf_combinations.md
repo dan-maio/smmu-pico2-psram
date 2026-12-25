@@ -141,7 +141,7 @@ ASID and swap whichever core does it.
 | | How the access is trapped | Who serves it |
 |---|---|---|
 | Native ARM (ARM root) | MPU region, on whichever core runs the app | `libtlb_smmu` (Arm) on that core |
-| Native RISC-V (RISC-V root) | locked PMP region | `libtlb_smmu` (RISC-V) on that core |
+| Native RISC-V (RISC-V root) | PMP region | `libtlb_smmu` (RISC-V) on that core |
 | RISC-V guest (ARM root) | locked PMP window set by `rv_sup`; it emulates RV32I/C/A loads, stores, LR/SC and AMOs | sent through the mailbox to Core 0 |
 | ARM guest (RISC-V root) | two MPU regions set by `arm_sup`; it emulates Thumb-16, Thumb-32, VFP and LDREX/STREX accesses | sent through the mailbox to Core 0 |
 
@@ -402,7 +402,7 @@ transport (local hook vs mailbox RPC) and scheduling/thread availability.
   `shp` per slot for each ISA, one global fixed-VA `shc` entry per ISA,
   `rv_sup`'s flash part at the address
   it was linked for, and a C++ app that ends the hard way (an uncaught exception; out of memory in `new`, after `new (std::nothrow)` returned null), for each ISA: then another app in its slot and the app normally again (6 checks per ISA, plus 1 for the guest: its heap grew from Core 0 and all came back; plus 1 on the RISC-V root: no ended process keeps unwind tables). Memory placement (`dynamic_design.md` §10): 3 checks on the SRAM pool (small blocks at its top, a big block below them), 4 on the SRAM arena the pool shares with the TLB frames (§5.1), 2 frame checks (after the SHM test and at the end, both roots) and 2 on the PSRAM fallback (ARM root).
-- **RISC-V root: 400 pass / 0 fail** with `--all`, the
+- **RISC-V root: 428 pass / 0 fail** with `--all`, the
   skips being the PSRAM heap/fallback (3), which this root doesn't have,
   and the flash-cache hit on the first boot. `cppdemo-arm.elf`, `cppeh-arm.elf` and the 10 ARM
   library test apps run as guests on Core 1 with `arm_sup`'s runtime; the
@@ -677,19 +677,19 @@ heap and stack use the pool.
   - the slot heap is a simple first-fit list (no size classes);
   - in SRAM, nothing stops an app from writing into another slot or into
     the OS;
-  - apps run with the kernel's privilege, except a native app of the ARM
-    root started with `exec -u` (user mode, `TLB-SMMU-MIXT.md` 6.4), which
-    can reach only its own memory.
+  - apps run with the kernel's privilege, except a native app started
+    with `exec -u` (user mode, `TLB-SMMU-MIXT.md` 6.4), which can reach only
+    its own memory.
 - **Why:**
-  - The MPU (ARM) and PMP (RISC-V) are used only for the virtual-memory
-    trap window.
+  - For the other apps the MPU (ARM) and PMP (RISC-V) are used only for the
+    virtual-memory trap window.
   - Running apps unprivileged would make every OS call a trap.
 - **What is isolated:** each app's virtual memory (`0x6xxxxxxx`) is
   private to it (its own ASID), and shared memory is explicit.
 - **How to relax:**
-  - User mode does this on the ARM root, with MPU regions per app, one
-    trap per OS call and new regions at each switch. The RISC-V root
-    (PMP) and the guests do not have it yet.
+  - User mode does this for native apps, with MPU regions (ARM) or PMP
+    entries (RISC-V) per app, one trap per OS call and new regions at each
+    switch. The guests do not have it yet.
   - A better allocator is easy, but the heap is small.
 
 ### 9.16 `rx` / `tx` need a free pool block

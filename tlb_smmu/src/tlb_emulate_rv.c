@@ -178,6 +178,32 @@ rv_any_op_l (uint32_t va, unsigned size, bool write, uint32_t* val)
   return TLB_OK;
 }
 
+/* Was the trapped code in U-mode? (mstatus.MPP) */
+static inline bool
+rv_from_user (const uint32_t* x)
+{
+  return ((x[RV_CTX_MSTATUS] >> 11) & 3u) == 0u;
+}
+
+/* U-mode apps, if the system has them. An ecall: true if it was served. An
+ * access outside the window: 0 it may not, 1 it may, 2 it may, and now the
+ * PMP lets it: do it again. */
+__attribute__ ((weak)) bool
+tlb_port_user_ecall (uint32_t* x)
+{
+  (void)x;
+  return false;
+}
+
+__attribute__ ((weak)) int
+tlb_port_user_access (uint32_t va, uint32_t size, bool write)
+{
+  (void)va;
+  (void)size;
+  (void)write;
+  return 0;
+}
+
 /* The fault could not be served: end the app, if the system lets it (the
  * trap then returns into its ending), else report it as any other trap. */
 static bool
@@ -203,9 +229,43 @@ rv_app_fault (uint32_t* x, uint32_t sp_val, uint64_t mcause, bool has_va, uint32
   x[10] = f.arg[0];
   x[11] = f.arg[1];
   x[12] = f.arg[2];
+  if (rv_from_user (x))
+    {
+      x[2] = f.arg[0]; /* to the OS: M-mode, on its stack */
+      x[RV_CTX_MSTATUS] |= 3u << 11;
+    }
   x[1]  = 0u;
   x[0]  = f.entry;
   return true;
+}
+
+/* cm.push, cm.pop, cm.popret, cm.popretz of a U-mode app (Zcmp: up to 13
+ * registers at sp). Not emulated: the PMP entries for them are loaded and the
+ * instruction starts again, as it may (sp changes last). False: not one of
+ * these, or not its memory; *va is then the address. */
+static bool
+rv_user_push_pop (uint32_t pc, uint32_t sp, uint32_t* va)
+{
+  const uint32_t in = *(const volatile uint16_t*)(uintptr_t)pc;
+  const uint32_t rl = (in >> 4) & 15u;
+  if ((in & 0xE003u) != 0xA002u || (in & 0x1900u) != 0x1800u || rl < 4u)
+    return false;
+  const bool     push = (in & 0x0600u) == 0u;
+  const uint32_t len  = 4u * (rl == 15u ? 13u : rl - 3u);
+  const uint32_t base = rl == 15u ? 64u : (rl < 8u ? 16u : (rl < 12u ? 32u : 48u));
+  const uint32_t lo   = push ? sp - len : sp + base + 16u * ((in >> 2) & 3u) - len;
+  bool           more = false;
+  for (uint32_t i = 0u; i < len; i += 4u)
+    {
+      const int may = tlb_port_user_access (lo + i, 4u, push);
+      if (may == 0)
+        {
+          *va = lo + i;
+          return false;
+        }
+      more = more || may == 2;
+    }
+  return more;
 }
 
 /* Exception hook called by micro-os-plus-iii-riscv/src/trap.cpp: loads,
@@ -217,18 +277,35 @@ riscv_trap_exception_hook (void* frame_void, uint64_t mcause, uint64_t mtval)
 {
   (void)mtval;
   uint32_t* x      = (uint32_t*)frame_void;
-  uint32_t  sp_val = (uint32_t)(uintptr_t)frame_void + RV_CTX_SIZE_BYTES;
+  const bool user  = rv_from_user (x);
+  uint32_t  sp_val = user ? x[2] : (uint32_t)(uintptr_t)frame_void + RV_CTX_SIZE_BYTES;
 
+  if (mcause == 8u)
+    return tlb_port_user_ecall (x);
   if (mcause < 4u || mcause > 7u || !tlb_g.ready)
     return (mcause < 4u) ? rv_app_fault (x, sp_val, mcause, false, 0u, false) : false;
 
   const uint32_t mepc = x[0];
   rv_mem_insn_t  d;
   if (!rv_decode_mem (mepc, x, sp_val, &d))
-    return rv_app_fault (x, sp_val, mcause, false, 0u, mcause >= 6u);
+    {
+      uint32_t va = 0u;
+      if (user && (mcause == 5u || mcause == 7u) && rv_user_push_pop (mepc, sp_val, &va))
+        return true;
+      return rv_app_fault (x, sp_val, mcause, va != 0u, va, mcause >= 6u);
+    }
 
   const bool win   = tlb_in_window (d.va);
   const bool write = d.op != RV_OP_LOAD && d.op != RV_OP_LR;
+  if (user && !win)
+    {
+      /* What follows is done with the OS's rights: only what it may use. */
+      const int may = tlb_port_user_access (d.va, d.size, write);
+      if (may == 0)
+        return rv_app_fault (x, sp_val, mcause, true, d.va, write);
+      if (may == 2 && (d.va & (d.size - 1u)) == 0u)
+        return true;
+    }
   if (!win && (d.op == RV_OP_LOAD || d.op == RV_OP_STORE)
       && (d.va & (d.size - 1u)) == 0u)
     return rv_app_fault (x, sp_val, mcause, true, d.va, write); /* a real bus fault */

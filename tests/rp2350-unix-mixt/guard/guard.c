@@ -21,9 +21,10 @@
  *   peek ADDR   reads it          poke ADDR   writes to it
  *   osread ADDR, osvread ADDR, osadd ADDR     has the OS write to it
  *   oswrite ADDR                              has the OS read it
- *   svc         an svc instruction of its own (ARM)
- *   priv ADDR   tries to get privilege, then writes to it (ARM)
- *   sp ADDR     calls the OS with its stack pointer there (ARM)
+ *   svc ADDR    an svc instruction of its own (ARM)
+ *   ecall ADDR  asks for the OS's own thread switch, reads mstatus (RISC-V)
+ *   priv ADDR   tries to get privilege, then writes to it
+ *   sp ADDR     calls the OS with its stack pointer there
  *
  * Exit code: 0 (atomic, mem: the number of wrong results); the others do
  * not return.
@@ -170,6 +171,25 @@ trespass (const char* how, volatile uint32_t* at)
       __asm__ volatile ("mov r4, sp\n\tmov sp, %0\n\tblx %1\n\tmov sp, r4"
                         ::"r"((uint32_t)(uintptr_t)at & ~7u), "r"(f)
                         : "r0", "r1", "r2", "r3", "r4", "r12", "lr", "memory");
+    }
+#else
+  else if (strcmp (how, "ecall") == 0)
+    { /* the OS's own request to switch threads */
+      register uint32_t a7 __asm__ ("a7") = 0x554F5359u;
+      __asm__ volatile ("ecall\n\tcsrr %0, mstatus" : "+r"(a7)::"a0", "a1", "memory");
+    }
+  else if (strcmp (how, "priv") == 0)
+    {
+      __asm__ volatile ("csrs mstatus, %0" ::"r"(3u << 11));
+      *at = 0xBADC0DEu;
+    }
+  else if (strcmp (how, "sp") == 0)
+    { /* harmless: the OS never uses it */
+      int (*const f) (void) = getpid;
+      __asm__ volatile ("mv s1, sp\n\tmv sp, %0\n\tjalr %1\n\tmv sp, s1"
+                        ::"r"((uint32_t)(uintptr_t)at & ~15u), "r"(f)
+                        : "s1", "ra", "a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7", "t0", "t1",
+                          "t2", "t3", "t4", "t5", "t6", "memory");
     }
 #endif
   else

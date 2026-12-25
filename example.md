@@ -9,7 +9,7 @@ date: "21 December 2026"
 The **SMMU** in `libtlb_smmu` is a *software* memory management unit, not an
 Arm hardware SMMU. The RP2350 has neither a hardware MMU nor a hardware SMMU.
 `libtlb_smmu` turns the 256 MB range `0x60000000`–`0x6FFFFFFF` into a **trap
-window** using the MPU (Cortex-M33) or locked PMP entries (Hazard3 RISC-V).
+window** using the MPU (Cortex-M33) or PMP entries (Hazard3 RISC-V).
 Every load/store inside it faults; the handler decodes the instruction,
 translates the virtual address, ensures the 4 KB page is in a **real SRAM
 frame**, performs the access there, advances `PC`, and returns.
@@ -181,7 +181,7 @@ mapped so a later eviction of the same page reuses it, and is freed on
 
 | Medium | Contribution |
 |---|---|
-| **Flash (16 MB QSPI, XIP)** | Non-volatile firmware and code storage. Kernel image at `0x10000000` (the 104-file `--all` image ends at `0x10269e2c` ARM / `0x1027bbb8` RISC-V). Flash writes are rare (cache misses, `flash put`, directory commits). |
+| **Flash (16 MB QSPI, XIP)** | Non-volatile firmware and code storage. Kernel image at `0x10000000` (the 104-file `--all` image ends at `0x10269fe0` ARM / `0x1027d5c8` RISC-V). Flash writes are rare (cache misses, `flash put`, directory commits). |
 | **SRAM (520 KB)** | The active execution/memory space: process pointer table plus pool-allocated descriptors (dynamic admission up to `MAX_PROC_SLOTS = 16`), one **SRAM arena** (388 KB ARM / 344 KB RISC-V): the variable **process pool** for heaps/stacks/descriptors and the **VRAM frames** (what the pool leaves, at least 64 KB), soft-TLBs/L1s/swap bitmap, kernel data, shell/guest-proxy stacks, guest supervisor (SRAM part) and 1 KB mailbox at `0x2007F000`. |
 | **PSRAM (8 MB)** | CPU-accessible cached backing: L2 page tables, app area (temp link workspace + cached global blocks), a runtime pool of 8 × 64 KB library data windows (allocated per library-using process), ARM app heap overflow area, and fast DMA swap. Cached app code streams to flash. Shared by all apps; page tables/swap entries are owned per ASID/PTE. |
 | **SD card** | **Partition 1 (FAT32):** `.elf` apps, `.lib` libraries, data files for `flash put`, user files, `rx`/`tx` uploads. **Partition 2 (raw swap):** cold VRAM pages once PSRAM swap is full. One 4 KB page = 8 sectors. |
@@ -523,7 +523,7 @@ uncached alias, avoiding cache-coherence maintenance on code/data.
 
 | Flash range | Use |
 |---|---|
-| `0x10000000`–image end | Kernel image (XIP): OS code/rodata, generated µOS++ export table, seed arrays of built-in apps/libraries. The 108-file `--all` images end at `0x10269e2c` (ARM, ~2.41 MB) and `0x1027bbb8` (RISC-V). |
+| `0x10000000`–image end | Kernel image (XIP): OS code/rodata, generated µOS++ export table, seed arrays of built-in apps/libraries. The 108-file `--all` images end at `0x10269fe0` (ARM, ~2.41 MB) and `0x1027d5c8` (RISC-V). |
 | `0x103F0000`–`0x10400000` | `rv_sup_xip` 64 KB slot (ARM root): RISC-V guest C++ runtime (libsupc++/DWARF unwinder), 34,100 B used; runs XIP on Core 1, never in the supervisor park loop. |
 | `0x10400000`–`0x10404000` | App-store directory copy 0 (16 KB = 256 × 64 B slots; slot 0 is the superblock, 255 usable entries). |
 | `0x10404000`–`0x10408000` | App-store directory copy 1 (alternate copy; newer valid generation wins). |

@@ -105,7 +105,7 @@ reset the probe's internal UART ring buffer automatically on open (Section 6.5.8
 | Kernel cores | 2 × Arm Cortex-M33 | 2 × Hazard3 RV32IMAC |
 | Kernel | µOS++ IIIe SMP + `micro-os-plus-iii-cortexm` RP2350 port (kernel `cortexm-pico2` board files) | µOS++ IIIe SMP + `micro-os-plus-iii-riscv` port (kernel `riscv-pico2` board files) |
 | Kernel code runs from | XIP flash (16 MB at `0x10000000`); hot `libtlb_smmu` code, `.psram_ram` and the SRAM flash writer are copied to SRAM | XIP flash (16 MB at `0x10000000`); hot `libtlb_smmu` code, `.psram_ram` and the SRAM flash writer are copied to SRAM |
-| MMU library | `libtlb_smmu` for Arm (MPU trap window) | `libtlb_smmu` for RISC-V (locked PMP trap window) |
+| MMU library | `libtlb_smmu` for Arm (MPU trap window) | `libtlb_smmu` for RISC-V (PMP trap window) |
 | `ARCHSEL` normally | `0x0` (Arm + Arm) | `0x3` (RISC-V + RISC-V) |
 | `ARCHSEL` with a guest app running | `0x2` (Core 1 = RISC-V) | `0x1` (Core 1 = Arm) |
 | Native apps | ARM `.elf` (`*-arm.elf`, `e_machine` 40) | RISC-V `.elf` (`*-riscv.elf`, `e_machine` 243) |
@@ -117,7 +117,7 @@ reset the probe's internal UART ring buffer automatically on open (Section 6.5.8
 | CMake preset → build folder | `arm` → `build/arm/` | `riscv` → `build/riscv/` |
 | ELF | `rp2350-unix-lite.elf` | `rp2350-unix-mixt-rv.elf` |
 | Boot self-test with the 20 built-in apps (board, 250 MHz) | **75/75 PASS** before steps 3–5 on the then-32-frame build (`0` SD err, `32/32` frames free; current default is 128 KB = 97 frames); steps 3–5 add 3 checks that need no other app | **75/75 PASS** before steps 3–5 on the then-32-frame build (`0` SD err, `32/32` frames free; current default is 128 KB = 86 frames); the same 3 checks added |
-| Boot self-test with all 64 apps and 44 libraries, `--all` (board, 250 MHz) | **434 pass / 0 fail** | **400 pass / 0 fail** |
+| Boot self-test with all 64 apps and 44 libraries, `--all` (board, 250 MHz) | **434 pass / 0 fail** | **428 pass / 0 fail** |
 
 Both roots share the guest mailbox at `0x2007F000` (1 KB) and the guest
 stack top at `0x20080000`.
@@ -614,7 +614,7 @@ caught. The test app is `tests/rp2350-unix-mixt/guard`.
 
 ### User mode: an app without privilege
 
-`exec -u app` runs a native app of the ARM root in **user mode**. An app can also ask for
+`exec -u app` runs a native app (ARM or RISC-V root) in **user mode**. An app can also ask for
 it itself: `UNIX_APP_NEEDS (.flags = UNIX_NEEDS_USER);`. The other apps run as before.
 
 Such an app can use only:
@@ -635,22 +635,33 @@ rp2350-arm:/# exec -u guard-arm.elf poke 20070ffc
 
 How it works (`tests/rp2350-unix-lite/user_mode.hpp`):
 
-- **Privilege:** the app's thread has `CONTROL.nPRIV = 1`. The MPU gives it regions 2 to 7
+- **Privilege, ARM root:** the app's thread has `CONTROL.nPRIV = 1`. The MPU gives it regions 2 to 7
   (the flash and up to five blocks); regions 0 and 1 are the window's trap. The kernel's
   switch hook changes both at each thread switch.
-- **System calls:** the app gets its own `unix_api_t`, whose functions all go through one
+- **Privilege, RISC-V root:** the app runs in U-mode. Of the 8 PMP entries, entry 0 traps
+  the window, 1 opens the flash, 7 refuses everything else (also the peripherals and the
+  boot ROM, which the chip opens to U-mode by itself). Entries 2 to 6 are for the app's
+  blocks. An entry covers a power of two, a block has any size: so the OS loads the largest
+  fitting piece when the app first touches it, as a TLB does. No SRAM is lost to alignment.
+- **System calls, ARM root:** the app gets its own `unix_api_t`, whose functions all go through one
   `svc` instruction. The handler gives privilege only to a thread that comes from that
   address. The call then runs on a separate 4 KB stack that the app cannot reach.
+- **System calls, RISC-V root:** the same, with `ecall`. Every trap from U-mode saves the
+  registers on the OS's stack of that thread (`RISCV_USER_MODE` in the port's `trap.S`,
+  `patches/micro-os-plus-iii-riscv/`), never on the app's. This code runs from SRAM
+  (`root-rv/unix_rv.ld`), for speed.
 - **Pointers:** the OS checks each pointer it is given against the app's own memory, so an
   app cannot make the OS read or write for it what it may not touch itself.
 
 This is the first stage. Not in it yet:
 
-- the RISC-V root, and guests on either root;
+- guests, on either root;
 - a second thread (`sys_thread_create` returns -1);
 - `malloc`, `new`, `atexit`, C++ exceptions and the µOS++ API: they are direct calls into
   the OS, which end an app in user mode;
-- a deliberate attack is not fully excluded: a switch saves up to 100 bytes below the
+- on the RISC-V root a stack overflow is seen when the app touches the 32 bytes below its
+  stack; a jump past them may land in another block of the same app;
+- on the ARM root a deliberate attack is not fully excluded: a switch saves up to 100 bytes below the
   app's stack pointer with privilege. For the app's real stack they stay in its block, but
   not if it moves its stack pointer to the very start of another of its blocks.
 
@@ -1231,7 +1242,7 @@ from `exec NAME args`).
 
 Your app sees 255 MB of private memory, but the chip has only 520 KB of
 SRAM. The OS makes the window `0x60000000`–`0x6FFFFFFF` **untouchable** in
-hardware (an MPU region on Cortex-M33, a locked PMP region on Hazard3). Every
+hardware (an MPU region on Cortex-M33, a PMP region on Hazard3). Every
 load or store your app makes there **traps**; the OS decodes the faulting
 instruction, finds (or creates) the page through a 2-level page table and a
 per-core software TLB, brings it into one of the arena's SRAM frames (up to

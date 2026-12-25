@@ -14,9 +14,10 @@ The project builds on three outside repositories, cloned under
 | SCL, the Shared-Code Loader (`scl::reloc` links the `.ELF` apps and `.lib` libraries) | `build/xpacks/@dan-maio/SCL-shared-new` | `master`, base `83dfa1b` |
 | common-elf-reader (SCL's submodule: ELF parsing, the ARM relocation applier) | `.../SCL-shared-new/common-elf-reader` | base `e891244` |
 
-(The other clones, `micro-os-plus-iii-cortexm` `9a29944`, `-riscv`
-`eb91a03` and `-devices-rp2xxx` `45fb301`, all on branch `smp`, are used
-as they are.)
+| µOS++ RISC-V port | `build/xpacks/@micro-os-plus/micro-os-plus-iii-riscv` | `smp`, base `eb91a03` |
+
+(The other clones, `micro-os-plus-iii-cortexm` `9a29944` and
+`-devices-rp2xxx` `45fb301`, both on branch `smp`, are used as they are.)
 
 These are fixed commits, not branch tips: `clone-deps.sh` checks out
 exactly them (`UOS_*_COMMIT`, `SCL_COMMIT`), so a fresh checkout builds
@@ -30,7 +31,8 @@ kept here as patch files, one change per file, in `git format-patch`
 form:
 
 ```
-patches/micro-os-plus-iii/      6 patches (kernel, board files)
+patches/micro-os-plus-iii/      8 patches (kernel, board files)
+patches/micro-os-plus-iii-riscv/ 1 patch  (trap entry, user mode)
 patches/SCL-shared-new/         7 patches (scl::reloc)
 patches/elf32_read_parse-new/   1 patch   (common-elf-reader)
 ```
@@ -124,6 +126,13 @@ series) into the patch folder, and check as above.
 | 0005 | Cortex-M multicore: no `++` on a `volatile` guard counter | C++20 `-Wvolatile`, as 0003 | 17 Dec 2026, growing heaps (`24c7dee`) | yes: ARM root, Core 1 launch |
 | 0006 | a mutex constructed before the scheduler takes no kernel lock | a static mutex is built before `main()`; its constructor entered the scheduler's critical section (on SMP the hardware spinlock), which Core 1, still in its boot ROM, can hold: the boot deadlocked in the first static mutex | 17 Dec 2026, Steps 3–5 (`575537e`), with the first static mutexes of the flash writer | yes: every boot |
 | 0007 | hooks at a context switch: `os_rtos_thread_switch_out_hook`, `os_rtos_thread_switch_in_hook`; `thread::acquired_mutexes ()` | a thread with a damaged stack stopped the whole system; now the application may send it to a clean end, and set the stack limit register (`PSPLIM`) of the next one. The weak defaults do what the kernel did before | 25 Dec 2026 | yes: `app_end.hpp` (faults, `kill -9`), every context switch |
+| 0008 | RISC-V platform for the RP2350: Core 1 starts with `mscratch` = 0 | the trap entry (next table) reads there whether the core was in U-mode | 25 Dec 2026 | yes: RISC-V root, Core 1 launch |
+
+The RISC-V port has its own folder, `patches/micro-os-plus-iii-riscv/`:
+
+| # | What | Why | When (first used) | Used now |
+|---|---|---|---|---|
+| 0001 | with `RISCV_USER_MODE`: a trap from U-mode puts its frame on the thread's M-mode stack (`mscratch`), `sp` is saved in the frame, and `riscv_port_switch_in_hook` is called at each switch. Without the define the port is as before | an app in user mode has a stack the OS must not trust, and its PMP entries must follow the thread | 25 Dec 2026 | yes: `user_mode.hpp`, RISC-V root |
 
 # 4. The SCL patches (`patches/SCL-shared-new/`)
 

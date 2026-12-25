@@ -14,7 +14,7 @@ date: "21 December 2026"
 - `tlb_vma.c` — virtual-memory-area allocator (`mmap`, guard pages, lookups).
 - `tlb_emulate.c` / `tlb_emulate_rv.c` — Cortex-M33 Thumb-2 and Hazard3
   RV32I/C/A instruction emulators for trapped load/store/FP/atomic accesses.
-- `tlb_mpu.c` / `tlb_pmp_rv.c` — ARMv8-M PMSAv8 MPU and RISC-V locked PMP
+- `tlb_mpu.c` / `tlb_pmp_rv.c` — ARMv8-M PMSAv8 MPU and RISC-V PMP
   trap-window installation.
 - `tlb_shm.c` — POSIX-style named shared memory in the global 1 MB SHM
   window.

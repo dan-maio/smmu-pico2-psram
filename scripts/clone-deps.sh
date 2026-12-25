@@ -128,6 +128,7 @@ clone SCL-shared-new "$SCL_BRANCH" "$SCL_COMMIT" "$SCL_GIT_BASE" "$SCL_XP"
 
 # --- Local patches ------------------------------------------------------------
 patch_clone "$XP/micro-os-plus-iii" "$HERE/patches/micro-os-plus-iii" micro-os-plus-iii
+patch_clone "$XP/micro-os-plus-iii-riscv" "$HERE/patches/micro-os-plus-iii-riscv" micro-os-plus-iii-riscv
 patch_clone "$SCL_XP/SCL-shared-new" "$HERE/patches/SCL-shared-new" SCL-shared-new
 patch_clone "$SCL_XP/SCL-shared-new/common-elf-reader" \
   "$HERE/patches/elf32_read_parse-new" "SCL's common-elf-reader"

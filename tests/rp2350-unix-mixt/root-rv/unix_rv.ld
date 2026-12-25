@@ -30,9 +30,11 @@ SECTIONS
     KEEP(*(.embedded_block))
     . = ALIGN(64);
     KEEP(*(.text.entry))
-    *(.text.trap)
     *(.text.secondary)
-    *(EXCLUDE_FILE(*/tlb_smmu/src/*) .text EXCLUDE_FILE(*/tlb_smmu/src/*) .text.*)
+    *(EXCLUDE_FILE(*/tlb_smmu/src/* */src/trap.*) .text EXCLUDE_FILE(*/tlb_smmu/src/* */src/trap.*) .text.*)
+    */src/trap.*(.text .text._* .text.riscv_board_*)
+    /* Run once, at boot: not worth SRAM. */
+    */tlb_smmu/src/*(.text.tlb_uos_smp_init .text.tlb_sd_init)
     *(.gnu.linkonce.t.*)
   } > FLASH
 
@@ -99,6 +101,10 @@ SECTIONS
   {
     __data_start = .;
     */tlb_smmu/src/*(.text .text.*)
+    /* The kernel's trap entry and dispatcher (trap.S, trap.cpp): each access
+     * in the window goes through them. From flash they and the app's code
+     * fight for the 16 KB XIP cache: bigcpp took up to 5 times as long. */
+    */src/trap.*(.text.trap .text.riscv_trap_dispatch)
     . = ALIGN(4);
     *(.data .data.*)
     *(.gnu.linkonce.d.*)

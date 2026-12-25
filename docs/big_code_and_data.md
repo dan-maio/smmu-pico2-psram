@@ -87,7 +87,8 @@ does the same for any app.
 
 ## Benchmarks
 
-Waveshare RP2350-PiZero, 22 December 2026, first boot after flashing.
+Waveshare RP2350-PiZero, 22 December 2026 (ARM root) and 25 December 2026
+(RISC-V root), first boot after flashing.
 "cold": the flash store cleared, the app and its libraries linked from the
 SD card into flash; "cached": run from the flash copy (best of 3). "run" is
 the app's own time; "exec" adds loading.
@@ -96,8 +97,8 @@ the app's own time; "exec" adds loading.
 |---|---|---|---|---|---|---|
 | ARM | `bigcpp-arm.elf` (native) | 2.55 s | 7.19 s | 2.56 s | 2.64 s | 24 / 0 |
 | ARM | `bigcpp-riscv.elf` (guest, Core 1) | 5.46 s | 11.99 s | 5.44 s | 5.58 s | 24 / 0 |
-| RISC-V | `bigcpp-riscv.elf` (native) | 7.27 s | 13.89 s | 7.38 s | 7.52 s | 24 / 0 |
-| RISC-V | `bigcpp-arm.elf` (guest, Core 1) | 3.73 s | 8.36 s | 3.71 s | 3.79 s | 24 / 0 |
+| RISC-V | `bigcpp-riscv.elf` (native) | 4.48 s | 11.34 s | 4.48 s | 4.61 s | 24 / 0 |
+| RISC-V | `bigcpp-arm.elf` (guest, Core 1) | 4.23 s | 9.17 s | 4.23 s | 4.31 s | 24 / 0 |
 
 The app's parts, in millions of cycles (250 MHz):
 
@@ -105,8 +106,8 @@ The app's parts, in millions of cycles (250 MHz):
 |---|---|---|---|---|---|
 | ARM native | 193 | 296 | 111 | 12 | 614 |
 | RISC-V guest on the ARM root | 344 | 374 | 175 | 405 | 1,300 |
-| RISC-V native | 440 | 754 | 196 | 430 | 1,822 |
-| ARM guest on the RISC-V root | 215 | 551 | 120 | 13 | 901 |
+| RISC-V native | 199 | 483 | 136 | 294 | 1,112 |
+| ARM guest on the RISC-V root | 566 | 346 | 120 | 13 | 1,045 |
 
 What the numbers say:
 
@@ -118,10 +119,16 @@ What the numbers say:
   tables on the card); copying every library on the card took 29 s.
 - Running from flash costs nothing visible: the cached run is within 2 %
   of the first run.
-- The RISC-V core has no FPU: its number part takes about 35 times as long.
+- The RISC-V core has no FPU: its number part takes about 23 to 35 times as
+  long.
+- Every access to the window goes through a trap. On the RISC-V root the
+  kernel's trap entry runs from SRAM, as `libtlb_smmu` does: from flash it
+  shared the 16 KB XIP cache with the app's code, and the time of the native
+  app was between 1,450 and 3,900 million cycles, by where the linker had
+  put it.
 - The VMEM part (2 MB of records, in 4 KB blocks) is the biggest part on
-  three of the four instances (on the RISC-V guest the soft-float number
-  part is bigger): it runs at memory speed once the pages are in.
+  two of the four instances (on the RISC-V guest the soft-float number
+  part is bigger, on the ARM guest the interpreter): it runs at memory speed once the pages are in.
 
 ## Limits
 

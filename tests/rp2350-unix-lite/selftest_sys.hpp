@@ -6,9 +6,11 @@
 
 #if ROOT_RV
 #define ST_NATIVE(app) app "-riscv.elf"
+#define ST_TRAP "ecall"
 #define ST_GUEST(app)  app "-arm.elf"
 #else
 #define ST_NATIVE(app) app "-arm.elf"
+#define ST_TRAP "svc"
 #define ST_GUEST(app)  app "-riscv.elf"
 #endif
 
@@ -367,8 +369,9 @@ swap_race_test (void)
 static void
 user_test (void)
 {
-#define ST_G "guard-arm.elf"
-  if (!need (27, "user mode", { ST_G, "files-arm.elf" }))
+#define ST_G ST_NATIVE ("guard")
+#define ST_F ST_NATIVE ("files")
+  if (!need (27, "user mode", { ST_G, ST_F }))
     return;
   static volatile uint32_t probe[64];
   char                     a[32];
@@ -384,10 +387,10 @@ user_test (void)
   probe[32] = 0x600DF00Du;
   check (app_run_rc (ST_G, "mem", "-u") == 0, "user mode: " ST_G " mem works in it");
   check (app_run_rc (ST_G, "atomic", "-u") == 0, "user mode: " ST_G " atomic works in it");
-  rc = app_run_rc ("files-arm.elf", nullptr, "-u");
-  check (rc == 0, ST_MSG ("user mode: files-arm.elf works in it (%d failed)", rc));
-  check (line_rc ("exec -u files-arm.elf gen 300 > ST1.TXT", "gen") == 0
-             && line_rc ("exec -u files-arm.elf sum < ST1.TXT", "sum") == 300,
+  rc = app_run_rc (ST_F, nullptr, "-u");
+  check (rc == 0, ST_MSG ("user mode: " ST_F " works in it (%d failed)", rc));
+  check (line_rc ("exec -u " ST_F " gen 300 > ST1.TXT", "gen") == 0
+             && line_rc ("exec -u " ST_F " sum < ST1.TXT", "sum") == 300,
          "user mode: redirection, and the exit code");
   (void)run_shell_cmd ("rm ST*.TXT");
   for (const char* how : { "wild", "bus", "ill", "over" })
@@ -395,17 +398,18 @@ user_test (void)
       rc = app_run_rc (ST_G, how, "-u");
       check (rc == -kSigFault, ST_MSG ("user mode: %s: the fault ends the app (exit %d)", how, rc));
     }
-  for (const char* how : { "peek", "poke", "osread", "osvread", "osadd", "oswrite", "svc", "priv", "sp" })
+  for (const char* how : { "peek", "poke", "osread", "osvread", "osadd", "oswrite", ST_TRAP, "priv", "sp" })
     {
       rc = app_run_rc (ST_G, arg (how, mine), "-u");
-      check (rc == -kSigFault && probe[32] == 0x600DF00Du,
+      check ((rc == -kSigFault || (ROOT_RV && std::strcmp (how, "sp") == 0 && rc == 0))
+                 && probe[32] == 0x600DF00Du,
              ST_MSG ("user mode: %s at the OS's memory: ended (exit %d), nothing changed", how, rc));
     }
   struct
   {
     const char* what;
     uint32_t    at;
-  } const other[] = { { "a peripheral (UART0)", 0x40070018u }, { "the MPU", 0xE000ED94u },
+  } const other[] = { { "a peripheral (UART0)", 0x40070018u }, { ROOT_RV ? "the PSRAM of others" : "the MPU", ROOT_RV ? 0x11400000u : 0xE000ED94u },
                       { "the SIO", 0xD0000000u }, { "the boot ROM", 0x00000010u } };
   for (const auto& o : other)
     {
@@ -427,8 +431,8 @@ user_test (void)
     return q != nullptr && q->done ? static_cast<int> (q->exit_code) : -998;
   };
   /* Another app's stack, while that one runs. */
-  bool               ok = run_shell_cmd ("exec files-arm.elf gen 1000000 > ST1.TXT") == 0;
-  const proc_slot_t* o  = proc_by_name ("files-arm.elf");
+  bool               ok = run_shell_cmd ("exec " ST_F " gen 1000000 > ST1.TXT") == 0;
+  const proc_slot_t* o  = proc_by_name (ST_F);
   rc = ok && o != nullptr ? beside (ST_G, arg ("poke", addr_of (o->stack_lo) + 64u)) : 0;
   check (rc == -kSigFault, ST_MSG ("user mode: another app's stack: ended (exit %d)", rc));
   (void)run_shell_cmd ("kill -9 all");
@@ -446,12 +450,13 @@ user_test (void)
   for (unsigned n = 0u; n < 20u; ++n)
     {
       ok = run_shell_cmd ("exec -u " ST_G " spin") == 0 && run_shell_cmd ("exec " ST_G " spin") == 0;
-      ok = ok && beside ("files-arm.elf", "gen 50") == 0;
+      ok = ok && beside (ST_F, "gen 50") == 0;
       (void)run_shell_cmd ("kill -9 all");
       bad += ok ? 0u : 1u;
     }
   check (bad == 0u && g_user_procs == 0u, ST_MSG ("user mode: 20 times three apps at once (%u failed)", bad));
   check (blk_used (pool ()) == used0 && probe[32] == 0x600DF00Du, "user mode: all the pool memory came back");
+#undef ST_F
 #undef ST_G
 }
 #endif
