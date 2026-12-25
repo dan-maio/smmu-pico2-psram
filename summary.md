@@ -531,7 +531,8 @@ app area 512 KB at `0x11080000`, library windows 512 KB at `0x11100000`
 # 6. How to run and test
 
 `shell.sh` builds/flashes/talks to the board (serial port auto-detected via
-`/dev/serial/by-id/*XV-Link*`; default `/dev/ttyACM0`).
+`/dev/serial/by-id/*XV-Link*`; default `/dev/ttyACM0`; with two probes
+plugged in, set `DEV` or `--dev`).
 
 ```sh
 # Flash and open the interactive serial shell (root: arm or riscv)
@@ -618,8 +619,9 @@ The next `exec` prints the fixed-VA link line and creates a new global
 - Board (Waveshare RP2350-PiZero, `--all`, 108 seeded files): boot
   self-test `check()` framework: ARM root `406 pass / 0 fail`, RISC-V
   root `400 pass / 0 fail` (25 December, read over SWD). `--test` board suites
-  (24 December, not repeated on this board since): ARM root
+  over the XV-Link serial port: ARM root (25 December, commit `41293d4`)
   `mux.py --test` 19/19 pass and `test-shell.py` 46/46 pass; RISC-V root
+  (24 December, an earlier build, not repeated since)
   `test-shell.py` 45/46 pass (the single `help` failure is a test-harness
   timing artifact: a background `bigcpp-arm.elf` guest exited at the same
   instant and its async `done`/`Core 1 restored` messages interleaved with

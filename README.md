@@ -657,7 +657,7 @@ image is byte-identical whatever folder the project is in.
 ./shell.sh --push FILE.elf         # copy a file to the SD card over UART0
 ./shell.sh --pull FILE [local]     # copy a file from the SD card to the PC
 ./shell.sh --cmd "ls"              # run one shell command, print the reply
-./shell.sh --dev /dev/ttyACM1 ...  # serial port (default: /dev/serial/by-id/*XV-Link*)
+./shell.sh --dev /dev/ttyACM1 ...  # serial port (default: the first CMSIS-DAP probe; set it when two probes are plugged in)
 ```
 
 ## 7.2 What `./shell.sh --root <root>` does, in order

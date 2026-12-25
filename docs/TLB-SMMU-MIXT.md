@@ -887,7 +887,10 @@ to ~6 s), we uncovered and fixed a subtle hardware/driver quirk of the
   boot error, `mux.py` prints it and exits immediately instead of waiting 300 s.
 - **Automatic probe device discovery** (`shell.sh`): resolves
   `/dev/serial/by-id/*XV-Link*` automatically (or accepts `--dev /dev/ttyACMx` /
-  `DEV=...`), so `ttyACM0` → `ttyACM1` renumbering works seamlessly.
+  `DEV=...`), so `ttyACM0` → `ttyACM1` renumbering works seamlessly. **With a
+  second CMSIS-DAP probe plugged in** (for example the Raspberry Pi Debug Probe
+  of a Pico 2), the first name in alphabetical order wins, which is the other
+  board's port: set `export DEV=$(ls /dev/serial/by-id/*XV-Link*)` first.
 
 **Tip for third-party terminals (`tio`, `minicom`, `screen`):** If an external
 serial terminal ever shows stale/lagged output on the XV-Link probe, bounce the
