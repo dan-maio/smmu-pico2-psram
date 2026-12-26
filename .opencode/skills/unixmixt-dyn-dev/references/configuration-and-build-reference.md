@@ -120,7 +120,7 @@ editing the JSON triggers reconfigure. Missing/non-numeric values fail.
     `__flash_image_end = 0x1027d5c8`.
   - Seeded files `--all`: `SEED_NAPPS = 104` = 64 `.elf` (20 built-in +
     18 standalone examples + 22 library test apps) + 44 `.lib` (22 per
-    ISA). Boot self-test `--all`: ARM 435 pass / 0 fail; RISC-V 430 pass / 0 fail. Always record
+    ISA). Boot self-test `--all`: ARM 438 pass / 0 fail; RISC-V 432 pass / 0 fail. Always record
     actual board output. Host gate `tests/rp2350-unix-mixt/host` 43/43.
     Optional `huge` fixture is built separately and added with `--app`,
     not in `--all`.

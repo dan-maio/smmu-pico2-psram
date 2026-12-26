@@ -17,8 +17,9 @@
  * CONTROL.nPRIV and PSPLIM belong to the core, not to the frame of a
  * thread: the kernel's hook at each switch keeps them (user_switch_in).
  *
- * Not yet: a second thread, malloc / new and the µOS++ API (they are direct
- * calls into the OS, which fault here); guests. RISC-V: U-mode, PMP, ecall;
+ * The exports that use the OS's data (malloc / new, atexit, static guards)
+ * go through the same gate (user_gated, main.cpp). Not yet: a second
+ * thread, the µOS++ API, C++ exceptions; guests. RISC-V: U-mode, PMP, ecall;
  * the PMP also guards the stack of every other native app (guard_set).
  */
 
@@ -315,6 +316,8 @@ extern "C" void     user_gate_ok (void);
 extern "C" uint32_t fault_common (uint32_t* frame, const char* which, uint32_t exc_return); /* rp2350_uos_smp.cpp */
 #endif
 static bool         user_str (proc_slot_t* p, const char* s);                              /* app_files.hpp */
+static bool         user_str_ok (proc_slot_t* p, uint32_t a);
+static bool         user_buf (proc_slot_t* p, const volatile void* b, uint32_t len, bool write);
 
 #if !ROOT_RV
 /* An svc: from the gate, the thread goes on after it with privilege, and
@@ -381,13 +384,37 @@ user_dispatch (uint32_t a, uint32_t b, uint32_t c, uint32_t d, user_t* u)
   const uint32_t n = u->op;
   if (n == kUserOpErrno)
     return u->err;
+  proc_slot_t* const p  = current_proc ();
+  auto               at = [] (uint32_t x) { return reinterpret_cast<void*> (static_cast<uintptr_t> (x)); };
+  if (n - kUserOpGated < kUserGatedN)
+    {
+      /* The pointers these exports look at; strings of a failed assert
+       * that are not its own are not printed. */
+      const uint32_t g  = n - kUserOpGated;
+      bool           ok = true;
+      if (g == kUg_app_free || g == kUg_app_delete || g == kUg_app_delete_sized || g == kUg_app_realloc)
+        ok = a == 0u || user_buf (p, at (a), 1u, true);
+      else if (g == kUg_app_guard_acquire || g == kUg_app_guard_release || g == kUg_app_guard_abort)
+        ok = (a & 3u) == 0u && user_buf (p, at (a), 4u, true);
+      else if (g == kUg_app_assert_func)
+        {
+          for (uint32_t* s : { &a, &c, &d })
+            if (*s != 0u && !user_str_ok (p, *s))
+              *s = 0u;
+        }
+#if ROOT_RV
+      else if (g == kUg_app_register_frame_info || g == kUg_app_deregister_frame_info)
+        ok = user_buf (p, at (a), 4u, false) && (g == kUg_app_deregister_frame_info || user_buf (p, at (b), 24u, true));
+#endif
+      if (!ok)
+        return 0u;
+      return reinterpret_cast<fn4> (s_user_gated[g]) (a, b, c, d);
+    }
   if (n >= kUserApiN || n == offsetof (unix_api_t, thread_create) / 4u)
     return static_cast<uint32_t> (-1);
   /* The calls that do not look at their pointers. */
-  proc_slot_t* const p  = current_proc ();
-  auto               is = [n] (size_t off) { return n == off / 4u; };
-  auto               at = [] (uint32_t x) { return reinterpret_cast<void*> (static_cast<uintptr_t> (x)); };
-  bool               ok = true;
+  auto is = [n] (size_t off) { return n == off / 4u; };
+  bool ok = true;
   if (is (offsetof (unix_api_t, atomic_add)))
     ok = (a & 3u) == 0u && user_buf (p, at (a), 4u, true);
   else if (is (offsetof (unix_api_t, vread)))
@@ -618,6 +645,28 @@ user_mem_ok (const user_t* u, uint32_t a, uint32_t last, bool write)
   for (uint32_t i = 0u; i < kUserRegions; ++i)
     if (a >= u->lo[i] && last < u->hi[i])
       return true;
+  return false;
+}
+
+/* A block its heap grows by: one more region, if one is free. In the
+ * gate, on the app's thread. */
+static bool
+user_region_add (user_t* u, const void* b, uint32_t len)
+{
+  const uint32_t lo = static_cast<uint32_t> (reinterpret_cast<uintptr_t> (b));
+  if ((lo & 31u) != 0u)
+    return false;
+  for (uint32_t i = 0u; i < kUserRegions; ++i)
+    if (u->hi[i] == 0u)
+      {
+        u->lo[i] = lo;
+        u->hi[i] = (lo + len + 31u) & ~31u;
+#if !ROOT_RV
+        if (s_user_cur[port_cpu_id () & 1u] == u)
+          user_mpu_load (u);
+#endif
+        return true;
+      }
   return false;
 }
 

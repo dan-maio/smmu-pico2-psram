@@ -10,7 +10,7 @@ lang: en
 | Suite | Runs on | What it checks | How to run | Expected (PiZero, `--all`) |
 |---|---|---|---|---|
 | Host gate | Linux PC | every app and library built for Linux (`host/unix_host.h` maps the OS calls to POSIX), the loader's relocation and stream tests, `huge`, `bigcpp` | `make -C tests/rp2350-unix-mixt/host test` | 44 passed / 0 failed |
-| Boot self-test | the board, at each boot | MMU, swap, SD card, frames; then the apps of sections 4 and 5, native and as guests (groups below) | `./shell.sh --root arm\|riscv --all` (or `--test`); the counters can be read over SWD | ARM 435, RISC-V 430, 0 failed |
+| Boot self-test | the board, at each boot | MMU, swap, SD card, frames; then the apps of sections 4 and 5, native and as guests (groups below) | `./shell.sh --root arm\|riscv --all` (or `--test`); the counters can be read over SWD | ARM 438, RISC-V 432, 0 failed |
 | `mux.py --test` | PC, serial line | one terminal per app, shared memory, keyboard input to an app, `kill` | `./shell.sh --root arm --test` (runs it after the boot) | 19 / 19 |
 | `test-shell.py` | PC, serial line | the shell commands (`ls`, `write`, `cat`, `rm`, `exec`, `wait`, `spawn`, `shm`, `kill`, `ps`, `free`, `vtest`), FAT32, the library apps, line editing; `--mat` adds the two 1000 × 1000 solvers | `./shell.sh --root arm --test`, or `./test-shell.py [--mat]` | 46 / 46 |
 
@@ -92,7 +92,7 @@ Each exists as `-arm` and `-riscv` unless said otherwise.
 |---|---|---|---|---|
 | `calc` | ARM | sums floats over 16 pages of an 8 MB array on the FPU, writes `/CALC.LOG` | `exec calc-arm.elf` | 0x300 + ASID |
 | `oper` | both | C++ templates for `int` and `float`: hard float on ARM, soft float on RISC-V | `exec oper-riscv.elf` | 0 |
-| `guard` | both | misbehaves on purpose: the fault must end only the app (`guard/README.md`) | `exec guard-arm.elf wild\|bus\|ill\|over\|tover\|tfault\|spin\|tspin\|sleep`; `atomic`, `mem` return 0; user mode: `exec -u guard-arm.elf poke ADDR` | -11 (a guest -99), `kill -9` |
+| `guard` | both | misbehaves on purpose: the fault must end only the app (`guard/README.md`) | `exec guard-arm.elf wild\|bus\|ill\|over\|tover\|tfault\|spin\|tspin\|sleep`; `atomic`, `mem`, `heap` return 0; user mode: `exec -u guard-arm.elf poke ADDR` | -11 (a guest -99), `kill -9` |
 | `files` | both | descriptors, `read`/`write`/`lseek`, append, `unlink`, `pipe`, `errno`, `madvise` | `exec files-arm.elf`; filters: `gen N`, `upper`, `sum` (`files/README.md`) | failed checks |
 | `tpc` | both | two threads, a mailbox in VMEM, `sys_atomic_add` | `exec tpc-arm.elf` on its own root (a guest runs the main thread only) | 0 |
 | `tsnd`, `trcv` | both | sender and receiver through two mailboxes in the shared memory `tpcs` | `spawn tsnd-arm.elf trcv-riscv.elf` (any pair), then `shm rm tpcs` | PING/PONG done |

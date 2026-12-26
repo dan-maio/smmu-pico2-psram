@@ -106,8 +106,8 @@ shim `host/unix_host.h`.
 Macro in `unix.h` emits static `used` `unix_needs_t` in `.unix_needs`:
 magic `0x4E58554E` (`NUXN`), version 2, fields in order `stack`, `heap`,
 `thread_stack` (bytes), `flags` (0, or `UNIX_NEEDS_USER`: user mode, native
-apps, as `exec -u`: no second thread, `malloc`/`new`, C++ exceptions or
-µOS++ API) and `reserved` (0). Code always runs from flash. Missing/zero field takes defaults from
+apps, as `exec -u`: `malloc`/`new` work; no second thread, C++ exceptions or
+µOS++ API yet) and `reserved` (0). Code always runs from flash. Missing/zero field takes defaults from
 `os_config.json` (16 KB stack / 8 KB heap / 4 KB thread stack). Stacks
 capped 64 KB; sizes rounded 32 B; heap first region may grow (native) or
 guest asks extra regions.

@@ -768,6 +768,11 @@ app_rgn_alloc (uint8_t* lo, uint8_t* hi, uint32_t want)
  * else at least `need`; the SRAM pool first, then the PSRAM heap area.
  * *got: the size taken; *area: where to give it back. Null: no room. */
 static uint8_t* heap_grow_take (uint32_t len, uint32_t need, uint32_t* got, blk_area_t** area);
+#if USER_MODE
+struct user_t;
+static bool user_region_add (user_t* u, const void* b, uint32_t len); /* user_mode.hpp */
+static bool user_mem_ok (const user_t* u, uint32_t a, uint32_t last, bool write);
+#endif
 static uint32_t g_guest_heap_grows; /* regions given to guests' heaps (RV_RPC_HEAP_GROW) */
 static void     heap_grow_give (blk_area_t* area, void* blk);
 static bool     psram_heap_ok (void);
@@ -800,6 +805,13 @@ app_heap_alloc_raw (proc_slot_t* p, size_t n)
   if (blk == nullptr)
     return nullptr;
   len = len & ~7u;
+#if USER_MODE
+  if (p->user != nullptr && !user_region_add (p->user, blk, len))
+    {
+      heap_grow_give (area, blk);
+      return nullptr;
+    }
+#endif
   app_rgn_init (blk, blk + len);
   p->xheap[p->nxheap++] = proc_slot_t::heap_rgn_t{ blk, blk + len, area };
   return app_rgn_alloc (blk, blk + len, want);
@@ -1414,6 +1426,54 @@ APP_RT_SYMBOLS (APP_RT_DECL)
 static int* app_errno (void); /* user_mode.hpp */
 #endif
 
+#if USER_MODE
+/* The exports that use the OS's data (the heap, atexit, static guards, the
+ * fatal ends): one stub each, which an app in user mode passes through the
+ * gate (op kUserOpGated + i, user_dispatch) and any other app goes straight
+ * through. The cached code of an app links to the stub, whichever way it
+ * runs. Whether the code runs without privilege: ARM CONTROL.nPRIV, which
+ * that code can read; RISC-V tp, which only user mode has (user_enter). */
+#if ROOT_RV
+#define USER_GATED_RV(X) X (app_register_frame_info) X (app_deregister_frame_info)
+#else
+#define USER_GATED_RV(X)
+#endif
+#define USER_GATED(X)                                                                    \
+  X (app_malloc) X (app_free) X (app_calloc) X (app_realloc) X (app_new)                 \
+  X (app_new_nothrow) X (app_delete) X (app_delete_sized) X (app_assert_func)            \
+  X (app_abort) X (app_unix_exit) X (app_pure_virtual) X (app_aeabi_atexit)              \
+  X (app_cxa_atexit) X (app_atexit) X (app_guard_acquire) X (app_guard_release)          \
+  X (app_guard_abort) USER_GATED_RV (X)
+constexpr uint32_t kUserOpGated = 0x200u;
+enum : uint32_t
+{
+#define USER_GATED_ENUM(f) kUg_##f,
+  USER_GATED (USER_GATED_ENUM)
+#undef USER_GATED_ENUM
+      kUserGatedN
+};
+static const uintptr_t s_user_gated[] = {
+#define USER_GATED_ADDR(f) reinterpret_cast<uintptr_t> (f),
+  USER_GATED (USER_GATED_ADDR)
+#undef USER_GATED_ADDR
+};
+
+template <auto F, uint32_t N>
+__attribute__ ((naked)) static void
+user_gated (void)
+{
+#if ROOT_RV
+  __asm__ volatile ("bnez tp, 1f\n\ttail %0\n1:\n\tli a7, %1\n\tecall\n\tret" ::"i"(F), "i"(N));
+#else
+  __asm__ volatile ("mrs r12, control\n\ttst r12, #1\n\tbne 1f\n\tb.w %0\n1:\n\tmovw r12, %1\n\tb.w user_gate"
+                    ::"i"(F), "i"(N));
+#endif
+}
+#define UG(f) (&user_gated<f, kUserOpGated + kUg_##f>)
+#else
+#define UG(f) (f)
+#endif
+
 /* What .ELF apps can import, by name (their undefined symbols). The OS API
  * itself stays the sys table passed to app_entry. */
 struct app_export_t
@@ -1424,38 +1484,38 @@ struct app_export_t
 #define APP_EXPORT(n, f) { n, reinterpret_cast<uintptr_t> (f) }
 static const app_export_t g_app_exports[] = {
   /* C++ allocation, on the slot heap (Itanium names for 32-bit size_t). */
-  APP_EXPORT ("_Znwj", app_new),                       /* new */
-  APP_EXPORT ("_Znaj", app_new),                       /* new[] */
-  APP_EXPORT ("_ZnwjRKSt9nothrow_t", app_new_nothrow), /* new (nothrow) */
-  APP_EXPORT ("_ZnajRKSt9nothrow_t", app_new_nothrow), /* new[] (nothrow) */
-  APP_EXPORT ("_ZdlPv", app_delete),                   /* delete */
-  APP_EXPORT ("_ZdaPv", app_delete),                   /* delete[] */
-  APP_EXPORT ("_ZdlPvj", app_delete_sized),            /* sized delete */
-  APP_EXPORT ("_ZdaPvj", app_delete_sized),            /* sized delete[] */
+  APP_EXPORT ("_Znwj", UG (app_new)),                       /* new */
+  APP_EXPORT ("_Znaj", UG (app_new)),                       /* new[] */
+  APP_EXPORT ("_ZnwjRKSt9nothrow_t", UG (app_new_nothrow)), /* new (nothrow) */
+  APP_EXPORT ("_ZnajRKSt9nothrow_t", UG (app_new_nothrow)), /* new[] (nothrow) */
+  APP_EXPORT ("_ZdlPv", UG (app_delete)),                   /* delete */
+  APP_EXPORT ("_ZdaPv", UG (app_delete)),                   /* delete[] */
+  APP_EXPORT ("_ZdlPvj", UG (app_delete_sized)),            /* sized delete */
+  APP_EXPORT ("_ZdaPvj", UG (app_delete_sized)),            /* sized delete[] */
   APP_EXPORT ("_ZSt7nothrow", &std::nothrow),          /* std::nothrow */
-  APP_EXPORT ("_ZdlPvRKSt9nothrow_t", app_delete_sized),
-  APP_EXPORT ("_ZdaPvRKSt9nothrow_t", app_delete_sized),
+  APP_EXPORT ("_ZdlPvRKSt9nothrow_t", UG (app_delete_sized)),
+  APP_EXPORT ("_ZdaPvRKSt9nothrow_t", UG (app_delete_sized)),
   /* C allocation, on the same heap. */
-  APP_EXPORT ("malloc", app_malloc),
-  APP_EXPORT ("free", app_free),
-  APP_EXPORT ("__assert_func", app_assert_func),
-  APP_EXPORT ("abort", app_abort),
+  APP_EXPORT ("malloc", UG (app_malloc)),
+  APP_EXPORT ("free", UG (app_free)),
+  APP_EXPORT ("__assert_func", UG (app_assert_func)),
+  APP_EXPORT ("abort", UG (app_abort)),
 #if USER_MODE
   APP_EXPORT ("__errno", app_errno),
 #endif
-  APP_EXPORT ("__unix_exit", app_unix_exit), /* libc-arm.lib's _exit */
-  APP_EXPORT ("calloc", app_calloc),
-  APP_EXPORT ("realloc", app_realloc),
+  APP_EXPORT ("__unix_exit", UG (app_unix_exit)), /* libc-arm.lib's _exit */
+  APP_EXPORT ("calloc", UG (app_calloc)),
+  APP_EXPORT ("realloc", UG (app_realloc)),
   /* C++ ABI. */
-  APP_EXPORT ("__cxa_pure_virtual", app_pure_virtual),
-  APP_EXPORT ("__cxa_deleted_virtual", app_pure_virtual),
-  APP_EXPORT ("__aeabi_atexit", app_aeabi_atexit),
-  APP_EXPORT ("__cxa_atexit", app_cxa_atexit),
-  APP_EXPORT ("atexit", app_atexit),
+  APP_EXPORT ("__cxa_pure_virtual", UG (app_pure_virtual)),
+  APP_EXPORT ("__cxa_deleted_virtual", UG (app_pure_virtual)),
+  APP_EXPORT ("__aeabi_atexit", UG (app_aeabi_atexit)),
+  APP_EXPORT ("__cxa_atexit", UG (app_cxa_atexit)),
+  APP_EXPORT ("atexit", UG (app_atexit)),
   APP_EXPORT ("__dso_handle", &s_app_dso_handle),
-  APP_EXPORT ("__cxa_guard_acquire", app_guard_acquire),
-  APP_EXPORT ("__cxa_guard_release", app_guard_release),
-  APP_EXPORT ("__cxa_guard_abort", app_guard_abort),
+  APP_EXPORT ("__cxa_guard_acquire", UG (app_guard_acquire)),
+  APP_EXPORT ("__cxa_guard_release", UG (app_guard_release)),
+  APP_EXPORT ("__cxa_guard_abort", UG (app_guard_abort)),
   /* Memory and string helpers (GCC emits memset/memcpy by itself). */
   APP_EXPORT ("memcpy", static_cast<void* (*) (void*, const void*, size_t)> (std::memcpy)),
   APP_EXPORT ("memmove", static_cast<void* (*) (void*, const void*, size_t)> (std::memmove)),
@@ -1478,8 +1538,8 @@ static const app_export_t g_app_exports[] = {
   APP_EXPORT ("__aeabi_memclr8", __aeabi_memclr8),
 #else
   /* The frame tables of each module (crtbegin.o's constructor). */
-  APP_EXPORT ("__register_frame_info", app_register_frame_info),
-  APP_EXPORT ("__deregister_frame_info", app_deregister_frame_info),
+  APP_EXPORT ("__register_frame_info", UG (app_register_frame_info)),
+  APP_EXPORT ("__deregister_frame_info", UG (app_deregister_frame_info)),
 #endif
   /* Exceptions and RTTI (APP_RT_SYMBOLS above). */
 #define APP_RT_ROW(s) APP_EXPORT (#s, &app_rt_##s),
@@ -6627,8 +6687,13 @@ elf_run_fini (proc_slot_t* p)
   while (p->atx != nullptr)
     {
       proc_slot_t::atx_node* const n = p->atx;
-      p->atx                         = n->next;
-      n->fn (n->arg);
+      const auto a = [] (const void* v) { return static_cast<uint32_t> (reinterpret_cast<uintptr_t> (v)); };
+#if USER_MODE
+      if (p->user != nullptr && !user_mem_ok (p->user, a (n), a (n + 1) - 1u, false))
+        break; /* in its heap: the app may have changed it */
+#endif
+      p->atx = n->next;
+      (void)app_call (p, a (reinterpret_cast<const void*> (n->fn)), a (n->arg), 0u);
     }
   const uint32_t* a = reinterpret_cast<const uint32_t*> (p->fini_base);
   for (uint32_t i = p->fini_count; i > 0u; --i)
