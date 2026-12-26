@@ -4,7 +4,10 @@
 Reads the global symbols the µOS++ objects define (src/rtos, src/libcpp,
 src/memory, src/utils of micro-os-plus-iii; other objects are ignored) and
 writes an assembler file with g_uos_exports[] = { name, address } sorted by
-name (strcmp order, for a binary search), and g_uos_exports_count. Each
+name (strcmp order, for a binary search), and g_uos_exports_count; also
+g_uos_funcs[] (the functions: where an app in user mode may enter the OS,
+user_mode.hpp) and g_uos_data[] = { address, size } (the objects: what it
+may read or pass to the OS). Each
 entry references its symbol, so the whole µOS++ API is kept in the kernel
 (--gc-sections would drop what the kernel itself does not use). The OS
 resolves a native app's imports against it (main.cpp), after its own table.
@@ -16,15 +19,23 @@ import sys
 nm, out, objs = sys.argv[1], sys.argv[2], sys.argv[3:]
 want = re.compile(r"micro-os-plus-iii/src/(rtos|libcpp|memory|utils)/")
 names = set()
+funcs = set()
+data = {}
 for o in objs:
     if not want.search(o.replace("\\", "/")):
         continue
-    res = subprocess.run([nm, "--defined-only", "-g", o], capture_output=True, text=True, check=True)
+    res = subprocess.run([nm, "--defined-only", "-g", "-S", o], capture_output=True, text=True, check=True)
     for line in res.stdout.splitlines():
         f = line.split()
-        # value type name; T/D/B/R/W/V: functions and objects
-        if len(f) == 3 and f[1] in "TDBRWV":
-            names.add(f[2])
+        # value [size] type name; T/D/B/R/W/V: functions and objects
+        if len(f) == 3:
+            f = [f[0], "0", f[1], f[2]]
+        if len(f) == 4 and f[2] in "TDBRWV":
+            names.add(f[3])
+            if f[2] in "TW":
+                funcs.add(f[3])
+            else:
+                data[f[3]] = int(f[1], 16)
 if not names:
     sys.exit("gen-uos-exports.py: no µOS++ symbols found in the objects")
 names = sorted(names, key=lambda s: s.encode())
@@ -36,6 +47,16 @@ with open(out, "w") as fh:
         fh.write(f"  .word .Luos_n{i}, {n}\n")
     fh.write("  .global g_uos_exports_count\ng_uos_exports_count:\n")
     fh.write(f"  .word {len(names)}\n")
+    fh.write("  .global g_uos_funcs\ng_uos_funcs:\n")
+    for n in sorted(funcs):
+        fh.write(f"  .word {n}\n")
+    fh.write("  .global g_uos_funcs_count\ng_uos_funcs_count:\n")
+    fh.write(f"  .word {len(funcs)}\n")
+    fh.write("  .global g_uos_data\ng_uos_data:\n")
+    for n in sorted(data):
+        fh.write(f"  .word {n}, {data[n]}\n")
+    fh.write("  .global g_uos_data_count\ng_uos_data_count:\n")
+    fh.write(f"  .word {len(data)}\n")
     fh.write('  .section .rodata.uos_export_names,"a",%progbits\n')
     for i, n in enumerate(names):
         fh.write(f'.Luos_n{i}: .asciz "{n}"\n')

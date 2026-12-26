@@ -58,8 +58,11 @@ U-mode, `ecall`; PMP entry 0 = the window, 1 = the flash, 2-6 = pieces of
 the app's blocks loaded on demand, 7 = refuse the rest; the RP2350's bit
 order is R, W, X from bit 2 down (E6). `malloc`/`new`, `atexit` and static
 guards go through the gate (`user_gated`, `UG ()` in `main.cpp`); a second
-thread has its own `user_t` (`user_thread_prepare`). Not yet: guests, C++
-exceptions, the µOS++ API.
+thread has its own `user_t` (`user_thread_prepare`). ARM: the µOS++ API
+through a fault gate (µOS++ code in `__uos_gated_*`, not executable for the
+app; `tlb_port_user_call`, `uos_gate_entry`); `scheduler::lock` from user
+mode keeps a flag only (never the spinlock with IRQs masked); timers
+refused. Not yet: guests, C++ exceptions, the µOS++ API on RISC-V.
 
 - Whatever the OS does for such an app (system call, emulated access) must
   check the app's pointers first: it runs with the OS's rights.

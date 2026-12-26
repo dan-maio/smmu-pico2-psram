@@ -394,6 +394,13 @@ user_test (void)
         rc = app_run_rc (cxx, nullptr, "-u");
         check (rc == 0, ST_MSG ("user mode: %s (C++: constructors, new, delete, destructors): %d", cxx, rc));
       }
+#if !ROOT_RV
+  if (need (1, "user mode, the µOS++ API", { "uosapi-arm.elf" }))
+    {
+      rc = app_run_rc ("uosapi-arm.elf", nullptr, "-u");
+      check (rc == 0, ST_MSG ("user mode: uosapi-arm.elf (the µOS++ API through the fault gate): %d", rc));
+    }
+#endif
   rc = app_run_rc (ST_F, nullptr, "-u");
   check (rc == 0, ST_MSG ("user mode: " ST_F " works in it (%d failed)", rc));
   check (line_rc ("exec -u " ST_F " gen 300 > ST1.TXT", "gen") == 0

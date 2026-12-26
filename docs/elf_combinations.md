@@ -392,7 +392,7 @@ transport (local hook vs mailbox RPC) and scheduling/thread availability.
 
 ## 8. What the self-test covers on each root
 
-- **ARM root: 441 pass / 0 fail** with `--all`. They include
+- **ARM root: 442 pass / 0 fail** with `--all`. They include
   `cppdemo-arm.elf` and `cppeh-arm.elf`
   (native), `oper-arm.elf` + `oper-riscv.elf` (one native, one guest),
   `uosapi-arm.elf`, the µOS++ API (4 checks: the app, its exit, the OS

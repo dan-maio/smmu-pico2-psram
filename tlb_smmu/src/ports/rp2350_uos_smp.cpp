@@ -994,6 +994,11 @@ extern "C"
     if ((*exc_return & 0xCu) != 0xCu) /* not thread mode on PSP */
       return false;
     const uint32_t cfsr = reg (0xE000ED28u);
+    if ((cfsr & 0x83u) == 1u && tlb_port_user_call (frame)) /* IACCVIOL */
+      {
+        reg (0xE000ED28u) = cfsr;
+        return true;
+      }
     uint32_t       primask, basepri;
     __asm__ volatile ("mrs %0, primask\n\tmrs %1, basepri" : "=r"(primask), "=r"(basepri));
     tlb_app_fault_t f{};
@@ -1118,5 +1123,11 @@ extern "C"
   tlb_port_user_access (uint32_t, uint32_t, bool)
   {
     return 0;
+  }
+
+  __attribute__ ((weak)) bool
+  tlb_port_user_call (uint32_t*)
+  {
+    return false;
   }
 }

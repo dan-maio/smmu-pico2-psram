@@ -17,7 +17,8 @@
  *     thread_inclusive (stack in the object), new / delete of a thread,
  *     os_thread_new / os_thread_delete;
  *   - left running at exit, for the OS to end: a thread and a periodic
- *     timer (the OS kills the one and unlinks the other).
+ *     timer (the OS kills the one and unlinks the other); in user mode
+ *     (exec -u) no timer, which the OS refuses there.
  *   - the heap grows past the 8 KB it starts with (6 x 8 KB, then 40,000 B);
  * Returns 0 when every check passed, else the number that failed.
  */
@@ -465,10 +466,19 @@ main (int argc, char** argv)
     thread::attributes ta;
     ta.th_stack_size_bytes = 1024;
     thread* left = new thread{ "app-left", spin_func, nullptr, ta };
-    timer*  tm   = new timer{ "app-tmr", tick_func, nullptr, timer::periodic_initializer };
-    check (left != nullptr && tm->start (5) == result::ok, "a thread and a periodic timer left running");
-    sysclock.sleep_for (30);
-    check (g_ticks >= 3, "the timer ticks (every 5 ms)");
+    /* In user mode (exec -u) no timer: its function would run in the
+     * tick interrupt, so the OS refuses it. */
+    uint32_t ctl;
+    __asm__ volatile ("mrs %0, control" : "=r"(ctl));
+    if ((ctl & 1u) == 0u)
+      {
+        timer* tm = new timer{ "app-tmr", tick_func, nullptr, timer::periodic_initializer };
+        check (left != nullptr && tm->start (5) == result::ok, "a thread and a periodic timer left running");
+        sysclock.sleep_for (30);
+        check (g_ticks >= 3, "the timer ticks (every 5 ms)");
+      }
+    else
+      check (left != nullptr, "a thread left running (user mode: no timer)");
     printf ("uosapi: exit with them running (the OS ends them)\n");
   }
 

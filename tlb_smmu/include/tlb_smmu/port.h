@@ -60,6 +60,16 @@ bool tlb_port_app_fault (tlb_app_fault_t* f);
  * allowed: run the instruction again. Weak: 0. */
 int tlb_port_user_access (uint32_t va, uint32_t size, bool write);
 
+/* Cortex-M, code in user mode: an access outside the window the OS makes
+ * for it (true; *v the value read or to write; size 0: is va one of
+ * those, v null). Weak: false. */
+bool tlb_port_user_mem (uint32_t va, uint32_t size, bool write, uint32_t* v);
+
+/* Cortex-M, code in user mode ran into code it may not run (frame: the
+ * exception frame): true if the OS makes that call for it (the frame now
+ * leads there). Weak: false. */
+bool tlb_port_user_call (uint32_t* frame);
+
 /* Cortex-M: the same, from the exception frame; on true the fault status is
  * cleared, PSP and *exc_return lead into the app's ending. Weak: false. */
 bool tlb_port_arm_app_fault (uint32_t* frame, uint32_t* exc_return, const char* what,

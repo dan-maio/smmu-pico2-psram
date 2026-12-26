@@ -16,6 +16,24 @@ SECTIONS {
         KEEP(*(.vectors))
         KEEP(*(.embedded_block))
         *(.reset)
+        /* µOS++'s code, and the OS's code that apps reach through it: an app
+         * in user mode may not run it (the MPU's flash region starts at
+         * __uos_gated_end); a call into it traps and the OS makes the call
+         * with privilege (user_mode.hpp, tlb_port_user_call). */
+        . = ALIGN(32);
+        __uos_gated_start = .;
+        *micro-os-plus-iii/src/rtos/*(.text .text.*)
+        *micro-os-plus-iii/src/libcpp/*(.text .text.*)
+        *micro-os-plus-iii/src/memory/*(.text .text.*)
+        *micro-os-plus-iii/src/utils/*(.text .text.*)
+        *(.text.uos_gated .text.uos_gated.*)
+        /* µOS++'s inline functions, wherever the kept copy comes from. */
+        *(EXCLUDE_FILE(*/tlb_smmu/src/*) .text._ZN2os4rtos* .text._ZNK2os4rtos*)
+        *(EXCLUDE_FILE(*/tlb_smmu/src/*) .text._ZN2os4estd* .text._ZNK2os4estd*)
+        *(EXCLUDE_FILE(*/tlb_smmu/src/*) .text._ZN2os5utils* .text._ZNK2os5utils*)
+        *(EXCLUDE_FILE(*/tlb_smmu/src/*) .text.os_*)
+        . = ALIGN(32);
+        __uos_gated_end = .;
         /* libtlb_smmu runs from SRAM (.data below: the trap path must not
          * wait for the flash), but its calls that are not on that path. */
         *tlb_shm.c.*(.text .text.*)

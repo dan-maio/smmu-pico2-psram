@@ -19,8 +19,12 @@
  *
  * The exports that use the OS's data (malloc / new, atexit, static guards)
  * go through the same gate (user_gated, main.cpp). A second thread has its
- * own user_t and OS stack (user_thread_prepare). Not yet: the µOS++ API,
- * C++ exceptions; guests. RISC-V: U-mode, PMP, ecall;
+ * own user_t and OS stack (user_thread_prepare), and so has each µOS++
+ * thread it makes (user_uos_thread). ARM: the µOS++ API through a fault
+ * gate: µOS++'s code is outside the MPU's flash region (unix.ld), a call
+ * into it traps and the OS makes it with privilege (tlb_port_user_call),
+ * its exported objects can be read (tlb_port_user_mem). Not yet: C++
+ * exceptions; guests; the µOS++ API on RISC-V. RISC-V: U-mode, PMP, ecall;
  * the PMP also guards the stack of every other native app (guard_set).
  */
 
@@ -41,14 +45,25 @@ struct user_t
   uint32_t lo[kUserRegions], hi[kUserRegions]; /* its memory: [lo, hi) */
   uint32_t err;                  /* address of its errno, in its stack block */
   uint32_t slo, shi;             /* its own stack: [slo, shi) */
+  uint32_t call;                 /* the µOS++ function it called (kUserOpUos) */
+  uint32_t tfn, targ;            /* a µOS++ thread's function and argument */
+  uint32_t slock;                /* scheduler::lock () as seen by the thread */
 };
 static_assert (offsetof (user_t, op) == 20u);
 
 constexpr uint32_t kUserOpRet   = 0x100u; /* the function user_enter called is done */
 constexpr uint32_t kUserOpErrno = 0x101u;
+constexpr uint32_t kUserOpUos   = 0x300u; /* a call into µOS++ (tlb_port_user_call) */
 constexpr uint32_t kUserApiN    = sizeof (unix_api_t) / 4u;
 
 static user_t* volatile s_user_cur[2]; /* the user-mode process each core runs */
+
+/* The state of thread k of p in user mode (th[k]); null: none. */
+static user_t*
+user_of (const proc_slot_t* p, unsigned k)
+{
+  return k == 0u ? p->user : k == 1u ? p->user2 : p->uu[k];
+}
 
 #if !ROOT_RV
 static bool
@@ -76,7 +91,7 @@ user_mpu_load (const user_t* u)
       rlar = 0u;
     }
   rnr  = 2u;
-  rbar = kFlashBase | (3u << 1);                               /* read only, for all */
+  rbar = static_cast<uint32_t> (reinterpret_cast<uintptr_t> (__uos_gated_end)) | (3u << 1); /* read only, for all */
   rlar = ((kFlashBase + 0x00FFFFE0u) & ~31u) | (1u << 1) | 1u; /* attribute 1, on */
   for (uint32_t i = 0u; i < kUserRegions; ++i)
     if (u->hi[i] > u->lo[i])
@@ -108,6 +123,71 @@ tlb_port_user_access (uint32_t va, uint32_t, bool)
   return 0;
 }
 
+#if ELF_NATIVE_RT
+/* Is a one of µOS++'s objects (g_uos_data), [a, a + n) inside it? */
+static bool
+uos_data_at (uint32_t a, uint32_t n)
+{
+  for (uint32_t i = 0u; i < g_uos_data_count; ++i)
+    if (a - g_uos_data[2u * i] < g_uos_data[2u * i + 1u]
+        && a + n <= g_uos_data[2u * i] + g_uos_data[2u * i + 1u])
+      return true;
+  return false;
+}
+
+/* An access of code in user mode outside the window (tlb_emulate.c):
+ * µOS++'s objects (sysclock, memory::default_resource) and the memory
+ * resource's µOS++ part may be read, and its counters (inline
+ * memory_resource::allocate) written; never its vtable pointer or what
+ * follows (os_res). */
+extern "C" bool
+tlb_port_user_mem (uint32_t va, uint32_t size, bool write, uint32_t* v)
+{
+  const uint32_t n   = size ? size : 1u;
+  const uint32_t res = va - static_cast<uint32_t> (reinterpret_cast<uintptr_t> (&s_app_uos_res));
+  const bool     rd  = res + n <= sizeof (os::rtos::memory::memory_resource) && res < res + n;
+  if (s_user_cur[port_cpu_id () & 1u] == nullptr || !user_unpriv ()
+      || !(write ? rd && res >= 4u : rd || uos_data_at (va, n)))
+    return false;
+  if (v == nullptr)
+    return true;
+  volatile void* const a = reinterpret_cast<volatile void*> (static_cast<uintptr_t> (va));
+  if (write)
+    {
+      if (n == 1u)
+        *static_cast<volatile uint8_t*> (a) = static_cast<uint8_t> (*v);
+      else if (n == 2u)
+        *static_cast<volatile uint16_t*> (a) = static_cast<uint16_t> (*v);
+      else
+        *static_cast<volatile uint32_t*> (a) = *v;
+    }
+  else
+    *v = n == 1u   ? *static_cast<volatile uint8_t*> (a)
+         : n == 2u ? *static_cast<volatile uint16_t*> (a)
+                   : *static_cast<volatile uint32_t*> (a);
+  return true;
+}
+
+extern "C" void user_gate_ok (void);
+
+/* Code in user mode ran into µOS++'s code (an import, a virtual call):
+ * if that is where a function starts, the frame now goes to user_gate_ok
+ * with privilege, as after the svc, and user_dispatch makes the call. */
+extern "C" bool
+tlb_port_user_call (uint32_t* frame)
+{
+  user_t* const u = s_user_cur[port_cpu_id () & 1u];
+  if (u == nullptr || !user_unpriv () || !uos_gate_entry (frame[6]))
+    return false;
+  u->op    = kUserOpUos;
+  u->call  = frame[6] | 1u;
+  frame[4] = static_cast<uint32_t> (reinterpret_cast<uintptr_t> (u));
+  frame[6] = static_cast<uint32_t> (reinterpret_cast<uintptr_t> (user_gate_ok)) & ~1u;
+  __asm__ volatile ("mrs r3, control\n\tbic r3, r3, #1\n\tmsr control, r3\n\tisb" ::: "r3", "memory");
+  return true;
+}
+#endif /* ELF_NATIVE_RT */
+
 /* From the kernel's hook, for the thread picked to run (a handler, the
  * kernel locked): the core's registers are still those of the one before. */
 extern "C" bool
@@ -128,8 +208,8 @@ tlb_port_switch_in (void* th, uint32_t lim)
     return false;
   user_t* u = nullptr;
   for (unsigned i = 0u; g_user_procs != 0u && i < kMaxProcSlots; ++i)
-    for (user_t* const v : { proc_at (i)->user, proc_at (i)->user2 })
-      if (v != nullptr && v->th == th)
+    for (unsigned k = 0u; k < kMaxThreadsPerProc; ++k)
+      if (user_t* const v = user_of (proc_at (i), k); v != nullptr && v->th == th)
         u = v;
   s_user_cur[cpu] = u;
   if (u != nullptr)
@@ -281,11 +361,11 @@ riscv_port_switch_in_hook (thread* th, void* frame)
       proc_slot_t* const p = proc_at (i);
       if (!p->active || p->is_guest)
         continue;
-      if (p->user != nullptr && p->user->th == th)
-        u = p->user;
-      else if (p->user2 != nullptr && p->user2->th == th)
-        u = p->user2;
-      else if (on (p->stack_lo) || on (p->tstack))
+      bool mine = false;
+      for (unsigned k = 0u; k < kMaxThreadsPerProc; ++k)
+        if (user_t* const v = user_of (p, k); v != nullptr && v->th == th)
+          u = v, mine = true;
+      if (!mine && (on (p->stack_lo) || on (p->tstack)))
         g = guard_at (th);
     }
   if (g != 0u && frame != reinterpret_cast<void*> (g - PORT_CTX_SIZE))
@@ -343,6 +423,7 @@ extern "C" uint32_t fault_common (uint32_t* frame, const char* which, uint32_t e
 static bool         user_str (proc_slot_t* p, const char* s);                              /* app_files.hpp */
 static bool         user_str_ok (proc_slot_t* p, uint32_t a);
 static bool         user_buf (proc_slot_t* p, const volatile void* b, uint32_t len, bool write);
+static void         user_bad (proc_slot_t* p, uint32_t a);                                /* app_files.hpp */
 
 #if !ROOT_RV
 /* An svc: from the gate, the thread goes on after it with privilege, and
@@ -400,9 +481,42 @@ tlb_port_user_ecall (uint32_t* x)
 
 #endif
 
+#if !ROOT_RV && ELF_NATIVE_RT
+/* A call into µOS++ (tlb_port_user_call): r0-r3 and 4 words of its stack
+ * (at most 8 arguments), the result in r0-r1. The arguments are not
+ * checked (how many a function takes is not known here): this stops
+ * mistakes (a jump into the OS, a timer), not an attack. */
+static uint64_t
+user_uos_call (uint32_t a, uint32_t b, uint32_t c, uint32_t d, user_t* u, proc_slot_t* p)
+{
+  uint32_t s[4] = {};
+  for (uint32_t i = 0u; i < 4u; ++i)
+    if (const uint32_t w = u->usp + 4u * i; user_mem_ok (u, w, w + 3u, false))
+      s[i] = *reinterpret_cast<const uint32_t*> (static_cast<uintptr_t> (w));
+  /* The scheduler lock (inline µOS++ code, e.g. memory_resource::allocate):
+   * an app in user mode never holds the kernel's spinlock with interrupts
+   * masked; it keeps the state only (what it calls inside locks itself). */
+  if ((u->call & ~1u) == s_uos_lock[0] || (u->call & ~1u) == s_uos_lock[1])
+    {
+      const uint32_t was = u->slock;
+      u->slock           = (u->call & ~1u) == s_uos_lock[0] ? 1u : (a & 1u);
+      return was;
+    }
+  if (uos_refused (u->call))
+    {
+      shprintf ("\n[%s] µOS++ timers are not available in user mode (their functions run in an interrupt)\n",
+                p->name);
+      user_bad (p, u->call);
+      return 0u;
+    }
+  using fn8 = uint64_t (*) (uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t);
+  return reinterpret_cast<fn8> (u->call) (a, b, c, d, s[0], s[1], s[2], s[3]);
+}
+#endif
+
 /* A system call, on the OS's stack, privileged. What the app passes is
  * checked by the calls themselves (user_buf, user_str). */
-extern "C" uint32_t
+extern "C" uint64_t
 user_dispatch (uint32_t a, uint32_t b, uint32_t c, uint32_t d, user_t* u)
 {
   using fn4        = uint32_t (*) (uint32_t, uint32_t, uint32_t, uint32_t);
@@ -411,6 +525,10 @@ user_dispatch (uint32_t a, uint32_t b, uint32_t c, uint32_t d, user_t* u)
     return u->err;
   proc_slot_t* const p  = current_proc ();
   auto               at = [] (uint32_t x) { return reinterpret_cast<void*> (static_cast<uintptr_t> (x)); };
+#if !ROOT_RV && ELF_NATIVE_RT
+  if (n == kUserOpUos)
+    return user_uos_call (a, b, c, d, u, p);
+#endif
   if (n - kUserOpGated < kUserGatedN)
     {
       /* The pointers these exports look at; strings of a failed assert
@@ -505,7 +623,6 @@ __asm__ (
     "  orr   r3, r3, #1\n"
     "  msr   control, r3\n"
     "  isb\n"
-    "  mov   r1, #0\n"
     "  mov   r2, #0\n"
     "  mov   r3, #0\n"
     "  mov   r12, #0\n"
@@ -573,7 +690,6 @@ __asm__ (
     "  csrs  mstatus, t0\n"
     "  lw    sp, 8(a4)\n"
     "  lw    tp, 12(a4)\n"
-    "  li    a1, 0\n"
     "2:\n"
     "  li    t0, 0\n  li t1, 0\n  li t2, 0\n  li t3, 0\n  li t4, 0\n  li t5, 0\n  li t6, 0\n"
     "  li    a2, 0\n  li a3, 0\n  li a4, 0\n  li a5, 0\n  li a6, 0\n  li a7, 0\n"
@@ -685,8 +801,8 @@ user_region_add (proc_slot_t* p, const void* b, uint32_t len)
   for (uint32_t i = 0u; i < kUserRegions; ++i)
     if (u->hi[i] == 0u)
       {
-        for (user_t* const v : { u, p->user2 }) /* both threads have the same memory */
-          if (v != nullptr)
+        for (unsigned k = 0u; k < kMaxThreadsPerProc; ++k) /* its threads have the same memory */
+          if (user_t* const v = user_of (p, k); v != nullptr)
             {
               v->lo[i] = lo;
               v->hi[i] = (lo + len + 31u) & ~31u;
@@ -704,14 +820,17 @@ static void
 user_region_drop (proc_slot_t* p, const void* b)
 {
   const uint32_t lo = static_cast<uint32_t> (reinterpret_cast<uintptr_t> (b));
-  for (user_t* const v : { p->user, p->user2 })
-    for (uint32_t i = 0u; v != nullptr && i < kUserRegions; ++i)
-      if (v->hi[i] != 0u && v->lo[i] == lo)
-        {
-          v->lo[i] = v->hi[i] = 0u;
-          if (s_user_cur[port_cpu_id () & 1u] == v)
-            user_mpu_load (v);
-        }
+  for (unsigned k = 0u; k < kMaxThreadsPerProc; ++k)
+    {
+      user_t* const v = user_of (p, k);
+      for (uint32_t i = 0u; v != nullptr && i < kUserRegions; ++i)
+        if (v->hi[i] != 0u && v->lo[i] == lo)
+          {
+            v->lo[i] = v->hi[i] = 0u;
+            if (s_user_cur[port_cpu_id () & 1u] == v)
+              user_mpu_load (v);
+          }
+    }
 }
 
 /* Of the `room` bytes at a, those before the end of its block (a string). */
@@ -799,8 +918,53 @@ user_begin (proc_slot_t* p)
   user_mpu_load (p->user);
 }
 
-/* sys_thread_create, in the gate: the second thread's state (the regions
- * of the first), its OS stack, and its own stack, from the app's heap. */
+/* The state of another thread of p in user mode (the regions of the
+ * first): stack [stk, stk + sz) its own, kstk its OS stack. */
+static void
+user_state (proc_slot_t* p, user_t* v, uint8_t* stk, uint32_t sz, const uint8_t* kstk)
+{
+  const auto     a   = [] (const void* x) { return static_cast<uint32_t> (reinterpret_cast<uintptr_t> (x)); };
+  const uint32_t top = (a (stk) + sz) & ~15u;
+  *v                 = *p->user;
+  v->th              = nullptr;
+  v->ctl             = 0u;
+  v->slock           = 0u;
+  v->slo             = a (stk);
+  v->shi             = a (stk) + sz;
+  v->err             = top - 16u; /* its errno */
+  v->top             = top - 16u;
+  *reinterpret_cast<int*> (static_cast<uintptr_t> (v->err)) = 0;
+  memstat_fill (stk, top - 16u - a (stk));
+#if ROOT_RV
+  (void)kstk;
+  v->ulim = v->err;
+#else
+  v->ulim = (v->slo + 4u + 100u + 7u) & ~7u;
+  v->klim = (a (kstk) + 4u + 7u) & ~7u;
+  v->plim = v->klim;
+#endif
+}
+
+/* On the thread v is for: fn (a0, a1) in user mode; what it returns. */
+static uint32_t
+user_run (user_t* v, uint32_t fn, uint32_t a0, uint32_t a1)
+{
+  {
+    scheduler::kernel_critical_section scs;
+    v->th                           = &this_thread::thread ();
+    s_user_cur[port_cpu_id () & 1u] = v;
+    user_mpu_load (v);
+  }
+  v->usp           = v->top;
+  const uint32_t r = user_enter (v, fn, a0, a1);
+  scheduler::kernel_critical_section scs;
+  v->th                           = nullptr;
+  s_user_cur[port_cpu_id () & 1u] = nullptr;
+  return r;
+}
+
+/* sys_thread_create, in the gate: the second thread's state, its OS
+ * stack, and its own stack, from the app's heap. */
 static void user_thread_free (proc_slot_t* p);
 
 static bool
@@ -819,24 +983,7 @@ user_thread_prepare (proc_slot_t* p)
       user_thread_free (p);
       return false;
     }
-  const auto     a   = [] (const void* x) { return static_cast<uint32_t> (reinterpret_cast<uintptr_t> (x)); };
-  const uint32_t top = (a (p->utstack) + p->tstack_sz) & ~15u;
-  *v                 = *p->user;
-  v->th              = nullptr;
-  v->ctl             = 0u;
-  v->slo             = a (p->utstack);
-  v->shi             = a (p->utstack) + p->tstack_sz;
-  v->err             = top - 16u; /* its errno */
-  v->top             = top - 16u;
-  *reinterpret_cast<int*> (static_cast<uintptr_t> (v->err)) = 0;
-  memstat_fill (p->utstack, top - 16u - a (p->utstack));
-#if ROOT_RV
-  v->ulim = v->err;
-#else
-  v->ulim = (v->slo + 4u + 100u + 7u) & ~7u;
-  v->klim = (a (p->kstack2) + 4u + 7u) & ~7u;
-  v->plim = v->klim;
-#endif
+  user_state (p, v, p->utstack, p->tstack_sz, p->kstack2);
   cpu_mb ();
   p->user2 = v;
   return true;
@@ -846,21 +993,9 @@ user_thread_prepare (proc_slot_t* p)
 static int
 user_thread_run (proc_slot_t* p)
 {
-  user_t* const v = p->user2;
-  {
-    scheduler::kernel_critical_section scs;
-    v->th                           = &this_thread::thread ();
-    s_user_cur[port_cpu_id () & 1u] = v;
-    user_mpu_load (v);
-  }
-  v->usp       = v->top;
-  const int rc = static_cast<int> (user_enter (v, static_cast<uint32_t> (reinterpret_cast<uintptr_t> (p->worker_fn)),
-                                               static_cast<uint32_t> (reinterpret_cast<uintptr_t> (&s_user_api)),
-                                               p->worker_arg));
-  scheduler::kernel_critical_section scs;
-  v->th                           = nullptr;
-  s_user_cur[port_cpu_id () & 1u] = nullptr;
-  return rc;
+  return static_cast<int> (user_run (p->user2, static_cast<uint32_t> (reinterpret_cast<uintptr_t> (p->worker_fn)),
+                                     static_cast<uint32_t> (reinterpret_cast<uintptr_t> (&s_user_api)),
+                                     p->worker_arg));
 }
 
 /* After its join, or when the process goes: the thread no longer exists. */
@@ -879,6 +1014,54 @@ user_thread_free (proc_slot_t* p)
   p->kstack2 = nullptr;
 }
 
+/* A µOS++ thread of an app in user mode, while µOS++ makes it: thread k
+ * of p (th[k]). The stack it was given becomes its stack in user mode,
+ * an OS stack the µOS++ thread's; it starts in uos_user_entry. */
+static void*
+uos_user_entry (void* arg)
+{
+  user_t* const v = static_cast<user_t*> (arg);
+  return reinterpret_cast<void*> (static_cast<uintptr_t> (user_run (v, v->tfn, v->targ, 0u)));
+}
+
+static void
+user_uos_thread (proc_slot_t* p, unsigned k, thread::func_t& f, thread::func_args_t& a, void*& stack,
+                 std::size_t& bytes)
+{
+  const uint32_t lo = static_cast<uint32_t> (reinterpret_cast<uintptr_t> (stack));
+  if (stack == nullptr || bytes < 256u || !user_mem_ok (p->user, lo, lo + bytes - 1u, true))
+    app_fatal ("the stack of a µOS++ thread in user mode must be the app's");
+  user_t* const  v    = reinterpret_cast<user_t*> (blk_alloc (pool (), sizeof (user_t)));
+  uint8_t* const kstk = pool_take (kUserStackBytes);
+  if (v == nullptr || kstk == nullptr)
+    {
+      blk_free (pool (), v);
+      blk_free (pool (), kstk);
+      app_fatal ("no SRAM for the OS stack of a µOS++ thread in user mode");
+    }
+  user_state (p, v, static_cast<uint8_t*> (stack), static_cast<uint32_t> (bytes), kstk);
+  v->tfn  = static_cast<uint32_t> (reinterpret_cast<uintptr_t> (f));
+  v->targ = static_cast<uint32_t> (reinterpret_cast<uintptr_t> (a));
+  cpu_mb ();
+  p->uks[k] = kstk;
+  p->uu[k]  = v;
+  f         = uos_user_entry;
+  a         = v;
+  stack     = kstk;
+  bytes     = kUserStackBytes;
+}
+
+/* µOS++ thread k of p is gone (uos_thread_leave): its state, OS stack. */
+static void
+user_uos_thread_free (proc_slot_t* p, unsigned k)
+{
+  user_t* const v = p->uu[k];
+  p->uu[k]        = nullptr;
+  blk_free (pool (), v);
+  blk_free (pool (), p->uks[k]);
+  p->uks[k] = nullptr;
+}
+
 /* Its memory goes (elf_release): no thread of it runs any more. */
 static void
 user_release (proc_slot_t* p)
@@ -894,6 +1077,13 @@ user_release (proc_slot_t* p)
   p->user         = nullptr;
   p->utstack      = nullptr; /* in its heap, which goes too */
   user_thread_free (p);
+  for (unsigned k = 2u; k < kMaxThreadsPerProc; ++k)
+    {
+      blk_free (pool (), p->uu[k]);
+      blk_free (pool (), p->uks[k]);
+      p->uu[k]  = nullptr;
+      p->uks[k] = nullptr;
+    }
   blk_free (pool (), u);
   blk_free (pool (), p->kstack);
   p->kstack    = nullptr;

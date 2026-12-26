@@ -108,7 +108,9 @@ mem (emu_t* e, uint32_t va, unsigned size, bool write, uint32_t v)
 {
   if (e->reason != 0)
     return 0u;
-  int r = tlb_in_window (va) ? tlb_access_l (va, size, write, &v) : TLB_E_FAULT;
+  int r = tlb_in_window (va)                           ? tlb_access_l (va, size, write, &v)
+          : tlb_port_user_mem (va, size, write, &v) ? TLB_OK
+                                                    : TLB_E_FAULT;
   if (r == TLB_OK)
     return v;
 
@@ -632,8 +634,9 @@ tlb_fault_dispatch (tlb_exc_t* x)
       != (MMFSR_MMARVALID | MMFSR_DACCVIOL))
     return 1;
 
-  uint32_t mmfar = REG32 (SCB_MMFAR);
-  if (!G.ready || !tlb_in_window (mmfar))
+  uint32_t   mmfar = REG32 (SCB_MMFAR);
+  const bool win   = tlb_in_window (mmfar);
+  if (!G.ready || (!win && !tlb_port_user_mem (mmfar, 0u, false, NULL)))
     return 1;
   if (x->kind != 0u && (REG32 (SCB_HFSR) & HFSR_FORCED) == 0u)
     return 1;
@@ -655,7 +658,7 @@ tlb_fault_dispatch (tlb_exc_t* x)
   tlb_space_t* cur         = tlb_port_current_space ();
   uint16_t     lookup_asid = cur ? cur->asid : 0u;
 
-  if (fast_tlb_l (x, frame, cpu, lookup_asid))
+  if (win && fast_tlb_l (x, frame, cpu, lookup_asid))
     {
       tlb_port_unlock (s);
     }
@@ -668,7 +671,8 @@ tlb_fault_dispatch (tlb_exc_t* x)
       tlb_fault_info_t info = { 0 };
       info.cpu              = (uint8_t)cpu;
       info.asid             = lookup_asid;
-      tlb_prepare_l (cur, mmfar);
+      if (win)
+        tlb_prepare_l (cur, mmfar);
       int reason
           = tlb_emulate_l (x, frame, (uint32_t)frame + fsize, fp_ext, &info);
       tlb_port_unlock (s);
@@ -692,6 +696,16 @@ tlb_fault_dispatch (tlb_exc_t* x)
   if (x->kind != 0u)
     REG32 (SCB_HFSR) = HFSR_FORCED;
   return 0;
+}
+
+__attribute__ ((weak)) bool
+tlb_port_user_mem (uint32_t va, uint32_t size, bool write, uint32_t* v)
+{
+  (void)va;
+  (void)size;
+  (void)write;
+  (void)v;
+  return false;
 }
 
 /* No system above to end an app (posix tests, other ports): not handled. */

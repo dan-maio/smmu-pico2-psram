@@ -57,6 +57,7 @@
 #include "unix_abi.h"
 #include "platform.h"          /* RP2350 fixed silicon addresses */
 /* SCL's scl::reloc loads .ELF apps (ET_REL objects, docs/cpp_apps_design.md). */
+#include <algorithm>
 #include <span>
 #include <string_view>
 #include <cmath>
@@ -584,6 +585,9 @@ struct proc_slot_t
   struct user_t* user2;
   uint8_t*       kstack2;
   uint8_t*       utstack;
+  /* Its µOS++ threads in user mode (th[2..]): their state, OS stacks. */
+  struct user_t* uu[kMaxThreadsPerProc];
+  uint8_t*       uks[kMaxThreadsPerProc];
 };
 
 /* Process descriptors are allocated from the SRAM pool on admission and
@@ -804,6 +808,10 @@ app_heap_alloc_raw (proc_slot_t* p, size_t n)
     return nullptr;
   const uint32_t need = want + 2u * sizeof (app_blk_t);
   uint32_t       len  = kHeapGrowMin << p->nxheap;
+#if USER_MODE
+  if (p->user != nullptr)
+    len <<= 2u; /* each block is an MPU region, and it has few: bigger steps */
+#endif
   if (len < need)
     len = need;
   blk_area_t* area = nullptr;
@@ -1608,6 +1616,15 @@ uos_export_find (std::string_view name)
  *   - An app cannot replace the OS's memory resources (set_*_resource).
  * ------------------------------------------------------------------------- */
 
+/* What an app reaches through µOS++ (a virtual call, an import): with
+ * µOS++'s code, outside what an app in user mode may run (unix.ld). */
+#define UOS_GATED __attribute__ ((section (".text.uos_gated")))
+#if USER_MODE
+static void user_uos_thread (proc_slot_t* p, unsigned k, thread::func_t& f, thread::func_args_t& a, void*& stack,
+                             std::size_t& bytes); /* user_mode.hpp */
+static void user_uos_thread_free (proc_slot_t* p, unsigned k);
+#endif
+
 class app_uos_resource : public os::rtos::memory::memory_resource
 {
 public:
@@ -1617,37 +1634,40 @@ public:
   os::rtos::memory::memory_resource* os_res = nullptr; /* the OS heap */
 
 protected:
-  void*
-  do_allocate (std::size_t bytes, std::size_t alignment) override
-  {
-    proc_slot_t* p = app_self ();
-    if (p && !p->kalloc && alignment <= 8u)
-      {
-        scheduler::kernel_critical_section scs;
-        if (void* q = app_heap_alloc (p, bytes))
-          return q;
-      }
-    /* Not an app, or its heap is full: the OS heap (in the second case
-     * lost if the app ends without destroying the object). */
-    return os_res->allocate (bytes, alignment);
-  }
-
-  void
-  do_deallocate (void* addr, std::size_t bytes, std::size_t alignment) noexcept override
-  {
-    for (unsigned i = 0u; i < kMaxProcSlots; ++i)
-      {
-        proc_slot_t* q = proc_at (i);
-        scheduler::kernel_critical_section scs;
-        if (q->active && app_heap_rgn (q, addr) >= 0)
-          {
-            app_heap_release (q, addr);
-            return;
-          }
-      }
-    os_res->deallocate (addr, bytes, alignment);
-  }
+  void* do_allocate (std::size_t bytes, std::size_t alignment) override;
+  void  do_deallocate (void* addr, std::size_t bytes, std::size_t alignment) noexcept override;
 };
+
+UOS_GATED void*
+app_uos_resource::do_allocate (std::size_t bytes, std::size_t alignment)
+{
+  proc_slot_t* p = app_self ();
+  if (p && !p->kalloc && alignment <= 8u)
+    {
+      scheduler::kernel_critical_section scs;
+      if (void* q = app_heap_alloc (p, bytes))
+        return q;
+    }
+  /* Not an app, or its heap is full: the OS heap (in the second case
+   * lost if the app ends without destroying the object). */
+  return os_res->allocate (bytes, alignment);
+}
+
+UOS_GATED void
+app_uos_resource::do_deallocate (void* addr, std::size_t bytes, std::size_t alignment) noexcept
+{
+  for (unsigned i = 0u; i < kMaxProcSlots; ++i)
+    {
+      proc_slot_t* q = proc_at (i);
+      scheduler::kernel_critical_section scs;
+      if (q->active && app_heap_rgn (q, addr) >= 0)
+        {
+          app_heap_release (q, addr);
+          return;
+        }
+    }
+  os_res->deallocate (addr, bytes, alignment);
+}
 static app_uos_resource s_app_uos_res;
 
 /* A thread an app makes with a constructor or os_thread_new / construct:
@@ -1681,7 +1701,7 @@ struct thread_access : thread
 
 /* Enter thread object t (not built yet) in the calling app's process and
  * bind it to the app's TLB space. stack: taken from the slot heap, or null. */
-static void
+static unsigned
 uos_thread_enter (void* t, void* stack)
 {
   proc_slot_t* p = app_self ();
@@ -1711,6 +1731,7 @@ uos_thread_enter (void* t, void* stack)
       app_free (stack);
       app_fatal ("no free TLB thread bind");
     }
+  return i;
 }
 
 /* Thread t leaves its process: killed if alive (kill waits until it is
@@ -1735,12 +1756,15 @@ uos_thread_leave (thread* t)
             app_heap_release (q, q->ustack[i]);
             q->ustack[i] = nullptr;
             q->th[i]     = nullptr;
+#if USER_MODE
+            user_uos_thread_free (q, i);
+#endif
             return;
           }
     }
 }
 
-app_thread::~app_thread ()
+UOS_GATED app_thread::~app_thread ()
 {
   uos_thread_leave (this); /* then ~thread: already gone */
 }
@@ -1770,7 +1794,13 @@ uos_thread_build (void* self, const char* name, bool named, thread::func_t f,
                   thread::func_args_t a, const thread::attributes& attr)
 {
   thread::attributes at = attr;
-  uos_thread_enter (self, uos_stack_for (at));
+  const unsigned     k  = uos_thread_enter (self, uos_stack_for (at));
+#if USER_MODE
+  if (app_self ()->user != nullptr)
+    user_uos_thread (app_self (), k, f, a, at.th_stack_address, at.th_stack_size_bytes);
+#else
+  (void)k;
+#endif
   if (named)
     new (self) app_thread (name, f, a, at);
   else
@@ -1779,7 +1809,7 @@ uos_thread_build (void* self, const char* name, bool named, thread::func_t f,
 }
 
 /* thread::thread (name, func, args, attr, allocator), C1 and C2. */
-static void*
+UOS_GATED static void*
 w_thread_ctor_named (void* self, const char* name, thread::func_t f, thread::func_args_t a,
                      const thread::attributes& attr, const void*)
 {
@@ -1787,7 +1817,7 @@ w_thread_ctor_named (void* self, const char* name, thread::func_t f, thread::fun
 }
 
 /* thread::thread (func, args, attr, allocator), C1 and C2. */
-static void*
+UOS_GATED static void*
 w_thread_ctor (void* self, thread::func_t f, thread::func_args_t a,
                const thread::attributes& attr, const void*)
 {
@@ -1795,23 +1825,29 @@ w_thread_ctor (void* self, thread::func_t f, thread::func_args_t a,
 }
 
 /* thread::internal_construct_: thread templates, their stack given. */
-static void
+UOS_GATED static void
 w_thread_internal_construct (thread* self, thread::func_t f, thread::func_args_t a,
                              const thread::attributes& attr, void* stack, std::size_t bytes)
 {
-  uos_thread_enter (self, nullptr);
+  const unsigned k = uos_thread_enter (self, nullptr);
+#if USER_MODE
+  if (app_self ()->user != nullptr)
+    user_uos_thread (app_self (), k, f, a, stack, bytes);
+#else
+  (void)k;
+#endif
   thread_access::construct (self, f, a, attr, stack, bytes);
 }
 
 /* thread::~thread: D1 and D2 (return this), D0 (and delete). */
-static void*
+UOS_GATED static void*
 w_thread_dtor (thread* self)
 {
   uos_thread_leave (self);
   self->thread::~thread ();
   return self;
 }
-static void
+UOS_GATED static void
 w_thread_dtor_delete (thread* self)
 {
   uos_thread_leave (self);
@@ -1822,13 +1858,13 @@ w_thread_dtor_delete (thread* self)
 /* The C API: os_thread_construct (th, name, func, args, attr), and
  * os_thread_new (name, func, args, attr), its object from the slot heap.
  * os_thread_destruct / os_thread_delete reach ~app_thread by the vtable. */
-static void
+UOS_GATED static void
 w_os_thread_construct (void* th, const char* name, thread::func_t f, thread::func_args_t a,
                        const thread::attributes* attr)
 {
   uos_thread_build (th, name, true, f, a, attr ? *attr : thread::initializer);
 }
-static void*
+UOS_GATED static void*
 w_os_thread_new (const char* name, thread::func_t f, thread::func_args_t a,
                  const thread::attributes* attr)
 {
@@ -1838,12 +1874,12 @@ w_os_thread_new (const char* name, thread::func_t f, thread::func_args_t a,
 
 /* set_default_resource, set_resource_typed<T>: the OS keeps its own; the
  * answer is the one in use. */
-static os::rtos::memory::memory_resource*
+UOS_GATED static os::rtos::memory::memory_resource*
 w_set_rtos_resource (os::rtos::memory::memory_resource*)
 {
   return os::rtos::memory::get_default_resource ();
 }
-static os::rtos::memory::memory_resource*
+UOS_GATED static os::rtos::memory::memory_resource*
 w_set_estd_resource (os::rtos::memory::memory_resource*)
 {
   return os::estd::pmr::get_default_resource ();
@@ -1883,8 +1919,53 @@ static const uos_wrap_t g_uos_wraps[] = {
 #undef UOS_ALLOC
 #undef UOS_SETRT
 
+/* µOS++'s functions and objects (gen/uos_exports.S). For an app in user
+ * mode (user_mode.hpp): where it may enter the OS through the fault gate
+ * (s_uos_entry, sorted: these functions, the wrappers, the OS's virtual
+ * functions it reaches through µOS++), what it may read, and what it may
+ * not call at all (timers: their functions run in the tick interrupt). */
+extern "C" const uint32_t g_uos_funcs[];
+extern "C" const uint32_t g_uos_funcs_count;
+extern "C" const uint32_t g_uos_data[];
+extern "C" const uint32_t g_uos_data_count;
+extern "C" char           __uos_gated_end[]; /* unix.ld */
+#if USER_MODE && !ROOT_RV
+static uint32_t*          s_uos_entry;
+static uint32_t           s_uos_nentry;
+static uint32_t           s_uos_no[8];
+static uint32_t           s_uos_lock[2]; /* scheduler::lock (), scheduler::locked (bool) */
+
+static bool
+uos_gate_entry (uint32_t pc)
+{
+  pc &= ~1u;
+  uint32_t lo = 0u, hi = s_uos_nentry;
+  while (lo < hi)
+    {
+      const uint32_t mid = (lo + hi) / 2u;
+      if (s_uos_entry[mid] == pc)
+        return true;
+      if (s_uos_entry[mid] < pc)
+        lo = mid + 1u;
+      else
+        hi = mid;
+    }
+  return false;
+}
+
+static bool
+uos_refused (uint32_t fn)
+{
+  for (uint32_t f : s_uos_no)
+    if (f != 0u && f == (fn & ~1u))
+      return true;
+  return false;
+}
+#endif
+
 /* At boot: the app resource in place, and every wrapped name still in the
  * µOS++ table (a µOS++ update that renames one is reported here). */
+extern "C" const uint32_t _ZTV10app_thread[];
 static void
 uos_api_init (void)
 {
@@ -1893,6 +1974,38 @@ uos_api_init (void)
   for (const uos_wrap_t& w : g_uos_wraps)
     if (!uos_export_find (w.name))
       shprintf ("  !! µOS++ API: wrapped symbol not in the table: %s\n", w.name);
+
+#if USER_MODE && !ROOT_RV
+  /* The vtables' functions: the first 8 words after their address point. */
+  const uint32_t* vt[2] = { nullptr, _ZTV10app_thread + 2 };
+  std::memcpy (&vt[0], &s_app_uos_res, sizeof vt[0]);
+  const uint32_t        n    = g_uos_funcs_count + sizeof g_uos_wraps / sizeof g_uos_wraps[0] + 8u * 2u;
+  s_uos_entry                = new uint32_t[n];
+  uint32_t m                 = 0u;
+  for (uint32_t i = 0u; i < g_uos_funcs_count; ++i)
+    s_uos_entry[m++] = g_uos_funcs[i] & ~1u;
+  for (const uos_wrap_t& w : g_uos_wraps)
+    s_uos_entry[m++] = static_cast<uint32_t> (reinterpret_cast<uintptr_t> (w.fn)) & ~1u;
+  for (const uint32_t* v : vt)
+    for (uint32_t i = 0u; i < 8u; ++i)
+      if ((v[i] & 1u) != 0u)
+        s_uos_entry[m++] = v[i] & ~1u;
+  std::sort (s_uos_entry, s_uos_entry + m);
+  s_uos_nentry = static_cast<uint32_t> (std::unique (s_uos_entry, s_uos_entry + m) - s_uos_entry);
+  unsigned k   = 0u;
+  for (uint32_t i = 0u; i < g_uos_exports_count && k < 8u; ++i)
+    if (std::strncmp (g_uos_exports[i].name, "_ZN2os4rtos5timerC", 18) == 0
+        || std::strcmp (g_uos_exports[i].name, "os_timer_construct") == 0
+        || std::strcmp (g_uos_exports[i].name, "os_timer_new") == 0)
+      s_uos_no[k++] = g_uos_exports[i].addr & ~1u;
+  for (uint32_t i = 0u; i < g_uos_exports_count; ++i)
+    if (std::strcmp (g_uos_exports[i].name, "_ZN2os4rtos9scheduler4lockEv") == 0)
+      s_uos_lock[0] = g_uos_exports[i].addr & ~1u;
+    else if (std::strcmp (g_uos_exports[i].name, "_ZN2os4rtos9scheduler6lockedEb") == 0)
+      s_uos_lock[1] = g_uos_exports[i].addr & ~1u;
+  if (s_uos_lock[0] == 0u || s_uos_lock[1] == 0u)
+    shprintf ("  !! µOS++ API: scheduler::lock/locked not in the table\n");
+#endif
 }
 
 /* Unlink the entries of a clock list that lie in [lo, hi). */
