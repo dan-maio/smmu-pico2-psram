@@ -117,7 +117,7 @@ reset the probe's internal UART ring buffer automatically on open (Section 6.5.8
 | CMake preset → build folder | `arm` → `build/arm/` | `riscv` → `build/riscv/` |
 | ELF | `rp2350-unix-lite.elf` | `rp2350-unix-mixt-rv.elf` |
 | Boot self-test with the 20 built-in apps (board, 250 MHz) | **75/75 PASS** before steps 3–5 on the then-32-frame build (`0` SD err, `32/32` frames free; current default is 128 KB = 97 frames); steps 3–5 add 3 checks that need no other app | **75/75 PASS** before steps 3–5 on the then-32-frame build (`0` SD err, `32/32` frames free; current default is 128 KB = 86 frames); the same 3 checks added |
-| Boot self-test with all 64 apps and 44 libraries, `--all` (board, 250 MHz) | **442 pass / 0 fail** | **435 pass / 0 fail** |
+| Boot self-test with all 64 apps and 44 libraries, `--all` (board, 250 MHz) | **443 pass / 0 fail** | **435 pass / 0 fail** |
 
 Both roots share the guest mailbox at `0x2007F000` (1 KB) and the guest
 stack top at `0x20080000`.
@@ -702,10 +702,19 @@ On the ARM root the **µOS++ API** (`uosapi`) works in user mode too, through a 
   stops mistakes, not an attack.
 - Each heap block is one MPU region, so in user mode the heap grows in steps 4 times bigger.
 
+On the ARM root **C++ exceptions** (`cppeh`) work in user mode too. libsupc++ and the unwinder
+run in the app's thread, without privilege, as they must unwind its stack. The four functions
+that use the OS's data go through the gate: `__cxa_get_globals` (the exception state of a
+thread in user mode is in its own stack block, `user_t::eh`), `__cxa_allocate_exception`,
+`__cxa_free_exception` (the app's heap), and the unwinder's table lookup
+(`__gnu_Unwind_Find_exidx`, wrapped at link time). A throw reads libsupc++'s terminate and
+unexpected handlers: the MemManage handler does that read for it. An uncaught exception ends
+the app through the gate.
+
 Not in it yet:
 
 - guests, on either root;
-- C++ exceptions, and the µOS++ API on the RISC-V root: they are direct calls into the OS,
+- C++ exceptions and the µOS++ API on the RISC-V root: they are direct calls into the OS,
   which end an app in user mode;
 - on the RISC-V root a stack overflow of an app in user mode is seen when it touches the 32
   bytes below its stack; a jump past them may land in another block of the same app;

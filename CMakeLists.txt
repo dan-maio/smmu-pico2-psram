@@ -191,6 +191,8 @@ else ()
     message (FATAL_ERROR "libsupc++.a not found (${LIBSUPCXX_FULL})")
   endif ()
   target_link_libraries (${OS_OBJS} PRIVATE scl::reloc "${LIBSUPCXX_FULL}")
+  # User mode: the unwinder's table lookup goes through the gate (main.cpp).
+  target_link_options (${OS_NAME} PRIVATE "LINKER:--wrap=__gnu_Unwind_Find_exidx")
 endif ()
 
 add_custom_command (

@@ -388,11 +388,14 @@ user_test (void)
   check (app_run_rc (ST_G, "heap", "-u") == 0 && st_file ("GUARD.AX", ax, sizeof ax) == 6u,
          "user mode: malloc, calloc, realloc, a bigger heap, free, atexit");
   (void)run_shell_cmd ("rm GUARD.AX");
-  for (const char* cxx : { ST_NATIVE ("sh-cppsh"), ROOT_RV ? nullptr : "cppdemo-arm.elf" })
+  /* C++: constructors, new, delete, destructors; on ARM also exceptions
+   * and RTTI (cppeh). */
+  for (const char* cxx :
+       { ST_NATIVE ("sh-cppsh"), ROOT_RV ? nullptr : "cppdemo-arm.elf", ROOT_RV ? nullptr : "cppeh-arm.elf" })
     if (cxx != nullptr && need (1, "user mode, C++", { cxx }))
       {
         rc = app_run_rc (cxx, nullptr, "-u");
-        check (rc == 0, ST_MSG ("user mode: %s (C++: constructors, new, delete, destructors): %d", cxx, rc));
+        check (rc == 0, ST_MSG ("user mode: %s (C++): %d", cxx, rc));
       }
 #if !ROOT_RV
   if (need (1, "user mode, the µOS++ API", { "uosapi-arm.elf" }))

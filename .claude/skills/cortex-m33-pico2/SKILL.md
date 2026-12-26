@@ -62,7 +62,10 @@ thread has its own `user_t` (`user_thread_prepare`). ARM: the µOS++ API
 through a fault gate (µOS++ code in `__uos_gated_*`, not executable for the
 app; `tlb_port_user_call`, `uos_gate_entry`); `scheduler::lock` from user
 mode keeps a flag only (never the spinlock with IRQs masked); timers
-refused. Not yet: guests, C++ exceptions, the µOS++ API on RISC-V.
+refused. ARM: C++ exceptions run in the app's thread; `__cxa_get_globals`
+(state in `user_t::eh`), `__cxa_allocate/free_exception` and
+`__gnu_Unwind_Find_exidx` (`--wrap`) are gated (`EH_GATED`). Not yet:
+guests, exceptions and the µOS++ API on RISC-V.
 
 - Whatever the OS does for such an app (system call, emulated access) must
   check the app's pointers first: it runs with the OS's rights.

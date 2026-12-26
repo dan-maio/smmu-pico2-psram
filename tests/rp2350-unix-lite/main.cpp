@@ -1227,8 +1227,9 @@ static_assert (sizeof (app_cxa_header_t) == 96u,
 
 static uint32_t s_os_eh_globals[3]; /* a thread that is not an app's */
 
-extern "C" void*
-__cxa_get_globals_fast (void)
+/* The public names are defined with the gated exports below (user mode). */
+static void*
+os_cxa_get_globals (void)
 {
   unsigned cpu = port_cpu_id ();
   thread*  cur = os::rtos::scheduler::current_thread_[cpu];
@@ -1240,14 +1241,9 @@ __cxa_get_globals_fast (void)
             return proc_at (i)->eh_globals[t];
   return s_os_eh_globals;
 }
-extern "C" void*
-__cxa_get_globals (void)
-{
-  return __cxa_get_globals_fast ();
-}
 
-extern "C" void*
-__cxa_allocate_exception (size_t thrown_size)
+static void*
+os_cxa_allocate_exception (size_t thrown_size)
 {
   void* h = app_malloc (sizeof (app_cxa_header_t) + thrown_size);
   if (!h)
@@ -1255,8 +1251,8 @@ __cxa_allocate_exception (size_t thrown_size)
   std::memset (h, 0, sizeof (app_cxa_header_t));
   return static_cast<uint8_t*> (h) + sizeof (app_cxa_header_t);
 }
-extern "C" void
-__cxa_free_exception (void* obj)
+static void
+os_cxa_free_exception (void* obj)
 {
   app_free (static_cast<uint8_t*> (obj) - sizeof (app_cxa_header_t));
 }
@@ -1265,12 +1261,6 @@ __cxa_free_exception (void* obj)
 app_terminate (void)
 {
   app_fatal ("uncaught C++ exception (std::terminate)");
-}
-/* libsupc++'s handler variable (eh_term_handler.o, not linked then: its
- * default, the verbose handler, would pull in the demangler). */
-namespace __cxxabiv1
-{
-  void (*__terminate_handler) () = app_terminate;
 }
 
 #if !defined(__arm__)
@@ -1454,14 +1444,17 @@ static int* app_errno (void); /* user_mode.hpp */
 #if ROOT_RV
 #define USER_GATED_RV(X) X (app_register_frame_info) X (app_deregister_frame_info)
 #else
-#define USER_GATED_RV(X)
+extern "C" uint32_t __real___gnu_Unwind_Find_exidx (uint32_t pc, int* pcount); /* SCL */
+#define USER_GATED_RV(X)                                                                 \
+  X (os_cxa_get_globals) X (os_cxa_allocate_exception) X (os_cxa_free_exception)         \
+  X (__real___gnu_Unwind_Find_exidx)
 #endif
 #define USER_GATED(X)                                                                    \
   X (app_malloc) X (app_free) X (app_calloc) X (app_realloc) X (app_new)                 \
   X (app_new_nothrow) X (app_delete) X (app_delete_sized) X (app_assert_func)            \
   X (app_abort) X (app_unix_exit) X (app_pure_virtual) X (app_aeabi_atexit)              \
   X (app_cxa_atexit) X (app_atexit) X (app_guard_acquire) X (app_guard_release)          \
-  X (app_guard_abort) USER_GATED_RV (X)
+  X (app_guard_abort) X (app_terminate) USER_GATED_RV (X)
 constexpr uint32_t kUserOpGated = 0x200u;
 enum : uint32_t
 {
@@ -1490,6 +1483,79 @@ user_gated (void)
 #define UG(f) (&user_gated<f, kUserOpGated + kUg_##f>)
 #else
 #define UG(f) (f)
+#endif
+
+/* libsupc++'s handler variable (eh_term_handler.o, not linked then: its
+ * default, the verbose handler, would pull in the demangler). Through the
+ * gate in user mode: std::terminate runs in the app's thread. */
+namespace __cxxabiv1
+{
+  void (*__terminate_handler) () = reinterpret_cast<void (*) ()> (UG (app_terminate));
+}
+
+/* C++ exceptions: libsupc++ and the unwinder call these by name, from the
+ * app's thread (they unwind its stack, so they run in it). In user mode
+ * the four that use the OS's data go through the gate; the exception state
+ * of such a thread is in its own stack block (user_t::eh). */
+#if USER_MODE && !ROOT_RV
+#define EH_GATED(f)                                                                                   \
+  __asm__ volatile ("mrs r12, control\n\ttst r12, #1\n\tbne 1f\n\tb.w %0\n1:\n\tmovw r12, %1\n\tb.w user_gate" \
+                    ::"i"(f), "i"(kUserOpGated + kUg_##f))
+extern "C" __attribute__ ((naked)) void*
+__cxa_get_globals_fast (void)
+{
+  EH_GATED (os_cxa_get_globals);
+}
+extern "C" __attribute__ ((naked)) void*
+__cxa_get_globals (void)
+{
+  EH_GATED (os_cxa_get_globals);
+}
+extern "C" __attribute__ ((naked)) void*
+__cxa_allocate_exception (size_t)
+{
+  EH_GATED (os_cxa_allocate_exception);
+}
+extern "C" __attribute__ ((naked)) void
+__cxa_free_exception (void*)
+{
+  EH_GATED (os_cxa_free_exception);
+}
+extern "C" __attribute__ ((naked)) uint32_t
+__wrap___gnu_Unwind_Find_exidx (uint32_t, int*)
+{
+  EH_GATED (__real___gnu_Unwind_Find_exidx);
+}
+#undef EH_GATED
+#else
+extern "C" void*
+__cxa_get_globals_fast (void)
+{
+  return os_cxa_get_globals ();
+}
+extern "C" void*
+__cxa_get_globals (void)
+{
+  return os_cxa_get_globals ();
+}
+extern "C" void*
+__cxa_allocate_exception (size_t n)
+{
+  return os_cxa_allocate_exception (n);
+}
+extern "C" void
+__cxa_free_exception (void* obj)
+{
+  os_cxa_free_exception (obj);
+}
+#if !ROOT_RV
+extern "C" uint32_t __real___gnu_Unwind_Find_exidx (uint32_t pc, int* pcount);
+extern "C" uint32_t
+__wrap___gnu_Unwind_Find_exidx (uint32_t pc, int* pcount)
+{
+  return __real___gnu_Unwind_Find_exidx (pc, pcount);
+}
+#endif
 #endif
 
 /* What .ELF apps can import, by name (their undefined symbols). The OS API

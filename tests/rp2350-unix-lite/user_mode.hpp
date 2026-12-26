@@ -44,6 +44,7 @@ struct user_t
   uint32_t ctl, plim;            /* of the thread while it does not run */
   uint32_t lo[kUserRegions], hi[kUserRegions]; /* its memory: [lo, hi) */
   uint32_t err;                  /* address of its errno, in its stack block */
+  uint32_t eh;                   /* its C++ exception state (3 words), there too */
   uint32_t slo, shi;             /* its own stack: [slo, shi) */
   uint32_t call;                 /* the µOS++ function it called (kUserOpUos) */
   uint32_t tfn, targ;            /* a µOS++ thread's function and argument */
@@ -135,17 +136,25 @@ uos_data_at (uint32_t a, uint32_t n)
   return false;
 }
 
+namespace __cxxabiv1
+{
+  extern void (*__unexpected_handler) (); /* libsupc++ */
+}
+
 /* An access of code in user mode outside the window (tlb_emulate.c):
  * µOS++'s objects (sysclock, memory::default_resource) and the memory
  * resource's µOS++ part may be read, and its counters (inline
  * memory_resource::allocate) written; never its vtable pointer or what
- * follows (os_res). */
+ * follows (os_res). libsupc++'s terminate and unexpected handlers may be
+ * read (a throw stores them in the exception). */
 extern "C" bool
 tlb_port_user_mem (uint32_t va, uint32_t size, bool write, uint32_t* v)
 {
   const uint32_t n   = size ? size : 1u;
   const uint32_t res = va - static_cast<uint32_t> (reinterpret_cast<uintptr_t> (&s_app_uos_res));
-  const bool     rd  = res + n <= sizeof (os::rtos::memory::memory_resource) && res < res + n;
+  const bool     rd  = (res + n <= sizeof (os::rtos::memory::memory_resource) && res < res + n)
+                  || va == reinterpret_cast<uintptr_t> (&__cxxabiv1::__terminate_handler)
+                  || va == reinterpret_cast<uintptr_t> (&__cxxabiv1::__unexpected_handler);
   if (s_user_cur[port_cpu_id () & 1u] == nullptr || !user_unpriv ()
       || !(write ? rd && res >= 4u : rd || uos_data_at (va, n)))
     return false;
@@ -545,6 +554,14 @@ user_dispatch (uint32_t a, uint32_t b, uint32_t c, uint32_t d, user_t* u)
             if (*s != 0u && !user_str_ok (p, *s))
               *s = 0u;
         }
+#if !ROOT_RV
+      else if (g == kUg_os_cxa_get_globals)
+        return u->eh; /* its own, in its stack block */
+      else if (g == kUg_os_cxa_free_exception)
+        ok = user_buf (p, at (a - sizeof (app_cxa_header_t)), 1u, true);
+      else if (g == kUg___real___gnu_Unwind_Find_exidx)
+        ok = user_buf (p, at (b), 4u, true);
+#endif
 #if ROOT_RV
       else if (g == kUg_app_register_frame_info || g == kUg_app_deregister_frame_info)
         ok = user_buf (p, at (a), 4u, false) && (g == kUg_app_deregister_frame_info || user_buf (p, at (b), 24u, true));
@@ -853,6 +870,7 @@ user_prepare (proc_slot_t* p)
   {
     unix_args_t args;
     int         err;
+    uint32_t    eh[3]; /* __cxa_get_globals */
   };
   p->kstack = pool_take (kUserStackBytes);
   p->user   = reinterpret_cast<user_t*> (blk_alloc (pool (), sizeof (user_t)));
@@ -884,7 +902,9 @@ user_prepare (proc_slot_t* p)
   for (uint32_t i = 0u; i < p->args.argc; ++i)
     t->args.argv[i] = t->args.str + (p->args.argv[i] - p->args.str);
   t->err  = 0;
+  std::memset (t->eh, 0, sizeof t->eh);
   u->err  = static_cast<uint32_t> (reinterpret_cast<uintptr_t> (&t->err));
+  u->eh   = static_cast<uint32_t> (reinterpret_cast<uintptr_t> (t->eh));
   u->slo  = static_cast<uint32_t> (reinterpret_cast<uintptr_t> (p->stack_lo));
   u->shi  = u->slo + p->stack_sz;
   p->arg  = static_cast<uint32_t> (reinterpret_cast<uintptr_t> (&t->args));
@@ -931,8 +951,10 @@ user_state (proc_slot_t* p, user_t* v, uint8_t* stk, uint32_t sz, const uint8_t*
   v->slock           = 0u;
   v->slo             = a (stk);
   v->shi             = a (stk) + sz;
-  v->err             = top - 16u; /* its errno */
+  v->err             = top - 16u; /* its errno, then its C++ exception state */
+  v->eh              = top - 12u;
   v->top             = top - 16u;
+  std::memset (reinterpret_cast<void*> (static_cast<uintptr_t> (v->eh)), 0, 12u);
   *reinterpret_cast<int*> (static_cast<uintptr_t> (v->err)) = 0;
   memstat_fill (stk, top - 16u - a (stk));
 #if ROOT_RV
