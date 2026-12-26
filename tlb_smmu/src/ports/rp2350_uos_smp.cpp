@@ -1017,6 +1017,11 @@ extern "C"
           {
             f.has_va = true;
             f.va     = reg (0xE000ED34u);
+            if (f.irq_on && tlb_port_user_access (f.va, 1u, write) == 2)
+              {
+                reg (0xE000ED28u) = cfsr; /* its region was missing: again */
+                return true;
+              }
             f.what   = "access to memory that is not its own";
           }
         else if (cfsr & 0xFF00u)
@@ -1107,5 +1112,11 @@ extern "C"
   tlb_port_app_fault (tlb_app_fault_t*)
   {
     return false;
+  }
+
+  __attribute__ ((weak)) int
+  tlb_port_user_access (uint32_t, uint32_t, bool)
+  {
+    return 0;
   }
 }

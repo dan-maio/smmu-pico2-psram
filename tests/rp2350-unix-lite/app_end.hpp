@@ -153,8 +153,8 @@ tlb_port_app_fault (tlb_app_fault_t* f)
   uint32_t hi = stack_top_of (t);
   if (in_user || its_own)
     {
-      lo = static_cast<uint32_t> (reinterpret_cast<uintptr_t> (p->stack_lo));
-      hi = lo + p->stack_sz;
+      lo = s_user_cur[port_cpu_id () & 1u]->slo;
+      hi = s_user_cur[port_cpu_id () & 1u]->shi;
     }
   const char*  what = f->what;
   if (f->overflow || f->sp < lo || f->sp > hi + 16u || (ROOT_RV && in_user && f->has_va && f->va - lo < 32u))
@@ -225,7 +225,9 @@ os_rtos_thread_switch_out_hook (thread* t, void* frame, bool magic_ok)
   w[12] = idx;
   if (in_user)
     {
-      w[2] = w[10]; /* to the OS: M-mode, on its stack */
+      /* To the OS: M-mode, on its OS stack just above this frame, as in a
+       * fault (tlb_emulate_rv.c): mscratch then stays 0. */
+      w[2] = w[10] = static_cast<uint32_t> (reinterpret_cast<uintptr_t> (w)) + PORT_CTX_SIZE;
       w[32] |= 3u << 11;
     }
 #else

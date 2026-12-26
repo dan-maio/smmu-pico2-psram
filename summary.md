@@ -618,16 +618,17 @@ The next `exec` prints the fixed-VA link line and creates a new global
   streamed loader byte-for-byte with the RAM split loader on ARM/RISC-V,
   ARM exidx, data and `huge` fixtures.
 - Board (Waveshare RP2350-PiZero, `--all`, 108 seeded files): boot
-  self-test `check()` framework: ARM root `438 pass / 0 fail`, RISC-V
-  root `432 pass / 0 fail` (26 December, read over SWD). `--test` board suites
+  self-test `check()` framework: ARM root `441 pass / 0 fail`, RISC-V
+  root `435 pass / 0 fail` (26 December, read over SWD). `--test` board suites
   over the XV-Link serial port (25 December, with user mode): on
   each root `mux.py --test` 19/19 pass and `test-shell.py` 46/46 pass. `bigcpp` runs
   native and as a guest on both roots, cold and cached
   (`docs/big_code_and_data.md`).
 - User mode, first stage (both roots, `exec -u` or `UNIX_NEEDS_USER`): a native
   app without privilege reaches only the flash, its own blocks and the window;
-  28 checks in each root's self-test (`docs/TLB-SMMU-MIXT.md`, 6.4). Not yet:
-  guests, a second thread, `malloc` / `new`, the µOS++ API.
+  31 checks in each root's self-test (`docs/TLB-SMMU-MIXT.md`, 6.4); `malloc` /
+  `new`, `atexit` and a second thread work in it. Not yet: guests, C++
+  exceptions, the µOS++ API.
 - Dynamic process admission: the `--all` self-test spawns 12 concurrent
   `case` apps on both roots (6 native + 6 guests) with `max_procs = 0`;
   each instance gets its own flash copy.

@@ -18,8 +18,9 @@
  * thread: the kernel's hook at each switch keeps them (user_switch_in).
  *
  * The exports that use the OS's data (malloc / new, atexit, static guards)
- * go through the same gate (user_gated, main.cpp). Not yet: a second
- * thread, the µOS++ API, C++ exceptions; guests. RISC-V: U-mode, PMP, ecall;
+ * go through the same gate (user_gated, main.cpp). A second thread has its
+ * own user_t and OS stack (user_thread_prepare). Not yet: the µOS++ API,
+ * C++ exceptions; guests. RISC-V: U-mode, PMP, ecall;
  * the PMP also guards the stack of every other native app (guard_set).
  */
 
@@ -39,6 +40,7 @@ struct user_t
   uint32_t ctl, plim;            /* of the thread while it does not run */
   uint32_t lo[kUserRegions], hi[kUserRegions]; /* its memory: [lo, hi) */
   uint32_t err;                  /* address of its errno, in its stack block */
+  uint32_t slo, shi;             /* its own stack: [slo, shi) */
 };
 static_assert (offsetof (user_t, op) == 20u);
 
@@ -86,6 +88,26 @@ user_mpu_load (const user_t* u)
   __asm__ volatile ("dsb\n\tisb" ::: "memory");
 }
 
+/* A MemManage fault in user mode: a region its other thread added (the heap
+ * grew) may be missing here; then load them and run it again. */
+extern "C" int
+tlb_port_user_access (uint32_t va, uint32_t, bool)
+{
+  const user_t* const u = s_user_cur[port_cpu_id () & 1u];
+  if (u == nullptr || !user_unpriv ())
+    return 0;
+  for (uint32_t i = 0u; i < kUserRegions; ++i)
+    if (va >= u->lo[i] && va < u->hi[i])
+      {
+        rp2350::reg (0xE000ED98u) = 3u + i;
+        if ((rp2350::reg (0xE000ED9Cu) & ~31u) == u->lo[i] && (rp2350::reg (0xE000EDA0u) & 1u) != 0u)
+          return 1;
+        user_mpu_load (u);
+        return 2;
+      }
+  return 0;
+}
+
 /* From the kernel's hook, for the thread picked to run (a handler, the
  * kernel locked): the core's registers are still those of the one before. */
 extern "C" bool
@@ -106,8 +128,9 @@ tlb_port_switch_in (void* th, uint32_t lim)
     return false;
   user_t* u = nullptr;
   for (unsigned i = 0u; g_user_procs != 0u && i < kMaxProcSlots; ++i)
-    if (proc_at (i)->user != nullptr && proc_at (i)->user->th == th)
-      u = proc_at (i)->user;
+    for (user_t* const v : { proc_at (i)->user, proc_at (i)->user2 })
+      if (v != nullptr && v->th == th)
+        u = v;
   s_user_cur[cpu] = u;
   if (u != nullptr)
     {
@@ -260,6 +283,8 @@ riscv_port_switch_in_hook (thread* th, void* frame)
         continue;
       if (p->user != nullptr && p->user->th == th)
         u = p->user;
+      else if (p->user2 != nullptr && p->user2->th == th)
+        u = p->user2;
       else if (on (p->stack_lo) || on (p->tstack))
         g = guard_at (th);
     }
@@ -294,7 +319,7 @@ user_on_stack (const void* sp)
 {
   const user_t* const u = s_user_cur[port_cpu_id () & 1u];
   const uint32_t      a = static_cast<uint32_t> (reinterpret_cast<uintptr_t> (sp));
-  return u != nullptr && a >= u->lo[0] && a < u->hi[0]; /* user_prepare: the stack is the first */
+  return u != nullptr && a >= u->slo && a < u->shi;
 }
 
 #if !ROOT_RV
@@ -410,7 +435,7 @@ user_dispatch (uint32_t a, uint32_t b, uint32_t c, uint32_t d, user_t* u)
         return 0u;
       return reinterpret_cast<fn4> (s_user_gated[g]) (a, b, c, d);
     }
-  if (n >= kUserApiN || n == offsetof (unix_api_t, thread_create) / 4u)
+  if (n >= kUserApiN)
     return static_cast<uint32_t> (-1);
   /* The calls that do not look at their pointers. */
   auto is = [n] (size_t off) { return n == off / 4u; };
@@ -651,23 +676,42 @@ user_mem_ok (const user_t* u, uint32_t a, uint32_t last, bool write)
 /* A block its heap grows by: one more region, if one is free. In the
  * gate, on the app's thread. */
 static bool
-user_region_add (user_t* u, const void* b, uint32_t len)
+user_region_add (proc_slot_t* p, const void* b, uint32_t len)
 {
   const uint32_t lo = static_cast<uint32_t> (reinterpret_cast<uintptr_t> (b));
+  user_t* const  u  = p->user;
   if ((lo & 31u) != 0u)
     return false;
   for (uint32_t i = 0u; i < kUserRegions; ++i)
     if (u->hi[i] == 0u)
       {
-        u->lo[i] = lo;
-        u->hi[i] = (lo + len + 31u) & ~31u;
+        for (user_t* const v : { u, p->user2 }) /* both threads have the same memory */
+          if (v != nullptr)
+            {
+              v->lo[i] = lo;
+              v->hi[i] = (lo + len + 31u) & ~31u;
 #if !ROOT_RV
-        if (s_user_cur[port_cpu_id () & 1u] == u)
-          user_mpu_load (u);
+              if (s_user_cur[port_cpu_id () & 1u] == v)
+                user_mpu_load (v);
 #endif
+            }
         return true;
       }
   return false;
+}
+
+static void
+user_region_drop (proc_slot_t* p, const void* b)
+{
+  const uint32_t lo = static_cast<uint32_t> (reinterpret_cast<uintptr_t> (b));
+  for (user_t* const v : { p->user, p->user2 })
+    for (uint32_t i = 0u; v != nullptr && i < kUserRegions; ++i)
+      if (v->hi[i] != 0u && v->lo[i] == lo)
+        {
+          v->lo[i] = v->hi[i] = 0u;
+          if (s_user_cur[port_cpu_id () & 1u] == v)
+            user_mpu_load (v);
+        }
 }
 
 /* Of the `room` bytes at a, those before the end of its block (a string). */
@@ -722,6 +766,8 @@ user_prepare (proc_slot_t* p)
     t->args.argv[i] = t->args.str + (p->args.argv[i] - p->args.str);
   t->err  = 0;
   u->err  = static_cast<uint32_t> (reinterpret_cast<uintptr_t> (&t->err));
+  u->slo  = static_cast<uint32_t> (reinterpret_cast<uintptr_t> (p->stack_lo));
+  u->shi  = u->slo + p->stack_sz;
   p->arg  = static_cast<uint32_t> (reinterpret_cast<uintptr_t> (&t->args));
   u->top  = p->arg;
 #if ROOT_RV
@@ -753,6 +799,86 @@ user_begin (proc_slot_t* p)
   user_mpu_load (p->user);
 }
 
+/* sys_thread_create, in the gate: the second thread's state (the regions
+ * of the first), its OS stack, and its own stack, from the app's heap. */
+static void user_thread_free (proc_slot_t* p);
+
+static bool
+user_thread_prepare (proc_slot_t* p)
+{
+  /* p->user2 is set last: the switches on the other core look at it. */
+  user_t* const v = reinterpret_cast<user_t*> (blk_alloc (pool (), sizeof (user_t)));
+  p->kstack2      = pool_take (kUserStackBytes);
+  {
+    scheduler::kernel_critical_section scs;
+    p->utstack = static_cast<uint8_t*> (app_heap_alloc (p, p->tstack_sz));
+  }
+  if (v == nullptr || p->kstack2 == nullptr || p->utstack == nullptr)
+    {
+      blk_free (pool (), v);
+      user_thread_free (p);
+      return false;
+    }
+  const auto     a   = [] (const void* x) { return static_cast<uint32_t> (reinterpret_cast<uintptr_t> (x)); };
+  const uint32_t top = (a (p->utstack) + p->tstack_sz) & ~15u;
+  *v                 = *p->user;
+  v->th              = nullptr;
+  v->ctl             = 0u;
+  v->slo             = a (p->utstack);
+  v->shi             = a (p->utstack) + p->tstack_sz;
+  v->err             = top - 16u; /* its errno */
+  v->top             = top - 16u;
+  *reinterpret_cast<int*> (static_cast<uintptr_t> (v->err)) = 0;
+  memstat_fill (p->utstack, top - 16u - a (p->utstack));
+#if ROOT_RV
+  v->ulim = v->err;
+#else
+  v->ulim = (v->slo + 4u + 100u + 7u) & ~7u;
+  v->klim = (a (p->kstack2) + 4u + 7u) & ~7u;
+  v->plim = v->klim;
+#endif
+  cpu_mb ();
+  p->user2 = v;
+  return true;
+}
+
+/* The second thread in user mode, on its own thread: fn (api, arg). */
+static int
+user_thread_run (proc_slot_t* p)
+{
+  user_t* const v = p->user2;
+  {
+    scheduler::kernel_critical_section scs;
+    v->th                           = &this_thread::thread ();
+    s_user_cur[port_cpu_id () & 1u] = v;
+    user_mpu_load (v);
+  }
+  v->usp       = v->top;
+  const int rc = static_cast<int> (user_enter (v, static_cast<uint32_t> (reinterpret_cast<uintptr_t> (p->worker_fn)),
+                                               static_cast<uint32_t> (reinterpret_cast<uintptr_t> (&s_user_api)),
+                                               p->worker_arg));
+  scheduler::kernel_critical_section scs;
+  v->th                           = nullptr;
+  s_user_cur[port_cpu_id () & 1u] = nullptr;
+  return rc;
+}
+
+/* After its join, or when the process goes: the thread no longer exists. */
+static void
+user_thread_free (proc_slot_t* p)
+{
+  if (p->utstack != nullptr)
+    {
+      scheduler::kernel_critical_section scs;
+      app_heap_release (p, p->utstack);
+    }
+  blk_free (pool (), p->user2);
+  blk_free (pool (), p->kstack2);
+  p->utstack = nullptr;
+  p->user2   = nullptr;
+  p->kstack2 = nullptr;
+}
+
 /* Its memory goes (elf_release): no thread of it runs any more. */
 static void
 user_release (proc_slot_t* p)
@@ -766,6 +892,8 @@ user_release (proc_slot_t* p)
     }
   user_t* const u = p->user;
   p->user         = nullptr;
+  p->utstack      = nullptr; /* in its heap, which goes too */
+  user_thread_free (p);
   blk_free (pool (), u);
   blk_free (pool (), p->kstack);
   p->kstack    = nullptr;

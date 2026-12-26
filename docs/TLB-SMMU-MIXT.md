@@ -117,7 +117,7 @@ reset the probe's internal UART ring buffer automatically on open (Section 6.5.8
 | CMake preset → build folder | `arm` → `build/arm/` | `riscv` → `build/riscv/` |
 | ELF | `rp2350-unix-lite.elf` | `rp2350-unix-mixt-rv.elf` |
 | Boot self-test with the 20 built-in apps (board, 250 MHz) | **75/75 PASS** before steps 3–5 on the then-32-frame build (`0` SD err, `32/32` frames free; current default is 128 KB = 97 frames); steps 3–5 add 3 checks that need no other app | **75/75 PASS** before steps 3–5 on the then-32-frame build (`0` SD err, `32/32` frames free; current default is 128 KB = 86 frames); the same 3 checks added |
-| Boot self-test with all 64 apps and 44 libraries, `--all` (board, 250 MHz) | **438 pass / 0 fail** | **432 pass / 0 fail** |
+| Boot self-test with all 64 apps and 44 libraries, `--all` (board, 250 MHz) | **441 pass / 0 fail** | **435 pass / 0 fail** |
 
 Both roots share the guest mailbox at `0x2007F000` (1 KB) and the guest
 stack top at `0x20080000`.
@@ -669,10 +669,19 @@ otherwise, so the cached code of an app serves both. The OS checks the pointers 
 (the block to free, the guard word, the strings of a failed `assert`). When the heap grows,
 the new block becomes one more of the app's regions (at most 5 in all: stack, globals and
 heap, cached globals, library window, grown heap blocks); `atexit` functions run in user
-mode. Not in it yet:
+mode.
+
+A second thread (`sys_thread_create`) runs in user mode too. It has its own state and OS
+stack, and its own stack in the app's heap, so it needs no region of its own. Both threads
+see the same regions: when one grows the heap, the other gets the new region at its next
+switch; on ARM a fault on it in the meantime loads the MPU again and runs the instruction
+again (`tlb_port_user_access`). An overflow of the second thread's stack runs into the app's
+own memory below it (other heap blocks, the main stack) before it faults: only the app's
+memory is damaged.
+
+Not in it yet:
 
 - guests, on either root;
-- a second thread (`sys_thread_create` returns -1);
 - C++ exceptions and the µOS++ API: they are direct calls into the OS, which end an app in
   user mode;
 - on the RISC-V root a stack overflow of an app in user mode is seen when it touches the 32

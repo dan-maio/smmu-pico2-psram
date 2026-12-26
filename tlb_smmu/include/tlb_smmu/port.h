@@ -55,6 +55,11 @@ typedef struct tlb_app_fault
 } tlb_app_fault_t;
 bool tlb_port_app_fault (tlb_app_fault_t* f);
 
+/* An access of code in user mode outside what the MPU/PMP now allows:
+ * 0 not its memory, 1 its memory but the fault is real, 2 its memory, now
+ * allowed: run the instruction again. Weak: 0. */
+int tlb_port_user_access (uint32_t va, uint32_t size, bool write);
+
 /* Cortex-M: the same, from the exception frame; on true the fault status is
  * cleared, PSP and *exc_return lead into the app's ending. Weak: false. */
 bool tlb_port_arm_app_fault (uint32_t* frame, uint32_t* exc_return, const char* what,

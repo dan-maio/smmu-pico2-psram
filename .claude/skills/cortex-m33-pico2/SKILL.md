@@ -57,8 +57,9 @@ without privilege. ARM: `CONTROL.nPRIV`, MPU regions 2-7, `svc`. RISC-V:
 U-mode, `ecall`; PMP entry 0 = the window, 1 = the flash, 2-6 = pieces of
 the app's blocks loaded on demand, 7 = refuse the rest; the RP2350's bit
 order is R, W, X from bit 2 down (E6). `malloc`/`new`, `atexit` and static
-guards go through the gate (`user_gated`, `UG ()` in `main.cpp`). Not yet:
-guests, a second thread, C++ exceptions, the µOS++ API.
+guards go through the gate (`user_gated`, `UG ()` in `main.cpp`); a second
+thread has its own `user_t` (`user_thread_prepare`). Not yet: guests, C++
+exceptions, the µOS++ API.
 
 - Whatever the OS does for such an app (system call, emulated access) must
   check the app's pointers first: it runs with the OS's rights.
@@ -103,7 +104,7 @@ make -C tests/rp2350-unix-mixt/host test     # apps/libraries on Linux
   `./shell.sh --root arm --all` and `./shell.sh --root riscv --all`
   (and `--test`), and to paste the output. `shell.sh` picks the XV-Link when
   two probes are connected; `--dev` chooses another port.
-- Expected on the PiZero with `--all`: self-test ARM 438, RISC-V 432, 0 failed
+- Expected on the PiZero with `--all`: self-test ARM 441, RISC-V 435, 0 failed
   (26 December 2026); `mux.py` 19/19; `test-shell.py` 46/46 (25 December). The RISC-V
   boot self-test takes 5 to 6 minutes.
 - Take the user's reported results as given; don't ask for numbers again.

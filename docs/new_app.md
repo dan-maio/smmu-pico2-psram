@@ -93,7 +93,7 @@ default `0` (no cap).
 | Stack 16 KB, heap 8 KB, second-thread stack 4 KB, unless the app declares other sizes with `UNIX_APP_NEEDS` (Section 13) | `exec` sizes the app's heap/stack pool blocks from the declaration |
 | A file name `name-arm.elf` / `name-riscv.elf` (at most 63 characters; with libraries `name-lib1-lib2-arm.elf`), e.g. `tpc-riscv.elf` | the convention for every app (`libraries.md`); the board's FAT32 code reads long names in the root folder |
 | Check `sys_should_stop()` in long loops | that is how `kill` and Ctrl-C stop an app |
-| Runs with full privilege, unless started with `exec -u` or declared with `UNIX_APP_NEEDS (.flags = UNIX_NEEDS_USER)` (native apps) | in user mode only its own memory can be used; `malloc`/`new` work; no second thread, C++ exceptions or µOS++ API yet (`TLB-SMMU-MIXT.md`, 6.4) |
+| Runs with full privilege, unless started with `exec -u` or declared with `UNIX_APP_NEEDS (.flags = UNIX_NEEDS_USER)` (native apps) | in user mode only its own memory can be used; `malloc`/`new` and a second thread work; no C++ exceptions or µOS++ API yet (`TLB-SMMU-MIXT.md`, 6.4) |
 | **Portable to host Linux:** guard `unix.h` / `unix_abi.h` with `#ifdef __linux__` and include `tests/rp2350-unix-mixt/host/unix_host.h` on Linux; guard `UNIX_APP_NEEDS`; keep target-only behavior in small `#ifdef __linux__` blocks | every app and library must also build and run on the Linux host (`make -C tests/rp2350-unix-mixt/host test`; Section 2.1) |
 
 **Threads exist only for apps of the root's ISA.** A guest app runs on

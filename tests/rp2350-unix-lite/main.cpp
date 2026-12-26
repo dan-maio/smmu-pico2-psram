@@ -579,6 +579,11 @@ struct proc_slot_t
   struct user_t* user;
   uint8_t*       kstack;
   uint32_t*      unix_sys;
+  /* Its second thread in user mode: its state, OS stack, and its own stack
+   * (in the app's heap: no region of its own is needed). */
+  struct user_t* user2;
+  uint8_t*       kstack2;
+  uint8_t*       utstack;
 };
 
 /* Process descriptors are allocated from the SRAM pool on admission and
@@ -770,7 +775,8 @@ app_rgn_alloc (uint8_t* lo, uint8_t* hi, uint32_t want)
 static uint8_t* heap_grow_take (uint32_t len, uint32_t need, uint32_t* got, blk_area_t** area);
 #if USER_MODE
 struct user_t;
-static bool user_region_add (user_t* u, const void* b, uint32_t len); /* user_mode.hpp */
+static bool user_region_add (proc_slot_t* p, const void* b, uint32_t len); /* user_mode.hpp */
+static void user_region_drop (proc_slot_t* p, const void* b);
 static bool user_mem_ok (const user_t* u, uint32_t a, uint32_t last, bool write);
 #endif
 static uint32_t g_guest_heap_grows; /* regions given to guests' heaps (RV_RPC_HEAP_GROW) */
@@ -806,7 +812,7 @@ app_heap_alloc_raw (proc_slot_t* p, size_t n)
     return nullptr;
   len = len & ~7u;
 #if USER_MODE
-  if (p->user != nullptr && !user_region_add (p->user, blk, len))
+  if (p->user != nullptr && !user_region_add (p, blk, len))
     {
       heap_grow_give (area, blk);
       return nullptr;
@@ -885,6 +891,10 @@ app_heap_release (proc_slot_t* p, void* ptr)
         return;
       at += sizeof (app_blk_t) + x->size;
     }
+#if USER_MODE
+  if (p->user != nullptr)
+    user_region_drop (p, g.lo); /* not the app's any more */
+#endif
   heap_grow_give (g.area, g.lo);
   for (unsigned i = static_cast<unsigned> (r); i < p->nxheap; ++i)
     p->xheap[i - 1u] = p->xheap[i];
@@ -7240,7 +7250,11 @@ worker_trampoline (void* arg)
   p->seen_cpu[port_cpu_id () & 1u] = 1u;
   cpu_sync_i ();
 
-  int rc                           = p->worker_fn (&g_unix_api, p->worker_arg);
+#if USER_MODE
+  int rc = p->user2 != nullptr ? user_thread_run (p) : p->worker_fn (&g_unix_api, p->worker_arg);
+#else
+  int rc = p->worker_fn (&g_unix_api, p->worker_arg);
+#endif
   p->seen_cpu[port_cpu_id () & 1u] = 1u;
   p->worker_rc                     = rc;
   cpu_mb ();
@@ -7255,11 +7269,26 @@ sys_thread_create (upic_thread_fn fn, uint32_t arg)
   proc_slot_t* p = current_proc ();
   if (!p || !fn || p->worker_active)
     return -1;
-  /* Its stack: a pool block of what the app declared (or the default). */
-  if (p->tstack == nullptr)
-    p->tstack = pool_take (p->tstack_sz); /* placed by size */
-  if (p->tstack == nullptr)
-    return -1;
+  uint8_t* stk    = p->tstack;
+  uint32_t stk_sz = p->tstack_sz;
+#if USER_MODE
+  if (p->user != nullptr)
+    {
+      if (!user_thread_prepare (p))
+        return -1;
+      stk    = p->kstack2;
+      stk_sz = kUserStackBytes;
+    }
+  else
+#endif
+    {
+      /* Its stack: a pool block of what the app declared (or the default). */
+      if (p->tstack == nullptr)
+        p->tstack = pool_take (p->tstack_sz); /* placed by size */
+      if (p->tstack == nullptr)
+        return -1;
+      stk = p->tstack;
+    }
 
   p->worker_fn     = fn;
   p->worker_arg    = arg;
@@ -7269,8 +7298,8 @@ sys_thread_create (upic_thread_fn fn, uint32_t arg)
   p->worker_active = true;
 
   thread::attributes attr = thread::initializer;
-  attr.th_stack_address    = p->tstack;
-  attr.th_stack_size_bytes = p->tstack_sz;
+  attr.th_stack_address    = stk;
+  attr.th_stack_size_bytes = stk_sz;
   {
     os_alloc_scope oas; /* the OS's object, in the app's thread */
     p->th[1] = new thread ("upic-w", worker_trampoline, p, attr);
@@ -7283,6 +7312,9 @@ sys_thread_create (upic_thread_fn fn, uint32_t arg)
       p->worker_active = false;
       blk_free (pool (), p->tstack);
       p->tstack = nullptr;
+#if USER_MODE
+      user_thread_free (p);
+#endif
       return -1;
     }
   cpu_mb ();
@@ -7315,6 +7347,9 @@ sys_thread_join (int tid)
   blk_free (pool (), p->tstack);
   s_free_pid = 0u;
   p->tstack = nullptr;
+#if USER_MODE
+  user_thread_free (p);
+#endif
   return rc;
 }
 

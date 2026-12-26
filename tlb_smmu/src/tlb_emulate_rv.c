@@ -231,7 +231,10 @@ rv_app_fault (uint32_t* x, uint32_t sp_val, uint64_t mcause, bool has_va, uint32
   x[12] = f.arg[2];
   if (rv_from_user (x))
     {
-      x[2] = f.arg[0]; /* to the OS: M-mode, on its stack */
+      /* To the OS: M-mode, on its OS stack just above this frame (the rest
+       * above is no longer needed). sp = the frame's top keeps mscratch 0;
+       * otherwise the traps would put their frames in the stack it runs on. */
+      x[2] = x[10] = (uint32_t)(uintptr_t)x + RV_CTX_SIZE_BYTES;
       x[RV_CTX_MSTATUS] |= 3u << 11;
     }
   x[1]  = 0u;

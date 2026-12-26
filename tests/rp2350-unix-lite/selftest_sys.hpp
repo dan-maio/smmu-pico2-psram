@@ -367,7 +367,7 @@ user_test (void)
 {
 #define ST_G ST_NATIVE ("guard")
 #define ST_F ST_NATIVE ("files")
-  if (!need (28, "user mode", { ST_G, ST_F }))
+  if (!need (31, "user mode", { ST_G, ST_F }))
     return;
   static volatile uint32_t probe[64];
   char                     a[32];
@@ -400,11 +400,13 @@ user_test (void)
              && line_rc ("exec -u " ST_F " sum < ST1.TXT", "sum") == 300,
          "user mode: redirection, and the exit code");
   (void)run_shell_cmd ("rm ST*.TXT");
-  for (const char* how : { "wild", "bus", "ill", "over" })
+  for (const char* how : { "wild", "bus", "ill", "over", "tover", "tfault" })
     {
       rc = app_run_rc (ST_G, how, "-u");
       check (rc == -kSigFault, ST_MSG ("user mode: %s: the fault ends the app (exit %d)", how, rc));
     }
+  rc = app_run_rc (ST_G, "thread", "-u");
+  check (rc == 0, ST_MSG ("user mode: a second thread, sys_atomic_add from both (exit %d)", rc));
   for (const char* how : { "peek", "poke", "osread", "osvread", "osadd", "oswrite", ST_TRAP, "priv", "sp" })
     {
       rc = app_run_rc (ST_G, arg (how, mine), "-u");

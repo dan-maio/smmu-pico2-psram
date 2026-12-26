@@ -83,7 +83,7 @@ headers, `main.cpp`) before copying them.
    - ARM `.bss` ends `0x20071638`, heap `0x20071638`–`0x20079638`, boot
      stack 8 KB to `0x2007b638`; RISC-V heap `0x2006df50`–`0x2007a000`
      = 49,328 B.
-   - Board boot self-test with `--all`: ARM 438 pass / 0 fail; RISC-V 432 pass / 0 fail.
+   - Board boot self-test with `--all`: ARM 441 pass / 0 fail; RISC-V 435 pass / 0 fail.
      Always record actual board output.
    - Host gate currently 44 checks (includes `huge` and `bigcpp`). Run and
      report actual summary lines.

@@ -276,7 +276,7 @@ From `help` in `main.cpp`:
 - **Boot self-test:** runs at boot unless `INTERACTIVE_SHELL=OFF` semantics
   (presets ON runs self-test then shell); prints `[PASS]`/`[SKIP]`/summary
   `checks P pass / F fail / S skipped` + `RESULT: PASS`; groups skip if
-  required apps not in image; `--all`: ARM 438 pass / 0 fail, RISC-V 432 pass / 0 fail; step 2 spawns 12 concurrent apps on both roots.
+  required apps not in image; `--all`: ARM 441 pass / 0 fail, RISC-V 435 pass / 0 fail; step 2 spawns 12 concurrent apps on both roots.
 - **Board tests (user-run unless authorized):**
   - `mux.py --test DEV`: windows per app, dynamic exec/kill, SHM/ipc0 at
     `0x6ff00000`, headless quiet app writes `XXX.TXT`, keyboard case app,
