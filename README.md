@@ -101,7 +101,7 @@ RP2350-PiZero, 16 December 2026). On 20 December 2026 the host stream test
 (`measure`/`load_split_set_stream_no_init` compared byte-for-byte with the
 RAM loader on ARM/RISC-V, exidx and huge fixtures), the host portability gate
 (`43/43`) and the board suites passed. Code in flash only (PiZero, `--all` boot
-self-test, 108 seeded files, 25 December 2026): ARM 434, RISC-V 428
+self-test, 108 seeded files, 26 December 2026): ARM 435, RISC-V 430
 (see `docs/big_code_and_data.md` for the `bigcpp` benchmarks). The first
 boot after a fresh image is slower while the flash store fills; later
 boots with the same build are fast.
@@ -284,7 +284,7 @@ the platforms' PSRAM and Core 1 launch code get four fixes, a mutex built
 before the scheduler starts takes no kernel lock, and hooks at a context
 switch let the OS end a faulty app. They are kept as `git format-patch` files
 in `patches/micro-os-plus-iii/` (8 patches) and, for the RISC-V port,
-`patches/micro-os-plus-iii-riscv/` (1 patch):
+`patches/micro-os-plus-iii-riscv/` (2 patches):
 
 | Patch | Files | What it does |
 |---|---|---|
@@ -297,6 +297,7 @@ in `patches/micro-os-plus-iii/` (8 patches) and, for the RISC-V port,
 | `0007-rtos-hooks-at-a-context-switch-to-end-a-faulty-threa.patch` | `include/cmsis-plus/rtos/os-thread.h`, `src/rtos/os-core.cpp` | Two weak hooks at a context switch, and `thread::acquired_mutexes ()`: an app whose stack is damaged, or that must end, is sent to a clean end by editing its saved context, instead of stopping the system. |
 | `0008-riscv-pico2-core-1-starts-with-mscratch-0.patch` | the RISC-V platform for the RP2350 | Core 1 starts with `mscratch` = 0: the trap entry reads there whether the core was in U-mode. |
 | `micro-os-plus-iii-riscv/0001-port-apps-in-U-mode-...patch` | the RISC-V port's trap entry and switch | With `RISCV_USER_MODE`: a trap from U-mode puts its frame on the thread's OS stack, `sp` is saved in the frame, and a hook runs at each switch. For `exec -u` (`docs/TLB-SMMU-MIXT.md`, 6.4). |
+| `micro-os-plus-iii-riscv/0002-port-frames-kept-off-an-M-mode-...patch` | the RISC-V port's trap return and switch | The switch-in hook may move a thread's frame; a frame not just below the thread's `sp` keeps its traps off its stack (`mscratch`). For the stack guard of apps in M-mode. |
 
 `main.cpp` calls `cpu_online (1, false)` before Core 1 switches ISA to run a
 guest app, and `cpu_online (1, true)` when Core 1 comes back. Meanwhile
@@ -626,7 +627,7 @@ the mailbox (`0x2007A000` / `0x2007C000` up; `rv_sup`'s flash part at `0x103F000
 
 **After a change:** build both roots (`cmake --build --preset arm`,
 `--preset riscv`), which runs the three checks, then the boot self-test
-(`./shell.sh --root arm --all`: 434; `--root riscv`: 428, depending on flash-cache state) and `--test` on the board.
+(`./shell.sh --root arm --all`: 435; `--root riscv`: 430, depending on flash-cache state) and `--test` on the board.
 
 ## 6.7 What a build leaves
 
@@ -711,7 +712,7 @@ image is byte-identical whatever folder the project is in.
 
   | Image | ARM root | RISC-V root |
   |---|---|---|
-  | `--all` (64 apps + 44 libraries; `--test` implies it) | 434 pass / 0 fail | 428 pass / 0 fail (the skipped ones: the PSRAM heap/fallback, which the RISC-V root doesn't have, and the flash-cache hit on the first boot) |
+  | `--all` (64 apps + 44 libraries; `--test` implies it) | 435 pass / 0 fail | 430 pass / 0 fail (the skipped ones: the PSRAM heap/fallback, which the RISC-V root doesn't have, and the flash-cache hit on the first boot) |
   | 20 built-in apps (`--apps all`), counted before 25 December | 84, 31 skipped (expected) | 81, 27 skipped |
   | no apps (the default), counted before 25 December | 20, 75 skipped | 17, 71 skipped |
 
@@ -994,7 +995,7 @@ os_config.json              the OS constants: processes, SRAM pool, stacks, fram
 scripts/clone-deps.sh       clone + patch procedure (µOS++ and SCL)
 scripts/format-sdcard.sh    prepares the SD card (FAT32 + 1 GB swap)
 patches/micro-os-plus-iii/  the eight µOS++ patches (kernel, PSRAM, multicore)
-patches/micro-os-plus-iii-riscv/  the RISC-V port patch (apps in U-mode)
+patches/micro-os-plus-iii-riscv/  the RISC-V port patches (apps in U-mode, stack guard)
 patches/SCL-shared-new/     the SCL patches (reloc: load_no_init, module::used, RISC-V,
                             split code/data areas, module sets, ext_first,
                             streamed measure/load_split_set_stream_no_init)

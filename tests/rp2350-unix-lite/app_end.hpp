@@ -139,6 +139,13 @@ tlb_port_app_fault (tlb_app_fault_t* f)
 #else
   constexpr bool in_user = false, its_own = false;
 #endif
+#if ROOT_RV
+  if (!in_user && f->has_va && f->va - guard_at (t) < kGuardBytes)
+    {
+      f->overflow = true; /* the guard below its stack */
+      s_guard_hits++;
+    }
+#endif
   if (!in_user && !app_code_at (f->pc) && (os_code_at (f->pc) || f->overflow)
       && t->acquired_mutexes () != 0u)
     return false;
@@ -150,7 +157,7 @@ tlb_port_app_fault (tlb_app_fault_t* f)
       hi = lo + p->stack_sz;
     }
   const char*  what = f->what;
-  if (f->sp < lo || f->sp > hi + 16u || (ROOT_RV && in_user && f->has_va && f->va - lo < 32u))
+  if (f->overflow || f->sp < lo || f->sp > hi + 16u || (ROOT_RV && in_user && f->has_va && f->va - lo < 32u))
     what = "stack overflow";
   app_end_mark (p, kSigFault, what, f->pc, f->has_va, f->va);
   p->ending = static_cast<uint16_t> (p->ending | (1u << idx));

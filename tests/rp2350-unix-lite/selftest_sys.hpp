@@ -20,7 +20,7 @@ static char s_st_msg[176];
 /* Takes every free frame once, so the library compares it with the pattern
  * it had when it was freed: nobody may have written to it meanwhile. */
 static void
-free_frames_test (const char* after, bool report = true)
+free_frames_test (const char* after)
 {
   tlb_stats_t s0, s1;
   tlb_stats_get (&s0);
@@ -38,11 +38,6 @@ free_frames_test (const char* after, bool report = true)
   static uint32_t seen = 0u;
   const bool      ok   = m != TLB_MAP_FAILED && s1.poison_bad == seen;
   seen                 = s1.poison_bad;
-  if (!report)
-    {
-      s_poison_known += s1.poison_bad - s0.poison_bad;
-      return;
-    }
   if (!ok)
     aprintf ("  frame %lu + 0x%lx: 0x%08lx, freed: why %lu, tag 0x%lx\n",
              static_cast<unsigned long> (s1.poison_frame), static_cast<unsigned long> (s1.poison_off),
@@ -64,23 +59,24 @@ guard_test (const char* app, bool guest)
   check (app_run_rc (app, "mem") == 0,
          ST_MSG ("%s mem: bytes, halfwords and misaligned words in the window, globals, stack", app));
   const uint32_t used0 = blk_used (pool ());
-  for (const char* how : { "wild", "bus", "ill", "over", "tfault" })
+  for (const char* how : { "wild", "bus", "ill", "over", "tover", "tfault" })
     {
-      if (guest && std::strcmp (how, "over") == 0)
+      const bool over = std::strstr (how, "over") != nullptr;
+      if (guest && over)
         {
           s_skip++; /* a guest's stack has no limit check */
           continue;
         }
-      /* On the RISC-V root an overflow is seen at the next thread switch:
-       * until then the app writes below its stack, into free memory here. */
-      const bool spills = ROOT_RV && std::strcmp (how, "over") == 0;
-      if (spills)
-        free_frames_test ("faults, before the overflow");
+#if ROOT_RV
+      const uint32_t hits = s_guard_hits;
+#endif
       const int rc = app_run_rc (app, how);
-      if (spills)
-        free_frames_test ("", false);
       check (rc == (guest ? -99 : -kSigFault),
              ST_MSG ("%s %s: the fault ends the app (exit %d), not the system", app, how, rc));
+#if ROOT_RV
+      if (over) /* caught at once, by the guard: nothing below the stack was written */
+        check (s_guard_hits == hits + 1u, ST_MSG ("%s %s: the stack guard stopped it", app, how));
+#endif
     }
   for (const char* how : { "spin", "tspin", "sleep" })
     {

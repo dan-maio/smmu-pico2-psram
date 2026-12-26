@@ -278,7 +278,12 @@ riscv_trap_exception_hook (void* frame_void, uint64_t mcause, uint64_t mtval)
   (void)mtval;
   uint32_t* x      = (uint32_t*)frame_void;
   const bool user  = rv_from_user (x);
-  uint32_t  sp_val = user ? x[2] : (uint32_t)(uintptr_t)frame_void + RV_CTX_SIZE_BYTES;
+#if defined(RISCV_USER_MODE)
+  /* x2 holds the sp it had: the frame may be off its stack (trap.S). */
+  uint32_t sp_val = x[2];
+#else
+  uint32_t sp_val = user ? x[2] : (uint32_t)(uintptr_t)frame_void + RV_CTX_SIZE_BYTES;
+#endif
 
   if (mcause == 8u)
     return tlb_port_user_ecall (x);

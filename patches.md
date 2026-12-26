@@ -32,7 +32,7 @@ form:
 
 ```
 patches/micro-os-plus-iii/      8 patches (kernel, board files)
-patches/micro-os-plus-iii-riscv/ 1 patch  (trap entry, user mode)
+patches/micro-os-plus-iii-riscv/ 2 patches (trap entry: user mode, stack guard)
 patches/SCL-shared-new/         7 patches (scl::reloc)
 patches/elf32_read_parse-new/   1 patch   (common-elf-reader)
 ```
@@ -133,6 +133,7 @@ The RISC-V port has its own folder, `patches/micro-os-plus-iii-riscv/`:
 | # | What | Why | When (first used) | Used now |
 |---|---|---|---|---|
 | 0001 | with `RISCV_USER_MODE`: a trap from U-mode puts its frame on the thread's M-mode stack (`mscratch`), `sp` is saved in the frame, and `riscv_port_switch_in_hook` is called at each switch. Without the define the port is as before | an app in user mode has a stack the OS must not trust, and its PMP entries must follow the thread | 25 Dec 2026 | yes: `user_mode.hpp`, RISC-V root |
+| 0002 | `riscv_port_switch_in_hook (thread, frame)` returns the frame, which it may move; the trap return sets `mscratch` to the top of a frame's area whenever the frame is not just below the thread's saved `sp` | the stack guard of an app in M-mode: its trap frames go below the guard, not on the stack that overflowed into it | 26 Dec 2026 | yes: `user_mode.hpp` (`guard_set`), RISC-V root |
 
 # 4. The SCL patches (`patches/SCL-shared-new/`)
 

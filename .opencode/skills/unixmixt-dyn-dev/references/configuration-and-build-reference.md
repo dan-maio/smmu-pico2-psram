@@ -21,7 +21,7 @@ before editing; update this file when build/config changes.
     `tlb-smmu-local`);
   - `micro-os-plus-iii-cortexm`, `micro-os-plus-iii-riscv`,
     `micro-os-plus-iii-devices-rp2xxx` branches `smp`; the RISC-V port
-    with 1 patch in `patches/micro-os-plus-iii-riscv/`;
+    with 2 patches in `patches/micro-os-plus-iii-riscv/`;
   - `@dan-maio/SCL-shared-new` branch `master` + `common-elf-reader`
     submodule, with 7 patches in `patches/SCL-shared-new/` (0001–0007)
     and 1 patch in `patches/elf32_read_parse-new/`.
@@ -120,7 +120,7 @@ editing the JSON triggers reconfigure. Missing/non-numeric values fail.
     `__flash_image_end = 0x1027d5c8`.
   - Seeded files `--all`: `SEED_NAPPS = 104` = 64 `.elf` (20 built-in +
     18 standalone examples + 22 library test apps) + 44 `.lib` (22 per
-    ISA). Boot self-test `--all`: ARM 434 pass / 0 fail; RISC-V 428 pass / 0 fail. Always record
+    ISA). Boot self-test `--all`: ARM 435 pass / 0 fail; RISC-V 430 pass / 0 fail. Always record
     actual board output. Host gate `tests/rp2350-unix-mixt/host` 43/43.
     Optional `huge` fixture is built separately and added with `--app`,
     not in `--all`.

@@ -18,7 +18,8 @@
  * thread: the kernel's hook at each switch keeps them (user_switch_in).
  *
  * Not yet: a second thread, malloc / new and the µOS++ API (they are direct
- * calls into the OS, which fault here); guests. RISC-V: U-mode, PMP, ecall.
+ * calls into the OS, which fault here); guests. RISC-V: U-mode, PMP, ecall;
+ * the PMP also guards the stack of every other native app (guard_set).
  */
 
 #if USER_MODE
@@ -118,6 +119,8 @@ tlb_port_switch_in (void* th, uint32_t lim)
 }
 
 #else
+#include <port_ctx.hpp> /* PORT_CTX_SIZE: a trap frame */
+
 /* RISC-V. In a trap: was it taken in U-mode? */
 static bool
 user_unpriv (void)
@@ -201,21 +204,88 @@ tlb_port_user_access (uint32_t va, uint32_t size, bool write)
   return 1;
 }
 
-/* From the kernel's switch, in the trap, the kernel locked. */
-extern "C" void
-riscv_port_switch_in_hook (thread* th)
+/* A stack guard for every thread of a native app in M-mode (one in U-mode
+ * has PMP entries of its own): entry 2, the first piece's, refuses even
+ * M-mode (PMPCFGM0) the 64 bytes at the bottom of the running thread's
+ * stack, so an overflow faults at once. Below them is where its trap frames
+ * go (trap.S), not on the stack that overflowed; below that, µOS++'s magic
+ * word. A frame of more than about 200 bytes may still jump over them. */
+constexpr uint32_t kGuardBytes = 64u;
+static uint32_t    s_guard[2];   /* what entry 2 refuses on each hart; 0: none */
+static uint32_t    s_guard_hits; /* faults there (the self-test) */
+
+static uint32_t
+guard_of (uint32_t lo)
+{
+  return (lo + 4u + PORT_CTX_SIZE + kGuardBytes - 1u) & ~(kGuardBytes - 1u);
+}
+
+static uint32_t
+guard_at (thread* t)
+{
+  return guard_of (static_cast<uint32_t> (reinterpret_cast<uintptr_t> (t->stack ().bottom ())));
+}
+
+static void
+guard_set (unsigned h, uint32_t g)
+{
+  if (g == 0u && s_guard[h] == 0u)
+    return;
+  s_guard[h]       = g;
+  s_pmp_addr[h][0] = 0u;
+  if (g != 0u)
+    __asm__ volatile ("csrc pmpcfg0, %0\n\tcsrw pmpaddr2, %1\n\tcsrs pmpcfg0, %2\n\tcsrsi 0xbd0, 4"
+                      ::"r"(0xFFu << 16), "r"((g >> 2) | (kGuardBytes / 8u - 1u)), "r"(0x18u << 16)
+                      : "memory");
+  else
+    __asm__ volatile ("csrci 0xbd0, 4\n\tcsrc pmpcfg0, %0" ::"r"(0xFFu << 16) : "memory");
+}
+
+/* From the kernel's switch, in the trap, the kernel locked: th runs next,
+ * from frame. */
+extern "C" void*
+riscv_port_switch_in_hook (thread* th, void* frame)
 {
   const unsigned h = port_cpu_id () & 1u;
   user_t*        u = nullptr;
-  for (unsigned i = 0u; g_user_procs != 0u && i < kMaxProcSlots; ++i)
-    if (proc_at (i)->user != nullptr && proc_at (i)->user->th == th)
-      u = proc_at (i)->user;
+  uint32_t       g = 0u;
+  /* By its stack: th[] is set only after the thread may have started. */
+  const uint32_t b = static_cast<uint32_t> (reinterpret_cast<uintptr_t> (th->stack ().bottom ()));
+  auto           on = [b] (const uint8_t* s) { return b - static_cast<uint32_t> (reinterpret_cast<uintptr_t> (s)) < 16u; };
+  for (unsigned i = 0u; i < kMaxProcSlots; ++i)
+    {
+      proc_slot_t* const p = proc_at (i);
+      if (!p->active || p->is_guest)
+        continue;
+      if (p->user != nullptr && p->user->th == th)
+        u = p->user;
+      else if (on (p->stack_lo) || on (p->tstack))
+        g = guard_at (th);
+    }
+  if (g != 0u && frame != reinterpret_cast<void*> (g - PORT_CTX_SIZE))
+    frame = std::memmove (reinterpret_cast<void*> (g - PORT_CTX_SIZE), frame, PORT_CTX_SIZE);
+  guard_set (h, g);
   if (u != nullptr && u != s_user_cur[h])
     user_mpu_load (u);
   s_user_cur[h] = u;
+  return frame;
 }
 
 #endif
+
+/* Bytes at the bottom of the stack of an app in M-mode it cannot use: on
+ * RISC-V, its trap frame area and the guard. */
+static uint32_t
+stack_skip (const uint8_t* lo)
+{
+#if ROOT_RV
+  const uint32_t a = static_cast<uint32_t> (reinterpret_cast<uintptr_t> (lo));
+  return lo != nullptr ? guard_of (a) + kGuardBytes - a : 0u;
+#else
+  (void)lo;
+  return 0u;
+#endif
+}
 
 /* Is sp in the stack block of the app this core runs in user mode? */
 static bool

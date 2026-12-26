@@ -10,6 +10,7 @@
  *   bus      reads an address with nothing behind it
  *   ill      runs an illegal instruction
  *   over     recurses until its stack is used up
+ *   tover    its second thread does, the first one sleeps
  *   tfault   its second thread faults while the first one sleeps
  *   spin     loops for ever, and never asks if it should stop
  *   tspin    its second thread does, the first one waits for it
@@ -99,23 +100,21 @@ mem (void)
   return g_bad;
 }
 
+#pragma GCC diagnostic ignored "-Winfinite-recursion" /* it is meant to overflow */
 __attribute__ ((noinline)) static uint32_t
 deeper (uint32_t n)
 {
   volatile uint32_t a[16];
   for (uint32_t i = 0u; i < 16u; ++i)
     a[i] = n + i;
-#if defined(__riscv)
-  /* No stack limit register: the OS sees the overflow at the next thread
-   * switch. Wait for it here, 16 KB down, before the OS's data is reached. */
-  static uint32_t top;
-  if (n == 0u)
-    top = (uint32_t)(uintptr_t)a;
-  while (top - (uint32_t)(uintptr_t)a > 16384u)
-    {
-    }
-#endif
   return deeper (n + 1u) + a[n & 15u];
+}
+
+static int
+over (void* arg)
+{
+  (void)arg;
+  return (int)deeper (0u);
 }
 
 static int
@@ -236,7 +235,14 @@ main (int argc, char** argv)
     __asm__ volatile ("udf #1");
 #endif
   else if (strcmp (how, "over") == 0)
-    return (int)deeper (0u);
+    return over (0);
+  else if (strcmp (how, "tover") == 0)
+    {
+      if (sys_thread_create (over, 0) < 0)
+        over (0);
+      for (;;)
+        usleep (1000000u);
+    }
   else if (strcmp (how, "tfault") == 0)
     {
       if (sys_thread_create (bad_write, 0) < 0)
@@ -256,6 +262,6 @@ main (int argc, char** argv)
   else if (strcmp (how, "sleep") == 0)
     for (;;)
       usleep (1000000u);
-  printf ("usage: guard atomic|mem|wild|bus|ill|over|tfault|spin|tspin|sleep\n");
+  printf ("usage: guard atomic|mem|wild|bus|ill|over|tover|tfault|spin|tspin|sleep\n");
   return 100;
 }

@@ -618,8 +618,8 @@ The next `exec` prints the fixed-VA link line and creates a new global
   streamed loader byte-for-byte with the RAM split loader on ARM/RISC-V,
   ARM exidx, data and `huge` fixtures.
 - Board (Waveshare RP2350-PiZero, `--all`, 108 seeded files): boot
-  self-test `check()` framework: ARM root `434 pass / 0 fail`, RISC-V
-  root `428 pass / 0 fail` (25 December, read over SWD). `--test` board suites
+  self-test `check()` framework: ARM root `435 pass / 0 fail`, RISC-V
+  root `430 pass / 0 fail` (26 December, read over SWD). `--test` board suites
   over the XV-Link serial port (25 December, with user mode): on
   each root `mux.py --test` 19/19 pass and `test-shell.py` 46/46 pass. `bigcpp` runs
   native and as a guest on both roots, cold and cached

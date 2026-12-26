@@ -8379,19 +8379,20 @@ memstat_fill (void* lo, uint32_t len)
 }
 
 /* Bytes of a stack [lo, lo + sz) used: its size less the magic words left
- * at its bottom. */
+ * at its bottom, above the `skip` bytes it cannot use (stack_skip). */
 static uint32_t
-memstat_stack_used (const uint8_t* lo, uint32_t sz)
+memstat_stack_used (const uint8_t* lo, uint32_t sz, uint32_t skip)
 {
-  if (lo == nullptr || sz < 16u)
+  if (lo == nullptr || sz < skip + 16u)
     return 0u;
-  const uintptr_t a = (reinterpret_cast<uintptr_t> (lo) + 7u) & ~uintptr_t (7u);
+  const uintptr_t a = (reinterpret_cast<uintptr_t> (lo) + skip + 7u) & ~uintptr_t (7u);
   const uint32_t* w = reinterpret_cast<const uint32_t*> (a);
-  const uint32_t  n = (sz - static_cast<uint32_t> (a - reinterpret_cast<uintptr_t> (lo))) / 4u;
+  const uint32_t  b = static_cast<uint32_t> (a - reinterpret_cast<uintptr_t> (lo));
+  const uint32_t  n = (sz - b) / 4u;
   uint32_t        k = 0u;
   while (k < n && w[k] == kStackMagic)
     ++k;
-  return sz - k * 4u;
+  return sz - b - k * 4u;
 }
 
 /* Bytes of [lo, hi) touched from its bottom: up to the last word that is
@@ -8414,7 +8415,7 @@ memstat_tstack (proc_slot_t* p)
 {
   if (p->tstack == nullptr || p->is_guest)
     return;
-  const uint32_t u = memstat_stack_used (p->tstack, p->tstack_sz);
+  const uint32_t u = memstat_stack_used (p->tstack, p->tstack_sz, stack_skip (p->tstack));
   if (u > p->tstack_hw)
     p->tstack_hw = u;
 }
@@ -8492,7 +8493,8 @@ memstat_note (proc_slot_t* p, bool killed)
   if (!p->is_elf || p->stack_lo == nullptr)
     return;
   memstat_tstack (p);
-  const uint32_t stack_used = memstat_stack_used (p->stack_lo, p->stack_sz);
+  const uint32_t stack_skip_b = p->want_user ? 0u : stack_skip (p->stack_lo);
+  const uint32_t stack_used   = memstat_stack_used (p->stack_lo, p->stack_sz, stack_skip_b);
   const uint32_t heap_sz    = static_cast<uint32_t> (p->heap_hi - p->heap_lo);
   /* A guest: what it reached of its first region, plus the regions it
    * grew by (no count of the bytes in use: they are rv_sup's/arm_sup's). */
@@ -8522,9 +8524,9 @@ memstat_note (proc_slot_t* p, bool killed)
       mx (e->tstack_max, p->tstack_hw);
       mx (e->heap_sz, heap_sz);
       mx (e->heap_max, heap_max);
-      /* No magic word left at the bottom of its stack: it may have run
-       * past it (nothing traps that yet). Learn twice what it was given. */
-      const bool over = stack_used + 16u >= p->stack_sz;
+      /* No magic word left above what it cannot use: it reached the end of
+       * its stack (the stack limit ended it). Learn twice what it was given. */
+      const bool over = stack_used + 16u + stack_skip_b >= p->stack_sz;
       if (over)
         {
           e->learned     = true;
@@ -9116,10 +9118,6 @@ cmd_rm (const char* arg)
   return removed ? 0 : -1;
 }
 
-/* Free frames the self-test itself had written to (guard over on the RISC-V
- * root, selftest_sys.hpp). */
-static uint32_t s_poison_known = 0u;
-
 /* The frame checks (docs/dynamic_design.md 5.1, diagnosis): frames whose
  * page does not point back, evictions refused for that, free frames found
  * written while free, and where the last such frame came from. Returns
@@ -9147,7 +9145,7 @@ frames_check_report (Pr pr)
         pr ("               last: frame %lu (+%lu), how it was freed unknown (why %lu)\n",
             f, o, static_cast<unsigned long> (st.poison_why));
     }
-  return bad == 0u && st.stale_frames == 0u && st.poison_bad == s_poison_known;
+  return bad == 0u && st.stale_frames == 0u && st.poison_bad == 0u;
 }
 
 static void

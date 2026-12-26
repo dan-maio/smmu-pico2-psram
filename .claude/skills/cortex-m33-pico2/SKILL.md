@@ -46,7 +46,7 @@ user just asked for it.
 - `os_config.json` → `gen/os_config.h` (memory map and limits; checked in
   `cmake/os-config.cmake`).
 - `patches/` — local patches applied to the dependencies by
-  `scripts/clone-deps.sh`: µOS++ kernel 8, RISC-V port 1, SCL 7,
+  `scripts/clone-deps.sh`: µOS++ kernel 8, RISC-V port 2, SCL 7,
   common-elf-reader 1 (`patches.md` explains each).
 - `docs/`, top-level `*.md` — design notes and handbooks, each with a PDF.
 
@@ -102,8 +102,8 @@ make -C tests/rp2350-unix-mixt/host test     # apps/libraries on Linux
   `./shell.sh --root arm --all` and `./shell.sh --root riscv --all`
   (and `--test`), and to paste the output. `shell.sh` picks the XV-Link when
   two probes are connected; `--dev` chooses another port.
-- Expected on the PiZero with `--all` (25 December 2026): self-test ARM 434,
-  RISC-V 428, 0 failed; `mux.py` 19/19; `test-shell.py` 46/46. The RISC-V
+- Expected on the PiZero with `--all`: self-test ARM 435, RISC-V 430, 0 failed
+  (26 December 2026); `mux.py` 19/19; `test-shell.py` 46/46 (25 December). The RISC-V
   boot self-test takes 5 to 6 minutes.
 - Take the user's reported results as given; don't ask for numbers again.
 - The OS must work without a probe attached: no design may depend on SWD.
