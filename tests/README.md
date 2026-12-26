@@ -31,6 +31,9 @@ A single source tree must produce both root ISAs, guest execution on the other c
 
 ## How to use it
 
+The list of all the tests and test apps, what each does and how to run it (native,
+guest, host): `docs/test_apps.md`.
+
 From the project root run `make -C tests/rp2350-unix-mixt/host test`, then
 `./shell.sh --root arm --test` / `--root riscv --test`. Individual app
 folders build with their Makefiles; see each subfolder README. Use the host gate first after edits, then run `./shell.sh --root arm|riscv --test`; when adding tests, follow the existing fixture names/markers so scripts and documentation remain accurate.

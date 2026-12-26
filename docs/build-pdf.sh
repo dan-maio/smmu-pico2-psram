@@ -22,7 +22,7 @@ pandoc_doc ()
 
 # docs/*.md
 cd "$DOCS" || exit 1
-for doc in ABSTRACT ABSTRACT_explained TLB-SMMU-MIXT new_app cpp_apps_design elf_combinations psram_flash_apps_design libraries dynamic_design big_code_and_data; do
+for doc in ABSTRACT ABSTRACT_explained TLB-SMMU-MIXT new_app cpp_apps_design elf_combinations psram_flash_apps_design libraries dynamic_design big_code_and_data test_apps; do
   pandoc_doc "$doc.md" "$doc.pdf"
 done
 

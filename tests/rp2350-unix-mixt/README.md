@@ -30,6 +30,9 @@ A single source tree must produce both root ISAs, guest execution on the other c
 
 ## How to use it
 
+The list of all the tests and test apps, what each does and how to run it (native,
+guest, host): `docs/test_apps.md`.
+
 Normally run the combined gate from the project root:
 `./shell.sh --root arm --test` or `--root riscv --test` (use `--app` for
 fixtures). To attach manually, use `./shell.sh --attach` or

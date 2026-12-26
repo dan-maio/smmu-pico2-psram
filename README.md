@@ -39,7 +39,8 @@ in flash is refused with the reason; there is no RAM fallback), and
 each taking what it needs (globals, heap, stacks, process descriptor) from an **SRAM pool**
 (up to 324 KB on ARM, 280 KB on RISC-V: one SRAM arena it shares with the
 TLB frames, `docs/dynamic_design.md`) instead of a fixed slot; an app may
-declare its needs with `UNIX_APP_NEEDS` (`docs/new_app.md`). Also new on this branch: **libraries** (`.lib`
+declare its needs with `UNIX_APP_NEEDS` (`docs/new_app.md`). Every test suite and test app,
+what it does and how to run it, natively or as a guest: `docs/test_apps.md`. Also new on this branch: **libraries** (`.lib`
 files found by symbol at `exec`, `docs/libraries.md`), the **µOS++ API**
 for native ARM apps (`docs/new_app.md`), and the build settings in
 **`os_config.json`** (Section 6.6). **Steps 3 to 5 are implemented**: a
