@@ -10,7 +10,7 @@ lang: en
 | Suite | Runs on | What it checks | How to run | Expected (PiZero, `--all`) |
 |---|---|---|---|---|
 | Host gate | Linux PC | every app and library built for Linux (`host/unix_host.h` maps the OS calls to POSIX), the loader's relocation and stream tests, `huge`, `bigcpp` | `make -C tests/rp2350-unix-mixt/host test` | 44 passed / 0 failed |
-| Boot self-test | the board, at each boot | MMU, swap, SD card, frames; then the apps of sections 4 and 5, native and as guests (groups below) | `./shell.sh --root arm\|riscv --all` (or `--test`); the counters can be read over SWD | ARM 451, RISC-V 444, 0 failed |
+| Boot self-test | the board, at each boot | MMU, swap, SD card, frames; then the apps of sections 4 and 5, native and as guests (groups below) | `./shell.sh --root arm\|riscv --all` (or `--test`); the counters can be read over SWD | ARM 454, RISC-V 447, 0 failed |
 | `mux.py --test` | PC, serial line | one terminal per app, shared memory, keyboard input to an app, `kill` | `./shell.sh --root arm --test` (runs it after the boot) | 19 / 19 |
 | `test-shell.py` | PC, serial line | the shell commands (`ls`, `write`, `cat`, `rm`, `exec`, `wait`, `spawn`, `shm`, `kill`, `ps`, `free`, `vtest`), FAT32, the library apps, line editing; `--mat` adds the two 1000 × 1000 solvers | `./shell.sh --root arm --test`, or `./test-shell.py [--mat]` | 46 / 46 |
 
@@ -26,7 +26,7 @@ whose apps are not on the card is skipped (`skip` counts it):
 | libraries: shared, chains, cycles, callbacks, newlib, exceptions across libraries | `libs` apps |
 | both ISAs; dual core; shared memory, also across ISAs; 3- and 4-app mixes; Core 1 switched 8+ times; `max_procs` apps at once | `oper`, `smp`, `prod`, `cons`, `vmem`, `case` |
 | big code and data | `bigcpp` (native and guest, cold and cached) |
-| faults and `kill -9`; stack overflow (both threads) | `guard` |
+| faults and `kill -9`; stack overflow (both threads); a fault with the files' locks held (`oswrite`, `osfile`) | `guard`, `files` |
 | descriptors, redirection, pipes, between native and guest | `files` |
 | user mode | `guard`, `files` |
 | `maps`, two threads beside a guest, swap race, no memory written after it was freed | `guard`, the OS |

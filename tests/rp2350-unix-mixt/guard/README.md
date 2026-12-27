@@ -31,6 +31,7 @@ do. `ADDR` is a hexadecimal address that is not the app's; each one must end the
 | `peek ADDR`, `poke ADDR` | reads it, writes to it |
 | `osread`, `osvread`, `osadd ADDR` | has the OS write to it |
 | `oswrite ADDR` | has the OS read it |
+| `osfile ADDR` | the same, 1 KB, straight to the card; privileged (`exec guard-arm.elf osfile 30000000`), it must end with -11 and the files work after it |
 | `svc ADDR` (ARM), `ecall ADDR` (RISC-V) | its own way into the OS |
 | `priv ADDR` | tries to get privilege, then writes to it |
 | `sp ADDR` | calls the OS with its stack pointer there |

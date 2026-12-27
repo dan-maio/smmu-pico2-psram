@@ -24,6 +24,13 @@ void tlb_port_unlock (uint32_t saved);
 /* The SD card's lock (backend_sd*.cpp), taken after tlb_port_lock (). */
 uint32_t tlb_port_sd_lock (void);
 void     tlb_port_sd_unlock (uint32_t saved);
+/* An app that faulted while this core held the card's lock (a file transfer
+ * from its buffer): tlb_port_sd_held () says so, tlb_port_sd_recover () gives
+ * the lock back, with interrupts on again where the trap returns, and the
+ * next transfer initialises the card again first (tlb_sd_reset_req). */
+bool     tlb_port_sd_held (void);
+void     tlb_port_sd_recover (void);
+extern volatile uint32_t tlb_sd_reset_req;
 
 /* Current CPU core index (0 .. TLB_MAX_CPUS - 1). */
 unsigned tlb_port_cpu_id (void);

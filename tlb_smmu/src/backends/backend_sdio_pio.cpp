@@ -910,10 +910,23 @@ extern "C"
    * first (swap transfers run inside it), then this one; file code takes
    * only this one. The buffer must not be in the window: a fault in here
    * would wait for the card for ever. */
+  /* With the card's lock: after an app faulted in a transfer the card may be
+   * in the middle of a command; it starts again from its reset. */
+  static void
+  sd_reset_if_asked (void)
+  {
+    if (tlb_sd_reset_req == 0u)
+      return;
+    tlb_sd_reset_req = 0u;
+    tlb_sd_info_t i;
+    (void)tlb_sd_init (&i, 0u);
+  }
+
   int
   tlb_sd_read_sectors (uint32_t lba, uint32_t count, void* dst)
   {
     const uint32_t s = tlb_port_sd_lock ();
+    sd_reset_if_asked ();
     const int      r = sd_read_raw (lba, count, dst);
     tlb_port_sd_unlock (s);
     return r;
@@ -923,6 +936,7 @@ extern "C"
   tlb_sd_write_sectors (uint32_t lba, uint32_t count, const void* src)
   {
     const uint32_t s = tlb_port_sd_lock ();
+    sd_reset_if_asked ();
     const int      r = sd_write_raw (lba, count, src);
     tlb_port_sd_unlock (s);
     return r;

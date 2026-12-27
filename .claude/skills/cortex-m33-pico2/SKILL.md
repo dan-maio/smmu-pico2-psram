@@ -110,7 +110,7 @@ make -C tests/rp2350-unix-mixt/host test     # apps/libraries on Linux
   `./shell.sh --root arm --all` and `./shell.sh --root riscv --all`
   (and `--test`), and to paste the output. `shell.sh` picks the XV-Link when
   two probes are connected; `--dev` chooses another port.
-- Expected on the PiZero with `--all`: self-test ARM 451, RISC-V 444, 0 failed
+- Expected on the PiZero with `--all`: self-test ARM 454, RISC-V 447, 0 failed
   (26 December 2026); `mux.py` 19/19; `test-shell.py` 46/46 (25 December). The RISC-V
   boot self-test takes 5 to 6 minutes.
 - Take the user's reported results as given; don't ask for numbers again.

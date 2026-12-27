@@ -211,8 +211,8 @@ struct ofile
   };
 };
 
-/* A descriptor: the object, with bit 0 set for a pipe's writing end. */
-static mutex s_fd_mtx{ "fd" };
+/* A descriptor: the object, with bit 0 set for a pipe's writing end.
+ * s_fd_mtx: main.cpp. */
 
 struct fd_lock
 {

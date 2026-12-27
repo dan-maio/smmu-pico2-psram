@@ -392,7 +392,7 @@ transport (local hook vs mailbox RPC) and scheduling/thread availability.
 
 ## 8. What the self-test covers on each root
 
-- **ARM root: 451 pass / 0 fail** with `--all`. They include
+- **ARM root: 454 pass / 0 fail** with `--all`. They include
   `cppdemo-arm.elf` and `cppeh-arm.elf`
   (native), `oper-arm.elf` + `oper-riscv.elf` (one native, one guest),
   `uosapi-arm.elf`, the µOS++ API (4 checks: the app, its exit, the OS
@@ -402,7 +402,7 @@ transport (local hook vs mailbox RPC) and scheduling/thread availability.
   `shp` per slot for each ISA, one global fixed-VA `shc` entry per ISA,
   `rv_sup`'s flash part at the address
   it was linked for, and a C++ app that ends the hard way (an uncaught exception; out of memory in `new`, after `new (std::nothrow)` returned null), for each ISA: then another app in its slot and the app normally again (6 checks per ISA, plus 1 for the guest: its heap grew from Core 0 and all came back; plus 1 on the RISC-V root: no ended process keeps unwind tables). Memory placement (`dynamic_design.md` §10): 3 checks on the SRAM pool (small blocks at its top, a big block below them), 4 on the SRAM arena the pool shares with the TLB frames (§5.1), 2 frame checks (after the SHM test and at the end, both roots) and 2 on the PSRAM fallback (ARM root).
-- **RISC-V root: 444 pass / 0 fail** with `--all`, the
+- **RISC-V root: 447 pass / 0 fail** with `--all`, the
   skips being the PSRAM heap/fallback (3), which this root doesn't have,
   and the flash-cache hit on the first boot. `cppdemo-arm.elf`, `cppeh-arm.elf` and the 10 ARM
   library test apps run as guests on Core 1 with `arm_sup`'s runtime; the

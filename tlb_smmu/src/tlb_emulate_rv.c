@@ -229,6 +229,7 @@ rv_app_fault (uint32_t* x, uint32_t sp_val, uint64_t mcause, bool has_va, uint32
   x[10] = f.arg[0];
   x[11] = f.arg[1];
   x[12] = f.arg[2];
+  x[RV_CTX_MSTATUS] |= 1u << 7; /* MPIE: the app's end runs with interrupts on */
   if (rv_from_user (x))
     {
       /* To the OS: M-mode, on its OS stack just above this frame (the rest

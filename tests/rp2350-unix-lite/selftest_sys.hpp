@@ -86,6 +86,20 @@ guard_test (const char* app, bool guest)
     }
   check (blk_used (pool ()) == used0, "faults and kill -9: all the pool memory came back");
   check (app_run_rc (app, "mem") == 0, ST_MSG ("%s mem: runs again after them", app));
+  /* A bad buffer in a file transfer (a privileged native app): the fault
+   * comes in the OS, which holds the file system's lock (oswrite, 4 bytes
+   * copied) or the card's too (osfile, sectors straight to the card). They
+   * come back: the files work after it. */
+  if (guest || !need (3, "a fault with the files' locks", { ST_NATIVE ("files") }))
+    return;
+  for (const char* how : { "oswrite 30000000", "osfile 30000000" })
+    {
+      const int rc = app_run_rc (app, how);
+      check (rc == -kSigFault, ST_MSG ("%s %s: a fault in a file transfer ends it (exit %d)", app, how, rc));
+    }
+  const int rc = app_run_rc (ST_NATIVE ("files"));
+  check (rc == 0, ST_MSG ("files work after it (%d failed)", rc));
+  (void)run_shell_cmd ("rm GUARD.TMP");
 }
 
 /* Runs a command line, waits for all of it; the exit code of the process

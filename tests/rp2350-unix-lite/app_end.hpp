@@ -14,7 +14,10 @@
  *     thread is killed, the first one, its parent, is left to the reaper.
  * The process slot is freed as usual, by proc_reap_slot (). A fault with the
  * kernel locked, or in OS code that holds a mutex, still stops the system:
- * what it protects may be half changed.
+ * what it protects may be half changed. Except the files' locks: s_fs_mtx,
+ * s_fd_mtx and the card's (a bad buffer of a privileged app in a file
+ * transfer). Its end gives them back: the file system is mounted again (its
+ * cached FAT sector dropped), the card initialised again at its next use.
  */
 
 constexpr int      kSigFault     = 11; /* SIGSEGV: exit code -11 */
@@ -54,6 +57,13 @@ proc_of_thread (const thread* t, unsigned* idx)
 
 static void app_end_push (proc_slot_t* p);
 
+/* The mutexes t holds that cannot be given back: all but the files'. */
+static unsigned
+held_fixed (thread* t)
+{
+  return t->acquired_mutexes () - (s_fs_mtx.owner () == t) - (s_fd_mtx.owner () == t);
+}
+
 /* Where the threads of an ending process go. Little stack is needed here:
  * the reaper reports. */
 [[noreturn]] static void
@@ -61,6 +71,13 @@ app_end_main (proc_slot_t* p, uint32_t idx)
 {
   while (s_app_guard_mtx.owner () == &this_thread::thread ())
     s_app_guard_mtx.unlock (); /* it was in a static's constructor */
+  if (s_fd_mtx.owner () == &this_thread::thread ())
+    s_fd_mtx.unlock ();
+  if (s_fs_mtx.owner () == &this_thread::thread ())
+    {
+      (void)fat32_mount (&g_fs); /* what it was changing may be half done */
+      s_fs_mtx.unlock ();
+    }
   if (idx == 0u)
     {
       p->exit_code = -static_cast<int> (p->sig);
@@ -125,12 +142,10 @@ app_end_mark (proc_slot_t* p, int sig, const char* what, uint32_t pc, bool has_v
 extern "C" bool
 tlb_port_app_fault (tlb_app_fault_t* f)
 {
-  if (!f->irq_on)
-    return false;
   thread*      t   = os::rtos::scheduler::current_thread_[port_cpu_id ()];
   unsigned     idx = 0u;
   proc_slot_t* p   = t ? proc_of_thread (t, &idx) : nullptr;
-  if (p == nullptr || (p->ending & (1u << idx)) != 0u)
+  if (p == nullptr || (p->ending & (1u << idx)) != 0u || (!f->irq_on && !tlb_port_sd_held ()))
     return false;
 #if USER_MODE
   /* In user mode it holds nothing of the OS's, wherever its pc is. */
@@ -146,9 +161,10 @@ tlb_port_app_fault (tlb_app_fault_t* f)
       s_guard_hits++;
     }
 #endif
-  if (!in_user && !app_code_at (f->pc) && (os_code_at (f->pc) || f->overflow)
-      && t->acquired_mutexes () != 0u)
+  if (!in_user && !app_code_at (f->pc) && (os_code_at (f->pc) || f->overflow) && held_fixed (t) != 0u)
     return false;
+  if (!f->irq_on)
+    tlb_port_sd_recover (); /* in a file transfer, from its bad buffer */
   uint32_t lo = static_cast<uint32_t> (reinterpret_cast<uintptr_t> (t->stack ().bottom ()));
   uint32_t hi = stack_top_of (t);
   if (in_user || its_own)
@@ -209,7 +225,7 @@ os_rtos_thread_switch_out_hook (thread* t, void* frame, bool magic_ok)
   if (!in_user && !app_code_at (pc))
     {
       const bool held = t->acquired_mutexes () != 0u;
-      if (over && held)
+      if (over && held_fixed (t) != 0u)
         return false; /* damaged, and in the middle of something */
       if (!over && (held || ++p->end_tries < kEndPatience))
         return true;

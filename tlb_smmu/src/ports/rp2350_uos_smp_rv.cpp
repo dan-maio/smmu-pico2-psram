@@ -484,6 +484,9 @@ extern "C"
       __asm__ volatile ("csrsi mstatus, 8" ::: "memory");
   }
 
+  static volatile uint32_t s_sd_owner; /* 1 + the core that holds the card's lock; 0: none */
+  volatile uint32_t        tlb_sd_reset_req;
+
   uint32_t
   tlb_port_sd_lock (void)
   {
@@ -493,12 +496,30 @@ extern "C"
       {
       }
     __asm__ volatile ("fence iorw, iorw" ::: "memory");
+    s_sd_owner = tlb_port_cpu_id () + 1u;
     return mstatus;
+  }
+
+  bool
+  tlb_port_sd_held (void)
+  {
+    return s_sd_owner == tlb_port_cpu_id () + 1u;
+  }
+
+  /* In a trap: its return turns the interrupts on (tlb_emulate_rv.c). */
+  void
+  tlb_port_sd_recover (void)
+  {
+    s_sd_owner       = 0u;
+    tlb_sd_reset_req = 1u;
+    __asm__ volatile ("fence iorw, iorw" ::: "memory");
+    reg (kSioSpinlock30) = 1u;
   }
 
   void
   tlb_port_sd_unlock (uint32_t saved)
   {
+    s_sd_owner = 0u;
     __asm__ volatile ("fence iorw, iorw" ::: "memory");
     reg (kSioSpinlock30) = 1u;
     if (saved & 8u)

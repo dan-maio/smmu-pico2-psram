@@ -25,6 +25,7 @@
  *   peek ADDR   reads it          poke ADDR   writes to it
  *   osread ADDR, osvread ADDR, osadd ADDR     has the OS write to it
  *   oswrite ADDR                              has the OS read it
+ *   osfile ADDR   the same, 1 KB: straight to the card (also without user mode)
  *   svc ADDR    an svc instruction of its own (ARM)
  *   ecall ADDR  asks for the OS's own thread switch, reads mstatus (RISC-V)
  *   priv ADDR   tries to get privilege, then writes to it
@@ -189,6 +190,8 @@ trespass (const char* how, volatile uint32_t* at)
     n = sys_atomic_add (at, 1u);
   else if (strcmp (how, "oswrite") == 0)
     return sys_write_file ("GUARD.TMP", (const void*)at, 4u);
+  else if (strcmp (how, "osfile") == 0)
+    return sys_write_file ("GUARD.TMP", (const void*)at, 1024u);
 #if defined(__arm__)
   else if (strcmp (how, "svc") == 0)
     __asm__ volatile ("svc #0x55" ::: "r12", "memory");
