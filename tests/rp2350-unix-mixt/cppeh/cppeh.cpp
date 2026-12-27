@@ -1,8 +1,9 @@
 /*
  * cppeh.cpp - an .ELF app with C++ exceptions and RTTI
  * (docs/cpp_apps_design.md, step 2). The unwinder, the personality
- * routine and the __cxa_* functions are in the OS; the app carries only
- * its unwind tables (.ARM.exidx, .ARM.extab), which the loader registers.
+ * routine and the __cxa_* functions are in the OS or the guest supervisor;
+ * the app carries only its unwind tables (ARM: .ARM.exidx, .ARM.extab,
+ * which the loader registers; RISC-V: .eh_frame, registered by crtbegin).
  *
  *   - throw / catch of an int and of a class (by reference);
  *   - destructors of local objects run while unwinding;

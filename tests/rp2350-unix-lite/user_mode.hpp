@@ -308,6 +308,19 @@ user_mpu_load (const user_t*)
 
 static bool user_mem_ok (const user_t* u, uint32_t a, uint32_t last, bool write);
 
+/* The stack guard of a thread in U-mode (no stack limit register): the 64
+ * bytes from the first 32-byte boundary of its stack, which no PMP entry
+ * covers, so that an overflow faults there and runs into nothing below (a
+ * second thread's stack is in the heap, above others). A frame of more than
+ * about 64 bytes may still jump over them. */
+constexpr uint32_t kGuardBytes = 64u;
+
+static uint32_t
+user_guard (const user_t* u)
+{
+  return (u->slo + 31u) & ~31u;
+}
+
 /* In a trap from U-mode, an access outside the window (tlb_emulate_rv.c). */
 extern "C" int
 tlb_port_user_access (uint32_t va, uint32_t size, bool write)
@@ -325,6 +338,9 @@ tlb_port_user_access (uint32_t va, uint32_t size, bool write)
 #endif
   if (u == nullptr || va + size < va || !user_mem_ok (u, va, va + size - 1u, write))
     return 0;
+  const uint32_t g = user_guard (u);
+  if (va + size > g && va < g + kGuardBytes)
+    return 0;
   for (uint32_t i = 0u; i < kUserRegions; ++i)
     if (va >= u->lo[i] && va < u->hi[i])
       {
@@ -332,7 +348,7 @@ tlb_port_user_access (uint32_t va, uint32_t size, bool write)
         for (;;)
           {
             const uint32_t b = va & ~(2u * len - 1u);
-            if (b < u->lo[i] || b + 2u * len > u->hi[i])
+            if (b < u->lo[i] || b + 2u * len > u->hi[i] || (b < g + kGuardBytes && b + 2u * len > g))
               break;
             len *= 2u;
           }
@@ -350,12 +366,12 @@ tlb_port_user_access (uint32_t va, uint32_t size, bool write)
 }
 
 /* A stack guard for every thread of a native app in M-mode (one in U-mode
- * has PMP entries of its own): entry 2, the first piece's, refuses even
- * M-mode (PMPCFGM0) the 64 bytes at the bottom of the running thread's
- * stack, so an overflow faults at once. Below them is where its trap frames
- * go (trap.S), not on the stack that overflowed; below that, µOS++'s magic
- * word. A frame of more than about 200 bytes may still jump over them. */
-constexpr uint32_t kGuardBytes = 64u;
+ * has PMP entries of its own, user_guard): entry 2, the first piece's,
+ * refuses even M-mode (PMPCFGM0) the 64 bytes at the bottom of the running
+ * thread's stack, so an overflow faults at once. Below them is where its
+ * trap frames go (trap.S), not on the stack that overflowed; below that,
+ * µOS++'s magic word. A frame of more than about 200 bytes may still jump
+ * over them. */
 static uint32_t    s_guard[2];   /* what entry 2 refuses on each hart; 0: none */
 static uint32_t    s_guard_hits; /* faults there (the self-test) */
 

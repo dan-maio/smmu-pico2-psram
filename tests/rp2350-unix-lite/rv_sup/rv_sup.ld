@@ -24,10 +24,16 @@ SECTIONS {
     /* First: the linker gives an input section to the first rule that
      * matches it, so libsupc++'s and libgcc's code goes here. */
     .xip : ALIGN(4) {
+        /* rv_sup's own code in flash, alone in a power of two from the
+         * start (NAPOT): PMP entry 5 keeps a task in user mode out of it,
+         * so its calls fault (the gate); it may run the rest (rv_sup.c). */
+        __rv_xsup = .;
+        *(.xip_text)
+        . = ORIGIN(RV_XIP) + (1 << LOG2CEIL(. - ORIGIN(RV_XIP)));
+        __rv_xsup_end = .;
         *libsupc++.a:*(.text .text.* .rodata .rodata.* .srodata .srodata.*)
         *libgcc.a:*(.text .text.* .rodata .rodata.* .srodata .srodata.*)
         *unwind-dw2-fde.o(.text .text.* .rodata .rodata.* .srodata .srodata.*)
-        *(.xip_text)
         . = ALIGN(4);
         /* The frame tables (registered at start, rv_rt.c), then the
          * C++ exception tables. */
@@ -62,6 +68,11 @@ SECTIONS {
 
     .bss (NOLOAD) : ALIGN(4) {
         __rv_bss_start = .;
+        /* The unwinder's data, which a task in user mode may read
+         * (rv_rt_data). */
+        __rv_urt_data = .;
+        *libgcc.a:unwind-dw2.o(.bss .bss.* .sbss .sbss.*)
+        __rv_urt_data_end = .;
         *(.bss .bss.*)
         *(.sbss .sbss.*)
         *(COMMON)

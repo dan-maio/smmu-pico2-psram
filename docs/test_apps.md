@@ -10,7 +10,7 @@ lang: en
 | Suite | Runs on | What it checks | How to run | Expected (PiZero, `--all`) |
 |---|---|---|---|---|
 | Host gate | Linux PC | every app and library built for Linux (`host/unix_host.h` maps the OS calls to POSIX), the loader's relocation and stream tests, `huge`, `bigcpp` | `make -C tests/rp2350-unix-mixt/host test` | 44 passed / 0 failed |
-| Boot self-test | the board, at each boot | MMU, swap, SD card, frames; then the apps of sections 4 and 5, native and as guests (groups below) | `./shell.sh --root arm\|riscv --all` (or `--test`); the counters can be read over SWD | ARM 454, RISC-V 454, 0 failed |
+| Boot self-test | the board, at each boot | MMU, swap, SD card, frames; then the apps of sections 4 and 5, native and as guests (groups below) | `./shell.sh --root arm\|riscv --all` (or `--test`); the counters can be read over SWD | ARM 456, RISC-V 457, 0 failed |
 | `mux.py --test` | PC, serial line | one terminal per app, shared memory, keyboard input to an app, `kill` | `./shell.sh --root arm --test` (runs it after the boot) | 19 / 19 |
 | `test-shell.py` | PC, serial line | the shell commands (`ls`, `write`, `cat`, `rm`, `exec`, `wait`, `spawn`, `shm`, `kill`, `ps`, `free`, `vtest`), FAT32, the library apps, line editing; `--mat` adds the two 1000 × 1000 solvers | `./shell.sh --root arm --test`, or `./test-shell.py [--mat]` | 46 / 46 |
 
@@ -41,7 +41,7 @@ whose apps are not on the card is skipped (`skip` counts it):
 | RISC-V (`./shell.sh --root riscv`) | guest: Core 1, under `arm_sup` | native |
 
 It is always the same shell command: `exec`, and the OS picks the way. A guest has one
-thread (a second `sys_thread_create` returns -1); its stack is checked (overflow: -99); user mode for a C guest without libraries (TLB-SMMU-MIXT.md 6.4).
+thread (a second `sys_thread_create` returns -1); its stack is checked (overflow: -99); user mode for a guest without libraries, C and C++ (`cppdemo-arm`, `cppeh-arm` on the RISC-V root, `cppeh-riscv` on the ARM root; TLB-SMMU-MIXT.md 6.4).
 
 **Shell commands** (in `./shell.sh`, or `./shell.sh --mux` for one window per app):
 
@@ -97,7 +97,7 @@ Each exists as `-arm` and `-riscv` unless said otherwise.
 | `tpc` | both | two threads, a mailbox in VMEM, `sys_atomic_add` | `exec tpc-arm.elf` on its own root (a guest runs the main thread only) | 0 |
 | `tsnd`, `trcv` | both | sender and receiver through two mailboxes in the shared memory `tpcs` | `spawn tsnd-arm.elf trcv-riscv.elf` (any pair), then `shm rm tpcs` | PING/PONG done |
 | `cppdemo` | ARM | global constructors and destructors, `new`/`delete`, virtual functions | `exec cppdemo-arm.elf` | PASS lines |
-| `cppeh` | ARM | `throw`/`catch`, destructors while unwinding, RTTI, `.ARM.exidx` | `exec cppeh-arm.elf`; user mode: `exec -u cppeh-arm.elf` | 0 |
+| `cppeh` | ARM, RISC-V | `throw`/`catch`, destructors while unwinding, RTTI, `.ARM.exidx` / `.eh_frame` | `exec cppeh-arm.elf`, `exec cppeh-riscv.elf`; a guest in user mode: `exec -u cppeh-arm.elf` (RISC-V root), `exec -u cppeh-riscv.elf` (ARM root) | 0 |
 | `uosapi` | both | the µOS++ API from an app: clocks, mutexes, semaphores, event flags, queues, threads | `exec uosapi-arm.elf` / `uosapi-riscv.elf`, native only (each on its root); user mode: `exec -u` (no timer) | 0 |
 | `fmap` | both | maps the flash data file `FMAP.DAT`: XIP, read-only and copy-on-write views | after `flash put FMAP.DAT` (the self-test does it): `exec fmap-arm.elf` | 0 |
 | `big` | both | 1000 generated functions and a 16 KB table | `exec big-riscv.elf` | 0 |

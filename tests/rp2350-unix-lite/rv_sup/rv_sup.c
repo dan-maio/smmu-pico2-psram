@@ -39,6 +39,9 @@ static uint8_t   g_task_live[RV_MAX_TASKS];
 uint32_t         g_cur_slot = 0u; /* the running task (rv_rt.c) */
 
 void rv_rt_init (void);
+int  rv_rt_gate (uint32_t pc); /* rv_rt.c: user mode */
+int  rv_rt_data (uint32_t va);
+void rv_task_exit (uint32_t slot, int32_t rc); /* rv_rt.c: atexit, destructors, then rv_task_finish */
 void rv_rt_task_drop (uint32_t slot);
 
 /* Synchronous RPC call from Core 1 (Hazard3) to Core 0 (ARM proxy thread). */
@@ -177,13 +180,15 @@ rv_psram_amo (uint32_t va, uint32_t f5, uint32_t v)
   return old;
 }
 
-/* User mode (exec -u). PMP entries 5, 6: the app store (its code, 4 + 8 MB
- * at 0x10400000, rv_user_init); 7: nothing else, ahead of the hardwired
- * 8..10 (ROM, peripherals); 2..4: a small TLB of the pieces of its block and
- * stack, loaded at its faults (an entry is a power of two, a block is not).
- * A call into the supervisor faults and runs in M-mode (the gate), back
- * through rv_user_drop (rv_entry.S). */
-_Static_assert (APP_STORE_BASE == 0x10400000u && APP_STORE_MB == 12u, "rv_user_init's PMP entries 5, 6");
+/* User mode (exec -u). PMP entry 6: the flash, read and run (rv_user_init):
+ * the app store (its code) and the C++ runtime in rv_sup's flash part,
+ * which it runs itself; ahead of it entry 5 refuses rv_sup's own code
+ * there (rv_sup.ld); 7: nothing else, ahead of the hardwired 8..10 (ROM,
+ * peripherals); 2..4: a small TLB of the pieces of its block and stack,
+ * loaded at its faults (an entry is a power of two, a block is not). A call
+ * into the supervisor's SRAM faults and runs in M-mode (the gate), back
+ * through rv_user_drop (rv_entry.S); the runtime's data in SRAM it may
+ * read is read for it (rv_rt_data). */
 extern const unix_api_t g_rv_api;
 extern void     rv_user_ret (void);
 extern void     rv_user_drop (void);
@@ -193,11 +198,14 @@ static uint32_t g_upmp;              /* the next of entries 2..4 */
 __attribute__ ((section (".xip_text"), noinline)) static void
 rv_user_init (void)
 {
+  extern const char __rv_xsup[], __rv_xsup_end[]; /* rv_sup.ld */
+  const uint32_t    own = ((uint32_t)(uintptr_t)__rv_xsup >> 2) | ((uint32_t)(__rv_xsup_end - __rv_xsup) / 8u - 1u);
   __asm__ volatile ("csrw pmpaddr5, %0\n\tcsrw pmpaddr6, %1\n\tcsrw pmpaddr7, %2\n\tcsrs pmpcfg1, %3"
-                    ::"r"(0x0417FFFFu), "r"(0x042FFFFFu), "r"(0x1FFFFFFFu), "r"(0x181D1D00u));
+                    ::"r"(own), "r"(0x041FFFFFu), "r"(0x1FFFFFFFu), "r"(0x181D1800u));
 }
 
-/* A fault of a task in user mode at va (a fetch: its pc): 1 if handled. */
+/* A fault of a task in user mode at va (a fetch: its pc): 1 if handled, 2
+ * if va is the C++ runtime's data, which it may read. */
 __attribute__ ((section (".xip_text"), noinline)) static int
 rv_user_trap (uint32_t* regs, uint32_t va)
 {
@@ -211,6 +219,8 @@ rv_user_trap (uint32_t* regs, uint32_t va)
       unsigned        i   = 0u;
       while (i < sizeof (g_rv_api) / 4u && api[i] != va)
         i++;
+      if (i == sizeof (g_rv_api) / 4u && rv_rt_gate (va))
+        i = 0u; /* a function of the export table: the same */
       if (i < sizeof (g_rv_api) / 4u || va == (uint32_t)(uintptr_t)rv_user_ret)
         {
           __asm__ volatile ("csrs mstatus, %0" ::"r"(3u << 11)); /* mret to M-mode */
@@ -219,15 +229,17 @@ rv_user_trap (uint32_t* regs, uint32_t va)
               g_ura[g_cur_slot] = regs[1];
               regs[1]           = (uint32_t)(uintptr_t)rv_user_drop;
             }
-          else /* its return from app_entry */
+          else /* its return from app_entry: its atexit functions and destructors in M-mode */
             {
               regs[11] = regs[10];
               regs[10] = g_cur_slot;
-              regs[32] = (uint32_t)(uintptr_t)rv_task_finish;
+              regs[32] = (uint32_t)(uintptr_t)rv_task_exit;
             }
           return 1;
         }
     }
+  if (regs[33] == 5u && rv_rt_data (va))
+    return 2;
   const rv_task_slot_t* t = &RV_BRIDGE->tasks[g_cur_slot];
   if (va - ((t->stack_lo + 63u) & ~63u) < 64u)
     return 0; /* its guard */
@@ -286,15 +298,21 @@ rv_trap_handler (uint32_t* regs)
     }
 
   const int win = (d.va - 0x60000000u) < 0x10000000u;
-  if (!win && (mcause & 1u) && RV_BRIDGE->tasks[g_cur_slot].user[1] && rv_user_trap (regs, d.va))
-    return; /* a piece of its own memory (user mode) */
+  int       urt = 0; /* user mode: a load of the C++ runtime's data */
+  if (!win && (mcause & 1u) && RV_BRIDGE->tasks[g_cur_slot].user[1])
+    {
+      urt = rv_user_trap (regs, d.va);
+      if (urt == 1)
+        return; /* a piece of its own memory */
+      urt = urt == 2 && d.op == RV_OP_LOAD;
+    }
   uint32_t  v   = regs[d.rs2];
   int       rc  = -1;
   switch (d.op)
     {
     case RV_OP_LOAD:
     case RV_OP_STORE:
-      if (win || (d.va & (d.size - 1u)) != 0u) /* else a real bus fault */
+      if (win || urt || (d.va & (d.size - 1u)) != 0u) /* else a real bus fault */
         rc = rv_mem_op (d.va, d.size, d.op == RV_OP_STORE, &v);
       v = rv_load_ext (&d, v);
       break;

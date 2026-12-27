@@ -57,7 +57,7 @@ typedef struct
     void* arg;
   } atx[16];
   int         err;
-  uint32_t    eh[3];
+  uint32_t*   eh; /* C++ exception state, on the task's stack (rv_task_run) */
   uint32_t    nframes;
   const void* frames[RT_MAX_FRAMES];
 } rv_rt_task_t;
@@ -444,13 +444,26 @@ extern const char __eh_frame_start[];
 extern void (*const __rv_init_start[]) (void);
 extern void (*const __rv_init_end[]) (void);
 
-void
+static int
+rt_no_frame (void* ctx, void* arg)
+{
+  (void)ctx;
+  (void)arg;
+  return 5; /* _URC_END_OF_STACK */
+}
+extern int _Unwind_Backtrace (int (*) (void*, void*), void*);
+
+/* At start, in flash (as libgcc, which it calls). The unwinder fills its
+ * table of register sizes at its first use: here, so that a task in user
+ * mode, which may only read it (rv_user_trap), finds it filled. */
+__attribute__ ((section (".xip_text"), noinline)) void
 rv_rt_init (void)
 {
   static uint32_t ob[8]; /* libgcc's struct object (24 B) */
   __real___register_frame_info (__eh_frame_start, ob);
   for (void (*const* f) (void) = __rv_init_start; f < __rv_init_end; ++f)
     (*f) ();
+  (void)_Unwind_Backtrace (rt_no_frame, 0);
 }
 
 /* ---- the task: constructors, app_entry, destructors ---- */
@@ -469,9 +482,10 @@ run_array (uint32_t base, uint32_t count, int reverse)
 
 /* The task's end: its atexit functions, its destructors, then its
  * libraries' (in reverse constructor order); never returns. In flash, as
- * rv_task_run. */
-static void __attribute__ ((noreturn, section (".xip_text"), noinline))
-rv_task_end (uint32_t slot, int32_t rc)
+ * rv_task_run. In user mode its return from app_entry comes here, in
+ * M-mode (rv_user_trap). */
+void __attribute__ ((noreturn, section (".xip_text"), noinline))
+rv_task_exit (uint32_t slot, int32_t rc)
 {
   rv_task_slot_t* t = &RV_BRIDGE->tasks[slot];
   rv_rt_task_t*   r = &g_rt[slot];
@@ -495,12 +509,13 @@ rv_task_end (uint32_t slot, int32_t rc)
 __attribute__ ((section (".xip_text"), noinline)) void
 rv_task_run (uint32_t slot)
 {
-  rv_task_slot_t* t = &RV_BRIDGE->tasks[slot];
-  rv_rt_task_t*   r = &g_rt[slot];
+  rv_task_slot_t* t     = &RV_BRIDGE->tasks[slot];
+  rv_rt_task_t*   r     = &g_rt[slot];
+  uint32_t        eh[3] = { 0u, 0u, 0u }; /* its own, also in user mode */
   rv_rt_task_drop (slot); /* what an earlier task of the slot left */
-  r->natx  = 0u;
-  r->err   = 0;
-  r->eh[0] = r->eh[1] = r->eh[2] = 0u;
+  r->natx = 0u;
+  r->err  = 0;
+  r->eh   = eh;
   heap_init (r, t->heap_lo, t->heap_hi);
 
   /* Its libraries (docs/libraries.md): their __unix_sys, then their
@@ -520,14 +535,14 @@ rv_task_run (uint32_t slot)
       rv_user_enter ((uint32_t)(uintptr_t)entry, &api, t->arg);
     }
   int32_t rc = entry (&g_rv_api, t->arg);
-  rv_task_end (slot, rc);
+  rv_task_exit (slot, rc);
 }
 
 /* exit (code) of libc-riscv.lib (newlib's _exit): as a return from main. */
 void
 __unix_exit (int code)
 {
-  rv_task_end (g_cur_slot, code);
+  rv_task_exit (g_cur_slot, code);
 }
 
 /* ---- C++ exceptions (libsupc++), as main.cpp does for native apps:
@@ -540,15 +555,11 @@ __unix_exit (int code)
 #define CXA_HEADER 96u
 
 void*
-__cxa_get_globals_fast (void)
-{
-  return g_rt[g_cur_slot].eh;
-}
-void*
 __cxa_get_globals (void)
 {
   return g_rt[g_cur_slot].eh;
 }
+__asm__ (".globl __cxa_get_globals_fast\n\t.set __cxa_get_globals_fast, __cxa_get_globals");
 
 void*
 __cxa_allocate_exception (size_t thrown_size)
@@ -565,21 +576,49 @@ __cxa_free_exception (void* obj)
   free ((uint8_t*)obj - CXA_HEADER);
 }
 
-__attribute__ ((noreturn)) static void
+/* __gnu_cxx::__verbose_terminate_handler: eh_terminate.o refers to it
+ * (libsupc++'s own would pull in the demangler). Ours ends the task. */
+__attribute__ ((noreturn)) void rt_terminate (void) __asm__ ("_ZN9__gnu_cxx27__verbose_terminate_handlerEv");
+void
 rt_terminate (void)
 {
   rt_fatal ("uncaught C++ exception (std::terminate)");
 }
-/* libsupc++'s handler variable, __cxxabiv1::__terminate_handler (its
- * default, the verbose handler, would pull in the demangler). */
-void (*rt_terminate_handler) (void) __asm__ ("_ZN10__cxxabiv119__terminate_handlerE")
-    = rt_terminate;
+/* libsupc++'s handler variable, __cxxabiv1::__terminate_handler. */
+void (*rt_terminate_handler) (void) __asm__ ("_ZN10__cxxabiv119__terminate_handlerE") = rt_terminate;
 
-/* __gnu_cxx::__verbose_terminate_handler: eh_terminate.o refers to it. */
-__attribute__ ((noreturn)) void rt_verbose_terminate (void) __asm__ (
-    "_ZN9__gnu_cxx27__verbose_terminate_handlerEv");
-void
-rt_verbose_terminate (void)
+/* The unwinder's frame lookup goes through this (the link wraps it): in
+ * SRAM, so that a task in user mode, running the unwinder in flash, faults
+ * here and the lookup, which changes libgcc's lists, runs in M-mode. */
+extern const void* __real__Unwind_Find_FDE (void* pc, void* bases);
+const void*
+__wrap__Unwind_Find_FDE (void* pc, void* bases)
 {
-  rt_terminate ();
+  return __real__Unwind_Find_FDE (pc, bases);
+}
+
+/* User mode (rv_user_trap): may a fetch fault at pc run in M-mode (the
+ * gate)? A function of the export table in SRAM: those tasks import, and
+ * those libsupc++ and the unwinder (in flash, which they run themselves)
+ * call that use the supervisor's data. */
+extern const uint32_t rv_sup_export_tab[]; /* rv_exports.c: count, addresses */
+__attribute__ ((section (".xip_text"), noinline)) int
+rv_rt_gate (uint32_t pc)
+{
+  for (uint32_t i = 1u; i <= rv_sup_export_tab[0]; ++i)
+    if (pc == rv_sup_export_tab[i] && pc - 0x2007C000u < 0x2000u)
+      return 1;
+  return 0;
+}
+
+/* User mode: may a task read va, the C++ runtime's data (rv_user_trap)?
+ * The unwinder's (its table of register sizes, filled by rv_rt_init) and
+ * libsupc++'s handlers. */
+extern const char __rv_urt_data[], __rv_urt_data_end[]; /* rv_sup.ld */
+extern void (*rt_unexpected_handler) (void) __asm__ ("_ZN10__cxxabiv120__unexpected_handlerE");
+__attribute__ ((section (".xip_text"), noinline)) int
+rv_rt_data (uint32_t va)
+{
+  return va - (uint32_t)(uintptr_t)__rv_urt_data < (uint32_t)(__rv_urt_data_end - __rv_urt_data)
+         || va == (uint32_t)(uintptr_t)&rt_terminate_handler || va == (uint32_t)(uintptr_t)&rt_unexpected_handler;
 }

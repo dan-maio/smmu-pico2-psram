@@ -63,6 +63,9 @@
   X (_ZNSt9exceptionD0Ev) X (_ZNSt9exceptionD1Ev) X (_ZNSt9exceptionD2Ev)   \
   X (_ZTISt9bad_alloc) X (_ZTVSt9bad_alloc) X (_ZNKSt9bad_alloc4whatEv)     \
   X (_ZNSt9bad_allocD0Ev) X (_ZNSt9bad_allocD1Ev) X (_ZNSt9bad_allocD2Ev)   \
-  X (_ZTISt8bad_cast) X (_ZTISt10bad_typeid)
+  X (_ZTISt8bad_cast) X (_ZTISt10bad_typeid)                                \
+  /* called by libsupc++ and the unwinder (in user mode: the gate) */       \
+  X (__cxa_get_globals) X (__cxa_get_globals_fast) X (abort)                \
+  X (__gnu_Unwind_Find_exidx) X (_ZN9__gnu_cxx27__verbose_terminate_handlerEv)
 
 #endif /* RP2350_ARM_SUP_EXPORTS_H_ */

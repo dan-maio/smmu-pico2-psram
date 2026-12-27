@@ -69,8 +69,8 @@ headers, `main.cpp`) before copying them.
 3. Current baseline (verified 22 Dec 2026):
    - 20 built-in apps; 18 standalone examples; 22 library test apps;
      44 libraries (22 per ISA, 3 of them `bigcpp`'s); `--all` seeds
-     **65 `.elf` + 44 `.lib` = 109 files** (`SEED_NAPPS 109u`).
-   - `--all` image ends: ARM `0x10276e80`; RISC-V `0x1029a418` (rebuild and
+     **66 `.elf` + 44 `.lib` = 110 files** (`SEED_NAPPS 110u`).
+   - `--all` image ends: ARM `0x10277034`; RISC-V `0x102a17b8` (rebuild and
      read maps after changes). `rv_sup_xip` at `0x103F0000` size `0x8448`.
    - SRAM arena ARM 388 KB (97 frames) / RV 344 KB (86), floor 64 KB (16),
      max pool 324/280 KB; dynamic process admission up to

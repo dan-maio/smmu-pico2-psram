@@ -52,7 +52,7 @@ typedef struct
 } arm_rt_task_t;
 
 static arm_rt_task_t g_rt[RV_MAX_TASKS];
-static uint32_t      g_eh[RV_MAX_TASKS][3]; /* C++ exception state (step 2, below) */
+static uint32_t*     g_eh[RV_MAX_TASKS]; /* C++ exception state, on the task's stack (step 2, below) */
 
 /* A fatal error in the app (out of memory in new, pure virtual call): say
  * so and end the task, as if it returned -1. */
@@ -248,46 +248,20 @@ _ZnwjRKSt9nothrow_t (size_t n, const void* nt)
   (void)nt;
   return malloc (n);
 }
-void*
-_ZnajRKSt9nothrow_t (size_t n, const void* nt)
-{
-  (void)nt;
-  return malloc (n);
-}
 void
 _ZdlPv (void* p) /* operator delete */
 {
   free (p);
 }
-void
-_ZdaPv (void* p)
-{
-  free (p);
-}
-void
-_ZdlPvj (void* p, size_t n)
-{
-  (void)n;
-  free (p);
-}
-void
-_ZdaPvj (void* p, size_t n)
-{
-  (void)n;
-  free (p);
-}
-void
-_ZdlPvRKSt9nothrow_t (void* p, const void* nt)
-{
-  (void)nt;
-  free (p);
-}
-void
-_ZdaPvRKSt9nothrow_t (void* p, const void* nt)
-{
-  (void)nt;
-  free (p);
-}
+/* nothrow new[] and the other forms of delete: the same code (their size
+ * or nothrow argument is not used). One body each saves the 20 KB. */
+__asm__ (".globl _ZnajRKSt9nothrow_t, _ZdaPv, _ZdlPvj, _ZdaPvj, _ZdlPvRKSt9nothrow_t, _ZdaPvRKSt9nothrow_t\n\t"
+         ".thumb_set _ZnajRKSt9nothrow_t, _ZnwjRKSt9nothrow_t\n\t"
+         ".thumb_set _ZdaPv, _ZdlPv\n\t"
+         ".thumb_set _ZdlPvj, _ZdlPv\n\t"
+         ".thumb_set _ZdaPvj, _ZdlPv\n\t"
+         ".thumb_set _ZdlPvRKSt9nothrow_t, _ZdlPv\n\t"
+         ".thumb_set _ZdaPvRKSt9nothrow_t, _ZdlPv");
 
 void
 __cxa_pure_virtual (void)
@@ -366,9 +340,10 @@ run_array (uint32_t base, uint32_t count, int reverse)
 }
 
 /* The task's end: its atexit functions, its destructors, then its
- * libraries' (in reverse constructor order); never returns. */
-static void __attribute__ ((noreturn))
-arm_task_end (uint32_t slot, int32_t rc)
+ * libraries' (in reverse constructor order); never returns. In user mode
+ * its return from app_entry comes here, privileged (arm_fault_handler). */
+void __attribute__ ((noreturn))
+arm_task_exit (uint32_t slot, int32_t rc)
 {
   rv_task_slot_t* t = &GUEST_BRIDGE->tasks[slot];
   arm_rt_task_t*  r = &g_rt[slot];
@@ -391,10 +366,11 @@ arm_task_end (uint32_t slot, int32_t rc)
 void
 arm_task_run (uint32_t slot)
 {
-  rv_task_slot_t* t = &GUEST_BRIDGE->tasks[slot];
-  arm_rt_task_t*  r = &g_rt[slot];
-  r->natx           = 0u;
-  g_eh[slot][0] = g_eh[slot][1] = g_eh[slot][2] = 0u;
+  rv_task_slot_t* t     = &GUEST_BRIDGE->tasks[slot];
+  arm_rt_task_t*  r     = &g_rt[slot];
+  uint32_t        eh[3] = { 0u, 0u, 0u }; /* its own, also in user mode */
+  r->natx               = 0u;
+  g_eh[slot]            = eh;
   heap_init (r, t->heap_lo, t->heap_hi);
 
   /* Its libraries (docs/libraries.md): their __unix_sys, then their
@@ -416,14 +392,14 @@ arm_task_run (uint32_t slot)
       arm_user_enter ((uint32_t)(uintptr_t)entry, &api, t->arg);
     }
   int32_t rc = entry (&g_arm_api, t->arg);
-  arm_task_end (slot, rc);
+  arm_task_exit (slot, rc);
 }
 
 /* exit (code) of libc-arm.lib (newlib's _exit): as a return from main. */
 void
 __unix_exit (int code)
 {
-  arm_task_end (g_cur_slot, code);
+  arm_task_exit (g_cur_slot, code);
 }
 
 /* ---- C++ exceptions and RTTI (step 2). arm_sup links the full libsupc++
@@ -459,15 +435,11 @@ _Static_assert (sizeof (cxa_header_t) == 128u, "C++ exception header: the ABI la
 /* g_eh (above): caught list, uncaught count, propagating list. */
 
 void*
-__cxa_get_globals_fast (void)
-{
-  return g_eh[g_cur_slot];
-}
-void*
 __cxa_get_globals (void)
 {
   return g_eh[g_cur_slot];
 }
+__asm__ (".globl __cxa_get_globals_fast\n\t.thumb_set __cxa_get_globals_fast, __cxa_get_globals");
 
 void*
 __cxa_allocate_exception (size_t thrown_size)
@@ -484,26 +456,19 @@ __cxa_free_exception (void* obj)
   free ((uint8_t*)obj - sizeof (cxa_header_t));
 }
 
-__attribute__ ((noreturn)) static void
+/* __gnu_cxx::__verbose_terminate_handler: eh_terminate.o refers to it;
+ * libsupc++'s own prints with stdio and demangles (48 KB). Ours ends the
+ * task. */
+__attribute__ ((noreturn)) void rt_terminate (void) __asm__ ("_ZN9__gnu_cxx27__verbose_terminate_handlerEv");
+void
 rt_terminate (void)
 {
   rt_fatal ("uncaught C++ exception (std::terminate)");
 }
-/* libsupc++'s handler variable, __cxxabiv1::__terminate_handler (its
- * default, the verbose handler, would pull in the demangler). */
-void (*rt_terminate_handler) (void) __asm__ ("_ZN10__cxxabiv119__terminate_handlerE")
+/* libsupc++'s handler variable, __cxxabiv1::__terminate_handler. */
+__attribute__ ((section (".urt_data"))) void (*rt_terminate_handler) (void) __asm__ (
+    "_ZN10__cxxabiv119__terminate_handlerE")
     = rt_terminate;
-
-/* __gnu_cxx::__verbose_terminate_handler: eh_terminate.o refers to it;
- * libsupc++'s own prints with stdio and demangles (48 KB). Ours ends the
- * task like the handler above. */
-__attribute__ ((noreturn)) void rt_verbose_terminate (void) __asm__ (
-    "_ZN9__gnu_cxx27__verbose_terminate_handlerEv");
-void
-rt_verbose_terminate (void)
-{
-  rt_terminate ();
-}
 
 void
 abort (void)
@@ -544,4 +509,18 @@ __gnu_Unwind_Find_exidx (uint32_t pc, int* pcount)
     }
   *pcount = (int)(__exidx_end - __exidx_start);
   return (uint32_t)(uintptr_t)__exidx_start;
+}
+
+/* User mode: may a fetch fault at pc (Thumb bit set) run privileged (the
+ * gate, arm_fault_handler)? A function of the export table: those apps
+ * import, and those libsupc++ and the unwinder call that use the
+ * supervisor's data. The runtime block's never fault: apps run them. */
+extern const uint32_t arm_sup_export_tab[]; /* arm_exports.c: count, addresses */
+int
+arm_rt_gate (uint32_t pc)
+{
+  for (uint32_t i = 1u; i <= arm_sup_export_tab[0]; ++i)
+    if (pc == arm_sup_export_tab[i] && (pc & 1u))
+      return 1;
+  return 0;
 }

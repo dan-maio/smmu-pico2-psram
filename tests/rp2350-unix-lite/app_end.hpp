@@ -173,7 +173,11 @@ tlb_port_app_fault (tlb_app_fault_t* f)
       hi = s_user_cur[port_cpu_id () & 1u]->shi;
     }
   const char*  what = f->what;
-  if (f->overflow || f->sp < lo || f->sp > hi + 16u || (ROOT_RV && in_user && f->has_va && f->va - lo < 32u))
+#if ROOT_RV
+  if (in_user && f->has_va && f->va - lo < 32u + kGuardBytes)
+    what = "stack overflow"; /* its guard (user_guard) */
+#endif
+  if (f->overflow || f->sp < lo || f->sp > hi + 16u)
     what = "stack overflow";
   app_end_mark (p, kSigFault, what, f->pc, f->has_va, f->va);
   p->ending = static_cast<uint16_t> (p->ending | (1u << idx));

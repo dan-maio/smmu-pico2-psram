@@ -3,7 +3,8 @@
  *              running under Hazard3 RISC-V Root (Option 1C).
  *
  * Placed in reserved SRAM 0x2007A000 - 0x2007EFFF (20 KB: the supervisor,
- * the C++ runtime of the apps with libsupc++ and the unwinder), directly below
+ * the C++ runtime of the apps with libsupc++ and the unwinder; it is full:
+ * moving it made the RISC-V root's SD init fail), directly below
  * the 1 KB shared RISC-V<->ARM RPC mailbox at 0x2007F000 and 3 KB stack top
  * at 0x20080000.
  */
@@ -21,10 +22,18 @@ SECTIONS
     KEEP(*(.arm_vectors))
   } > ARMSUP
 
-  .text : ALIGN(4) {
-    KEEP(*(.arm_start))
-    *(.text .text.*)
-    *(.rodata .rodata.*)
+  /* The apps' C++ runtime (libsupc++, libgcc's unwinder, newlib's string
+   * functions), its data and the unwind tables, from __arm_urt_start (32-byte
+   * aligned: right after the vectors) to __arm_urt_end: MPU region 4 lets
+   * all run and read it, none write it (arm_sup.c). An app in user mode
+   * runs it in its own thread; what it calls that uses the supervisor's
+   * data is gated (arm_rt_gate). */
+  .urt : ALIGN(32) {
+    __arm_urt_start = .;
+    *libsupc++.a:*(.text .text.* .rodata .rodata.* .data .data.* .bss .bss.*)
+    *libgcc.a:*(.text .text.* .rodata .rodata.* .data .data.* .bss .bss.*)
+    *libc_nano.a:*(.text .text.* .rodata .rodata.*)
+    *(.urt_data)
     . = ALIGN(4);
   } > ARMSUP
 
@@ -38,6 +47,16 @@ SECTIONS
     __exidx_start = .;
     *(.ARM.exidx* .gnu.linkonce.armexidx.*)
     __exidx_end = .;
+    __arm_urt_end = .;
+    __arm_urt_limit = ALIGN(32) - 32; /* MPU region 4's last 32 bytes */
+  } > ARMSUP
+
+  /* Code: region 4 may reach into its first 31 bytes (read only anyway). */
+  .text : ALIGN(4) {
+    KEEP(*(.arm_start))
+    *(.text .text.*)
+    *(.rodata .rodata.*)
+    . = ALIGN(4);
   } > ARMSUP
 
   .data : ALIGN(4) {

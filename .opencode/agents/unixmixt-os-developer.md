@@ -202,7 +202,7 @@ historical design notes:
   counts from maps/generated headers, then update all affected docs/figures
   (see `unixmixt-docs-and-tests` skill). Current baseline `--all`: 20
   built-in apps, 65 `.elf` + 44 `.lib` = 109 seeded files; image ends ARM
-  `0x10276e80`, RISC-V `0x1029a418`; confirm after any rebuild and update maps/docs.
+  `0x10277034`, RISC-V `0x102a17b8`; confirm after any rebuild and update maps/docs.
 - **Python host tools:** `python3 -m py_compile` any edited `.py` files.
 - **Verification:** build both presets:
   `cmake --preset arm && cmake --build --preset arm -j4` and the same for

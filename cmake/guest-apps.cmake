@@ -280,7 +280,7 @@ else ()
              FLAGS ${RV_SUP_CFLAGS} -ffunction-sections -fdata-sections -Wl,--gc-sections
                    -T${LITE}/rv_sup/rv_sup.ld -Wl,--no-warn-rwx-segments
                    -Wl,--wrap=__register_frame_info -Wl,--wrap=__deregister_frame_info
-                   -Wl,--undefined=rv_sup_export_tab
+                   -Wl,--wrap=_Unwind_Find_FDE -Wl,--undefined=rv_sup_export_tab
              LIBS "${_rv_fde}" -lsupc++ -lc_nano -lgcc)
   set (SEED_HEADER "${CMAKE_CURRENT_BINARY_DIR}/gen/seed_apps.h")
 endif ()

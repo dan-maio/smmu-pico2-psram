@@ -8494,9 +8494,9 @@ proc_launch (unsigned slot, const char* filename, int nargs, char* const* args,
 
   if (is_guest_app)
     {
-      if (p->want_user && (p->nlibs || p->init_count || p->fini_count))
+      if (p->want_user && p->nlibs)
         {
-          shprintf ("exec: -u: a guest in user mode is a C app without libraries\n");
+          shprintf ("exec: -u: a guest in user mode is an app without libraries\n");
           tlb_space_destroy (&p->space);
           elf_release (p);
           p->active = false;

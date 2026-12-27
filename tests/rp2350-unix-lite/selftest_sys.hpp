@@ -504,10 +504,18 @@ user_test (void)
       rc = app_run_rc (ST_GUEST ("guard"), arg ("peek", 0x40070018u), "-u");
       check (rc == -99, ST_MSG ("user mode: a guest's read of a peripheral: ended (exit %d)", rc));
     }
-#if ROOT_RV
-  if (need (1, "user mode, a C++ guest", { "cppdemo-arm.elf" }))
-    check (app_run_rc ("cppdemo-arm.elf", nullptr, "-u") == -999, "user mode: a C++ guest is refused");
-#endif
+  /* A C++ guest in user mode: constructors, new, delete, exceptions, RTTI;
+   * the runtime runs in its thread, what uses the supervisor's data through
+   * the gate. One with libraries is refused. */
+  for (const char* cxx : { ROOT_RV ? "cppdemo-arm.elf" : nullptr, ROOT_RV ? "cppeh-arm.elf" : "cppeh-riscv.elf" })
+    if (cxx != nullptr && need (1, "user mode, a C++ guest", { cxx }))
+      {
+        rc = app_run_rc (cxx, nullptr, "-u");
+        check (rc == 0, ST_MSG ("user mode: the C++ guest %s works in it (exit %d)", cxx, rc));
+      }
+  if (need (1, "user mode, a guest with libraries", { ROOT_RV ? "eh-cppeh-ehx-arm.elf" : "eh-cppeh-ehx-riscv.elf" }))
+    check (app_run_rc (ROOT_RV ? "eh-cppeh-ehx-arm.elf" : "eh-cppeh-ehx-riscv.elf", nullptr, "-u") == -999,
+           "user mode: a guest with libraries is refused");
 #undef ST_F
 #undef ST_G
 }

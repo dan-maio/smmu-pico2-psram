@@ -113,11 +113,11 @@ editing the JSON triggers reconfigure. Missing/non-numeric values fail.
     heap `.heap` `0x20071638` +`0x8000` (32 KB) to `0x20079638`, boot stack
     `0x20079638` +`0x2000` to `0x2007B638`; `rv_sup` 8 KB at `0x2007C000`;
     mailbox `0x2007F000`; stack top `0x20080000`; 104-file `--all` image
-    `__flash_image_end = 0x10276e80`; `.rv_sup_xip` at `0x103F0000`.
+    `__flash_image_end = 0x10277034`; `.rv_sup_xip` at `0x103F0000`.
   - RISC-V root: RAM ends `0x2007A000`; `arm_sup` 20 KB at
     `0x2007A000`; 12 KB OS main-thread stack from the heap; µOS++ heap
     from `0x2006DF50` to limit `0x2007A000` (49,328 B);
-    `__flash_image_end = 0x1029a418`.
+    `__flash_image_end = 0x102a17b8`.
   - Seeded files `--all`: `SEED_NAPPS = 104` = 64 `.elf` (20 built-in +
     18 standalone examples + 22 library test apps) + 44 `.lib` (22 per
     ISA). Boot self-test `--all`: ARM 441 pass / 0 fail; RISC-V 435 pass / 0 fail. Always record

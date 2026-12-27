@@ -27,6 +27,9 @@ extern void arm_ctx_switch (uint32_t** old_sp, uint32_t* new_sp, uint32_t lim);
 extern void arm_user_ret (void);
 extern void arm_user_drop (void);
 extern char arm_user_go[];
+extern char __arm_urt_start[], __arm_urt_limit[]; /* arm_sup.ld */
+int         arm_rt_gate (uint32_t pc);           /* arm_rt.c */
+void        arm_task_exit (uint32_t slot, int32_t rc); /* arm_rt.c: atexit, destructors, arm_task_finish */
 extern const unix_api_t g_arm_api;
 uint32_t    g_ulr[RV_MAX_TASKS]; /* user mode: where a gated call returns to */
 extern void arm_task_trampoline (void);
@@ -150,6 +153,9 @@ arm_mpu_install (void)
   REG32 (MPU_RNR)   = 0u; /* user mode: the app store (its code), read only */
   REG32 (MPU_RBAR)  = APP_STORE_BASE | (3u << 1);
   REG32 (MPU_RLAR)  = (APP_STORE_BASE + APP_STORE_MB * 0x100000u - 32u) | 1u;
+  REG32 (MPU_RNR)   = 4u; /* the apps' C++ runtime (arm_sup.ld): run, read, never written */
+  REG32 (MPU_RBAR)  = (uint32_t)(uintptr_t)__arm_urt_start | (3u << 1);
+  REG32 (MPU_RLAR)  = (uint32_t)(uintptr_t)__arm_urt_limit | 1u;
   REG32 (SCB_SHCSR) |= (1u << 16); /* MEMFAULTENA */
   REG32 (MPU_CTRL)  = (1u << 2) | (1u << 0); /* PRIVDEFENA | ENABLE */
   __asm__ volatile ("dsb sy\n\tisb" ::: "memory");
@@ -606,14 +612,16 @@ arm_fault_handler (arm_exc_t* x)
         }
       while (i < sizeof (g_arm_api) / 4u && api[i] != pc)
         i++;
-      if (i < sizeof (g_arm_api) / 4u || pc == (uint32_t)(uintptr_t)arm_user_ret)
+      if (pc == (uint32_t)(uintptr_t)arm_user_ret)
         {
           REG32 (SCB_CFSR) = 1u;
-          if (i == sizeof (g_arm_api) / 4u)
-            {
-              end_task_at (frame, frame[0]);
-              return;
-            }
+          end_task_at (frame, frame[0]);
+          frame[6] = (uint32_t)(uintptr_t)arm_task_exit & ~1u; /* its atexit functions, destructors */
+          return;
+        }
+      if (i < sizeof (g_arm_api) / 4u || arm_rt_gate (pc))
+        {
+          REG32 (SCB_CFSR) = 1u;
           g_ulr[g_cur_slot] = frame[5];
           frame[5]          = (uint32_t)(uintptr_t)arm_user_drop;
           priv_on ();
@@ -1104,13 +1112,14 @@ arm_sup_main (void)
           const uint32_t* u = b->tasks[idx].user;
           if (u[1])
             {
-              REG32 (MPU_RNR)         = 1u;
-              REG32 (MPU_RBAR)        = u[0];
-              REG32 (MPU_RLAR)        = u[1];
-              REG32 (MPU_RBAR + 8u)   = u[2]; /* RBAR_A1, RLAR_A1: region 2 */
-              REG32 (MPU_RLAR + 8u)   = u[3];
-              REG32 (MPU_RBAR + 16u)  = u[4]; /* RBAR_A2, RLAR_A2: region 3 */
-              REG32 (MPU_RLAR + 16u)  = u[5];
+              /* RBAR_An, RLAR_An: region (RNR & ~3) + n, so RNR 0 for 1..3 */
+              REG32 (MPU_RNR)         = 0u;
+              REG32 (MPU_RBAR + 8u)   = u[0]; /* region 1: its block */
+              REG32 (MPU_RLAR + 8u)   = u[1];
+              REG32 (MPU_RBAR + 16u)  = u[2]; /* region 2: its stack */
+              REG32 (MPU_RLAR + 16u)  = u[3];
+              REG32 (MPU_RBAR + 24u)  = u[4]; /* region 3: its globals block */
+              REG32 (MPU_RLAR + 24u)  = u[5];
               __asm__ volatile ("dsb");
             }
           arm_ctx_switch (&g_sched_sp, g_task_sp[idx], (b->tasks[idx].stack_lo + 7u) & ~7u);
