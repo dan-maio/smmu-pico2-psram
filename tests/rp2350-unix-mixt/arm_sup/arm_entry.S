@@ -129,7 +129,9 @@ arm_systick_entry:
     mrsne r0, psp
     b    arm_tick_handler
 
-/* void arm_ctx_switch (uint32_t** old_sp, uint32_t* new_sp) */
+/* void arm_ctx_switch (uint32_t** old_sp, uint32_t* new_sp, uint32_t lim):
+ * lim 0: to the scheduler, on MSP; else to a task, on PSP with PSPLIM lim
+ * (its stack check: an overflow faults at once, the handler runs on MSP). */
 .align 2
 .globl arm_ctx_switch
 .thumb_func
@@ -137,7 +139,22 @@ arm_ctx_switch:
     push {r4-r11, lr}
     vstmdb sp!, {s16-s31}
     str  sp, [r0]
+    mrs  r3, control
+    cbz  r2, 1f
+    movs r0, #0
+    msr  psplim, r0
+    msr  psp, r1
+    msr  psplim, r2
+    orr  r3, r3, #2         /* SPSEL: PSP */
+    msr  control, r3
+    isb
+    b    2f
+1:
+    bic  r3, r3, #2         /* SPSEL: MSP */
+    msr  control, r3
+    isb
     mov  sp, r1
+2:
     vldmia sp!, {s16-s31}
     pop  {r4-r11, pc}
 

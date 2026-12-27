@@ -47,7 +47,7 @@ typedef struct
   {
     void (*fn) (void*);
     void* arg;
-  } atx[16];
+  } atx[8]; /* atexit: 8 per task (fits the 20 KB) */
 } arm_rt_task_t;
 
 static arm_rt_task_t g_rt[RV_MAX_TASKS];

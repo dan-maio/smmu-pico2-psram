@@ -15,7 +15,7 @@ and executes ARM Cortex-M33 guest apps. It includes: The ARM supervisor is the i
 - `arm_entry.S` — vector table/startup.
 - `arm_sup.c` — cooperative guest scheduler, loader/proxy loop and mailbox
   handling.
-- `arm_rt.c` — guest C++ runtime: heap, new/delete, atexit, guards and
+- `arm_rt.c` — guest C++ runtime: heap, new/delete, atexit (8 per task), guards and
   exceptions/unwinding helpers.
 - `arm_exports.c` — export table matching `arm_sup_exports.h`.
 - `arm_sup.ld` — 20 KB SRAM supervisor layout in the top reserve.

@@ -115,13 +115,14 @@ typedef struct rv_task_slot
   uint32_t          lib_code;
   uint32_t          lib_exidx_base;
   uint32_t          lib_exidx_count;
+  uint32_t          stack_lo;    /* the bottom of its stack (the stack check) */
 } rv_task_slot_t;
 /* rv_bridge.h (rv_sup, the ARM root) and guest_bridge.h (arm_sup) describe
  * the same mailbox: keep both in step. */
 #ifdef __cplusplus
-static_assert (sizeof (rv_task_slot_t) == 80u, "rv_task_slot_t layout");
+static_assert (sizeof (rv_task_slot_t) == 84u, "rv_task_slot_t layout");
 #else
-_Static_assert (sizeof (rv_task_slot_t) == 80u, "rv_task_slot_t layout");
+_Static_assert (sizeof (rv_task_slot_t) == 84u, "rv_task_slot_t layout");
 #endif
 
 /* The start of a slot's library window (PSRAM): what libraries need at

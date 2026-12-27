@@ -8507,6 +8507,7 @@ proc_launch (unsigned slot, const char* filename, int nargs, char* const* args,
       rt->arg       = p->arg;
       rt->stack_top = static_cast<uint32_t> (
           reinterpret_cast<uintptr_t> (p->stack_lo + p->stack_sz));
+      rt->stack_lo  = static_cast<uint32_t> (reinterpret_cast<uintptr_t> (p->stack_lo));
       /* C++ .ELF guests (arm_sup): heap, constructors, destructors. */
       rt->heap_lo     = static_cast<uint32_t> (reinterpret_cast<uintptr_t> (p->heap_lo));
       rt->heap_hi     = static_cast<uint32_t> (reinterpret_cast<uintptr_t> (p->heap_hi));
@@ -11895,7 +11896,11 @@ os_main (int argc, char* argv[])
   }
 
   g_sd_info = sd;
-  check (rc == TLB_OK, "tlb_uos_smp_init (256 MB VRAM + 1 GB SD swap cleaned)");
+  {
+    char m[80];
+    std::snprintf (m, sizeof m, "tlb_uos_smp_init (256 MB VRAM + 1 GB SD swap cleaned) rc=%d", rc);
+    check (rc == TLB_OK, m);
+  }
   if (rc != TLB_OK)
     {
       aprintf ("FATAL: tlb_uos_smp_init failed (%d)\nRESULT: FAIL\n", rc);

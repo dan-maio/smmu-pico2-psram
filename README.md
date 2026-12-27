@@ -102,7 +102,7 @@ RP2350-PiZero, 16 December 2026). On 20 December 2026 the host stream test
 (`measure`/`load_split_set_stream_no_init` compared byte-for-byte with the
 RAM loader on ARM/RISC-V, exidx and huge fixtures), the host portability gate
 (`43/43`) and the board suites passed. Code in flash only (PiZero, `--all` boot
-self-test, 108 seeded files, 26 December 2026): ARM 441, RISC-V 435
+self-test, 108 seeded files, 27 December 2026): ARM 445, RISC-V 437
 (see `docs/big_code_and_data.md` for the `bigcpp` benchmarks). The first
 boot after a fresh image is slower while the flash store fills; later
 boots with the same build are fast.
@@ -628,7 +628,7 @@ the mailbox (`0x2007A000` / `0x2007C000` up; `rv_sup`'s flash part at `0x103F000
 
 **After a change:** build both roots (`cmake --build --preset arm`,
 `--preset riscv`), which runs the three checks, then the boot self-test
-(`./shell.sh --root arm --all`: 441; `--root riscv`: 435, depending on flash-cache state) and `--test` on the board.
+(`./shell.sh --root arm --all`: 445; `--root riscv`: 437, depending on flash-cache state) and `--test` on the board.
 
 ## 6.7 What a build leaves
 
@@ -713,7 +713,7 @@ image is byte-identical whatever folder the project is in.
 
   | Image | ARM root | RISC-V root |
   |---|---|---|
-  | `--all` (64 apps + 44 libraries; `--test` implies it) | 441 pass / 0 fail | 435 pass / 0 fail (the skipped ones: the PSRAM heap/fallback, which the RISC-V root doesn't have, and the flash-cache hit on the first boot) |
+  | `--all` (64 apps + 44 libraries; `--test` implies it) | 445 pass / 0 fail | 437 pass / 0 fail (the skipped ones: the PSRAM heap/fallback, which the RISC-V root doesn't have, and the flash-cache hit on the first boot) |
   | 20 built-in apps (`--apps all`), counted before 25 December | 84, 31 skipped (expected) | 81, 27 skipped |
   | no apps (the default), counted before 25 December | 20, 75 skipped | 17, 71 skipped |
 

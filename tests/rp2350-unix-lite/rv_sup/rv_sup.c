@@ -121,7 +121,9 @@ rv_abort_task (uint32_t* regs, uint32_t mcause, uint32_t va, uint32_t insn)
   b->tasks[g_cur_slot].exit_code      = -99;
   __asm__ volatile ("fence w,w" ::: "memory");
   b->tasks[g_cur_slot].state          = RV_TASK_DONE;
-  /* Switch straight back to supervisor scheduler loop! */
+  /* Switch straight back to supervisor scheduler loop, leaving the trap
+   * for good: the trap stack is free again. */
+  __asm__ volatile ("csrw mscratch, %0" ::"r"(RV_TRAP_STACK_TOP));
   rv_ctx_switch (&g_task_sp[g_cur_slot], g_sched_sp);
 }
 
@@ -660,7 +662,12 @@ rv_sup_main (void)
             }
           g_cur_slot = idx;
           rr         = (idx + 1u) % RV_MAX_TASKS;
+          /* Its stack check: PMP entry 1 refuses the 64 bytes at the bottom
+           * of its stack (an overflow faults there at once, rv_abort_task). */
+          const uint32_t g = (b->tasks[idx].stack_lo + 63u) & ~63u;
+          __asm__ volatile ("csrw pmpaddr1, %0\n\tcsrs pmpcfg0, %1" ::"r"((g >> 2) | 7u), "r"(0x18u << 8));
           rv_ctx_switch (&g_sched_sp, g_task_sp[idx]);
+          __asm__ volatile ("csrc pmpcfg0, %0" ::"r"(0xFFu << 8));
           ran = 1u;
           break;
         }

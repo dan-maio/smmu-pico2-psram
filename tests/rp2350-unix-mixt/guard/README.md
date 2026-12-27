@@ -18,7 +18,7 @@ memory back and go on.
 | `wild` | writes to an address of the window it never mapped | exit -11, a guest -99 |
 | `bus` | reads an address with nothing behind it | the same |
 | `ill` | runs an illegal instruction | the same |
-| `over` | recurses until its stack is used up | -11; not run as a guest (no stack check there) |
+| `over` | recurses until its stack is used up | -11, a guest -99 |
 | `tover` | its second thread does, the first one sleeps | the same |
 | `tfault` | its second thread faults while the first one waits | -11, a guest -99 |
 | `spin`, `tspin`, `sleep` | never ends and never asks if it should stop | `kill -9`: exit -9, in less than 1 s |

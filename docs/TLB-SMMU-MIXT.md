@@ -117,7 +117,7 @@ reset the probe's internal UART ring buffer automatically on open (Section 6.5.8
 | CMake preset → build folder | `arm` → `build/arm/` | `riscv` → `build/riscv/` |
 | ELF | `rp2350-unix-lite.elf` | `rp2350-unix-mixt-rv.elf` |
 | Boot self-test with the 20 built-in apps (board, 250 MHz) | **75/75 PASS** before steps 3–5 on the then-32-frame build (`0` SD err, `32/32` frames free; current default is 128 KB = 97 frames); steps 3–5 add 3 checks that need no other app | **75/75 PASS** before steps 3–5 on the then-32-frame build (`0` SD err, `32/32` frames free; current default is 128 KB = 86 frames); the same 3 checks added |
-| Boot self-test with all 64 apps and 44 libraries, `--all` (board, 250 MHz) | **443 pass / 0 fail** | **435 pass / 0 fail** |
+| Boot self-test with all 64 apps and 44 libraries, `--all` (board, 250 MHz) | **445 pass / 0 fail** | **437 pass / 0 fail** |
 
 Both roots share the guest mailbox at `0x2007F000` (1 KB) and the guest
 stack top at `0x20080000`.
@@ -607,8 +607,7 @@ bad pointer given to the OS ends **that app**, with a line such as
 The exit code is -11 (0xfffffff5), for a guest -99 (0xffffff9d), after `kill -9` it is -9.
 `kill` asks; an app that has not ended after 10 s is ended by force. `kill -9` does not ask.
 Limits: a fault while the kernel is locked, or in OS code that holds a mutex, still stops
-the system (what the mutex protects may be half changed); a guest's stack has no
-overflow check; an app that runs privileged (all,
+the system (what the mutex protects may be half changed); an app that runs privileged (all,
 unless they ask for user mode, below) can write into the OS's own SRAM, and that is not
 caught. The test app is `tests/rp2350-unix-mixt/guard`.
 
@@ -620,6 +619,11 @@ riscv-0002), so the fault does not write on the stack that overflowed. That cost
 230 bytes of each stack. A function with more than about 200 bytes of locals may still
 jump over the guard; µOS++'s magic word at the very bottom then still shows it at the next
 thread switch.
+
+A guest's stack is checked too, by its supervisor: `arm_sup` runs each task on `PSP` with
+`PSPLIM` at its stack's bottom (the scheduler and the handlers stay on `MSP`); `rv_sup`
+refuses the 64 bytes at its stack's bottom with PMP entry 1 (also applied to M-mode) and
+takes traps on a stack of its own (`mscratch`). Either way the task ends with -99.
 
 ### User mode: an app without privilege
 

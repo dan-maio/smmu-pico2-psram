@@ -61,12 +61,7 @@ guard_test (const char* app, bool guest)
   const uint32_t used0 = blk_used (pool ());
   for (const char* how : { "wild", "bus", "ill", "over", "tover", "tfault" })
     {
-      const bool over = std::strstr (how, "over") != nullptr;
-      if (guest && over)
-        {
-          s_skip++; /* a guest's stack has no limit check */
-          continue;
-        }
+      const bool over = std::strstr (how, "over") != nullptr; /* guests too: their supervisor checks */
 #if ROOT_RV
       const uint32_t hits = s_guard_hits;
 #endif
@@ -74,7 +69,7 @@ guard_test (const char* app, bool guest)
       check (rc == (guest ? -99 : -kSigFault),
              ST_MSG ("%s %s: the fault ends the app (exit %d), not the system", app, how, rc));
 #if ROOT_RV
-      if (over) /* caught at once, by the guard: nothing below the stack was written */
+      if (over && !guest) /* caught at once, by the guard: nothing below the stack was written */
         check (s_guard_hits == hits + 1u, ST_MSG ("%s %s: the stack guard stopped it", app, how));
 #endif
     }

@@ -23,7 +23,7 @@
 #include <stdint.h>
 #include <string.h>
 
-extern void arm_ctx_switch (uint32_t** old_sp, uint32_t* new_sp);
+extern void arm_ctx_switch (uint32_t** old_sp, uint32_t* new_sp, uint32_t lim);
 extern void arm_task_trampoline (void);
 void arm_task_finish (uint32_t slot, int32_t rc);
 
@@ -121,7 +121,7 @@ arm_heap_grow (uint32_t need, uint32_t* got)
 static void
 arm_yield_to_sched (void)
 {
-  arm_ctx_switch (&g_task_sp[g_cur_slot], g_sched_sp);
+  arm_ctx_switch (&g_task_sp[g_cur_slot], g_sched_sp, 0u);
 }
 
 /* Install PMSAv8 dual-region overlapping MPU trap window (0x60000000..0x6FFFFFFF). */
@@ -619,6 +619,14 @@ arm_fault_handler (arm_exc_t* x)
    * done and switches back to the scheduler loop (as rv_sup's
    * rv_abort_task does). The other guests and Core 0's requests (a flash
    * park, a kill) go on being served. */
+  if (cfsr & (1u << 20)) /* STKOF: no frame was stacked; a new one at its stack's top */
+    {
+      frame = (uint32_t*)(uintptr_t)(((GUEST_BRIDGE->tasks[g_cur_slot].stack_top & ~7u) - 32u));
+      frame[7] = 0u;
+      __asm__ volatile ("msr psp, %0" ::"r"(frame));
+      x->exc_return |= 1u << 4;         /* a frame without FP registers */
+      REG32 (0xE000EF34u) &= ~1u;       /* FPCCR.LSPACT: no lazy save into the old frame */
+    }
   REG32 (SCB_CFSR) = REG32 (SCB_CFSR); /* write-1-to-clear */
   if (x->kind == 1u)
     REG32 (SCB_HFSR) = HFSR_FORCED;
@@ -948,7 +956,7 @@ void
 arm_task_finish (uint32_t slot, int32_t rc)
 {
   arm_task_end (slot, rc);
-  arm_ctx_switch (&g_task_sp[slot], g_sched_sp);
+  arm_ctx_switch (&g_task_sp[slot], g_sched_sp, 0u);
 }
 
 static void
@@ -1042,7 +1050,8 @@ arm_sup_main (void)
             }
           g_cur_slot = idx;
           rr         = (idx + 1u) % RV_MAX_TASKS;
-          arm_ctx_switch (&g_sched_sp, g_task_sp[idx]);
+          /* The task runs on PSP, with its stack's bottom as the limit. */
+          arm_ctx_switch (&g_sched_sp, g_task_sp[idx], (b->tasks[idx].stack_lo + 7u) & ~7u);
           break;
         }
     }

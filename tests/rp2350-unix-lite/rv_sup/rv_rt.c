@@ -488,8 +488,9 @@ rv_task_end (uint32_t slot, int32_t rc)
     ;
 }
 
-/* Called by rv_task_trampoline on the task's own stack; never returns. */
-void
+/* Called by rv_task_trampoline on the task's own stack; never returns. In
+ * flash: only the task runs it, and its code is in flash too. */
+__attribute__ ((section (".xip_text"), noinline)) void
 rv_task_run (uint32_t slot)
 {
   rv_task_slot_t* t = &RV_BRIDGE->tasks[slot];

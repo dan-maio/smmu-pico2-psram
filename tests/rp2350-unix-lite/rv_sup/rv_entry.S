@@ -9,6 +9,9 @@
 .align 2
 .globl rv_trap_entry
 rv_trap_entry:
+    /* On the trap stack (mscratch), never on the task's: its stack may be
+     * the one that overflowed into its guard. */
+    csrrw sp, mscratch, sp
     addi sp, sp, -144
     sw   x1,    4(sp)
     sw   x3,   12(sp)
@@ -42,7 +45,7 @@ rv_trap_entry:
     sw   x31, 124(sp)
 
     sw   zero,  0(sp)         /* regs[0] = 0 */
-    addi t0, sp, 144
+    csrr t0, mscratch
     sw   t0,    8(sp)         /* regs[2] = original sp */
     csrr t0, mepc
     sw   t0,  128(sp)         /* regs[32] = mepc */
@@ -84,7 +87,10 @@ rv_trap_entry:
     lw   x29, 116(sp)
     lw   x30, 120(sp)
     lw   x31, 124(sp)
-    addi sp, sp, 144
+    addi t0, sp, 144
+    csrw mscratch, t0         /* the trap stack again */
+    lw   t0,   20(sp)
+    lw   sp,    8(sp)
     mret
 
 .section .rv_start, "ax"
@@ -98,14 +104,16 @@ rv_start:
     /* Install Hazard3 Locked PMP window blocking 0x60000000 - 0x6FFFFFFF (256 MB)
      * in M-mode so every load/store/AMO traps synchronously BEFORE the AHB5 bus!
      *   pmpaddr0 = 0x19FFFFFF (NAPOT 0x60000000..0x6FFFFFFF), cfg0 = 0x98 (L|NAPOT|---)
-     *   pmpaddr1 = 0x1FFFFFFF (NAPOT 0x00000000..0xFFFFFFFF), cfg1 = 0x9F (L|NAPOT|RWX)
+     * Entry 1: the running task's stack guard (rv_sup.c), unlocked, which
+     * PMPCFGM0 applies to M-mode. Anything else matches no entry: allowed.
      */
     li    t0, 0x19FFFFFF
     csrw  pmpaddr0, t0
-    li    t0, 0x1FFFFFFF
-    csrw  pmpaddr1, t0
-    li    t0, 0x00009F98
+    li    t0, 0x00000098
     csrw  pmpcfg0, t0
+    csrsi 0xbd0, 2            /* PMPCFGM0: entry 1 (a task's stack guard) holds in M-mode */
+    li    t0, 0x2007F600      /* RV_TRAP_STACK_TOP */
+    csrw  mscratch, t0
     fence.i
 
     /* Clear supervisor .bss */
