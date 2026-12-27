@@ -64,8 +64,11 @@ app; `tlb_port_user_call`, `uos_gate_entry`); `scheduler::lock` from user
 mode keeps a flag only (never the spinlock with IRQs masked); timers
 refused. ARM: C++ exceptions run in the app's thread; `__cxa_get_globals`
 (state in `user_t::eh`), `__cxa_allocate/free_exception` and
-`__gnu_Unwind_Find_exidx` (`--wrap`) are gated (`EH_GATED`). Not yet:
-guests, exceptions and the µOS++ API on RISC-V.
+`__gnu_Unwind_Find_exidx` (`--wrap`) are gated (`EH_GATED`). RISC-V the
+same: PMP is NAPOT only, entry 1 shuts the gated block (padded to 128 KB),
+mcause 1 → `tlb_port_user_call`, M-mode CSRs of inline µOS++ code →
+`tlb_port_user_csr`, OS data reads → `tlb_port_user_access` 3 (4: trap
+nesting reads 0); `_Unwind_Find_FDE` gated. Not yet: guests.
 
 - Whatever the OS does for such an app (system call, emulated access) must
   check the app's pointers first: it runs with the OS's rights.
@@ -110,7 +113,7 @@ make -C tests/rp2350-unix-mixt/host test     # apps/libraries on Linux
   `./shell.sh --root arm --all` and `./shell.sh --root riscv --all`
   (and `--test`), and to paste the output. `shell.sh` picks the XV-Link when
   two probes are connected; `--dev` chooses another port.
-- Expected on the PiZero with `--all`: self-test ARM 454, RISC-V 447, 0 failed
+- Expected on the PiZero with `--all`: self-test ARM 454, RISC-V 454, 0 failed
   (26 December 2026); `mux.py` 19/19; `test-shell.py` 46/46 (25 December). The RISC-V
   boot self-test takes 5 to 6 minutes.
 - Take the user's reported results as given; don't ask for numbers again.

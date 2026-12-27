@@ -403,15 +403,11 @@ constexpr unsigned kProcAdmitCap     = MAX_PROCS;
 static_assert (kMaxProcSlots <= TLB_MAX_SPACES,
                "process slots: one TLB address space per live process");
 /* Threads of a process: [0] its main thread, [1] its second thread (sys
- * thread_create), [2..] the threads it creates through the µOS++ API (ARM
- * root, native .ELF apps; os_config.json uos_threads_per_proc). Each is
+ * thread_create), [2..] the threads it creates through the µOS++ API
+ * (native .ELF apps; os_config.json uos_threads_per_proc). Each is
  * bound to the process's TLB space: libtlb_smmu has TLB_MAX_THREAD_BINDS
  * thread binds (os_config.cmake: max_proc_slots x (2 + uos_threads_per_proc)). */
-#if ROOT_RV
-constexpr unsigned kMaxThreadsPerProc = 2u;
-#else
 constexpr unsigned kMaxThreadsPerProc = 2u + UOS_THREADS_PER_PROC;
-#endif
 static_assert (kMaxProcSlots * kMaxThreadsPerProc <= TLB_MAX_THREAD_BINDS,
                "os_config.cmake: libtlb_smmu needs a thread bind for every thread of every process");
 /* A native app's heap grows by up to kHeapGrowRegions more blocks, the
@@ -1278,8 +1274,8 @@ struct dwarf_eh_bases;
 extern "C" const void* __real__Unwind_Find_FDE (void* pc, dwarf_eh_bases* bases);
 static mutex_recursive s_eh_mtx{ "eh-frames" };
 
-extern "C" const void*
-__wrap__Unwind_Find_FDE (void* pc, dwarf_eh_bases* bases)
+static const void*
+eh_find_fde (void* pc, dwarf_eh_bases* bases)
 {
   s_eh_mtx.lock ();
   const void* f = __real__Unwind_Find_FDE (pc, bases);
@@ -1355,6 +1351,9 @@ os_eh_frames_init (void)
 {
   static uint32_t ob[8]; /* libgcc's struct object (24 B) */
   __register_frame_info (__eh_frame_start, ob);
+  /* The unwinder fills its table of register sizes at its first use: here,
+   * so that an app in U-mode, which may only read it, finds it filled. */
+  (void)_Unwind_Backtrace ([] (_Unwind_Context*, void*) { return _URC_END_OF_STACK; }, nullptr);
 }
 #else
 static void
@@ -1443,7 +1442,9 @@ static int* app_errno (void); /* user_mode.hpp */
  * runs. Whether the code runs without privilege: ARM CONTROL.nPRIV, which
  * that code can read; RISC-V tp, which only user mode has (user_enter). */
 #if ROOT_RV
-#define USER_GATED_RV(X) X (app_register_frame_info) X (app_deregister_frame_info)
+#define USER_GATED_RV(X)                                                                 \
+  X (app_register_frame_info) X (app_deregister_frame_info) X (os_cxa_get_globals)       \
+  X (os_cxa_allocate_exception) X (os_cxa_free_exception) X (eh_find_fde)
 #else
 extern "C" uint32_t __real___gnu_Unwind_Find_exidx (uint32_t pc, int* pcount); /* SCL */
 #define USER_GATED_RV(X)                                                                 \
@@ -1498,10 +1499,15 @@ namespace __cxxabiv1
  * app's thread (they unwind its stack, so they run in it). In user mode
  * the four that use the OS's data go through the gate; the exception state
  * of such a thread is in its own stack block (user_t::eh). */
-#if USER_MODE && !ROOT_RV
+#if USER_MODE
+#if ROOT_RV
+#define EH_GATED(f)                                                                                   \
+  __asm__ volatile ("bnez tp, 1f\n\ttail %0\n1:\n\tli a7, %1\n\tecall\n\tret" ::"i"(f), "i"(kUserOpGated + kUg_##f))
+#else
 #define EH_GATED(f)                                                                                   \
   __asm__ volatile ("mrs r12, control\n\ttst r12, #1\n\tbne 1f\n\tb.w %0\n1:\n\tmovw r12, %1\n\tb.w user_gate" \
                     ::"i"(f), "i"(kUserOpGated + kUg_##f))
+#endif
 extern "C" __attribute__ ((naked)) void*
 __cxa_get_globals_fast (void)
 {
@@ -1522,11 +1528,19 @@ __cxa_free_exception (void*)
 {
   EH_GATED (os_cxa_free_exception);
 }
+#if ROOT_RV
+extern "C" __attribute__ ((naked)) const void*
+__wrap__Unwind_Find_FDE (void*, dwarf_eh_bases*)
+{
+  EH_GATED (eh_find_fde);
+}
+#else
 extern "C" __attribute__ ((naked)) uint32_t
 __wrap___gnu_Unwind_Find_exidx (uint32_t, int*)
 {
   EH_GATED (__real___gnu_Unwind_Find_exidx);
 }
+#endif
 #undef EH_GATED
 #else
 extern "C" void*
@@ -1549,7 +1563,13 @@ __cxa_free_exception (void* obj)
 {
   os_cxa_free_exception (obj);
 }
-#if !ROOT_RV
+#if ROOT_RV
+extern "C" const void*
+__wrap__Unwind_Find_FDE (void* pc, dwarf_eh_bases* bases)
+{
+  return eh_find_fde (pc, bases);
+}
+#else
 extern "C" uint32_t __real___gnu_Unwind_Find_exidx (uint32_t pc, int* pcount);
 extern "C" uint32_t
 __wrap___gnu_Unwind_Find_exidx (uint32_t pc, int* pcount)
@@ -1708,8 +1728,10 @@ protected:
 UOS_GATED void*
 app_uos_resource::do_allocate (std::size_t bytes, std::size_t alignment)
 {
+  /* The app heap gives 8 bytes; µOS++ asks max_align_t by default, 16 on
+   * RISC-V (long double), more than any of its objects needs. */
   proc_slot_t* p = app_self ();
-  if (p && !p->kalloc && alignment <= 8u)
+  if (p && !p->kalloc && (alignment <= 8u || alignment == alignof (std::max_align_t)))
     {
       scheduler::kernel_critical_section scs;
       if (void* q = app_heap_alloc (p, bytes))
@@ -1896,7 +1918,18 @@ UOS_GATED static void
 w_thread_internal_construct (thread* self, thread::func_t f, thread::func_args_t a,
                              const thread::attributes& attr, void* stack, std::size_t bytes)
 {
-  const unsigned k = uos_thread_enter (self, nullptr);
+  /* A stack below the port's minimum (thread_inclusive<1024>): enough on
+   * ARM, whose exceptions have a stack of their own, not on RISC-V, whose
+   * traps put their frames on the thread's. It gets one from the heap. */
+  void* own = nullptr;
+  if (bytes < thread::stack::min_size ())
+    {
+      bytes = thread::stack::min_size ();
+      own = stack = app_malloc (bytes);
+      if (own == nullptr)
+        app_fatal ("out of memory for a thread stack");
+    }
+  const unsigned k = uos_thread_enter (self, own);
 #if USER_MODE
   if (app_self ()->user != nullptr)
     user_uos_thread (app_self (), k, f, a, stack, bytes);
@@ -1995,8 +2028,8 @@ extern "C" const uint32_t g_uos_funcs[];
 extern "C" const uint32_t g_uos_funcs_count;
 extern "C" const uint32_t g_uos_data[];
 extern "C" const uint32_t g_uos_data_count;
-extern "C" char           __uos_gated_end[]; /* unix.ld */
-#if USER_MODE && !ROOT_RV
+extern "C" char           __uos_gated_start[], __uos_gated_end[]; /* unix.ld, unix_rv.ld */
+#if USER_MODE
 static uint32_t*          s_uos_entry;
 static uint32_t           s_uos_nentry;
 static uint32_t           s_uos_no[8];
@@ -2042,8 +2075,9 @@ uos_api_init (void)
     if (!uos_export_find (w.name))
       shprintf ("  !! µOS++ API: wrapped symbol not in the table: %s\n", w.name);
 
-#if USER_MODE && !ROOT_RV
-  /* The vtables' functions: the first 8 words after their address point. */
+#if USER_MODE
+  /* The vtables' functions: the first 8 words after their address point
+   * (ARM: a function's address is odd; RISC-V: in the gated code). */
   const uint32_t* vt[2] = { nullptr, _ZTV10app_thread + 2 };
   std::memcpy (&vt[0], &s_app_uos_res, sizeof vt[0]);
   const uint32_t        n    = g_uos_funcs_count + sizeof g_uos_wraps / sizeof g_uos_wraps[0] + 8u * 2u;
@@ -2055,7 +2089,9 @@ uos_api_init (void)
     s_uos_entry[m++] = static_cast<uint32_t> (reinterpret_cast<uintptr_t> (w.fn)) & ~1u;
   for (const uint32_t* v : vt)
     for (uint32_t i = 0u; i < 8u; ++i)
-      if ((v[i] & 1u) != 0u)
+      if (ROOT_RV ? v[i] - reinterpret_cast<uintptr_t> (__uos_gated_start)
+                        < static_cast<uintptr_t> (__uos_gated_end - __uos_gated_start)
+                  : (v[i] & 1u) != 0u)
         s_uos_entry[m++] = v[i] & ~1u;
   std::sort (s_uos_entry, s_uos_entry + m);
   s_uos_nentry = static_cast<uint32_t> (std::unique (s_uos_entry, s_uos_entry + m) - s_uos_entry);
@@ -12335,32 +12371,30 @@ os_main (int argc, char* argv[])
     for (unsigned t = 0u; cp && cp->active && !cp->done && t < 1000u; ++t)
       sysclock.sleep_for (5);
     int rc = cp ? cp->exit_code : -999;
-    std::snprintf (msg, sizeof msg, "%s: its C++ checks pass (%s; exit 0)", name, what);
+    std::snprintf (msg, sizeof msg, "%s: its C++ checks pass (%s; exit %d)", name, what, rc);
     check (run_shell_cmd ("wait") == 0 && rc == 0, msg);
   };
   if (need (2, "C++ .ELF app cppdemo-arm.elf", { "cppdemo-arm.elf" }))
     elf_app_test ("cppdemo-arm.elf", "globals, new/delete, virtual");
   if (need (2, "C++ .ELF app cppeh-arm.elf", { "cppeh-arm.elf" }))
     elf_app_test ("cppeh-arm.elf", "exceptions, RTTI");
-#if !ROOT_RV
-  /* The µOS++ API from an app (UOSAPI, ARM root, native only): mutexes,
+  /* The µOS++ API from an app (UOSAPI, native, on each root): mutexes,
    * semaphores, event flags, a message queue, the clock, the C API and
    * threads, linked at exec against the generated µOS++ export table. It
    * exits with a thread and a timer running: the OS ends them, and its
    * µOS++ objects were in its own memory, so the OS heap is as before. */
-  if (need (4, "µOS++ API app uosapi-arm.elf", { "uosapi-arm.elf" }))
+  if (need (4, "µOS++ API app " ST_NATIVE ("uosapi"), { ST_NATIVE ("uosapi") }))
     {
       const std::size_t os_heap = s_app_uos_res.os_res->allocated_bytes ();
-      elf_app_test ("uosapi-arm.elf", "the µOS++ API: sync objects, clock, C API, threads");
+      elf_app_test (ST_NATIVE ("uosapi"), "the µOS++ API: sync objects, clock, C API, threads");
       check (s_app_uos_res.os_res->allocated_bytes () == os_heap,
-             "uosapi-arm.elf: the OS heap is as before (its µOS++ objects and stacks were on its heap)");
+             ST_NATIVE ("uosapi") ": the OS heap is as before (its µOS++ objects and stacks were on its heap)");
       bool left = false;
       for (unsigned i = 0u; i < kMaxProcSlots; ++i)
         for (unsigned t = 2u; t < kMaxThreadsPerProc; ++t)
           left = left || proc_at (i)->th[t] != nullptr;
-      check (!left, "uosapi-arm.elf: the thread it left running was killed and left the process");
+      check (!left, ST_NATIVE ("uosapi") ": the thread it left running was killed and left the process");
     }
-#endif
   /* Libraries (tests/rp2350-unix-mixt/libs, docs/libraries.md): a test
    * app calls functions it does not define; exec finds the .lib files on
    * the card that define them (and what those import), and links them.

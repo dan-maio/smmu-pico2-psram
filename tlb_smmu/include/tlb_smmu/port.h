@@ -64,7 +64,8 @@ bool tlb_port_app_fault (tlb_app_fault_t* f);
 
 /* An access of code in user mode outside what the MPU/PMP now allows:
  * 0 not its memory, 1 its memory but the fault is real, 2 its memory, now
- * allowed: run the instruction again. Weak: 0. */
+ * allowed: run the instruction again; RISC-V: 3 the OS's data it may use,
+ * the access is emulated; 4 a load of it that reads 0. Weak: 0. */
 int tlb_port_user_access (uint32_t va, uint32_t size, bool write);
 
 /* Cortex-M, code in user mode: an access outside the window the OS makes
@@ -72,10 +73,14 @@ int tlb_port_user_access (uint32_t va, uint32_t size, bool write);
  * those, v null). Weak: false. */
 bool tlb_port_user_mem (uint32_t va, uint32_t size, bool write, uint32_t* v);
 
-/* Cortex-M, code in user mode ran into code it may not run (frame: the
- * exception frame): true if the OS makes that call for it (the frame now
- * leads there). Weak: false. */
+/* Code in user mode ran into code it may not run (Cortex-M: the exception
+ * frame; RISC-V: the trap frame, x[0] the pc): true if the OS makes that
+ * call for it (the frame now leads there). Weak: false. */
 bool tlb_port_user_call (uint32_t* frame);
+
+/* RISC-V, code in U-mode ran an illegal instruction (a CSR of M-mode):
+ * true if the OS did it for it (x[0] past it). Weak: false. */
+bool tlb_port_user_csr (uint32_t* x);
 
 /* Cortex-M: the same, from the exception frame; on true the fault status is
  * cleared, PSP and *exc_return lead into the app's ending. Weak: false. */

@@ -1,5 +1,5 @@
 /*
- * uosapi.cpp - uosapi-arm.elf: a native ARM app that uses the µOS++ API
+ * uosapi.cpp - uosapi-arm.elf, uosapi-riscv.elf: a native app that uses the µOS++ API
  * directly (C++ classes and the C API), linked at exec against the
  * kernel's µOS++ export table (cmake/gen-uos-exports.py).
  *
@@ -469,8 +469,12 @@ main (int argc, char** argv)
     /* In user mode (exec -u) no timer: its function would run in the
      * tick interrupt, so the OS refuses it. */
     uint32_t ctl;
-    __asm__ volatile ("mrs %0, control" : "=r"(ctl));
-    if ((ctl & 1u) == 0u)
+#if defined(__riscv)
+    __asm__ volatile ("mv %0, tp" : "=r"(ctl)); /* 0 in the OS's threads; user mode: its errno */
+#else
+    __asm__ volatile ("mrs %0, control\n\tand %0, %0, #1" : "=r"(ctl));
+#endif
+    if (ctl == 0u)
       {
         timer* tm = new timer{ "app-tmr", tick_func, nullptr, timer::periodic_initializer };
         check (left != nullptr && tm->start (5) == result::ok, "a thread and a periodic timer left running");

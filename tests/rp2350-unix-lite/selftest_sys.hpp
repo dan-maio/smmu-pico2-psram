@@ -397,22 +397,20 @@ user_test (void)
   check (app_run_rc (ST_G, "heap", "-u") == 0 && st_file ("GUARD.AX", ax, sizeof ax) == 6u,
          "user mode: malloc, calloc, realloc, a bigger heap, free, atexit");
   (void)run_shell_cmd ("rm GUARD.AX");
-  /* C++: constructors, new, delete, destructors; on ARM also exceptions
-   * and RTTI (cppeh). */
-  for (const char* cxx :
-       { ST_NATIVE ("sh-cppsh"), ROOT_RV ? nullptr : "cppdemo-arm.elf", ROOT_RV ? nullptr : "cppeh-arm.elf" })
+  /* C++: constructors, new, delete, destructors; exceptions and RTTI
+   * (cppeh; RISC-V: thrown across library modules, eh-cppeh-ehx). */
+  for (const char* cxx : { ST_NATIVE ("sh-cppsh"), ROOT_RV ? "eh-cppeh-ehx-riscv.elf" : "cppdemo-arm.elf",
+                           ROOT_RV ? nullptr : "cppeh-arm.elf" })
     if (cxx != nullptr && need (1, "user mode, C++", { cxx }))
       {
         rc = app_run_rc (cxx, nullptr, "-u");
         check (rc == 0, ST_MSG ("user mode: %s (C++): %d", cxx, rc));
       }
-#if !ROOT_RV
-  if (need (1, "user mode, the µOS++ API", { "uosapi-arm.elf" }))
+  if (need (1, "user mode, the µOS++ API", { ST_NATIVE ("uosapi") }))
     {
-      rc = app_run_rc ("uosapi-arm.elf", nullptr, "-u");
-      check (rc == 0, ST_MSG ("user mode: uosapi-arm.elf (the µOS++ API through the fault gate): %d", rc));
+      rc = app_run_rc (ST_NATIVE ("uosapi"), nullptr, "-u");
+      check (rc == 0, ST_MSG ("user mode: " ST_NATIVE ("uosapi") " (the µOS++ API through the fault gate): %d", rc));
     }
-#endif
   rc = app_run_rc (ST_F, nullptr, "-u");
   check (rc == 0, ST_MSG ("user mode: " ST_F " works in it (%d failed)", rc));
   check (line_rc ("exec -u " ST_F " gen 300 > ST1.TXT", "gen") == 0

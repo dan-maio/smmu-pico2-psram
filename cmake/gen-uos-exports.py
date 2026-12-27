@@ -18,11 +18,17 @@ import sys
 
 nm, out, objs = sys.argv[1], sys.argv[2], sys.argv[3:]
 want = re.compile(r"micro-os-plus-iii/src/(rtos|libcpp|memory|utils)/")
+# The RISC-V port: only what µOS++'s inline code reads (riscv_trap_nesting,
+# in interrupts::in_handler_mode ()), with its size: trap.S gives it none
+# (.space 4 * OS_NCPU, 2 harts).
+port = re.compile(r"micro-os-plus-iii-riscv/src/")
+port_names = {"riscv_trap_nesting": 8}
 names = set()
 funcs = set()
 data = {}
 for o in objs:
-    if not want.search(o.replace("\\", "/")):
+    in_port = bool(port.search(o.replace("\\", "/")))
+    if not in_port and not want.search(o.replace("\\", "/")):
         continue
     res = subprocess.run([nm, "--defined-only", "-g", "-S", o], capture_output=True, text=True, check=True)
     for line in res.stdout.splitlines():
@@ -30,12 +36,12 @@ for o in objs:
         # value [size] type name; T/D/B/R/W/V: functions and objects
         if len(f) == 3:
             f = [f[0], "0", f[1], f[2]]
-        if len(f) == 4 and f[2] in "TDBRWV":
+        if len(f) == 4 and f[2] in "TDBRWV" and (not in_port or f[3] in port_names):
             names.add(f[3])
             if f[2] in "TW":
                 funcs.add(f[3])
             else:
-                data[f[3]] = int(f[1], 16)
+                data[f[3]] = port_names[f[3]] if in_port else int(f[1], 16)
 if not names:
     sys.exit("gen-uos-exports.py: no µOS++ symbols found in the objects")
 names = sorted(names, key=lambda s: s.encode())

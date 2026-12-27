@@ -776,7 +776,7 @@ copies (at most one per slot) and
 `shc`'s global fixed-VA entries (one per ISA, fixed VA in the window, and
 a two-address-space test proving private pages and an unchanged flash
 template). The library test apps are 22 (`shx` for the fixed-VA flavor,
-`alt` for `exec -l`), so a clean `--all` build seeds 108 files (64 `.elf`
+`alt` for `exec -l`), so a clean `--all` build seeds 109 files (65 `.elf`
 + 44 `.lib`, `bigcpp`'s included). The self-test
 and `test-shell.py` also spawn two different apps concurrently on the same
 global `shc` entry (`cb-arm.elf` + `shx-arm.elf`, and

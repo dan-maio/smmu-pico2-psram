@@ -187,9 +187,25 @@ rv_from_user (const uint32_t* x)
 
 /* U-mode apps, if the system has them. An ecall: true if it was served. An
  * access outside the window: 0 it may not, 1 it may, 2 it may, and now the
- * PMP lets it: do it again. */
+ * PMP lets it: do it again; 3 it may, the OS's data: emulated; 4 a load
+ * that reads 0 (what it would read outside the trap). A fetch it
+ * may not make, an illegal instruction: true if the OS took it over. */
 __attribute__ ((weak)) bool
 tlb_port_user_ecall (uint32_t* x)
+{
+  (void)x;
+  return false;
+}
+
+__attribute__ ((weak)) bool
+tlb_port_user_call (uint32_t* x)
+{
+  (void)x;
+  return false;
+}
+
+__attribute__ ((weak)) bool
+tlb_port_user_csr (uint32_t* x)
 {
   (void)x;
   return false;
@@ -291,6 +307,8 @@ riscv_trap_exception_hook (void* frame_void, uint64_t mcause, uint64_t mtval)
 
   if (mcause == 8u)
     return tlb_port_user_ecall (x);
+  if (user && ((mcause == 1u && tlb_port_user_call (x)) || (mcause == 2u && tlb_port_user_csr (x))))
+    return true;
   if (mcause < 4u || mcause > 7u || !tlb_g.ready)
     return (mcause < 4u) ? rv_app_fault (x, sp_val, mcause, false, 0u, false) : false;
 
@@ -306,6 +324,7 @@ riscv_trap_exception_hook (void* frame_void, uint64_t mcause, uint64_t mtval)
 
   const bool win   = tlb_in_window (d.va);
   const bool write = d.op != RV_OP_LOAD && d.op != RV_OP_LR;
+  bool       os    = false;
   if (user && !win)
     {
       /* What follows is done with the OS's rights: only what it may use. */
@@ -314,8 +333,15 @@ riscv_trap_exception_hook (void* frame_void, uint64_t mcause, uint64_t mtval)
         return rv_app_fault (x, sp_val, mcause, true, d.va, write);
       if (may == 2 && (d.va & (d.size - 1u)) == 0u)
         return true;
+      if (may == 4 && d.op == RV_OP_LOAD)
+        {
+          rv_set_reg (x, d.rd, 0u);
+          x[0] = mepc + d.len;
+          return true;
+        }
+      os = may == 3;
     }
-  if (!win && (d.op == RV_OP_LOAD || d.op == RV_OP_STORE)
+  if (!win && !os && (d.op == RV_OP_LOAD || d.op == RV_OP_STORE)
       && (d.va & (d.size - 1u)) == 0u)
     return rv_app_fault (x, sp_val, mcause, true, d.va, write); /* a real bus fault */
 

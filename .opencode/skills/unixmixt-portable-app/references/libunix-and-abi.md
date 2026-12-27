@@ -131,7 +131,8 @@ exceptions/RTTI (`__cxa_*`, `__gxx_personality_*`, typeinfo), `__unix_exit`,
 `__errno`, mem/string helpers, math `sinf cosf logf sqrtf log` (ARM root via
 `g_app_exports`/`g_lib_exports`; RISC-V runtime with frame symbols); ARM
 root native also µOS++ export table `g_uos_exports` (661 symbols, +72 KB
-flash; tied to kernel build; no µOS++ API on RISC-V root/guests).
+flash; tied to kernel build); RISC-V root native the same (`uosapi-riscv`);
+no µOS++ API for guests.
 Guests: same class from `arm_sup` / `rv_sup`; guest math from
 `m-arm.lib`/`m-riscv.lib` (or explicit library), not `-lm` in app.
 RISC-V EH apps/modules need `app_elf_eh.ld`, `crtbegin-rv.o` first,

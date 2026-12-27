@@ -201,8 +201,8 @@ historical design notes:
   rebuild both presets, read `__flash_image_end` and `rv_sup_xip`/seed
   counts from maps/generated headers, then update all affected docs/figures
   (see `unixmixt-docs-and-tests` skill). Current baseline `--all`: 20
-  built-in apps, 64 `.elf` + 44 `.lib` = 108 seeded files; image ends ARM
-  `0x10269fe0`, RISC-V `0x1027d5c8`; confirm after any rebuild and update maps/docs.
+  built-in apps, 65 `.elf` + 44 `.lib` = 109 seeded files; image ends ARM
+  `0x10276e80`, RISC-V `0x1029a418`; confirm after any rebuild and update maps/docs.
 - **Python host tools:** `python3 -m py_compile` any edited `.py` files.
 - **Verification:** build both presets:
   `cmake --preset arm && cmake --build --preset arm -j4` and the same for

@@ -31,6 +31,24 @@ SECTIONS
     . = ALIGN(64);
     KEEP(*(.text.entry))
     *(.text.secondary)
+    /* µOS++'s code, and the OS's code that apps reach through it: an app in
+     * U-mode may not run it (PMP entry 1, tlb_pmp_rv.c: the flash up to
+     * __uos_gated_end, a power of two, padded); a call into it traps and
+     * the OS makes the call (user_mode.hpp). */
+    . = ALIGN(32);
+    __uos_gated_start = .;
+    *micro-os-plus-iii/src/rtos/*(.text .text.*)
+    *micro-os-plus-iii/src/libcpp/*(.text .text.*)
+    *micro-os-plus-iii/src/memory/*(.text .text.*)
+    *micro-os-plus-iii/src/utils/*(.text .text.*)
+    *(.text.uos_gated .text.uos_gated.*)
+    /* µOS++'s inline functions, wherever the kept copy comes from. */
+    *(EXCLUDE_FILE(*/tlb_smmu/src/* */src/trap.*) .text._ZN2os4rtos* EXCLUDE_FILE(*/tlb_smmu/src/* */src/trap.*) .text._ZNK2os4rtos*)
+    *(EXCLUDE_FILE(*/tlb_smmu/src/* */src/trap.*) .text._ZN2os4estd* EXCLUDE_FILE(*/tlb_smmu/src/* */src/trap.*) .text._ZNK2os4estd*)
+    *(EXCLUDE_FILE(*/tlb_smmu/src/* */src/trap.*) .text._ZN2os5utils* EXCLUDE_FILE(*/tlb_smmu/src/* */src/trap.*) .text._ZNK2os5utils*)
+    *(EXCLUDE_FILE(*/tlb_smmu/src/* */src/trap.*) .text.os_*)
+    . = ALIGN(1 << LOG2CEIL(ABSOLUTE(.) - ORIGIN(FLASH)));
+    __uos_gated_end = .;
     *(EXCLUDE_FILE(*/tlb_smmu/src/* */src/trap.*) .text EXCLUDE_FILE(*/tlb_smmu/src/* */src/trap.*) .text.*)
     */src/trap.*(.text .text._* .text.riscv_board_*)
     /* Run once, at boot: not worth SRAM. */
@@ -105,7 +123,13 @@ SECTIONS
      * in the window goes through them. From flash they and the app's code
      * fight for the 16 KB XIP cache: bigcpp took up to 5 times as long. */
     */src/trap.*(.text.trap .text.riscv_trap_dispatch)
+    /* The unwinder's data, which an app in U-mode may read: the unwinder
+     * runs in its thread (user_mode.hpp). */
     . = ALIGN(4);
+    __user_os_data_start = .;
+    *libgcc.a:unwind-dw2.o(.data .data.* .sdata .sdata.* .bss .bss.* .sbss .sbss.*)
+    . = ALIGN(4);
+    __user_os_data_end = .;
     *(.data .data.*)
     *(.gnu.linkonce.d.*)
     . = ALIGN(8);

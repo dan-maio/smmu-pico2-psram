@@ -10,7 +10,7 @@ lang: en
 | Suite | Runs on | What it checks | How to run | Expected (PiZero, `--all`) |
 |---|---|---|---|---|
 | Host gate | Linux PC | every app and library built for Linux (`host/unix_host.h` maps the OS calls to POSIX), the loader's relocation and stream tests, `huge`, `bigcpp` | `make -C tests/rp2350-unix-mixt/host test` | 44 passed / 0 failed |
-| Boot self-test | the board, at each boot | MMU, swap, SD card, frames; then the apps of sections 4 and 5, native and as guests (groups below) | `./shell.sh --root arm\|riscv --all` (or `--test`); the counters can be read over SWD | ARM 454, RISC-V 447, 0 failed |
+| Boot self-test | the board, at each boot | MMU, swap, SD card, frames; then the apps of sections 4 and 5, native and as guests (groups below) | `./shell.sh --root arm\|riscv --all` (or `--test`); the counters can be read over SWD | ARM 454, RISC-V 454, 0 failed |
 | `mux.py --test` | PC, serial line | one terminal per app, shared memory, keyboard input to an app, `kill` | `./shell.sh --root arm --test` (runs it after the boot) | 19 / 19 |
 | `test-shell.py` | PC, serial line | the shell commands (`ls`, `write`, `cat`, `rm`, `exec`, `wait`, `spawn`, `shm`, `kill`, `ps`, `free`, `vtest`), FAT32, the library apps, line editing; `--mat` adds the two 1000 × 1000 solvers | `./shell.sh --root arm --test`, or `./test-shell.py [--mat]` | 46 / 46 |
 
@@ -98,7 +98,7 @@ Each exists as `-arm` and `-riscv` unless said otherwise.
 | `tsnd`, `trcv` | both | sender and receiver through two mailboxes in the shared memory `tpcs` | `spawn tsnd-arm.elf trcv-riscv.elf` (any pair), then `shm rm tpcs` | PING/PONG done |
 | `cppdemo` | ARM | global constructors and destructors, `new`/`delete`, virtual functions | `exec cppdemo-arm.elf` | PASS lines |
 | `cppeh` | ARM | `throw`/`catch`, destructors while unwinding, RTTI, `.ARM.exidx` | `exec cppeh-arm.elf`; user mode: `exec -u cppeh-arm.elf` | 0 |
-| `uosapi` | ARM | the µOS++ API from an app: clocks, mutexes, semaphores, event flags, queues, threads | `exec uosapi-arm.elf`, native only (ARM root); user mode: `exec -u uosapi-arm.elf` (no timer) | 0 |
+| `uosapi` | both | the µOS++ API from an app: clocks, mutexes, semaphores, event flags, queues, threads | `exec uosapi-arm.elf` / `uosapi-riscv.elf`, native only (each on its root); user mode: `exec -u` (no timer) | 0 |
 | `fmap` | both | maps the flash data file `FMAP.DAT`: XIP, read-only and copy-on-write views | after `flash put FMAP.DAT` (the self-test does it): `exec fmap-arm.elf` | 0 |
 | `big` | both | 1000 generated functions and a 16 KB table | `exec big-riscv.elf` | 0 |
 | `bigcpp` | both | a real-sized C++ app: interpreter, 2 MB of records in VMEM, text, numbers; imports `bcsha`, `bclz`, `bcmath` | `exec bigcpp-arm.elf`, or `bench bigcpp-arm.elf 3` | 0 |

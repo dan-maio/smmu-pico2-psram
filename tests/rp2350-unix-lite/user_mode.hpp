@@ -23,9 +23,12 @@
  * thread it makes (user_uos_thread). ARM: the µOS++ API through a fault
  * gate: µOS++'s code is outside the MPU's flash region (unix.ld), a call
  * into it traps and the OS makes it with privilege (tlb_port_user_call),
- * its exported objects can be read (tlb_port_user_mem). Not yet: C++
- * exceptions; guests; the µOS++ API on RISC-V. RISC-V: U-mode, PMP, ecall;
- * the PMP also guards the stack of every other native app (guard_set).
+ * its exported objects can be read (tlb_port_user_mem). RISC-V: U-mode,
+ * PMP, ecall; the same fault gate (PMP entry 1 shuts µOS++'s code to
+ * U-mode, tlb_pmp_rv.c), the M-mode CSRs of µOS++'s inline code
+ * emulated (tlb_port_user_csr); the PMP also guards the stack of every
+ * other native app (guard_set). C++ exceptions on both: the calls of the
+ * unwinder and libsupc++ that use the OS's data go through the gate.
  */
 
 #if USER_MODE
@@ -49,6 +52,7 @@ struct user_t
   uint32_t call;                 /* the µOS++ function it called (kUserOpUos) */
   uint32_t tfn, targ;            /* a µOS++ thread's function and argument */
   uint32_t slock;                /* scheduler::lock () as seen by the thread */
+  uint32_t ua[4];                /* RISC-V: a4-a7 of a call into µOS++ */
 };
 static_assert (offsetof (user_t, op) == 20u);
 
@@ -65,6 +69,52 @@ user_of (const proc_slot_t* p, unsigned k)
 {
   return k == 0u ? p->user : k == 1u ? p->user2 : p->uu[k];
 }
+
+#if ELF_NATIVE_RT
+/* Is a one of µOS++'s objects (g_uos_data), [a, a + n) inside it? */
+static bool
+uos_data_at (uint32_t a, uint32_t n)
+{
+  for (uint32_t i = 0u; i < g_uos_data_count; ++i)
+    if (a - g_uos_data[2u * i] < g_uos_data[2u * i + 1u]
+        && a + n <= g_uos_data[2u * i] + g_uos_data[2u * i + 1u])
+      return true;
+  return false;
+}
+
+namespace __cxxabiv1
+{
+  extern void (*__unexpected_handler) (); /* libsupc++ */
+}
+#if ROOT_RV
+extern "C" const char __user_os_data_start[], __user_os_data_end[]; /* unix_rv.ld */
+#endif
+
+/* The OS's data code in user mode may use, [va, va + n): µOS++'s objects
+ * (sysclock, memory::default_resource) and the memory resource's µOS++
+ * part may be read, and its counters (inline memory_resource::allocate)
+ * written; never its vtable pointer or what follows (os_res). libsupc++'s
+ * terminate and unexpected handlers may be read (a throw stores them in
+ * the exception); on RISC-V the unwinder's data too (its table of register
+ * sizes, filled at boot: os_eh_frames_init). */
+static bool
+user_os_data (uint32_t va, uint32_t n, bool write)
+{
+  const uint32_t res = va - static_cast<uint32_t> (reinterpret_cast<uintptr_t> (&s_app_uos_res));
+  const bool     rd  = (res + n <= sizeof (os::rtos::memory::memory_resource) && res < res + n)
+                  || va == reinterpret_cast<uintptr_t> (&__cxxabiv1::__terminate_handler)
+                  || va == reinterpret_cast<uintptr_t> (&__cxxabiv1::__unexpected_handler);
+  if (write)
+    return rd && res >= 4u;
+#if ROOT_RV
+  const uint32_t lo = static_cast<uint32_t> (reinterpret_cast<uintptr_t> (__user_os_data_start));
+  if (va - lo < static_cast<uint32_t> (__user_os_data_end - __user_os_data_start)
+      && va + n <= static_cast<uint32_t> (reinterpret_cast<uintptr_t> (__user_os_data_end)))
+    return true;
+#endif
+  return rd || uos_data_at (va, n);
+}
+#endif
 
 #if !ROOT_RV
 static bool
@@ -125,38 +175,11 @@ tlb_port_user_access (uint32_t va, uint32_t, bool)
 }
 
 #if ELF_NATIVE_RT
-/* Is a one of µOS++'s objects (g_uos_data), [a, a + n) inside it? */
-static bool
-uos_data_at (uint32_t a, uint32_t n)
-{
-  for (uint32_t i = 0u; i < g_uos_data_count; ++i)
-    if (a - g_uos_data[2u * i] < g_uos_data[2u * i + 1u]
-        && a + n <= g_uos_data[2u * i] + g_uos_data[2u * i + 1u])
-      return true;
-  return false;
-}
-
-namespace __cxxabiv1
-{
-  extern void (*__unexpected_handler) (); /* libsupc++ */
-}
-
-/* An access of code in user mode outside the window (tlb_emulate.c):
- * µOS++'s objects (sysclock, memory::default_resource) and the memory
- * resource's µOS++ part may be read, and its counters (inline
- * memory_resource::allocate) written; never its vtable pointer or what
- * follows (os_res). libsupc++'s terminate and unexpected handlers may be
- * read (a throw stores them in the exception). */
 extern "C" bool
 tlb_port_user_mem (uint32_t va, uint32_t size, bool write, uint32_t* v)
 {
-  const uint32_t n   = size ? size : 1u;
-  const uint32_t res = va - static_cast<uint32_t> (reinterpret_cast<uintptr_t> (&s_app_uos_res));
-  const bool     rd  = (res + n <= sizeof (os::rtos::memory::memory_resource) && res < res + n)
-                  || va == reinterpret_cast<uintptr_t> (&__cxxabiv1::__terminate_handler)
-                  || va == reinterpret_cast<uintptr_t> (&__cxxabiv1::__unexpected_handler);
-  if (s_user_cur[port_cpu_id () & 1u] == nullptr || !user_unpriv ()
-      || !(write ? rd && res >= 4u : rd || uos_data_at (va, n)))
+  const uint32_t n = size ? size : 1u;
+  if (s_user_cur[port_cpu_id () & 1u] == nullptr || !user_unpriv () || !user_os_data (va, n, write))
     return false;
   if (v == nullptr)
     return true;
@@ -243,10 +266,11 @@ user_unpriv (void)
   return (m & (3u << 11)) == 0u;
 }
 
-/* PMP entries 2..6 of this hart are a small TLB of the app's blocks: an
+/* PMP entries 2..5 of this hart are a small TLB of the app's blocks: an
  * entry is a power of two, a block is not, so a fault loads the largest
- * piece of the block that holds the address (tlb_port_user_access). */
-constexpr unsigned kPmpUser = 5u;
+ * piece of the block that holds the address (tlb_port_user_access). The
+ * others: tlb_pmp_rv.c. */
+constexpr unsigned kPmpUser = 4u;
 static uint32_t    s_pmp_addr[2][kPmpUser]; /* what the entries hold; 0: off */
 static uint8_t     s_pmp_next[2];
 
@@ -265,7 +289,6 @@ pmp_set (unsigned i, uint32_t addr)
       PMP_ONE (1, "pmpaddr3", "pmpcfg0", 24)
       PMP_ONE (2, "pmpaddr4", "pmpcfg1", 0)
       PMP_ONE (3, "pmpaddr5", "pmpcfg1", 8)
-      PMP_ONE (4, "pmpaddr6", "pmpcfg1", 16)
 #undef PMP_ONE
     }
 }
@@ -291,6 +314,15 @@ tlb_port_user_access (uint32_t va, uint32_t size, bool write)
 {
   const unsigned      h = port_cpu_id () & 1u;
   const user_t* const u = s_user_cur[h];
+#if ELF_NATIVE_RT
+  /* µOS++'s in_handler_mode () reads the trap nesting: the app's thread is
+   * in none, this trap is the OS's. */
+  const uint32_t tn = static_cast<uint32_t> (reinterpret_cast<uintptr_t> (riscv_trap_nesting));
+  if (u != nullptr && !write && va - tn < 8u && va + size <= tn + 8u)
+    return 4;
+  if (u != nullptr && va + size >= va && user_os_data (va, size, write))
+    return 3;
+#endif
   if (u == nullptr || va + size < va || !user_mem_ok (u, va, va + size - 1u, write))
     return 0;
   for (uint32_t i = 0u; i < kUserRegions; ++i)
@@ -468,40 +500,100 @@ SVC_Handler (void)
 extern "C" void user_sys (void);
 extern "C" void user_ret (void);
 
-/* An ecall in U-mode, from anywhere: the trap returns to user_sys, in
- * M-mode, on the thread's OS stack: from there on it is a call like any. */
+/* From a trap in U-mode to the OS: the trap returns to `to`, in M-mode, on
+ * the thread's OS stack; from there on it is a call like any, which comes
+ * back to lr in U-mode (user_sys). */
+static void
+user_to_os (uint32_t* x, user_t* u, uint32_t lr, void (*to) (void))
+{
+  u->usp = x[2];
+  u->lr  = lr;
+  x[14]  = static_cast<uint32_t> (reinterpret_cast<uintptr_t> (u));
+  x[2]   = u->ksp;
+  __asm__ volatile ("mv %0, gp" : "=r"(x[3])); /* the OS's: the app may have changed its own */
+  x[4] = 0u;
+  x[0]   = static_cast<uint32_t> (reinterpret_cast<uintptr_t> (to));
+  x[32] |= 3u << 11;
+}
+
+/* An ecall in U-mode, from anywhere. */
 extern "C" bool
 tlb_port_user_ecall (uint32_t* x)
 {
   user_t* const u = s_user_cur[port_cpu_id () & 1u];
   if (u == nullptr)
     return false;
-  u->op  = x[17];
-  u->usp = x[2];
-  u->lr  = x[0] + 4u;
-  x[14]  = static_cast<uint32_t> (reinterpret_cast<uintptr_t> (u));
-  x[2]   = u->ksp;
-  __asm__ volatile ("mv %0, gp" : "=r"(x[3])); /* the OS's: the app may have changed its own */
-  x[4] = 0u;
-  x[0]   = static_cast<uint32_t> (reinterpret_cast<uintptr_t> (u->op == kUserOpRet ? user_ret : user_sys));
-  x[32] |= 3u << 11;
+  u->op = x[17];
+  user_to_os (x, u, x[0] + 4u, u->op == kUserOpRet ? user_ret : user_sys);
+  return true;
+}
+
+#if ELF_NATIVE_RT
+/* Code in U-mode ran into µOS++'s code (an import, a virtual call), which
+ * the PMP does not let it run (tlb_pmp_rv.c): if that is where a function
+ * starts, user_dispatch makes the call (a0-a7), which returns to ra. */
+extern "C" bool
+tlb_port_user_call (uint32_t* x)
+{
+  user_t* const u = s_user_cur[port_cpu_id () & 1u];
+  if (u == nullptr || !uos_gate_entry (x[0]))
+    return false;
+  u->op   = kUserOpUos;
+  u->call = x[0];
+  for (uint32_t i = 0u; i < 4u; ++i)
+    u->ua[i] = x[14u + i];
+  user_to_os (x, u, x[1], user_sys);
+  return true;
+}
+#endif
+
+/* An instruction of M-mode that µOS++'s inline code runs in the app:
+ * interrupts::critical_section (csrrci / csrrsi mstatus, MIE) does nothing,
+ * as a cpsid without privilege on ARM, and reads MIE set; this_hart ()
+ * (csrr mhartid) reads the hart. Anything else (a read of mstatus too)
+ * ends the app. */
+extern "C" bool
+tlb_port_user_csr (uint32_t* x)
+{
+  if (s_user_cur[port_cpu_id () & 1u] == nullptr)
+    return false;
+  const uint32_t pc  = x[0];
+  const uint32_t in  = *reinterpret_cast<const volatile uint16_t*> (pc)
+                      | static_cast<uint32_t> (*reinterpret_cast<const volatile uint16_t*> (pc + 2u)) << 16;
+  const uint32_t f3  = (in >> 12) & 7u, rd = (in >> 7) & 31u, rs = (in >> 15) & 31u, csr = in >> 20;
+  uint32_t       v   = 0u;
+  if ((in & 0x7Fu) != 0x73u)
+    return false;
+  if (csr == 0xF14u && f3 == 2u && rs == 0u)
+    v = port_cpu_id ();
+  else if (csr == 0x300u && f3 >= 6u && rs == 8u)
+    v = 8u;
+  else
+    return false;
+  if (rd != 0u)
+    x[rd] = v;
+  x[0] = pc + 4u;
   return true;
 }
 
 #endif
 
-#if !ROOT_RV && ELF_NATIVE_RT
-/* A call into µOS++ (tlb_port_user_call): r0-r3 and 4 words of its stack
- * (at most 8 arguments), the result in r0-r1. The arguments are not
- * checked (how many a function takes is not known here): this stops
- * mistakes (a jump into the OS, a timer), not an attack. */
+#if ELF_NATIVE_RT
+/* A call into µOS++ (tlb_port_user_call): at most 8 arguments, ARM r0-r3
+ * and 4 words of its stack, RISC-V a0-a7; the result in r0-r1 / a0-a1.
+ * The arguments are not checked (how many a function takes is not known
+ * here): this stops mistakes (a jump into the OS, a timer), not an attack. */
 static uint64_t
 user_uos_call (uint32_t a, uint32_t b, uint32_t c, uint32_t d, user_t* u, proc_slot_t* p)
 {
+#if ROOT_RV
+  const uint32_t* const s = u->ua;
+#else
   uint32_t s[4] = {};
   for (uint32_t i = 0u; i < 4u; ++i)
     if (const uint32_t w = u->usp + 4u * i; user_mem_ok (u, w, w + 3u, false))
       s[i] = *reinterpret_cast<const uint32_t*> (static_cast<uintptr_t> (w));
+#endif
   /* The scheduler lock (inline µOS++ code, e.g. memory_resource::allocate):
    * an app in user mode never holds the kernel's spinlock with interrupts
    * masked; it keeps the state only (what it calls inside locks itself). */
@@ -534,7 +626,7 @@ user_dispatch (uint32_t a, uint32_t b, uint32_t c, uint32_t d, user_t* u)
     return u->err;
   proc_slot_t* const p  = current_proc ();
   auto               at = [] (uint32_t x) { return reinterpret_cast<void*> (static_cast<uintptr_t> (x)); };
-#if !ROOT_RV && ELF_NATIVE_RT
+#if ELF_NATIVE_RT
   if (n == kUserOpUos)
     return user_uos_call (a, b, c, d, u, p);
 #endif
@@ -554,17 +646,18 @@ user_dispatch (uint32_t a, uint32_t b, uint32_t c, uint32_t d, user_t* u)
             if (*s != 0u && !user_str_ok (p, *s))
               *s = 0u;
         }
-#if !ROOT_RV
       else if (g == kUg_os_cxa_get_globals)
         return u->eh; /* its own, in its stack block */
       else if (g == kUg_os_cxa_free_exception)
         ok = user_buf (p, at (a - sizeof (app_cxa_header_t)), 1u, true);
-      else if (g == kUg___real___gnu_Unwind_Find_exidx)
-        ok = user_buf (p, at (b), 4u, true);
-#endif
 #if ROOT_RV
+      else if (g == kUg_eh_find_fde)
+        ok = user_buf (p, at (b), 12u, true); /* dwarf_eh_bases: 3 pointers */
       else if (g == kUg_app_register_frame_info || g == kUg_app_deregister_frame_info)
         ok = user_buf (p, at (a), 4u, false) && (g == kUg_app_deregister_frame_info || user_buf (p, at (b), 24u, true));
+#else
+      else if (g == kUg___real___gnu_Unwind_Find_exidx)
+        ok = user_buf (p, at (b), 4u, true);
 #endif
       if (!ok)
         return 0u;

@@ -383,7 +383,7 @@ def fig_03_os_monitor_dual_root():
     s.text(460, 346, "Hardware User-Mode Monitor (exec -u / user_mode.hpp) — Native App Isolation", size=11, weight="bold", fill=PAL["teal_s"])
 
     uboxes = [
-        (40, 264, "Unprivileged Hardware Mode", "ARM: CONTROL.nPRIV=1 + PSPLIM + MPU\nRV32: U-mode + PMP (entries 2..6)"),
+        (40, 264, "Unprivileged Hardware Mode", "ARM: CONTROL.nPRIV=1 + PSPLIM + MPU\nRV32: U-mode + PMP (entries 2..5)"),
         (320, 276, "Strict Memory Whitelist", "Allowed: Flash R-X + own heap/stack/globals\nDenied: OS SRAM, peripherals, other apps -> Fault"),
         (612, 268, "Dual-Stack Syscall Gate", "App stack (usp) -> svc / ecall -> user_gate\nSwitches to OS kstack; verifies caller address"),
     ]

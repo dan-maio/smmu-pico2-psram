@@ -117,7 +117,7 @@ reset the probe's internal UART ring buffer automatically on open (Section 6.5.8
 | CMake preset → build folder | `arm` → `build/arm/` | `riscv` → `build/riscv/` |
 | ELF | `rp2350-unix-lite.elf` | `rp2350-unix-mixt-rv.elf` |
 | Boot self-test with the 20 built-in apps (board, 250 MHz) | **75/75 PASS** before steps 3–5 on the then-32-frame build (`0` SD err, `32/32` frames free; current default is 128 KB = 97 frames); steps 3–5 add 3 checks that need no other app | **75/75 PASS** before steps 3–5 on the then-32-frame build (`0` SD err, `32/32` frames free; current default is 128 KB = 86 frames); the same 3 checks added |
-| Boot self-test with all 64 apps and 44 libraries, `--all` (board, 250 MHz) | **454 pass / 0 fail** | **447 pass / 0 fail** |
+| Boot self-test with all 65 apps and 44 libraries, `--all` (board, 250 MHz) | **454 pass / 0 fail** | **454 pass / 0 fail** |
 
 Both roots share the guest mailbox at `0x2007F000` (1 KB) and the guest
 stack top at `0x20080000`.
@@ -658,11 +658,12 @@ How it works (`tests/rp2350-unix-lite/user_mode.hpp`):
 - **Privilege, ARM root:** the app's thread has `CONTROL.nPRIV = 1`. The MPU gives it regions 2 to 7
   (the flash and up to five blocks); regions 0 and 1 are the window's trap. The kernel's
   switch hook changes both at each thread switch.
-- **Privilege, RISC-V root:** the app runs in U-mode. Of the 8 PMP entries, entry 0 traps
-  the window, 1 opens the flash, 7 refuses everything else (also the peripherals and the
-  boot ROM, which the chip opens to U-mode by itself). Entries 2 to 6 are for the app's
-  blocks. An entry covers a power of two, a block has any size: so the OS loads the largest
-  fitting piece when the app first touches it, as a TLB does. No SRAM is lost to alignment.
+- **Privilege, RISC-V root:** the app runs in U-mode. Hazard3's 8 PMP entries are NAPOT
+  only (a power of two each): entry 0 traps the window, 1 shuts µOS++'s code (see below),
+  6 opens the flash, 7 refuses everything else (also the peripherals and the boot ROM,
+  which the chip opens to U-mode by itself). Entries 2 to 5 are for the app's blocks. A
+  block has any size: so the OS loads the largest fitting piece when the app first touches
+  it, as a TLB does. No SRAM is lost to alignment.
 - **System calls, ARM root:** the app gets its own `unix_api_t`, whose functions all go through one
   `svc` instruction. The handler gives privilege only to a thread that comes from that
   address. The call then runs on a separate 4 KB stack that the app cannot reach.
@@ -690,19 +691,24 @@ again (`tlb_port_user_access`). An overflow of the second thread's stack runs in
 own memory below it (other heap blocks, the main stack) before it faults: only the app's
 memory is damaged.
 
-On the ARM root the **µOS++ API** (`uosapi`) works in user mode too, through a fault gate:
+The **µOS++ API** (`uosapi`) works in user mode too, on both roots, through a fault gate:
 
 - µOS++'s code, with the OS's functions an app reaches through it (the import wrappers, the
   memory resource's and `app_thread`'s virtual functions), is linked into one range
-  (`__uos_gated_start`..`__uos_gated_end`, `unix.ld`). The MPU leaves that range out of what
-  the app may execute.
+  (`__uos_gated_start`..`__uos_gated_end`, `unix.ld`, `unix_rv.ld`). The MPU leaves that range
+  out of what the app may execute; on RISC-V, PMP entry 1 shuts it: the range starts at the
+  flash and is padded to a power of two (128 KB).
 - A jump there from user mode is an instruction fault. If the address is the start of one of
   those functions (a sorted table built at boot from `gen/uos_exports.S`), the handler sends
-  the thread to the gate as an `svc` does, and the call runs with privilege on the OS stack:
-  r0-r3 and 4 words of the app's stack, the result in r0-r1.
+  the thread to the gate as an `svc` (RISC-V: `ecall`) does, and the call runs with privilege
+  on the OS stack: ARM r0-r3 and 4 words of the app's stack, RISC-V a0-a7; the result in
+  r0-r1 / a0-a1.
 - Inline µOS++ code in the app reads µOS++'s objects (`sysclock`,
   `memory::default_resource`): such a read, and the counters of the memory resource, are done
-  by the MemManage handler for it (`tlb_port_user_mem`), nothing else of the OS.
+  by the fault handler for it (`tlb_port_user_mem`, RISC-V `tlb_port_user_access`), nothing
+  else of the OS. On RISC-V its `interrupts::critical_section` (`csrrci`/`csrrsi mstatus`)
+  does nothing, as on ARM, and `mhartid` reads the hart (`tlb_port_user_csr`); the trap
+  nesting that `in_handler_mode ()` reads is 0 for it.
 - `scheduler::lock ()` / `locked ()` called from user mode only keep the state for that
   thread: an app never holds the kernel's spinlock with interrupts masked. What it calls
   inside takes the lock itself.
@@ -713,14 +719,16 @@ On the ARM root the **µOS++ API** (`uosapi`) works in user mode too, through a 
   stops mistakes, not an attack.
 - Each heap block is one MPU region, so in user mode the heap grows in steps 4 times bigger.
 
-On the ARM root **C++ exceptions** (`cppeh`) work in user mode too. libsupc++ and the unwinder
-run in the app's thread, without privilege, as they must unwind its stack. The four functions
-that use the OS's data go through the gate: `__cxa_get_globals` (the exception state of a
-thread in user mode is in its own stack block, `user_t::eh`), `__cxa_allocate_exception`,
-`__cxa_free_exception` (the app's heap), and the unwinder's table lookup
-(`__gnu_Unwind_Find_exidx`, wrapped at link time). A throw reads libsupc++'s terminate and
-unexpected handlers: the MemManage handler does that read for it. An uncaught exception ends
-the app through the gate.
+**C++ exceptions** work in user mode too (`cppeh` on ARM, `eh-cppeh-ehx` on RISC-V, thrown
+across library modules). libsupc++ and the unwinder run in the app's thread, without
+privilege, as they must unwind its stack. The four functions that use the OS's data go
+through the gate: `__cxa_get_globals` (the exception state of a thread in user mode is in
+its own stack block, `user_t::eh`), `__cxa_allocate_exception`, `__cxa_free_exception` (the
+app's heap), and the unwinder's table lookup (ARM `__gnu_Unwind_Find_exidx`, RISC-V
+`_Unwind_Find_FDE`, wrapped at link time). A throw reads libsupc++'s terminate and
+unexpected handlers, and on RISC-V the unwinder's table of register sizes (filled at boot):
+the fault handler does those reads for it. An uncaught exception ends the app through the
+gate.
 
 A **guest** runs in user mode too (`exec -u guard-riscv.elf mem` on the ARM root, `-arm.elf`
 on the RISC-V root), if it is a C app without libraries (a C++ guest or one with libraries
@@ -744,8 +752,6 @@ is refused). Its supervisor does it, with what fits in its small SRAM:
 Not in it yet:
 
 - for guests in user mode: C++, libraries, a growing heap, checked pointers;
-- C++ exceptions and the µOS++ API on the RISC-V root: they are direct calls into the OS,
-  which end an app in user mode;
 - on the RISC-V root a stack overflow of an app in user mode is seen when it touches the 32
   bytes below its stack; a jump past them may land in another block of the same app;
 - on the ARM root a deliberate attack is not fully excluded: a switch saves up to 100 bytes below the

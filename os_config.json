@@ -31,7 +31,7 @@
     },
     "uos_threads_per_proc": {
       "value": 2,
-      "doc": "threads an app may create through the \u00b5OS++ API (ARM root), besides its main and second threads; their stacks come from its heap. The TLB gets MAX_PROC_SLOTS x (2 + this) = 64 thread binds"
+      "doc": "threads an app may create through the \u00b5OS++ API, besides its main and second threads; their stacks come from its heap. The TLB gets MAX_PROC_SLOTS x (2 + this) = 64 thread binds"
     },
     "default_heap_kb": {
       "value": 8,

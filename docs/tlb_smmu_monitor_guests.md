@@ -126,7 +126,7 @@ Under normal load (no opposite-ISA guest running), both cores run the same root 
 
 By default, native apps run privileged so they have zero syscall overhead. Launching a native app with **`exec -u`** (or setting `UNIX_NEEDS_USER` in `UNIX_APP_NEEDS`) activates hardware isolation (`user_mode.hpp`):
 
-- **Unprivileged CPU mode:** ARM sets `CONTROL.nPRIV = 1` + hardware stack limit `PSPLIM`; RISC-V switches the thread to **U-mode** and locks down PMP entries `2..6` (plus entry 7 hiding RP2350's hardwired peripheral/ROM entries 8..10).
+- **Unprivileged CPU mode:** ARM sets `CONTROL.nPRIV = 1` + hardware stack limit `PSPLIM`; RISC-V switches the thread to **U-mode** and locks down PMP entries `2..5` (plus entry 7 hiding RP2350's hardwired peripheral/ROM entries 8..10).
 - **Strict memory whitelist:** Hardware MPU/PMP permits **only** read+execute on app Flash and read+write (non-executable) on that process's own stack, heap, globals, and library window. Touching OS SRAM, peripherals, or another app faults immediately and terminates *only* the offending app.
 - **Dual-stack syscall gate:** Each user thread has a separate kernel stack (`kstack`) and user stack (`usp`). System calls cross through a single verified `svc` (ARM) or `ecall` (RISC-V) instruction in `user_gate`, which checks the caller address, raises privilege, swaps to `kstack`, executes the syscall, and drops privilege on return.
 
