@@ -731,41 +731,47 @@ the fault handler does those reads for it. An uncaught exception ends the app th
 gate.
 
 A **guest** runs in user mode too (`exec -u guard-riscv.elf mem` on the ARM root, `-arm.elf`
-on the RISC-V root, `exec -u cppeh-arm.elf` with C++ exceptions), if it is an app without
-libraries (one with libraries is refused). Its supervisor does it, with what fits in its
-small SRAM:
+on the RISC-V root, `exec -u cppeh-arm.elf` with C++ exceptions, `exec -u eh-cppeh-ehx-riscv.elf` with
+libraries). Its supervisor does it, with what fits in its small SRAM:
 
-- **What it may touch:** its code (the app store), its block (globals, heap), its stack and
-  its cached globals block; Core 0 puts their bounds in the task's mailbox slot
+- **What it may touch:** its code (the app store), its block (globals, heap), its stack, its
+  cached globals block, its libraries' window (PSRAM builds) and the regions its heap grew
+  by; Core 0 puts the first four puts their bounds in the task's mailbox slot
   (`rv_task_slot_t::user`). Its command line is copied to the top of its stack, as for a
   native app. Everything else ends it with -99, the window's trap works as before.
 - **`arm_sup`:** `CONTROL.nPRIV`; MPU region 0 is the app store, 1 to 3 its blocks (loaded
   at each switch through the `RBAR_A1..A3` aliases, with `RNR` 0), 4 the C++ runtime
   (libsupc++, libgcc's unwinder, `.ARM.extab/exidx`: `__arm_urt_start..end` in
-  `arm_sup.ld`), which it runs and reads but never writes.
+  `arm_sup.ld`), which it runs and reads but never writes. Region 5 is loaded at a fault
+  with the library window or a grown heap region (the supervisor keeps the grown regions),
+  and cleared at each switch. `arm_sup`'s table of tasks (`g_rt`) lives below its stack, at
+  `0x2007F400` (`.bss_stk`), to fit.
 - **`rv_sup`:** U-mode; PMP entry 6 is the whole flash (the app store and the C++ runtime in
   `rv_sup`'s flash part), 5 ahead of it refuses `rv_sup`'s own flash code (`.xip_text`,
   alone in a power of two at `0x103F0000`), 7 refuses the rest (and the hardwired ROM and
-  peripheral entries), 2 to 4 hold the pieces of its blocks it touched, loaded at its
-  faults as for a native app.
+  peripheral entries), 2 to 4 hold the pieces of its blocks, window and grown heap regions it
+  touched, loaded at its faults as for a native app and cleared at each switch.
 - **C++:** the runtime runs in the guest's own thread; what in it uses the supervisor's
   data is a gate function (the supervisor's export table): `__cxa_get_globals` (the
   exception state is on the task's stack), `malloc` / `new`, and the unwinder's table
   lookup (ARM `__gnu_Unwind_Find_exidx`, RISC-V `_Unwind_Find_FDE`, wrapped). On RISC-V the
   reads of the unwinder's register-size table (filled at start) and of libsupc++'s handler
   words are done for it. Its constructors, destructors and `atexit` functions run with
-  privilege, the constructors before the drop, the rest after its return.
+  privilege, the constructors before the drop, the rest after its return. An exception's
+  end (`_Unwind_DeleteException`, wrapped) runs through the gate too: its cleanup's `amoadd`
+  on the reference count, run by a RISC-V guest in U-mode on Core 1 of the ARM root, never
+  completes (Core 1 cannot even be halted; the cause is not known), but it does in M-mode.
+  `errno` is per task, on its stack.
 - **System calls:** a call of the supervisor's `unix_api_t` (a copy on the app's stack) is an
   instruction fault; if the address is one of its functions, the call runs with privilege
   and returns through a small stub that drops it again. Its return from `app_entry` faults
   the same way and ends it with its exit code. The pointers it passes are not checked.
-- Its heap does not grow in user mode (a grown block is not one of its regions): the
-  self-test runs a C++ guest once with privilege first, so that the OS learns its heap.
+- Its heap grows in user mode as with privilege; the self-test runs a guest with libraries
+  in it and makes its heap grow until `new` fails.
 
 Not in it yet:
 
-- for guests in user mode: libraries, a growing heap, checked pointers (`__errno` of a C++
-  guest reads the supervisor's `_impure_ptr`: not usable);
+- for guests in user mode: checked pointers;
 - on the RISC-V root a stack overflow of a thread in user mode is seen when it touches the
   64 bytes at the bottom of its stack that no PMP entry covers (`user_guard`); a frame of
   more than about 64 bytes may jump past them into another block of the same app;

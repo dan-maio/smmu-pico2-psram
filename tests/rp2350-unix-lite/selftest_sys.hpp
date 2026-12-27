@@ -506,17 +506,25 @@ user_test (void)
     }
   /* A C++ guest in user mode: constructors, new, delete, exceptions, RTTI;
    * the runtime runs in its thread, what uses the supervisor's data through
-   * the gate. One with libraries is refused. */
+   * the gate. A guest with libraries: their window is its too; its heap
+   * grows from Core 0 until none is left (oom), then new ends it (exit -1). */
   for (const char* cxx : { ROOT_RV ? "cppdemo-arm.elf" : nullptr, ROOT_RV ? "cppeh-arm.elf" : "cppeh-riscv.elf" })
     if (cxx != nullptr && need (1, "user mode, a C++ guest", { cxx }))
       {
-        (void)app_run_rc (cxx); /* first with privilege: the OS learns its heap, which does not grow in user mode */
         rc = app_run_rc (cxx, nullptr, "-u");
         check (rc == 0, ST_MSG ("user mode: the C++ guest %s works in it (exit %d)", cxx, rc));
       }
-  if (need (1, "user mode, a guest with libraries", { ROOT_RV ? "eh-cppeh-ehx-arm.elf" : "eh-cppeh-ehx-riscv.elf" }))
-    check (app_run_rc (ROOT_RV ? "eh-cppeh-ehx-arm.elf" : "eh-cppeh-ehx-riscv.elf", nullptr, "-u") == -999,
-           "user mode: a guest with libraries is refused");
+  if (const char* ehx = ROOT_RV ? "eh-cppeh-ehx-arm.elf" : "eh-cppeh-ehx-riscv.elf";
+      need (1, "user mode, a guest with libraries", { ehx }))
+    {
+      rc = app_run_rc (ehx, nullptr, "-u");
+      check (rc == 0, ST_MSG ("user mode: the guest %s with libraries works in it (exit %d)", ehx, rc));
+      const uint32_t g0 = g_guest_heap_grows;
+      rc                = app_run_rc (ehx, "oom", "-u");
+      check (rc == -1 && g_guest_heap_grows - g0 >= 2u,
+             ST_MSG ("user mode: %s oom: its heap grew (%lu regions), then new ended it (exit %d)", ehx,
+                     static_cast<unsigned long> (g_guest_heap_grows - g0), rc));
+    }
 #undef ST_F
 #undef ST_G
 }

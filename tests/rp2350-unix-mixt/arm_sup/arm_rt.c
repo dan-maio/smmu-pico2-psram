@@ -51,8 +51,32 @@ typedef struct
   } atx[5]; /* atexit: 5 per task (fits the 20 KB; the test apps use 2 at most) */
 } arm_rt_task_t;
 
-static arm_rt_task_t g_rt[RV_MAX_TASKS];
-static uint32_t*     g_eh[RV_MAX_TASKS]; /* C++ exception state, on the task's stack (step 2, below) */
+/* At the bottom of the supervisor's stack (arm_sup.ld: .bss_stk). */
+static arm_rt_task_t g_rt[RV_MAX_TASKS] __attribute__ ((section (".bss_stk")));
+static uint32_t*     g_eh[RV_MAX_TASKS]; /* C++ exception state (step 2, below), then errno: on the task's stack */
+
+/* errno, one per task (newlib's __errno: libc-arm.lib uses it). */
+int*
+__errno (void)
+{
+  return (int*)&g_eh[g_cur_slot][3];
+}
+
+/* User mode (arm_fault_handler): of the regions the task's heap grew by,
+ * the one with va, as MPU region 5 (RBAR, *rlar: read, write, no
+ * execution); 0 if none. A region is 32-byte aligned (Core 0's areas). */
+uint32_t
+arm_rt_rgn (uint32_t va, uint32_t* rlar)
+{
+  const arm_rt_task_t* r = &g_rt[g_cur_slot];
+  for (uint32_t i = 0u; i < r->nrgn; ++i)
+    if (va - (uint32_t)(uintptr_t)r->rgn[i].lo < (uint32_t)(r->rgn[i].hi - r->rgn[i].lo))
+      {
+        *rlar = (((uint32_t)(uintptr_t)r->rgn[i].hi - 1u) & ~31u) | 1u;
+        return (uint32_t)(uintptr_t)r->rgn[i].lo | 3u;
+      }
+  return 0u;
+}
 
 /* A fatal error in the app (out of memory in new, pure virtual call): say
  * so and end the task, as if it returned -1. */
@@ -368,7 +392,7 @@ arm_task_run (uint32_t slot)
 {
   rv_task_slot_t* t     = &GUEST_BRIDGE->tasks[slot];
   arm_rt_task_t*  r     = &g_rt[slot];
-  uint32_t        eh[3] = { 0u, 0u, 0u }; /* its own, also in user mode */
+  uint32_t        eh[4] = { 0u, 0u, 0u, 0u }; /* its own, also in user mode; [3]: errno */
   r->natx               = 0u;
   g_eh[slot]            = eh;
   heap_init (r, t->heap_lo, t->heap_hi);
@@ -389,6 +413,8 @@ arm_task_run (uint32_t slot)
   if (t->user[1]) /* user mode: never returns (arm_fault_handler ends it) */
     {
       const unix_api_t api = g_arm_api; /* on its stack: what it may read */
+      if (h)
+        h->sys = (uint32_t)(uintptr_t)&api; /* its libraries' too */
       arm_user_enter ((uint32_t)(uintptr_t)entry, &api, t->arg);
     }
   int32_t rc = entry (&g_arm_api, t->arg);

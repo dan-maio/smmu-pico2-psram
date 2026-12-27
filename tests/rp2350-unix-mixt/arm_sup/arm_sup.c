@@ -29,6 +29,7 @@ extern void arm_user_drop (void);
 extern char arm_user_go[];
 extern char __arm_urt_start[], __arm_urt_limit[]; /* arm_sup.ld */
 int         arm_rt_gate (uint32_t pc);           /* arm_rt.c */
+uint32_t    arm_rt_rgn (uint32_t va, uint32_t* rlar); /* arm_rt.c */
 void        arm_task_exit (uint32_t slot, int32_t rc); /* arm_rt.c: atexit, destructors, arm_task_finish */
 extern const unix_api_t g_arm_api;
 uint32_t    g_ulr[RV_MAX_TASKS]; /* user mode: where a gated call returns to */
@@ -629,6 +630,24 @@ arm_fault_handler (arm_exc_t* x)
         }
     }
 
+  /* User mode: a load or store in its libraries' window or in a region its
+   * heap grew by: MPU region 5 is that one now, and it goes on. */
+  const uint32_t* u = GUEST_BRIDGE->tasks[g_cur_slot].user;
+  if ((mmfsr & (MMFSR_DACCVIOL | MMFSR_MMARVALID)) == (MMFSR_DACCVIOL | MMFSR_MMARVALID) && u[1])
+    {
+      uint32_t rlar = u[7];
+      uint32_t rbar = rlar && mmfar - (u[6] & ~31u) <= (rlar | 31u) - (u[6] & ~31u) ? u[6] : arm_rt_rgn (mmfar, &rlar);
+      if (rbar)
+        {
+          REG8 (SCB_CFSR)  = mmfsr;
+          REG32 (MPU_RNR)  = 5u;
+          REG32 (MPU_RBAR) = rbar;
+          REG32 (MPU_RLAR) = rlar;
+          __asm__ volatile ("dsb");
+          return;
+        }
+    }
+
   if ((mmfsr & (MMFSR_DACCVIOL | MMFSR_MMARVALID))
           == (MMFSR_DACCVIOL | MMFSR_MMARVALID)
       && (mmfar - 0x60000000u) < 0x10000000u)
@@ -1108,7 +1127,8 @@ arm_sup_main (void)
           rr         = (idx + 1u) % RV_MAX_TASKS;
           /* The task runs on PSP, with its stack's bottom as the limit. In
            * user mode the MPU lets it reach the app store (region 0, its
-           * code), its block, its stack, its globals block; nothing else. */
+           * code), its block, its stack, its globals block; nothing else,
+           * but region 5, loaded at its faults (arm_fault_handler). */
           const uint32_t* u = b->tasks[idx].user;
           if (u[1])
             {
@@ -1120,6 +1140,8 @@ arm_sup_main (void)
               REG32 (MPU_RLAR + 16u)  = u[3];
               REG32 (MPU_RBAR + 24u)  = u[4]; /* region 3: its globals block */
               REG32 (MPU_RLAR + 24u)  = u[5];
+              REG32 (MPU_RNR)         = 5u;
+              REG32 (MPU_RLAR)        = 0u;
               __asm__ volatile ("dsb");
             }
           arm_ctx_switch (&g_sched_sp, g_task_sp[idx], (b->tasks[idx].stack_lo + 7u) & ~7u);

@@ -41,7 +41,7 @@ whose apps are not on the card is skipped (`skip` counts it):
 | RISC-V (`./shell.sh --root riscv`) | guest: Core 1, under `arm_sup` | native |
 
 It is always the same shell command: `exec`, and the OS picks the way. A guest has one
-thread (a second `sys_thread_create` returns -1); its stack is checked (overflow: -99); user mode for a guest without libraries, C and C++ (`cppdemo-arm`, `cppeh-arm` on the RISC-V root, `cppeh-riscv` on the ARM root; TLB-SMMU-MIXT.md 6.4).
+thread (a second `sys_thread_create` returns -1); its stack is checked (overflow: -99); user mode for a guest, C and C++, also with libraries and a growing heap (`cppdemo-arm`, `cppeh-arm`, `eh-cppeh-ehx-arm` on the RISC-V root, `cppeh-riscv`, `eh-cppeh-ehx-riscv` on the ARM root; TLB-SMMU-MIXT.md 6.4).
 
 **Shell commands** (in `./shell.sh`, or `./shell.sh --mux` for one window per app):
 

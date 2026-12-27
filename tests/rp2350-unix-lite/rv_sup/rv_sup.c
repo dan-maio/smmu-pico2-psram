@@ -41,6 +41,7 @@ uint32_t         g_cur_slot = 0u; /* the running task (rv_rt.c) */
 void rv_rt_init (void);
 int  rv_rt_gate (uint32_t pc); /* rv_rt.c: user mode */
 int  rv_rt_data (uint32_t va);
+int  rv_rt_rgn (uint32_t va, uint32_t* lo, uint32_t* hi);
 void rv_task_exit (uint32_t slot, int32_t rc); /* rv_rt.c: atexit, destructors, then rv_task_finish */
 void rv_rt_task_drop (uint32_t slot);
 
@@ -184,8 +185,9 @@ rv_psram_amo (uint32_t va, uint32_t f5, uint32_t v)
  * the app store (its code) and the C++ runtime in rv_sup's flash part,
  * which it runs itself; ahead of it entry 5 refuses rv_sup's own code
  * there (rv_sup.ld); 7: nothing else, ahead of the hardwired 8..10 (ROM,
- * peripherals); 2..4: a small TLB of the pieces of its block and stack,
- * loaded at its faults (an entry is a power of two, a block is not). A call
+ * peripherals); 2..4: a small TLB of the pieces of its block, stack,
+ * globals block, libraries' window and the regions its heap grew by, loaded
+ * at its faults (an entry is a power of two, a block is not). A call
  * into the supervisor's SRAM faults and runs in M-mode (the gate), back
  * through rv_user_drop (rv_entry.S); the runtime's data in SRAM it may
  * read is read for it (rv_rt_data). */
@@ -243,15 +245,20 @@ rv_user_trap (uint32_t* regs, uint32_t va)
   const rv_task_slot_t* t = &RV_BRIDGE->tasks[g_cur_slot];
   if (va - ((t->stack_lo + 63u) & ~63u) < 64u)
     return 0; /* its guard */
-  for (unsigned r = 0u; r < 6u; r += 2u)
+  uint32_t lo = 0u, hi = 0u;
+  for (unsigned r = 0u; r < 8u && hi == 0u; r += 2u)
+    if (va - (t->user[r] << 2) < (t->user[r + 1u] << 2) - (t->user[r] << 2))
+      lo = t->user[r] << 2, hi = t->user[r + 1u] << 2;
+  if (hi != 0u || rv_rt_rgn (va, &lo, &hi))
     {
-      const uint32_t lo = t->user[r] << 2, hi = t->user[r + 1u] << 2;
-      if (va < lo || va >= hi)
-        continue;
       uint32_t len = 32u;
       while (len < 0x10000000u && (va & ~(2u * len - 1u)) >= lo && (va & ~(2u * len - 1u)) + 2u * len <= hi)
         len *= 2u;
       const uint32_t a = ((va & ~(len - 1u)) >> 2) | ((len >> 3) - 1u);
+      uint32_t       p2, p3, p4;
+      __asm__ volatile ("csrr %0, pmpaddr2\n\tcsrr %1, pmpaddr3\n\tcsrr %2, pmpaddr4" : "=r"(p2), "=r"(p3), "=r"(p4));
+      if (a == p2 || a == p3 || a == p4)
+        return 0; /* loaded: not the PMP (an atomic on PSRAM, emulated) */
       if (g_upmp == 0u)
         __asm__ volatile ("csrc pmpcfg0, %0\n\tcsrw pmpaddr2, %1\n\tcsrs pmpcfg0, %2" ::"r"(0xFFu << 16), "r"(a), "r"(0x1Fu << 16));
       else if (g_upmp == 1u)
@@ -767,7 +774,8 @@ rv_sup_main (void)
           __asm__ volatile ("csrw pmpaddr1, %0\n\tcsrs pmpcfg0, %1" ::"r"((g >> 2) | 7u), "r"(0x18u << 8));
           rv_ctx_switch (&g_sched_sp, g_task_sp[idx]);
           /* Off: its guard, and the pieces its user mode loaded. */
-          __asm__ volatile ("csrc pmpcfg0, %0\n\tcsrc pmpcfg1, %1" ::"r"(0xFFFFFF00u), "r"(0xFFu));
+          __asm__ volatile ("csrc pmpcfg0, %0\n\tcsrc pmpcfg1, %1\n\tcsrw pmpaddr2, zero\n\tcsrw pmpaddr3, zero\n\tcsrw pmpaddr4, zero"
+                            ::"r"(0xFFFFFF00u), "r"(0xFFu));
           ran = 1u;
           break;
         }

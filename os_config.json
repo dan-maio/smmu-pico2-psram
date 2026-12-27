@@ -49,7 +49,7 @@
   "guest": {
     "guest_max_tasks": {
       "value": 6,
-      "doc": "mailbox task slots for guests on Core 1: dynamically allocated per guest process, independent of the process slot index; 72 + 108 per task must fit the 1 KB mailbox: at most 8"
+      "doc": "mailbox task slots for guests on Core 1: dynamically allocated per guest process, independent of the process slot index; 72 + 116 per task must fit the 1 KB mailbox: at most 8"
     }
   },
   "psram": {

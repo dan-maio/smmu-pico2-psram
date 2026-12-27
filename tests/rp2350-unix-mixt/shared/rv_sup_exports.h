@@ -62,6 +62,6 @@
   X (_ZTISt8bad_cast) X (_ZTISt10bad_typeid)                                \
   /* called by libsupc++ and the unwinder (in user mode: the gate) */       \
   X (__cxa_get_globals) X (__cxa_get_globals_fast) X (__wrap__Unwind_Find_FDE) \
-  X (_ZN9__gnu_cxx27__verbose_terminate_handlerEv)
+  X (_ZN9__gnu_cxx27__verbose_terminate_handlerEv) X (__wrap__Unwind_DeleteException)
 
 #endif /* RP2350_RV_SUP_EXPORTS_H_ */

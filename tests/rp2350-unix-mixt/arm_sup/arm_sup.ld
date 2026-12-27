@@ -72,6 +72,13 @@ SECTIONS
     __arm_bss_end = .;
   } > ARMSUP
 
+  /* Below the supervisor's stack (0x2007F400..0x20080000, 3 KB): what does
+   * not fit above, not loaded; the stack keeps at least 2.5 KB. */
+  .bss_stk 0x2007F400 (NOLOAD) : {
+    *(.bss_stk)
+  }
+  ASSERT(SIZEOF(.bss_stk) <= 512 + 64, "arm_sup: .bss_stk leaves the stack less than 2.5 KB")
+
   /DISCARD/ : {
     *(.comment) *(.note*) *(.eh_frame*)
   }

@@ -56,7 +56,7 @@ typedef struct
     void (*fn) (void*);
     void* arg;
   } atx[16];
-  int         err;
+  int*        err; /* errno, on the task's stack (rv_task_run) */
   uint32_t*   eh; /* C++ exception state, on the task's stack (rv_task_run) */
   uint32_t    nframes;
   const void* frames[RT_MAX_FRAMES];
@@ -376,7 +376,23 @@ __cxa_guard_abort (uint32_t* g)
 int*
 __errno (void)
 {
-  return &g_rt[g_cur_slot].err;
+  return g_rt[g_cur_slot].err;
+}
+
+/* User mode (rv_user_trap): of the regions the task's heap grew by, the
+ * one with va: [*lo, *hi); 0 if none. */
+int
+rv_rt_rgn (uint32_t va, uint32_t* lo, uint32_t* hi)
+{
+  const rv_rt_task_t* r = &g_rt[g_cur_slot];
+  for (uint32_t i = 0u; i < r->nrgn; ++i)
+    if (va - (uint32_t)(uintptr_t)r->rgn[i].lo < (uint32_t)(r->rgn[i].hi - r->rgn[i].lo))
+      {
+        *lo = (uint32_t)(uintptr_t)r->rgn[i].lo;
+        *hi = ((uint32_t)(uintptr_t)r->rgn[i].hi + 31u) & ~31u;
+        return 1;
+      }
+  return 0;
 }
 
 void
@@ -514,7 +530,8 @@ rv_task_run (uint32_t slot)
   uint32_t        eh[3] = { 0u, 0u, 0u }; /* its own, also in user mode */
   rv_rt_task_drop (slot); /* what an earlier task of the slot left */
   r->natx = 0u;
-  r->err  = 0;
+  int err = 0;
+  r->err  = &err;
   r->eh   = eh;
   heap_init (r, t->heap_lo, t->heap_hi);
 
@@ -532,6 +549,8 @@ rv_task_run (uint32_t slot)
   if (t->user[1]) /* user mode: never returns (rv_user_trap ends it) */
     {
       const unix_api_t api = g_rv_api; /* on its stack: what it may read */
+      if (h)
+        h->sys = (uint32_t)(uintptr_t)&api; /* its libraries' too */
       rv_user_enter ((uint32_t)(uintptr_t)entry, &api, t->arg);
     }
   int32_t rc = entry (&g_rv_api, t->arg);
@@ -595,6 +614,16 @@ const void*
 __wrap__Unwind_Find_FDE (void* pc, void* bases)
 {
   return __real__Unwind_Find_FDE (pc, bases);
+}
+
+/* An exception's end (the link wraps it) also runs in M-mode: its cleanup
+ * drops the reference count with an amoadd, which never completes for a
+ * task in user mode on Core 1 of the Arm root. */
+extern void __real__Unwind_DeleteException (void* exc);
+void
+__wrap__Unwind_DeleteException (void* exc)
+{
+  __real__Unwind_DeleteException (exc);
 }
 
 /* User mode (rv_user_trap): may a fetch fault at pc run in M-mode (the

@@ -111,17 +111,17 @@ typedef struct rv_task_slot
   uint32_t          lib_exidx_base;
   uint32_t          lib_exidx_count;
   uint32_t          stack_lo;    /* the bottom of its stack (the stack check) */
-  uint32_t          user[6];     /* user mode (exec -u), 0: privileged; else what it may
-                                    * touch (its block, its stack, its globals block):
-                                    * arm_sup's MPU regions 1..3 (RBAR, RLAR each), rv_sup's
-                                    * [lo, hi) pairs, >> 2 */
+  uint32_t          user[8];     /* user mode (exec -u), 0: privileged; else what it may
+                                    * touch (its block, its stack, its globals block, its
+                                    * library window): arm_sup's MPU regions 1..3 and the
+                                    * window (RBAR, RLAR each), rv_sup's [lo, hi) pairs, >> 2 */
 } rv_task_slot_t;
 /* rv_bridge.h (rv_sup, the ARM root) and guest_bridge.h (arm_sup) describe
  * the same mailbox: keep both in step. */
 #ifdef __cplusplus
-static_assert (sizeof (rv_task_slot_t) == 108u, "rv_task_slot_t layout");
+static_assert (sizeof (rv_task_slot_t) == 116u, "rv_task_slot_t layout");
 #else
-_Static_assert (sizeof (rv_task_slot_t) == 108u, "rv_task_slot_t layout");
+_Static_assert (sizeof (rv_task_slot_t) == 116u, "rv_task_slot_t layout");
 #endif
 
 /* The start of a slot's library window (PSRAM): what libraries need at
