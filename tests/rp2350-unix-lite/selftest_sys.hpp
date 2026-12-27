@@ -510,6 +510,7 @@ user_test (void)
   for (const char* cxx : { ROOT_RV ? "cppdemo-arm.elf" : nullptr, ROOT_RV ? "cppeh-arm.elf" : "cppeh-riscv.elf" })
     if (cxx != nullptr && need (1, "user mode, a C++ guest", { cxx }))
       {
+        (void)app_run_rc (cxx); /* first with privilege: the OS learns its heap, which does not grow in user mode */
         rc = app_run_rc (cxx, nullptr, "-u");
         check (rc == 0, ST_MSG ("user mode: the C++ guest %s works in it (exit %d)", cxx, rc));
       }

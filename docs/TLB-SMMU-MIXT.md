@@ -759,7 +759,8 @@ small SRAM:
   instruction fault; if the address is one of its functions, the call runs with privilege
   and returns through a small stub that drops it again. Its return from `app_entry` faults
   the same way and ends it with its exit code. The pointers it passes are not checked.
-- Its heap does not grow in user mode (a grown block is not one of its regions).
+- Its heap does not grow in user mode (a grown block is not one of its regions): the
+  self-test runs a C++ guest once with privilege first, so that the OS learns its heap.
 
 Not in it yet:
 
