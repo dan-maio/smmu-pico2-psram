@@ -1,0 +1,85 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="405" viewBox="0 0 920 405">
+<defs>
+  <marker id="arr" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9 z" fill="#3B556E"/></marker>
+  <marker id="arr-teal" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9 z" fill="#0E7C86"/></marker>
+  <marker id="arr-amber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9 z" fill="#B45309"/></marker>
+  <marker id="arr-purple" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9 z" fill="#6A4C93"/></marker>
+  <marker id="arr-green" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9 z" fill="#2E7D32"/></marker>
+  <marker id="arr-red" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9 z" fill="#B03A3A"/></marker>
+</defs>
+<rect width="920" height="405" fill="#FFFFFF"/>
+<text x="460.0" y="25.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="14" text-anchor="middle" font-weight="bold" fill="#12263A">Running RP2350-UnixMixt Apps Natively on Linux via host/unix_host.h</text>
+<text x="460.0" y="43.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="10.2" text-anchor="middle" font-weight="normal" fill="#5A6B7B">A thin header-only shim maps libunix syscalls, VRAM, SHM, threads, and flash files onto standard Linux POSIX APIs</text>
+<rect x="24.0" y="68.0" width="224.0" height="314.0" rx="6" fill="#E8F1FA" stroke="#2F6690" stroke-width="1.5"/>
+<path d="M 30.0,68.0 H 242.0 Q 248.0,68.0 248.0,74.0 V 98.0 H 24.0 V 74.0 Q 24.0,68.0 30.0,68.0 Z" fill="#2F6690"/>
+<text x="136.0" y="87.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="10.8" text-anchor="middle" font-weight="bold" fill="#FFFFFF">Same App Source (C / C++)</text>
+<rect x="36.0" y="108.0" width="200.0" height="33.0" rx="4" fill="#FFFFFF" stroke="#2F6690" stroke-width="1.1"/>
+<text x="136.0" y="121.0" font-family="Noto Sans Mono, DejaVu Sans Mono, Menlo, monospace" font-size="8.6" text-anchor="middle" font-weight="bold" fill="#12263A">mmap / sys_vmalloc</text>
+<text x="136.0" y="134.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.0" text-anchor="middle" font-weight="normal" fill="#5A6B7B">Virtual memory &amp; bulk data</text>
+<rect x="36.0" y="146.0" width="200.0" height="33.0" rx="4" fill="#FFFFFF" stroke="#2F6690" stroke-width="1.1"/>
+<text x="136.0" y="159.0" font-family="Noto Sans Mono, DejaVu Sans Mono, Menlo, monospace" font-size="8.6" text-anchor="middle" font-weight="bold" fill="#12263A">sys_vread / sys_vwrite</text>
+<text x="136.0" y="172.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.0" text-anchor="middle" font-weight="normal" fill="#5A6B7B">VRAM buffer copy helpers</text>
+<rect x="36.0" y="184.0" width="200.0" height="33.0" rx="4" fill="#FFFFFF" stroke="#2F6690" stroke-width="1.1"/>
+<text x="136.0" y="197.0" font-family="Noto Sans Mono, DejaVu Sans Mono, Menlo, monospace" font-size="8.6" text-anchor="middle" font-weight="bold" fill="#12263A">sys_shm_open / close</text>
+<text x="136.0" y="210.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.0" text-anchor="middle" font-weight="normal" fill="#5A6B7B">Named cross-process SHM</text>
+<rect x="36.0" y="222.0" width="200.0" height="33.0" rx="4" fill="#FFFFFF" stroke="#2F6690" stroke-width="1.1"/>
+<text x="136.0" y="235.0" font-family="Noto Sans Mono, DejaVu Sans Mono, Menlo, monospace" font-size="8.6" text-anchor="middle" font-weight="bold" fill="#12263A">sys_thread_create / join</text>
+<text x="136.0" y="248.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.0" text-anchor="middle" font-weight="normal" fill="#5A6B7B">Multi-threaded solvers / IPC</text>
+<rect x="36.0" y="260.0" width="200.0" height="33.0" rx="4" fill="#FFFFFF" stroke="#2F6690" stroke-width="1.1"/>
+<text x="136.0" y="273.0" font-family="Noto Sans Mono, DejaVu Sans Mono, Menlo, monospace" font-size="8.6" text-anchor="middle" font-weight="bold" fill="#12263A">sys_atomic_add</text>
+<text x="136.0" y="286.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.0" text-anchor="middle" font-weight="normal" fill="#5A6B7B">Lock-free counters / rings</text>
+<rect x="36.0" y="298.0" width="200.0" height="33.0" rx="4" fill="#FFFFFF" stroke="#2F6690" stroke-width="1.1"/>
+<text x="136.0" y="311.0" font-family="Noto Sans Mono, DejaVu Sans Mono, Menlo, monospace" font-size="8.6" text-anchor="middle" font-weight="bold" fill="#12263A">sys_flash_map / mmap</text>
+<text x="136.0" y="324.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.0" text-anchor="middle" font-weight="normal" fill="#5A6B7B">Read-only / CoW data files</text>
+<rect x="36.0" y="336.0" width="200.0" height="33.0" rx="4" fill="#FFFFFF" stroke="#2F6690" stroke-width="1.1"/>
+<text x="136.0" y="349.0" font-family="Noto Sans Mono, DejaVu Sans Mono, Menlo, monospace" font-size="8.6" text-anchor="middle" font-weight="bold" fill="#12263A">sys_should_stop / files</text>
+<text x="136.0" y="362.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.0" text-anchor="middle" font-weight="normal" fill="#5A6B7B">Graceful stop &amp; 8.3 files</text>
+<rect x="282.0" y="68.0" width="288.0" height="314.0" rx="6" fill="#E6F4E6" stroke="#2E7D32" stroke-width="1.5"/>
+<path d="M 288.0,68.0 H 564.0 Q 570.0,68.0 570.0,74.0 V 98.0 H 282.0 V 74.0 Q 282.0,68.0 288.0,68.0 Z" fill="#2E7D32"/>
+<text x="426.0" y="87.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="10.8" text-anchor="middle" font-weight="bold" fill="#FFFFFF">host/unix_host.h (#ifdef __linux__)</text>
+<rect x="294.0" y="108.0" width="264.0" height="33.0" rx="4" fill="#FFFFFF" stroke="#2E7D32" stroke-width="1.1"/>
+<text x="426.0" y="121.0" font-family="Noto Sans Mono, DejaVu Sans Mono, Menlo, monospace" font-size="8.3" text-anchor="middle" font-weight="bold" fill="#2E7D32">host_mmap(): drops MAP_FIXED, adds PRIVATE</text>
+<text x="426.0" y="134.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.0" text-anchor="middle" font-weight="normal" fill="#5A6B7B">Linux HW MMU (normal process VA)</text>
+<line x1="248.0" y1="124.0" x2="292.0" y2="124.0" stroke="#2E7D32" stroke-width="1.3" marker-end="url(#arr-green)"/>
+<rect x="294.0" y="146.0" width="264.0" height="33.0" rx="4" fill="#FFFFFF" stroke="#2E7D32" stroke-width="1.1"/>
+<text x="426.0" y="159.0" font-family="Noto Sans Mono, DejaVu Sans Mono, Menlo, monospace" font-size="8.3" text-anchor="middle" font-weight="bold" fill="#2E7D32">memcpy() / malloc() / free()</text>
+<text x="426.0" y="172.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.0" text-anchor="middle" font-weight="normal" fill="#5A6B7B">Direct native RAM (zero trap)</text>
+<line x1="248.0" y1="162.0" x2="292.0" y2="162.0" stroke="#2E7D32" stroke-width="1.3" marker-end="url(#arr-green)"/>
+<rect x="294.0" y="184.0" width="264.0" height="33.0" rx="4" fill="#FFFFFF" stroke="#2E7D32" stroke-width="1.1"/>
+<text x="426.0" y="197.0" font-family="Noto Sans Mono, DejaVu Sans Mono, Menlo, monospace" font-size="8.3" text-anchor="middle" font-weight="bold" fill="#2E7D32">shm_open(&quot;/unixmixt_...&quot;) + MAP_SHARED</text>
+<text x="426.0" y="210.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.0" text-anchor="middle" font-weight="normal" fill="#5A6B7B">/dev/shm (real multi-process IPC!)</text>
+<line x1="248.0" y1="200.0" x2="292.0" y2="200.0" stroke="#2E7D32" stroke-width="1.3" marker-end="url(#arr-green)"/>
+<rect x="294.0" y="222.0" width="264.0" height="33.0" rx="4" fill="#FFFFFF" stroke="#2E7D32" stroke-width="1.1"/>
+<text x="426.0" y="235.0" font-family="Noto Sans Mono, DejaVu Sans Mono, Menlo, monospace" font-size="8.3" text-anchor="middle" font-weight="bold" fill="#2E7D32">pthread_create() / pthread_join()</text>
+<text x="426.0" y="248.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.0" text-anchor="middle" font-weight="normal" fill="#5A6B7B">Linux kernel threads (up to 8)</text>
+<line x1="248.0" y1="238.0" x2="292.0" y2="238.0" stroke="#2E7D32" stroke-width="1.3" marker-end="url(#arr-green)"/>
+<rect x="294.0" y="260.0" width="264.0" height="33.0" rx="4" fill="#FFFFFF" stroke="#2E7D32" stroke-width="1.1"/>
+<text x="426.0" y="273.0" font-family="Noto Sans Mono, DejaVu Sans Mono, Menlo, monospace" font-size="8.3" text-anchor="middle" font-weight="bold" fill="#2E7D32">__atomic_fetch_add(..., SEQ_CST)</text>
+<text x="426.0" y="286.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.0" text-anchor="middle" font-weight="normal" fill="#5A6B7B">Native x86_64 / ARM64 atomics</text>
+<line x1="248.0" y1="276.0" x2="292.0" y2="276.0" stroke="#2E7D32" stroke-width="1.3" marker-end="url(#arr-green)"/>
+<rect x="294.0" y="298.0" width="264.0" height="33.0" rx="4" fill="#FFFFFF" stroke="#2E7D32" stroke-width="1.1"/>
+<text x="426.0" y="311.0" font-family="Noto Sans Mono, DejaVu Sans Mono, Menlo, monospace" font-size="8.3" text-anchor="middle" font-weight="bold" fill="#2E7D32">fopen(cwd) + malloc / mmap + mprotect</text>
+<text x="426.0" y="324.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.0" text-anchor="middle" font-weight="normal" fill="#5A6B7B">Local files stand in for Flash store</text>
+<line x1="248.0" y1="314.0" x2="292.0" y2="314.0" stroke="#2E7D32" stroke-width="1.3" marker-end="url(#arr-green)"/>
+<rect x="294.0" y="336.0" width="264.0" height="33.0" rx="4" fill="#FFFFFF" stroke="#2E7D32" stroke-width="1.1"/>
+<text x="426.0" y="349.0" font-family="Noto Sans Mono, DejaVu Sans Mono, Menlo, monospace" font-size="8.3" text-anchor="middle" font-weight="bold" fill="#2E7D32">SIGINT/SIGTERM + 8.3 name -&gt; FOO.BAR</text>
+<text x="426.0" y="362.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.0" text-anchor="middle" font-weight="normal" fill="#5A6B7B">Standard signals &amp; local cwd files</text>
+<line x1="248.0" y1="352.0" x2="292.0" y2="352.0" stroke="#2E7D32" stroke-width="1.3" marker-end="url(#arr-green)"/>
+<rect x="604.0" y="68.0" width="292.0" height="152.0" rx="6" fill="#E4F4F5" stroke="#0E7C86" stroke-width="1.5"/>
+<path d="M 610.0,68.0 H 890.0 Q 896.0,68.0 896.0,74.0 V 98.0 H 604.0 V 74.0 Q 604.0,68.0 610.0,68.0 Z" fill="#0E7C86"/>
+<text x="750.0" y="87.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="10.5" text-anchor="middle" font-weight="bold" fill="#FFFFFF">Verified on Linux Host (Seconds)</text>
+<text x="750.0" y="138.8" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle" font-weight="bold" fill="#12263A">make -C tests/rp2350-unix-mixt/host test</text>
+<text x="750.0" y="150.9" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle" font-weight="normal" fill="#12263A">• 44/44 checks: C/C++ apps, 1000x1000 solvers</text>
+<text x="750.0" y="163.1" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle" font-weight="normal" fill="#12263A">• Multi-process SHM (shm_cpp, tsnd &lt;-&gt; trcv)</text>
+<text x="750.0" y="175.2" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle" font-weight="normal" fill="#12263A">• Shared libs as .so (cycles, C++ EH, -rdynamic)</text>
+<text x="750.0" y="187.4" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle" font-weight="normal" fill="#12263A">• Fast regression gate before flashing board!</text>
+<rect x="604.0" y="236.0" width="292.0" height="146.0" rx="6" fill="#FDF3E3" stroke="#B45309" stroke-width="1.5"/>
+<path d="M 610.0,236.0 H 890.0 Q 896.0,236.0 896.0,242.0 V 266.0 H 604.0 V 242.0 Q 604.0,236.0 610.0,236.0 Z" fill="#B45309"/>
+<text x="750.0" y="255.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="10.5" text-anchor="middle" font-weight="bold" fill="#FFFFFF">Board-Only (Not Emulated on Linux)</text>
+<text x="750.0" y="304.8" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle" font-weight="bold" fill="#12263A">./shell.sh --root arm|riscv --test</text>
+<text x="750.0" y="316.9" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle" font-weight="normal" fill="#12263A">• Soft-MMU traps, CoW, 2-tier PSRAM/SD swap</text>
+<text x="750.0" y="329.1" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle" font-weight="normal" fill="#12263A">• Flash XIP streaming &amp; power-cut directory test</text>
+<text x="750.0" y="341.2" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle" font-weight="normal" fill="#12263A">• Core 1 ARCHSEL ISA switch &amp; guest RPC mailbox</text>
+<text x="750.0" y="353.4" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle" font-weight="normal" fill="#12263A">• Hardware MPU/PMP user mode (exec -u)</text>
+<line x1="570.0" y1="154.0" x2="602.0" y2="154.0" stroke="#0E7C86" stroke-width="1.8" marker-end="url(#arr-teal)"/>
+</svg>

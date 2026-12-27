@@ -1,0 +1,91 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="490" viewBox="0 0 920 490">
+<defs>
+  <marker id="arr" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+    <path d="M0,1 L9,5 L0,9 z" fill="#3B556E"/>
+  </marker>
+  <marker id="arr-teal" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+    <path d="M0,1 L9,5 L0,9 z" fill="#0E7C86"/>
+  </marker>
+  <marker id="arr-amber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+    <path d="M0,1 L9,5 L0,9 z" fill="#B45309"/>
+  </marker>
+  <marker id="arr-purple" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+    <path d="M0,1 L9,5 L0,9 z" fill="#6A4C93"/>
+  </marker>
+  <marker id="arr-green" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+    <path d="M0,1 L9,5 L0,9 z" fill="#2E7D32"/>
+  </marker>
+  <marker id="arr-red" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+    <path d="M0,1 L9,5 L0,9 z" fill="#B03A3A"/>
+  </marker>
+</defs>
+<rect width="920" height="490" fill="#FFFFFF"/>
+<text x="460.0" y="26.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="14" text-anchor="middle" font-weight="bold" fill="#12263A">Inside the Soft-MMU: What Happens When Shared Code Touches a Global Variable</text>
+<text x="460.0" y="44.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="10.5" text-anchor="middle" font-weight="normal" fill="#5A6B7B">Hardware MPU/PMP traps every 0x6Fxxxxxx data access; libtlb_smmu translates per-ASID and handles Copy-on-Write</text>
+<rect x="24.0" y="68.0" width="224.0" height="72.0" rx="6" fill="#E4F4F5" stroke="#0E7C86" stroke-width="1.4"/>
+<text x="136.0" y="94.1" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="9.6" text-anchor="middle" font-weight="bold" fill="#12263A">1. Shared XIP Code Executes</text>
+<text x="136.0" y="107.4" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="9.6" text-anchor="middle" font-weight="normal" fill="#12263A">ldr / str at VA 0x6F001000</text>
+<text x="136.0" y="120.6" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="9.6" text-anchor="middle" font-weight="normal" fill="#12263A">(or Core 1 guest -&gt; RPC mailbox)</text>
+<line x1="248.0" y1="104.0" x2="286.0" y2="104.0" stroke="#0E7C86" stroke-width="1.8" marker-end="url(#arr-teal)"/>
+<rect x="288.0" y="68.0" width="252.0" height="72.0" rx="6" fill="#FCEAEA" stroke="#B03A3A" stroke-width="1.4"/>
+<text x="414.0" y="94.3" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="9.4" text-anchor="middle" font-weight="bold" fill="#12263A">2. Hardware Data Fault</text>
+<text x="414.0" y="107.3" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="9.4" text-anchor="middle" font-weight="normal" fill="#12263A">ARM MPU (AP=00, XN=1) -&gt; MemManage</text>
+<text x="414.0" y="120.3" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="9.4" text-anchor="middle" font-weight="normal" fill="#12263A">RISC-V PMP (no R/W/X) -&gt; mcause 5/7</text>
+<line x1="540.0" y1="104.0" x2="578.0" y2="104.0" stroke="#B03A3A" stroke-width="1.8" marker-end="url(#arr-red)"/>
+<rect x="580.0" y="68.0" width="316.0" height="72.0" rx="6" fill="#EFE9F9" stroke="#6A4C93" stroke-width="1.4"/>
+<text x="738.0" y="94.4" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="9.3" text-anchor="middle" font-weight="bold" fill="#12263A">3. Soft-TLB Lookup (tlb_touch_l)</text>
+<text x="738.0" y="107.3" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="9.3" text-anchor="middle" font-weight="normal" fill="#12263A">32-entry 2-way cache keyed by (ASID, VPN)</text>
+<text x="738.0" y="120.1" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="9.3" text-anchor="middle" font-weight="normal" fill="#12263A">Check effective_tlb_prot (WRITE held back if CoW!)</text>
+<line x1="810.0" y1="140.0" x2="810.0" y2="194.0" stroke="#2E7D32" stroke-width="1.8" marker-end="url(#arr-green)"/>
+<rect x="748.0" y="152.0" width="124.0" height="20.0" rx="10.0" fill="#E6F4E6" stroke="#2E7D32" stroke-width="1.1"/>
+<text x="810.0" y="165.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.5" text-anchor="middle" font-weight="bold" fill="#2E7D32">HIT + PERM OK</text>
+<rect x="696.0" y="196.0" width="200.0" height="118.0" rx="6" fill="#E6F4E6" stroke="#2E7D32" stroke-width="1.4"/>
+<text x="796.0" y="227.6" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="9.3" text-anchor="middle" font-weight="bold" fill="#12263A">Fast Path (~2.1 µs)</text>
+<text x="796.0" y="239.8" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="9.3" text-anchor="middle" font-weight="normal" fill="#12263A">Set ACCESSED / DIRTY</text>
+<text x="796.0" y="252.1" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="9.3" text-anchor="middle" font-weight="normal" fill="#12263A">Decode instruction in</text>
+<text x="796.0" y="264.4" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="9.3" text-anchor="middle" font-weight="normal" fill="#12263A">tlb_emulate(_rv).c</text>
+<text x="796.0" y="276.7" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="9.3" text-anchor="middle" font-weight="normal" fill="#12263A">Read/write physical</text>
+<text x="796.0" y="288.9" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="9.3" text-anchor="middle" font-weight="normal" fill="#12263A">SRAM frame &amp; return</text>
+<path d="M 660,140 V 164 H 320 V 194" fill="none" stroke="#B45309" stroke-width="1.8" marker-end="url(#arr-amber)"/>
+<rect x="382.0" y="154.0" width="188.0" height="20.0" rx="10.0" fill="#FDF3E3" stroke="#B45309" stroke-width="1.1"/>
+<text x="476.0" y="167.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.5" text-anchor="middle" font-weight="bold" fill="#B45309">TLB MISS or WRITE on CoW</text>
+<rect x="24.0" y="196.0" width="646.0" height="276.0" rx="8" fill="#F6F9FB" stroke="#CBD6E2" stroke-width="1.3"/>
+<text x="347.0" y="217.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" font-weight="bold" fill="#12263A">Slow Path Inside tlb_touch_l() — Demand Paging &amp; Copy-on-Write Break</text>
+<rect x="40.0" y="232.0" width="192.0" height="110.0" rx="5" fill="#E8F1FA" stroke="#2F6690" stroke-width="1.3"/>
+<text x="136.0" y="260.4" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="9.0" text-anchor="middle" font-weight="bold" fill="#12263A">4. Walk Private Space</text>
+<text x="136.0" y="272.3" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="9.0" text-anchor="middle" font-weight="normal" fill="#12263A">Find VMA in PSRAM table</text>
+<text x="136.0" y="284.2" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="9.0" text-anchor="middle" font-weight="normal" fill="#12263A">First touch? Allocate 2 KB</text>
+<text x="136.0" y="296.1" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="9.0" text-anchor="middle" font-weight="normal" fill="#12263A">L2 table &amp; PTE lazily:</text>
+<text x="136.0" y="308.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="9.0" text-anchor="middle" font-weight="normal" fill="#12263A">TLB_SRC_DIRECT +</text>
+<text x="136.0" y="319.9" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="9.0" text-anchor="middle" font-weight="normal" fill="#12263A">TLB_PTE_COW flag</text>
+<line x1="232.0" y1="287.0" x2="258.0" y2="287.0" stroke="#3B556E" stroke-width="1.6" marker-end="url(#arr)"/>
+<rect x="260.0" y="232.0" width="202.0" height="110.0" rx="5" fill="#E4F4F5" stroke="#0E7C86" stroke-width="1.3"/>
+<text x="361.0" y="260.4" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="9.0" text-anchor="middle" font-weight="bold" fill="#12263A">5. Page-In to 4 KB Frame</text>
+<text x="361.0" y="272.3" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="9.0" text-anchor="middle" font-weight="normal" fill="#12263A">frame_alloc_l() from arena</text>
+<text x="361.0" y="284.2" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="9.0" text-anchor="middle" font-weight="normal" fill="#12263A">(clock evicts if full -&gt; swap)</text>
+<text x="361.0" y="296.1" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="9.0" text-anchor="middle" font-weight="normal" fill="#12263A">SRC_DIRECT: memcpy 4 KB</text>
+<text x="361.0" y="308.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="9.0" text-anchor="middle" font-weight="normal" fill="#12263A">  from Flash template!</text>
+<text x="361.0" y="319.9" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="9.0" text-anchor="middle" font-weight="normal" fill="#12263A">SRC_ANON: memset 0</text>
+<line x1="462.0" y1="287.0" x2="488.0" y2="287.0" stroke="#3B556E" stroke-width="1.6" marker-end="url(#arr)"/>
+<rect x="490.0" y="232.0" width="166.0" height="110.0" rx="5" fill="#FDF3E3" stroke="#B45309" stroke-width="1.3"/>
+<text x="573.0" y="260.4" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="9.0" text-anchor="middle" font-weight="bold" fill="#12263A">6. First Write Break</text>
+<text x="573.0" y="272.3" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="9.0" text-anchor="middle" font-weight="normal" fill="#12263A">If write &amp; PTE_COW:</text>
+<text x="573.0" y="284.2" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="9.0" text-anchor="middle" font-weight="normal" fill="#12263A">• Clear TLB_PTE_COW</text>
+<text x="573.0" y="296.1" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="9.0" text-anchor="middle" font-weight="normal" fill="#12263A">• src -&gt; TLB_SRC_ANON</text>
+<text x="573.0" y="308.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="9.0" text-anchor="middle" font-weight="normal" fill="#12263A">• Set TLB_PTE_DIRTY</text>
+<text x="573.0" y="319.9" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="9.0" text-anchor="middle" font-weight="normal" fill="#12263A">• Refill TLB (R+W)</text>
+<path d="M 656,287 H 694" fill="none" stroke="#2E7D32" stroke-width="1.8" marker-end="url(#arr-green)"/>
+<rect x="40.0" y="360.0" width="616.0" height="98.0" rx="5" fill="#FFFFFF" stroke="#CBD6E2" stroke-width="1.2"/>
+<text x="348.0" y="378.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="10.2" text-anchor="middle" font-weight="bold" fill="#12263A">What Happens Under Memory Pressure (Eviction) and at Process Exit</text>
+<text x="348.0" y="408.7" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.5" text-anchor="middle" font-weight="normal" fill="#12263A">• Clean page (read-only, TLB_SRC_DIRECT): dropped on eviction (zero swap I/O; re-copied from Flash if needed).</text>
+<text x="348.0" y="421.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.5" text-anchor="middle" font-weight="normal" fill="#12263A">• Dirty page (written, TLB_SRC_ANON): evicted to 2-tier swap (PSRAM 5.5/6.5 MiB -&gt; microSD), paged back on reuse.</text>
+<text x="348.0" y="433.2" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.5" text-anchor="middle" font-weight="normal" fill="#12263A">• Process exit: tlb_space_destroy() frees all private SRAM frames, L1/L2/VMA tables &amp; swap; Flash stays untouched.</text>
+<rect x="696.0" y="330.0" width="200.0" height="142.0" rx="6" fill="#EFE9F9" stroke="#6A4C93" stroke-width="1.3"/>
+<text x="796.0" y="350.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="10.2" text-anchor="middle" font-weight="bold" fill="#6A4C93">Core 1 Guest Path</text>
+<text x="796.0" y="381.3" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.9" text-anchor="middle" font-weight="normal" fill="#12263A">arm_sup / rv_sup catches</text>
+<text x="796.0" y="393.2" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.9" text-anchor="middle" font-weight="normal" fill="#12263A">0x6Fxxxxxx fault on Core 1,</text>
+<text x="796.0" y="405.2" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.9" text-anchor="middle" font-weight="normal" fill="#12263A">sends RV_RPC_VMEM_READ</text>
+<text x="796.0" y="417.1" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.9" text-anchor="middle" font-weight="normal" fill="#12263A">or WRITE via 1 KB mailbox</text>
+<text x="796.0" y="429.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.9" text-anchor="middle" font-weight="normal" fill="#12263A">(0x2007F000) to Core 0,</text>
+<text x="796.0" y="440.9" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.9" text-anchor="middle" font-weight="normal" fill="#12263A">which runs tlb_touch_l().</text>
+</svg>

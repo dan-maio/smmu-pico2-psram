@@ -1,0 +1,111 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="578" viewBox="0 0 920 578">
+<defs>
+  <marker id="arr" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+    <path d="M0,1 L9,5 L0,9 z" fill="#3B556E"/>
+  </marker>
+  <marker id="arr-teal" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+    <path d="M0,1 L9,5 L0,9 z" fill="#0E7C86"/>
+  </marker>
+  <marker id="arr-amber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+    <path d="M0,1 L9,5 L0,9 z" fill="#B45309"/>
+  </marker>
+  <marker id="arr-purple" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+    <path d="M0,1 L9,5 L0,9 z" fill="#6A4C93"/>
+  </marker>
+  <marker id="arr-green" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+    <path d="M0,1 L9,5 L0,9 z" fill="#2E7D32"/>
+  </marker>
+  <marker id="arr-red" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+    <path d="M0,1 L9,5 L0,9 z" fill="#B03A3A"/>
+  </marker>
+</defs>
+<rect width="920" height="578" fill="#FFFFFF"/>
+<text x="460.0" y="26.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="14.2" text-anchor="middle" font-weight="bold" fill="#12263A">How Many Apps Execute ONE Single Library Copy Without Corrupting Each Other</text>
+<text x="460.0" y="44.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="10.5" text-anchor="middle" font-weight="normal" fill="#5A6B7B">Real board scenario: cb-arm.elf (Process A) and shx-arm.elf (Process B) running concurrently on one shc-arm.lib</text>
+<rect x="160.0" y="62.0" width="600.0" height="128.0" rx="6" fill="#E4F4F5" stroke="#0E7C86" stroke-width="1.5"/>
+<path d="M 166.0,62.0 H 754.0 Q 760.0,62.0 760.0,68.0 V 92.0 H 160.0 V 68.0 Q 160.0,62.0 166.0,62.0 Z" fill="#0E7C86"/>
+<text x="460.0" y="81.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="11.5" text-anchor="middle" font-weight="bold" fill="#FFFFFF">QSPI Flash XIP — ONE SINGLE COPY of shc-arm.lib (FK_LIBSHARE, slot = 0)</text>
+<rect x="176.0" y="102.0" width="276.0" height="76.0" rx="5" fill="#FFFFFF" stroke="#0E7C86" stroke-width="1.3"/>
+<text x="314.0" y="120.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="10.5" text-anchor="middle" font-weight="bold" fill="#0E7C86">Shared Executable Code (XIP)</text>
+<text x="314.0" y="136.0" font-family="Noto Sans Mono, DejaVu Sans Mono, Menlo, monospace" font-size="9.2" text-anchor="middle" font-weight="normal" fill="#12263A">shc_sum() / shc_bump() / shc_addr()</text>
+<text x="314.0" y="152.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.8" text-anchor="middle" font-weight="normal" fill="#12263A">Hardcoded load/store to 0x6F001000 (&amp;s_base)</text>
+<text x="314.0" y="167.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.6" text-anchor="middle" font-weight="normal" fill="#5A6B7B">Calls API via pointer at 0x6F000000 (__unix_sys)</text>
+<rect x="468.0" y="102.0" width="276.0" height="76.0" rx="5" fill="#FFFFFF" stroke="#2F6690" stroke-width="1.3"/>
+<text x="606.0" y="120.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="10.5" text-anchor="middle" font-weight="bold" fill="#2F6690">Read-Only Initial Data Template (4 KB)</text>
+<text x="606.0" y="138.0" font-family="Noto Sans Mono, DejaVu Sans Mono, Menlo, monospace" font-size="9.5" text-anchor="middle" font-weight="bold" fill="#2F6690">s_base = 7   (initial value in Flash)</text>
+<text x="606.0" y="154.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.9" text-anchor="middle" font-weight="normal" fill="#12263A">Never modified! Used as CoW source</text>
+<text x="606.0" y="169.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.6" text-anchor="middle" font-weight="normal" fill="#5A6B7B">when any process first touches 0x6F001000</text>
+<rect x="24.0" y="248.0" width="412.0" height="164.0" rx="6" fill="#E6F4E6" stroke="#2E7D32" stroke-width="1.5"/>
+<path d="M 30.0,248.0 H 430.0 Q 436.0,248.0 436.0,254.0 V 278.0 H 24.0 V 254.0 Q 24.0,248.0 30.0,248.0 Z" fill="#2E7D32"/>
+<text x="230.0" y="267.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="10.8" text-anchor="middle" font-weight="bold" fill="#FFFFFF">Process A: cb-arm.elf  (ASID = 1, Native or Guest)</text>
+<rect x="38.0" y="288.0" width="180.0" height="112.0" rx="5" fill="#FFFFFF" stroke="#2E7D32" stroke-width="1.4"/>
+<text x="128.0" y="306.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="9.8" text-anchor="middle" font-weight="bold" fill="#2E7D32">App A Execution</text>
+<text x="128.0" y="330.6" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.9" text-anchor="middle" font-weight="normal" fill="#12263A">1. Calls shc_sum(1, 2)</text>
+<text x="128.0" y="342.8" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.9" text-anchor="middle" font-weight="normal" fill="#12263A">2. CPU jumps to Flash XIP</text>
+<text x="128.0" y="355.1" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.9" text-anchor="middle" font-weight="normal" fill="#12263A">3. Reads VA 0x6F001000</text>
+<text x="128.0" y="367.4" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.9" text-anchor="middle" font-weight="normal" fill="#12263A">   -&gt; MPU/PMP Data Trap!</text>
+<text x="128.0" y="379.7" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.9" text-anchor="middle" font-weight="normal" fill="#12263A">4. Reads s_base == 7</text>
+<rect x="228.0" y="288.0" width="194.0" height="112.0" rx="5" fill="#EFE9F9" stroke="#6A4C93" stroke-width="1.4"/>
+<text x="325.0" y="306.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="9.8" text-anchor="middle" font-weight="bold" fill="#6A4C93">tlb_space_t (ASID 1)</text>
+<rect x="238.0" y="316.0" width="174.0" height="34.0" rx="3" fill="#FFFFFF" stroke="#6A4C93" stroke-width="1.4"/>
+<text x="325.0" y="330.0" font-family="Noto Sans Mono, DejaVu Sans Mono, Menlo, monospace" font-size="8.6" text-anchor="middle" font-weight="bold" fill="#12263A">VA 0x6F000000 (ANON)</text>
+<text x="325.0" y="343.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.3" text-anchor="middle" font-weight="normal" fill="#5A6B7B">-&gt; Frame F12 (&amp;g_unix_api)</text>
+<rect x="238.0" y="358.0" width="174.0" height="34.0" rx="3" fill="#FFFFFF" stroke="#6A4C93" stroke-width="1.4"/>
+<text x="325.0" y="372.0" font-family="Noto Sans Mono, DejaVu Sans Mono, Menlo, monospace" font-size="8.6" text-anchor="middle" font-weight="bold" fill="#12263A">VA 0x6F001000 (CoW)</text>
+<text x="325.0" y="385.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.3" text-anchor="middle" font-weight="normal" fill="#5A6B7B">-&gt; Frame F14 (clean copy)</text>
+<rect x="484.0" y="248.0" width="412.0" height="164.0" rx="6" fill="#FDF3E3" stroke="#B45309" stroke-width="1.5"/>
+<path d="M 490.0,248.0 H 890.0 Q 896.0,248.0 896.0,254.0 V 278.0 H 484.0 V 254.0 Q 484.0,248.0 490.0,248.0 Z" fill="#B45309"/>
+<text x="690.0" y="267.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="10.8" text-anchor="middle" font-weight="bold" fill="#FFFFFF">Process B: shx-arm.elf  (ASID = 2, Concurrent!)</text>
+<rect x="498.0" y="288.0" width="194.0" height="112.0" rx="5" fill="#EFE9F9" stroke="#6A4C93" stroke-width="1.4"/>
+<text x="595.0" y="306.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="9.8" text-anchor="middle" font-weight="bold" fill="#6A4C93">tlb_space_t (ASID 2)</text>
+<rect x="508.0" y="316.0" width="174.0" height="34.0" rx="3" fill="#FFFFFF" stroke="#6A4C93" stroke-width="1.4"/>
+<text x="595.0" y="330.0" font-family="Noto Sans Mono, DejaVu Sans Mono, Menlo, monospace" font-size="8.6" text-anchor="middle" font-weight="bold" fill="#12263A">VA 0x6F000000 (ANON)</text>
+<text x="595.0" y="343.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.3" text-anchor="middle" font-weight="normal" fill="#5A6B7B">-&gt; Frame F19 (&amp;g_unix_api)</text>
+<rect x="508.0" y="358.0" width="174.0" height="34.0" rx="3" fill="#FFFFFF" stroke="#6A4C93" stroke-width="1.4"/>
+<text x="595.0" y="372.0" font-family="Noto Sans Mono, DejaVu Sans Mono, Menlo, monospace" font-size="8.6" text-anchor="middle" font-weight="bold" fill="#B45309">VA 0x6F001000 (DIRTY)</text>
+<text x="595.0" y="385.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.3" text-anchor="middle" font-weight="normal" fill="#B45309">-&gt; Frame F21 (CoW broken!)</text>
+<rect x="702.0" y="288.0" width="180.0" height="112.0" rx="5" fill="#FFFFFF" stroke="#B45309" stroke-width="1.4"/>
+<text x="792.0" y="306.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="9.8" text-anchor="middle" font-weight="bold" fill="#B45309">App B Execution</text>
+<text x="792.0" y="330.6" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.9" text-anchor="middle" font-weight="normal" fill="#12263A">1. Calls shc_bump()</text>
+<text x="792.0" y="342.8" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.9" text-anchor="middle" font-weight="normal" fill="#12263A">2. CPU jumps to SAME Flash</text>
+<text x="792.0" y="355.1" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.9" text-anchor="middle" font-weight="normal" fill="#12263A">3. Writes VA 0x6F001000</text>
+<text x="792.0" y="367.4" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.9" text-anchor="middle" font-weight="normal" fill="#12263A">   -&gt; Trap + CoW Break!</text>
+<text x="792.0" y="379.7" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.9" text-anchor="middle" font-weight="normal" fill="#12263A">4. s_base becomes 8</text>
+<path d="M 128,248 C 128,208 242,216 266,181" fill="none" stroke="#0E7C86" stroke-width="2.0" marker-end="url(#arr-teal)"/>
+<text x="122.0" y="214.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="9" text-anchor="middle" font-weight="bold" fill="#0E7C86">Direct XIP Call</text>
+<path d="M 792,248 C 792,202 415,212 362,181" fill="none" stroke="#0E7C86" stroke-width="2.0" marker-end="url(#arr-teal)"/>
+<text x="780.0" y="212.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="9" text-anchor="middle" font-weight="bold" fill="#0E7C86">Direct XIP Call (same code!)</text>
+<path d="M 560,181 C 560,218 360,216 340,246" fill="none" stroke="#2F6690" stroke-width="1.5" stroke-dasharray="5 3" marker-end="url(#arr)"/>
+<path d="M 642,181 C 642,214 595,218 595,246" fill="none" stroke="#2F6690" stroke-width="1.5" stroke-dasharray="5 3" marker-end="url(#arr)"/>
+<rect x="352.0" y="216.0" width="224.0" height="20.0" rx="10.0" fill="#E8F1FA" stroke="#2F6690" stroke-width="1.1"/>
+<text x="464.0" y="228.9" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.4" text-anchor="middle" font-weight="bold" fill="#2F6690">Lazy CoW memcpy(4 KB) on first fault</text>
+<rect x="24.0" y="444.0" width="872.0" height="114.0" rx="6" fill="#F6F9FB" stroke="#12263A" stroke-width="1.5"/>
+<path d="M 30.0,444.0 H 890.0 Q 896.0,444.0 896.0,450.0 V 472.0 H 24.0 V 450.0 Q 24.0,444.0 30.0,444.0 Z" fill="#12263A"/>
+<text x="460.0" y="462.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="10.8" text-anchor="middle" font-weight="bold" fill="#FFFFFF">Physical SRAM Arena (libtlb_smmu 4 KB Page Frames) — Private Physical Storage Per Process</text>
+<rect x="44.0" y="482.0" width="190.0" height="66.0" rx="5" fill="#E6F4E6" stroke="#2E7D32" stroke-width="1.4"/>
+<text x="139.0" y="498.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="9.6" text-anchor="middle" font-weight="bold" fill="#2E7D32">SRAM Frame F12</text>
+<text x="139.0" y="512.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.6" text-anchor="middle" font-weight="normal" fill="#12263A">Process A __unix_sys</text>
+<text x="139.0" y="527.0" font-family="Noto Sans Mono, DejaVu Sans Mono, Menlo, monospace" font-size="9.2" text-anchor="middle" font-weight="bold" fill="#12263A">0x2000xxxx = &amp;g_unix_api</text>
+<text x="139.0" y="541.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.2" text-anchor="middle" font-weight="normal" fill="#5A6B7B">Private API ptr (or guest)</text>
+<rect x="254.0" y="482.0" width="190.0" height="66.0" rx="5" fill="#E6F4E6" stroke="#2E7D32" stroke-width="1.4"/>
+<text x="349.0" y="498.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="9.6" text-anchor="middle" font-weight="bold" fill="#2E7D32">SRAM Frame F14</text>
+<text x="349.0" y="512.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.6" text-anchor="middle" font-weight="normal" fill="#12263A">Process A shc data</text>
+<text x="349.0" y="527.0" font-family="Noto Sans Mono, DejaVu Sans Mono, Menlo, monospace" font-size="9.2" text-anchor="middle" font-weight="bold" fill="#12263A">s_base = 7  (unchanged!)</text>
+<text x="349.0" y="541.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.2" text-anchor="middle" font-weight="normal" fill="#5A6B7B">Clean CoW copy of Flash</text>
+<rect x="476.0" y="482.0" width="190.0" height="66.0" rx="5" fill="#FDF3E3" stroke="#B45309" stroke-width="1.4"/>
+<text x="571.0" y="498.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="9.6" text-anchor="middle" font-weight="bold" fill="#B45309">SRAM Frame F19</text>
+<text x="571.0" y="512.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.6" text-anchor="middle" font-weight="normal" fill="#12263A">Process B __unix_sys</text>
+<text x="571.0" y="527.0" font-family="Noto Sans Mono, DejaVu Sans Mono, Menlo, monospace" font-size="9.2" text-anchor="middle" font-weight="bold" fill="#12263A">0x2000xxxx = &amp;g_unix_api</text>
+<text x="571.0" y="541.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.2" text-anchor="middle" font-weight="normal" fill="#5A6B7B">Private API ptr (or guest)</text>
+<rect x="686.0" y="482.0" width="190.0" height="66.0" rx="5" fill="#FDF3E3" stroke="#B45309" stroke-width="1.4"/>
+<text x="781.0" y="498.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="9.6" text-anchor="middle" font-weight="bold" fill="#B45309">SRAM Frame F21</text>
+<text x="781.0" y="512.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.6" text-anchor="middle" font-weight="normal" fill="#12263A">Process B shc data</text>
+<text x="781.0" y="527.0" font-family="Noto Sans Mono, DejaVu Sans Mono, Menlo, monospace" font-size="9.2" text-anchor="middle" font-weight="bold" fill="#12263A">s_base = 8  (private!)</text>
+<text x="781.0" y="541.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.2" text-anchor="middle" font-weight="normal" fill="#5A6B7B">Dirty ANON -&gt; swaps if evicted</text>
+<line x1="280.0" y1="400.0" x2="150.0" y2="480.0" stroke="#2E7D32" stroke-width="1.6" marker-end="url(#arr-green)"/>
+<line x1="350.0" y1="400.0" x2="349.0" y2="480.0" stroke="#2E7D32" stroke-width="1.6" marker-end="url(#arr-green)"/>
+<line x1="560.0" y1="400.0" x2="571.0" y2="480.0" stroke="#B45309" stroke-width="1.6" marker-end="url(#arr-amber)"/>
+<line x1="630.0" y1="400.0" x2="781.0" y2="480.0" stroke="#B45309" stroke-width="1.6" marker-end="url(#arr-amber)"/>
+<rect x="428.0" y="421.0" width="64.0" height="20.0" rx="10.0" fill="#B03A3A" stroke="#B03A3A" stroke-width="1.1"/>
+<text x="460.0" y="433.9" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.3" text-anchor="middle" font-weight="bold" fill="#FFFFFF">ISOLATED</text>
+</svg>

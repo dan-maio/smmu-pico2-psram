@@ -1,0 +1,86 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="400" viewBox="0 0 920 400">
+<defs>
+  <marker id="arr" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+    <path d="M0,1 L9,5 L0,9 z" fill="#3B556E"/>
+  </marker>
+  <marker id="arr-teal" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+    <path d="M0,1 L9,5 L0,9 z" fill="#0E7C86"/>
+  </marker>
+  <marker id="arr-amber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+    <path d="M0,1 L9,5 L0,9 z" fill="#B45309"/>
+  </marker>
+  <marker id="arr-purple" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+    <path d="M0,1 L9,5 L0,9 z" fill="#6A4C93"/>
+  </marker>
+  <marker id="arr-green" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+    <path d="M0,1 L9,5 L0,9 z" fill="#2E7D32"/>
+  </marker>
+  <marker id="arr-red" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+    <path d="M0,1 L9,5 L0,9 z" fill="#B03A3A"/>
+  </marker>
+</defs>
+<rect width="920" height="400" fill="#FFFFFF"/>
+<text x="460.0" y="25.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="14" text-anchor="middle" font-weight="bold" fill="#12263A">One C/C++ Source Tree -&gt; RP2350 Target (.elf / .lib) vs. Native Linux (bin / .so)</text>
+<text x="460.0" y="43.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="10.2" text-anchor="middle" font-weight="normal" fill="#5A6B7B">Every app and library compiles unmodified on host Linux using host/unix_host.h and standard gcc/g++ -fPIC -shared</text>
+<rect x="24.0" y="74.0" width="212.0" height="296.0" rx="6" fill="#E4F4F5" stroke="#0E7C86" stroke-width="1.5"/>
+<path d="M 30.0,74.0 H 230.0 Q 236.0,74.0 236.0,80.0 V 104.0 H 24.0 V 80.0 Q 24.0,74.0 30.0,74.0 Z" fill="#0E7C86"/>
+<text x="130.0" y="93.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="10.8" text-anchor="middle" font-weight="bold" fill="#FFFFFF">Portable C/C++ Sources</text>
+<rect x="38.0" y="118.0" width="184.0" height="72.0" rx="5" fill="#FFFFFF" stroke="#0E7C86" stroke-width="1.4"/>
+<text x="130.0" y="134.3" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.6" text-anchor="middle" font-weight="bold" fill="#12263A">App Sources (shx.c, cb.c,</text>
+<text x="130.0" y="145.7" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.6" text-anchor="middle" font-weight="normal" fill="#12263A">  sa.cpp, bigcpp, ...)</text>
+<text x="130.0" y="157.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.6" text-anchor="middle" font-weight="normal" fill="#12263A">#ifdef __linux__</text>
+<text x="130.0" y="168.4" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.6" text-anchor="middle" font-weight="normal" fill="#12263A">  #include &quot;unix_host.h&quot;</text>
+<text x="130.0" y="179.7" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.6" text-anchor="middle" font-weight="normal" fill="#12263A">#else  #include &quot;unix.h&quot;</text>
+<rect x="38.0" y="204.0" width="184.0" height="76.0" rx="5" fill="#FFFFFF" stroke="#0E7C86" stroke-width="1.4"/>
+<text x="130.0" y="222.3" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.6" text-anchor="middle" font-weight="bold" fill="#12263A">Library Sources (shc.c,</text>
+<text x="130.0" y="233.7" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.6" text-anchor="middle" font-weight="normal" fill="#12263A">  shp.cpp, cbk.c, cppsh...)</text>
+<text x="130.0" y="245.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.6" text-anchor="middle" font-weight="normal" fill="#12263A">Same C/C++ API &amp; checks;</text>
+<text x="130.0" y="256.4" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.6" text-anchor="middle" font-weight="normal" fill="#12263A">.unix_share marker stays</text>
+<text x="130.0" y="267.7" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.6" text-anchor="middle" font-weight="normal" fill="#12263A">(harmless on Linux!)</text>
+<rect x="38.0" y="294.0" width="184.0" height="62.0" rx="5" fill="#F6F9FB" stroke="#CBD6E2" stroke-width="1.4"/>
+<text x="130.0" y="316.7" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.6" text-anchor="middle" font-weight="bold" fill="#12263A">Target-only guards:</text>
+<text x="130.0" y="328.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.6" text-anchor="middle" font-weight="normal" fill="#12263A">UNIX_APP_NEEDS(...) -&gt; empty</text>
+<text x="130.0" y="339.4" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.6" text-anchor="middle" font-weight="normal" fill="#12263A">Address checks -&gt; #ifndef</text>
+<rect x="282.0" y="68.0" width="614.0" height="138.0" rx="6" fill="#E8F1FA" stroke="#2F6690" stroke-width="1.5"/>
+<path d="M 288.0,68.0 H 890.0 Q 896.0,68.0 896.0,74.0 V 96.0 H 282.0 V 74.0 Q 282.0,68.0 288.0,68.0 Z" fill="#2F6690"/>
+<text x="589.0" y="86.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="10.5" text-anchor="middle" font-weight="bold" fill="#FFFFFF">Path A: RP2350 Target Build (xPack arm-none-eabi / riscv-none-elf)</text>
+<rect x="296.0" y="106.0" width="186.0" height="88.0" rx="5" fill="#FFFFFF" stroke="#2F6690" stroke-width="1.4"/>
+<text x="389.0" y="124.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="9.4" text-anchor="middle" font-weight="bold" fill="#2F6690">1. Cross-Compile (-r)</text>
+<text x="389.0" y="151.1" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.6" text-anchor="middle" font-weight="normal" fill="#12263A">-fno-pic -ffreestanding -r</text>
+<text x="389.0" y="163.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.6" text-anchor="middle" font-weight="normal" fill="#12263A">-T app_elf.ld (&lt;=64 secs)</text>
+<text x="389.0" y="174.9" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.6" text-anchor="middle" font-weight="normal" fill="#12263A">objcopy --localize-symbols</text>
+<line x1="483.0" y1="150.0" x2="497.0" y2="150.0" stroke="#2F6690" stroke-width="1.5" marker-end="url(#arr)"/>
+<rect x="498.0" y="106.0" width="186.0" height="88.0" rx="5" fill="#FFFFFF" stroke="#2F6690" stroke-width="1.4"/>
+<text x="591.0" y="124.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="9.4" text-anchor="middle" font-weight="bold" fill="#2F6690">2. Artifacts on microSD</text>
+<text x="591.0" y="151.1" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.6" text-anchor="middle" font-weight="normal" fill="#12263A">shx-arm.elf / shc-arm.lib</text>
+<text x="591.0" y="163.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.6" text-anchor="middle" font-weight="normal" fill="#12263A">shx-riscv.elf / shc-riscv.lib</text>
+<text x="591.0" y="174.9" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.6" text-anchor="middle" font-weight="normal" fill="#12263A">Unlinked relocatable ELFs</text>
+<line x1="685.0" y1="150.0" x2="699.0" y2="150.0" stroke="#2F6690" stroke-width="1.5" marker-end="url(#arr)"/>
+<rect x="700.0" y="106.0" width="182.0" height="88.0" rx="5" fill="#FFFFFF" stroke="#2F6690" stroke-width="1.4"/>
+<text x="791.0" y="124.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="9.4" text-anchor="middle" font-weight="bold" fill="#2F6690">3. Board Execution</text>
+<text x="791.0" y="151.1" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.6" text-anchor="middle" font-weight="normal" fill="#12263A">Flash XIP streamed link</text>
+<text x="791.0" y="163.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.6" text-anchor="middle" font-weight="normal" fill="#12263A">FK_LIBSHARE @ 0x6F001000</text>
+<text x="791.0" y="174.9" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.6" text-anchor="middle" font-weight="normal" fill="#12263A">Soft-MMU CoW per ASID</text>
+<rect x="282.0" y="226.0" width="614.0" height="148.0" rx="6" fill="#E6F4E6" stroke="#2E7D32" stroke-width="1.5"/>
+<path d="M 288.0,226.0 H 890.0 Q 896.0,226.0 896.0,232.0 V 254.0 H 282.0 V 232.0 Q 282.0,226.0 288.0,226.0 Z" fill="#2E7D32"/>
+<text x="589.0" y="244.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="10.5" text-anchor="middle" font-weight="bold" fill="#FFFFFF">Path B: Native Linux Build (make -C tests/rp2350-unix-mixt/host test)</text>
+<rect x="296.0" y="264.0" width="186.0" height="96.0" rx="5" fill="#FFFFFF" stroke="#2E7D32" stroke-width="1.4"/>
+<text x="389.0" y="282.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="9.4" text-anchor="middle" font-weight="bold" fill="#2E7D32">1. Host gcc / g++</text>
+<text x="389.0" y="313.1" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.6" text-anchor="middle" font-weight="normal" fill="#12263A">Libs: -fPIC -shared -&gt; .so</text>
+<text x="389.0" y="325.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.6" text-anchor="middle" font-weight="normal" fill="#12263A">Apps: -Lbuild/host/lib</text>
+<text x="389.0" y="336.9" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.6" text-anchor="middle" font-weight="normal" fill="#12263A">-Wl,-rpath,... (-rdynamic cb)</text>
+<line x1="483.0" y1="312.0" x2="497.0" y2="312.0" stroke="#2E7D32" stroke-width="1.5" marker-end="url(#arr-green)"/>
+<rect x="498.0" y="264.0" width="186.0" height="96.0" rx="5" fill="#FFFFFF" stroke="#2E7D32" stroke-width="1.4"/>
+<text x="591.0" y="282.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="9.4" text-anchor="middle" font-weight="bold" fill="#2E7D32">2. Linux Artifacts</text>
+<text x="591.0" y="313.1" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.6" text-anchor="middle" font-weight="normal" fill="#12263A">build/host/bin/shx, cb, sa</text>
+<text x="591.0" y="325.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.6" text-anchor="middle" font-weight="normal" fill="#12263A">build/host/lib/libshc.so</text>
+<text x="591.0" y="336.9" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.6" text-anchor="middle" font-weight="normal" fill="#12263A">Standard ET_DYN + glibc</text>
+<line x1="685.0" y1="312.0" x2="699.0" y2="312.0" stroke="#2E7D32" stroke-width="1.5" marker-end="url(#arr-green)"/>
+<rect x="700.0" y="264.0" width="182.0" height="96.0" rx="5" fill="#FFFFFF" stroke="#2E7D32" stroke-width="1.4"/>
+<text x="791.0" y="282.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="9.4" text-anchor="middle" font-weight="bold" fill="#2E7D32">3. Native Execution</text>
+<text x="791.0" y="313.1" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.6" text-anchor="middle" font-weight="normal" fill="#12263A">Linux ld.so + HW MMU</text>
+<text x="791.0" y="325.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.6" text-anchor="middle" font-weight="normal" fill="#12263A">pthreads, /dev/shm, POSIX</text>
+<text x="791.0" y="336.9" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.6" text-anchor="middle" font-weight="normal" fill="#12263A">44/44 host gate in seconds!</text>
+<path d="M 236,165 C 258,165 260,138 280,138" fill="none" stroke="#2F6690" stroke-width="1.8" marker-end="url(#arr)"/>
+<path d="M 236,270 C 258,270 260,300 280,300" fill="none" stroke="#2E7D32" stroke-width="1.8" marker-end="url(#arr-green)"/>
+</svg>

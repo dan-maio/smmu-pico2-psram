@@ -1,0 +1,74 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="415" viewBox="0 0 920 415">
+<defs>
+  <marker id="arr" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9 z" fill="#3B556E"/></marker>
+  <marker id="arr-teal" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9 z" fill="#0E7C86"/></marker>
+  <marker id="arr-amber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9 z" fill="#B45309"/></marker>
+  <marker id="arr-purple" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9 z" fill="#6A4C93"/></marker>
+  <marker id="arr-green" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9 z" fill="#2E7D32"/></marker>
+  <marker id="arr-red" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9 z" fill="#B03A3A"/></marker>
+</defs>
+<rect width="920" height="415" fill="#FFFFFF"/>
+<text x="460.0" y="25.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="14" text-anchor="middle" font-weight="bold" fill="#12263A">Elastic SRAM Arena &amp; Two-Tier Swap Hierarchy (SRAM -&gt; PSRAM -&gt; microSD)</text>
+<text x="460.0" y="43.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="10.2" text-anchor="middle" font-weight="normal" fill="#5A6B7B">One unified SRAM arena dynamically lends frames to apps; evicted dirty pages spill to fast PSRAM first, then cold microSD</text>
+<rect x="24.0" y="64.0" width="300.0" height="326.0" rx="6" fill="#E6F4E6" stroke="#2E7D32" stroke-width="1.5"/>
+<path d="M 30.0,64.0 H 318.0 Q 324.0,64.0 324.0,70.0 V 94.0 H 24.0 V 70.0 Q 24.0,64.0 30.0,64.0 Z" fill="#2E7D32"/>
+<text x="174.0" y="83.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" font-weight="bold" fill="#FFFFFF">Unified SRAM Arena (s_sram)</text>
+<text x="174.0" y="110.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="9.2" text-anchor="middle" font-weight="bold" fill="#12263A">388 KB ARM (97 frames) | 344 KB RV (86 frames)</text>
+<rect x="40.0" y="124.0" width="268.0" height="66.0" rx="5" fill="#FFFFFF" stroke="#0E7C86" stroke-width="1.4"/>
+<text x="174.0" y="142.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="9.5" text-anchor="middle" font-weight="bold" fill="#0E7C86">Guaranteed SMMU Floor (64 KB = 16 frames)</text>
+<text x="174.0" y="165.2" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.6" text-anchor="middle" font-weight="normal" fill="#5A6B7B">frames_min_kb = 64: NEVER lent to pool</text>
+<text x="174.0" y="176.8" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.6" text-anchor="middle" font-weight="normal" fill="#5A6B7B">Guarantees fault handler always makes progress</text>
+<rect x="40.0" y="200.0" width="268.0" height="96.0" rx="5" fill="#FDF3E3" stroke="#B45309" stroke-width="1.4" stroke-dasharray="5 3"/>
+<text x="174.0" y="218.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="9.5" text-anchor="middle" font-weight="bold" fill="#B45309">Elastic Shared Region (up to 324 / 280 KB)</text>
+<text x="174.0" y="243.6" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.6" text-anchor="middle" font-weight="normal" fill="#12263A">• Idle OS -&gt; SMMU uses ALL 97 / 86 frames!</text>
+<text x="174.0" y="255.2" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.6" text-anchor="middle" font-weight="normal" fill="#12263A">• App exec -&gt; tlb_frames_lend() evicts &amp; lends</text>
+<text x="174.0" y="266.8" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.6" text-anchor="middle" font-weight="normal" fill="#12263A">  4 KB frames for stacks, heaps, descriptors</text>
+<text x="174.0" y="278.4" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.6" text-anchor="middle" font-weight="normal" fill="#12263A">• App exit -&gt; frames immediately return to TLB</text>
+<rect x="40.0" y="306.0" width="268.0" height="70.0" rx="5" fill="#FFFFFF" stroke="#CBD6E2" stroke-width="1.4"/>
+<text x="174.0" y="324.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="9.2" text-anchor="middle" font-weight="bold" fill="#12263A">Runtime Integrity Checks (TLB_POISON_FREE)</text>
+<text x="174.0" y="349.2" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.5" text-anchor="middle" font-weight="normal" fill="#5A6B7B">Freed frames tagged &amp; poisoned (4 KB pattern);</text>
+<text x="174.0" y="360.7" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.5" text-anchor="middle" font-weight="normal" fill="#5A6B7B">re-allocation verifies zero silent corruption.</text>
+<rect x="366.0" y="64.0" width="232.0" height="142.0" rx="6" fill="#EFE9F9" stroke="#6A4C93" stroke-width="1.5"/>
+<path d="M 372.0,64.0 H 592.0 Q 598.0,64.0 598.0,70.0 V 94.0 H 366.0 V 70.0 Q 366.0,64.0 372.0,64.0 Z" fill="#6A4C93"/>
+<text x="482.0" y="83.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="10.5" text-anchor="middle" font-weight="bold" fill="#FFFFFF">Clock Eviction (frame_alloc_l)</text>
+<text x="482.0" y="121.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="9.0" text-anchor="middle" font-weight="normal" fill="#12263A">Second-chance clock sweep</text>
+<text x="482.0" y="133.1" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="9.0" text-anchor="middle" font-weight="normal" fill="#12263A">over unpinned, unlent frames:</text>
+<text x="482.0" y="145.1" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="9.0" text-anchor="middle" font-weight="normal" fill="#12263A">1. Skip ACCESSED (clear bit)</text>
+<text x="482.0" y="157.2" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="9.0" text-anchor="middle" font-weight="normal" fill="#12263A">2. Shoot down both cores' TLBs</text>
+<text x="482.0" y="169.2" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="9.0" text-anchor="middle" font-weight="normal" fill="#12263A">3. Clean page -&gt; drop (0 I/O!)</text>
+<text x="482.0" y="181.3" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="9.0" text-anchor="middle" font-weight="normal" fill="#12263A">4. Dirty page -&gt; write to swap</text>
+<line x1="324.0" y1="140.0" x2="364.0" y2="140.0" stroke="#6A4C93" stroke-width="1.8" marker-end="url(#arr-purple)"/>
+<rect x="634.0" y="64.0" width="262.0" height="142.0" rx="6" fill="#E8F1FA" stroke="#2F6690" stroke-width="1.5"/>
+<path d="M 640.0,64.0 H 890.0 Q 896.0,64.0 896.0,70.0 V 94.0 H 634.0 V 70.0 Q 634.0,64.0 640.0,64.0 Z" fill="#2F6690"/>
+<text x="765.0" y="83.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="10.5" text-anchor="middle" font-weight="bold" fill="#FFFFFF">Swap Tier 1: Fast QSPI PSRAM</text>
+<text x="765.0" y="121.3" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.9" text-anchor="middle" font-weight="normal" fill="#12263A">5.5 MiB ARM (1,400 x 4 KB slots)</text>
+<text x="765.0" y="133.2" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.9" text-anchor="middle" font-weight="normal" fill="#12263A">6.5 MiB RISC-V (1,656 slots)</text>
+<text x="765.0" y="145.2" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.9" text-anchor="middle" font-weight="normal" fill="#12263A">125 MHz QMI + 32-bit RP2350 DMA</text>
+<text x="765.0" y="157.1" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.9" text-anchor="middle" font-weight="normal" fill="#12263A">~71 µs write / ~89 µs read (~50 MB/s)</text>
+<text x="765.0" y="169.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.9" text-anchor="middle" font-weight="normal" fill="#12263A">Allocated FIRST -&gt; zero SD wear</text>
+<text x="765.0" y="180.9" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.9" text-anchor="middle" font-weight="normal" fill="#12263A">Top 32 KB holds global swap bitmap</text>
+<line x1="598.0" y1="135.0" x2="632.0" y2="135.0" stroke="#2F6690" stroke-width="1.8" marker-end="url(#arr)"/>
+<rect x="634.0" y="240.0" width="262.0" height="150.0" rx="6" fill="#FCEAEA" stroke="#B03A3A" stroke-width="1.5"/>
+<path d="M 640.0,240.0 H 890.0 Q 896.0,240.0 896.0,246.0 V 270.0 H 634.0 V 246.0 Q 634.0,240.0 640.0,240.0 Z" fill="#B03A3A"/>
+<text x="765.0" y="259.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="10.5" text-anchor="middle" font-weight="bold" fill="#FFFFFF">Swap Tier 2: 1 GB Cold microSD</text>
+<text x="765.0" y="299.3" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.9" text-anchor="middle" font-weight="normal" fill="#12263A">MBR Partition 2 (raw sectors)</text>
+<text x="765.0" y="311.2" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.9" text-anchor="middle" font-weight="normal" fill="#12263A">Up to 262,144 total 4 KB slots</text>
+<text x="765.0" y="323.2" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.9" text-anchor="middle" font-weight="normal" fill="#12263A">SPI1 @ 41.66 MHz (default) or</text>
+<text x="765.0" y="335.1" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.9" text-anchor="middle" font-weight="normal" fill="#12263A">  opt-in PIO0 4-bit SDIO</text>
+<text x="765.0" y="347.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.9" text-anchor="middle" font-weight="normal" fill="#12263A">Spills here ONLY when PSRAM full</text>
+<text x="765.0" y="358.9" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.9" text-anchor="middle" font-weight="normal" fill="#12263A">GP5 LED lights during SD swap I/O</text>
+<line x1="765.0" y1="206.0" x2="765.0" y2="238.0" stroke="#B03A3A" stroke-width="1.8" marker-end="url(#arr-red)"/>
+<rect x="694.0" y="213.0" width="142.0" height="18.0" rx="9.0" fill="#FCEAEA" stroke="#B03A3A" stroke-width="1.1"/>
+<text x="765.0" y="224.9" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.2" text-anchor="middle" font-weight="bold" fill="#B03A3A">PSRAM Tier 1 Full</text>
+<rect x="366.0" y="240.0" width="232.0" height="150.0" rx="6" fill="#E4F4F5" stroke="#0E7C86" stroke-width="1.5"/>
+<path d="M 372.0,240.0 H 592.0 Q 598.0,240.0 598.0,246.0 V 270.0 H 366.0 V 246.0 Q 366.0,240.0 372.0,240.0 Z" fill="#0E7C86"/>
+<text x="482.0" y="259.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="10.5" text-anchor="middle" font-weight="bold" fill="#FFFFFF">backend_tiered.c (Zero-Copy)</text>
+<text x="482.0" y="299.3" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.9" text-anchor="middle" font-weight="normal" fill="#12263A">Presents PSRAM + microSD as</text>
+<text x="482.0" y="311.2" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.9" text-anchor="middle" font-weight="normal" fill="#12263A">one flat swap address space:</text>
+<text x="482.0" y="323.2" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.9" text-anchor="middle" font-weight="normal" fill="#12263A">• offset &lt; fast_size -&gt; PSRAM</text>
+<text x="482.0" y="335.1" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.9" text-anchor="middle" font-weight="normal" fill="#12263A">• offset &gt;= fast_size -&gt; microSD</text>
+<text x="482.0" y="347.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.9" text-anchor="middle" font-weight="normal" fill="#12263A">tlb_prepare_l() runs swap I/O</text>
+<text x="482.0" y="358.9" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.9" text-anchor="middle" font-weight="normal" fill="#12263A">  with spinlock released (SMP!)</text>
+<line x1="482.0" y1="206.0" x2="482.0" y2="238.0" stroke="#0E7C86" stroke-width="1.6" marker-end="url(#arr-teal)"/>
+<line x1="598.0" y1="315.0" x2="632.0" y2="315.0" stroke="#0E7C86" stroke-width="1.6" marker-end="url(#arr-teal)"/>
+</svg>

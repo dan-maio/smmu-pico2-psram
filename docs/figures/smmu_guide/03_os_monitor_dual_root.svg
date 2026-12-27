@@ -1,0 +1,75 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="920" height="445" viewBox="0 0 920 445">
+<defs>
+  <marker id="arr" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9 z" fill="#3B556E"/></marker>
+  <marker id="arr-teal" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9 z" fill="#0E7C86"/></marker>
+  <marker id="arr-amber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9 z" fill="#B45309"/></marker>
+  <marker id="arr-purple" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9 z" fill="#6A4C93"/></marker>
+  <marker id="arr-green" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9 z" fill="#2E7D32"/></marker>
+  <marker id="arr-red" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse"><path d="M0,1 L9,5 L0,9 z" fill="#B03A3A"/></marker>
+</defs>
+<rect width="920" height="445" fill="#FFFFFF"/>
+<text x="460.0" y="25.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="14" text-anchor="middle" font-weight="bold" fill="#12263A">OS Monitor: Dual-Root SMP, User-Mode Sandboxing &amp; Dynamic Core 1 ISA Switch</text>
+<text x="460.0" y="43.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="10.2" text-anchor="middle" font-weight="normal" fill="#5A6B7B">One OS binary boots as ARM or RISC-V SMP; launching an opposite-ISA app hot-switches Core 1 on the fly</text>
+<rect x="24.0" y="66.0" width="376.0" height="240.0" rx="6" fill="#E8F1FA" stroke="#2F6690" stroke-width="1.5"/>
+<path d="M 30.0,66.0 H 394.0 Q 400.0,66.0 400.0,72.0 V 96.0 H 24.0 V 72.0 Q 24.0,66.0 30.0,66.0 Z" fill="#2F6690"/>
+<text x="212.0" y="85.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="10.8" text-anchor="middle" font-weight="bold" fill="#FFFFFF">Mode A: Native Dual-Core SMP (Normal State)</text>
+<text x="212.0" y="112.0" font-family="Noto Sans Mono, DejaVu Sans Mono, Menlo, monospace" font-size="9.2" text-anchor="middle" font-weight="bold" fill="#2F6690">ARCHSEL = 0x0 (ARM+ARM)  or  0x3 (RV32+RV32)</text>
+<rect x="40.0" y="126.0" width="162.0" height="108.0" rx="5" fill="#FFFFFF" stroke="#2F6690" stroke-width="1.4"/>
+<text x="121.0" y="158.8" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="9.0" text-anchor="middle" font-weight="bold" fill="#12263A">Core 0 (Root ISA)</text>
+<text x="121.0" y="171.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="9.0" text-anchor="middle" font-weight="normal" fill="#12263A">µOS++ IIIe SMP</text>
+<text x="121.0" y="183.2" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="9.0" text-anchor="middle" font-weight="normal" fill="#12263A">Shell + Loader +</text>
+<text x="121.0" y="195.3" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="9.0" text-anchor="middle" font-weight="normal" fill="#12263A">Native App Threads</text>
+<text x="121.0" y="207.4" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="9.0" text-anchor="middle" font-weight="normal" fill="#12263A">MPU/PMP Trap Active</text>
+<rect x="222.0" y="126.0" width="162.0" height="108.0" rx="5" fill="#FFFFFF" stroke="#2F6690" stroke-width="1.4"/>
+<text x="303.0" y="158.8" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="9.0" text-anchor="middle" font-weight="bold" fill="#12263A">Core 1 (Root ISA)</text>
+<text x="303.0" y="171.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="9.0" text-anchor="middle" font-weight="normal" fill="#12263A">µOS++ IIIe SMP</text>
+<text x="303.0" y="183.2" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="9.0" text-anchor="middle" font-weight="normal" fill="#12263A">Native App Threads</text>
+<text x="303.0" y="195.3" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="9.0" text-anchor="middle" font-weight="normal" fill="#12263A">Unpinned (AFF=0+1)</text>
+<text x="303.0" y="207.4" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="9.0" text-anchor="middle" font-weight="normal" fill="#12263A">MPU/PMP Trap Active</text>
+<rect x="40.0" y="246.0" width="344.0" height="46.0" rx="4" fill="#F6F9FB" stroke="#CBD6E2" stroke-width="1.4"/>
+<text x="212.0" y="266.2" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.7" text-anchor="middle" font-weight="normal" fill="#12263A">Shared Ready Queue + IPI (ARM: SIO FIFO | RV32: CLINT msip)</text>
+<text x="212.0" y="277.9" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.7" text-anchor="middle" font-weight="normal" fill="#12263A">Flash writes park Core 1 in SRAM via cpu_online(1, false)</text>
+<line x1="402.0" y1="146.0" x2="518.0" y2="146.0" stroke="#B45309" stroke-width="2.0" marker-end="url(#arr-amber)"/>
+<rect x="408.0" y="94.0" width="104.0" height="46.0" rx="4" fill="#FDF3E3" stroke="#B45309" stroke-width="1.1"/>
+<text x="460.0" y="109.6" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.5" text-anchor="middle" font-weight="bold" fill="#B45309">exec guest</text>
+<text x="460.0" y="120.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.5" text-anchor="middle" font-weight="normal" fill="#B45309">core1_enter</text>
+<text x="460.0" y="130.3" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.5" text-anchor="middle" font-weight="normal" fill="#B45309">_guest()</text>
+<line x1="518.0" y1="224.0" x2="402.0" y2="224.0" stroke="#2E7D32" stroke-width="2.0" marker-end="url(#arr-green)"/>
+<rect x="408.0" y="232.0" width="104.0" height="46.0" rx="4" fill="#E6F4E6" stroke="#2E7D32" stroke-width="1.1"/>
+<text x="460.0" y="247.6" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.5" text-anchor="middle" font-weight="bold" fill="#2E7D32">last guest exits</text>
+<text x="460.0" y="258.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.5" text-anchor="middle" font-weight="normal" fill="#2E7D32">core1_leave</text>
+<text x="460.0" y="268.3" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.5" text-anchor="middle" font-weight="normal" fill="#2E7D32">_guest()</text>
+<rect x="520.0" y="66.0" width="376.0" height="240.0" rx="6" fill="#EFE9F9" stroke="#6A4C93" stroke-width="1.5"/>
+<path d="M 526.0,66.0 H 890.0 Q 896.0,66.0 896.0,72.0 V 96.0 H 520.0 V 72.0 Q 520.0,66.0 526.0,66.0 Z" fill="#6A4C93"/>
+<text x="708.0" y="85.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="10.8" text-anchor="middle" font-weight="bold" fill="#FFFFFF">Mode B: Mixed-ISA Execution (Guest Active)</text>
+<text x="708.0" y="112.0" font-family="Noto Sans Mono, DejaVu Sans Mono, Menlo, monospace" font-size="9.2" text-anchor="middle" font-weight="bold" fill="#6A4C93">ARCHSEL = 0x2 (ARM+RV32)  or  0x1 (RV32+ARM)</text>
+<rect x="536.0" y="126.0" width="162.0" height="108.0" rx="5" fill="#FFFFFF" stroke="#2F6690" stroke-width="1.4"/>
+<text x="617.0" y="158.8" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="9.0" text-anchor="middle" font-weight="bold" fill="#12263A">Core 0 (Root ISA)</text>
+<text x="617.0" y="171.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="9.0" text-anchor="middle" font-weight="normal" fill="#12263A">Runs ALL native apps</text>
+<text x="617.0" y="183.2" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="9.0" text-anchor="middle" font-weight="normal" fill="#12263A">  (cpu_online(1)=false)</text>
+<text x="617.0" y="195.3" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="9.0" text-anchor="middle" font-weight="normal" fill="#12263A">+ guest-proxy thread</text>
+<text x="617.0" y="207.4" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="9.0" text-anchor="middle" font-weight="normal" fill="#12263A">Owns libtlb_smmu</text>
+<rect x="718.0" y="126.0" width="162.0" height="108.0" rx="5" fill="#FDF3E3" stroke="#B45309" stroke-width="1.4"/>
+<text x="799.0" y="158.8" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="9.0" text-anchor="middle" font-weight="bold" fill="#12263A">Core 1 (Guest ISA!)</text>
+<text x="799.0" y="171.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="9.0" text-anchor="middle" font-weight="normal" fill="#12263A">rv_sup (0x2007C000)</text>
+<text x="799.0" y="183.2" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="9.0" text-anchor="middle" font-weight="normal" fill="#12263A">or arm_sup (0x2007A000)</text>
+<text x="799.0" y="195.3" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="9.0" text-anchor="middle" font-weight="normal" fill="#12263A">Up to 6 guest tasks</text>
+<text x="799.0" y="207.4" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="9.0" text-anchor="middle" font-weight="normal" fill="#12263A">XIP Flash code fetch</text>
+<rect x="536.0" y="246.0" width="344.0" height="46.0" rx="4" fill="#FFFFFF" stroke="#6A4C93" stroke-width="1.4"/>
+<text x="708.0" y="266.2" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.7" text-anchor="middle" font-weight="normal" fill="#12263A">1 KB SRAM RPC Mailbox @ 0x2007F000 (rv_bridge_t)</text>
+<text x="708.0" y="277.9" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.7" text-anchor="middle" font-weight="normal" fill="#12263A">Core 1 reset via PSM_FRCE_OFF + SIO FIFO boot ROM launch</text>
+<rect x="24.0" y="326.0" width="872.0" height="102.0" rx="7" fill="#E4F4F5" stroke="#0E7C86" stroke-width="1.3"/>
+<text x="460.0" y="346.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="11" text-anchor="middle" font-weight="bold" fill="#0E7C86">Hardware User-Mode Monitor (exec -u / user_mode.hpp) — Native App Isolation</text>
+<rect x="40.0" y="358.0" width="264.0" height="58.0" rx="5" fill="#FFFFFF" stroke="#0E7C86" stroke-width="1.4"/>
+<text x="172.0" y="375.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="9.4" text-anchor="middle" font-weight="bold" fill="#12263A">Unprivileged Hardware Mode</text>
+<text x="172.0" y="392.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.5" text-anchor="middle" font-weight="normal" fill="#5A6B7B">ARM: CONTROL.nPRIV=1 + PSPLIM + MPU</text>
+<text x="172.0" y="405.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.5" text-anchor="middle" font-weight="normal" fill="#5A6B7B">RV32: U-mode + PMP (entries 2..6)</text>
+<rect x="320.0" y="358.0" width="276.0" height="58.0" rx="5" fill="#FFFFFF" stroke="#0E7C86" stroke-width="1.4"/>
+<text x="458.0" y="375.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="9.4" text-anchor="middle" font-weight="bold" fill="#12263A">Strict Memory Whitelist</text>
+<text x="458.0" y="392.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.5" text-anchor="middle" font-weight="normal" fill="#5A6B7B">Allowed: Flash R-X + own heap/stack/globals</text>
+<text x="458.0" y="405.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.5" text-anchor="middle" font-weight="normal" fill="#5A6B7B">Denied: OS SRAM, peripherals, other apps -&gt; Fault</text>
+<rect x="612.0" y="358.0" width="268.0" height="58.0" rx="5" fill="#FFFFFF" stroke="#0E7C86" stroke-width="1.4"/>
+<text x="746.0" y="375.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="9.4" text-anchor="middle" font-weight="bold" fill="#12263A">Dual-Stack Syscall Gate</text>
+<text x="746.0" y="392.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.5" text-anchor="middle" font-weight="normal" fill="#5A6B7B">App stack (usp) -&gt; svc / ecall -&gt; user_gate</text>
+<text x="746.0" y="405.0" font-family="Noto Sans, DejaVu Sans, Helvetica, Arial, sans-serif" font-size="8.5" text-anchor="middle" font-weight="normal" fill="#5A6B7B">Switches to OS kstack; verifies caller address</text>
+</svg>
