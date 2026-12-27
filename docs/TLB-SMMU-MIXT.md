@@ -117,7 +117,7 @@ reset the probe's internal UART ring buffer automatically on open (Section 6.5.8
 | CMake preset → build folder | `arm` → `build/arm/` | `riscv` → `build/riscv/` |
 | ELF | `rp2350-unix-lite.elf` | `rp2350-unix-mixt-rv.elf` |
 | Boot self-test with the 20 built-in apps (board, 250 MHz) | **75/75 PASS** before steps 3–5 on the then-32-frame build (`0` SD err, `32/32` frames free; current default is 128 KB = 97 frames); steps 3–5 add 3 checks that need no other app | **75/75 PASS** before steps 3–5 on the then-32-frame build (`0` SD err, `32/32` frames free; current default is 128 KB = 86 frames); the same 3 checks added |
-| Boot self-test with all 64 apps and 44 libraries, `--all` (board, 250 MHz) | **445 pass / 0 fail** | **437 pass / 0 fail** |
+| Boot self-test with all 64 apps and 44 libraries, `--all` (board, 250 MHz) | **451 pass / 0 fail** | **444 pass / 0 fail** |
 
 Both roots share the guest mailbox at `0x2007F000` (1 KB) and the guest
 stack top at `0x20080000`.
@@ -715,9 +715,28 @@ thread in user mode is in its own stack block, `user_t::eh`), `__cxa_allocate_ex
 unexpected handlers: the MemManage handler does that read for it. An uncaught exception ends
 the app through the gate.
 
+A **guest** runs in user mode too (`exec -u guard-riscv.elf mem` on the ARM root, `-arm.elf`
+on the RISC-V root), if it is a C app without libraries (a C++ guest or one with libraries
+is refused). Its supervisor does it, with what fits in its small SRAM:
+
+- **What it may touch:** its code (the app store), its block (globals, heap), its stack and
+  its cached globals block; Core 0 puts their bounds in the task's mailbox slot
+  (`rv_task_slot_t::user`). Its command line is copied to the top of its stack, as for a
+  native app. Everything else ends it with -99, the window's trap works as before.
+- **`arm_sup`:** `CONTROL.nPRIV`; MPU region 0 is the app store, 1 to 3 its blocks.
+- **`rv_sup`:** U-mode; PMP entries 5, 6 are the app store (4 + 8 MB), 7 refuses the rest
+  (and the hardwired ROM and peripheral entries), 2 to 4 hold the pieces of its blocks it
+  touched, loaded at its faults as for a native app.
+- **System calls:** a call of the supervisor's `unix_api_t` (a copy on the app's stack) is an
+  instruction fault; if the address is one of its functions, the call runs with privilege
+  and returns through a small stub that drops it again. Its return from `app_entry` faults
+  the same way and ends it with its exit code. The pointers it passes are not checked.
+- Its heap does not grow in user mode (a grown block is not one of its regions), and its
+  `atexit` functions run with privilege.
+
 Not in it yet:
 
-- guests, on either root;
+- for guests in user mode: C++, libraries, a growing heap, checked pointers;
 - C++ exceptions and the µOS++ API on the RISC-V root: they are direct calls into the OS,
   which end an app in user mode;
 - on the RISC-V root a stack overflow of an app in user mode is seen when it touches the 32

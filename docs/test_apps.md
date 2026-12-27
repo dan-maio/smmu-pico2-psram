@@ -10,7 +10,7 @@ lang: en
 | Suite | Runs on | What it checks | How to run | Expected (PiZero, `--all`) |
 |---|---|---|---|---|
 | Host gate | Linux PC | every app and library built for Linux (`host/unix_host.h` maps the OS calls to POSIX), the loader's relocation and stream tests, `huge`, `bigcpp` | `make -C tests/rp2350-unix-mixt/host test` | 44 passed / 0 failed |
-| Boot self-test | the board, at each boot | MMU, swap, SD card, frames; then the apps of sections 4 and 5, native and as guests (groups below) | `./shell.sh --root arm\|riscv --all` (or `--test`); the counters can be read over SWD | ARM 445, RISC-V 437, 0 failed |
+| Boot self-test | the board, at each boot | MMU, swap, SD card, frames; then the apps of sections 4 and 5, native and as guests (groups below) | `./shell.sh --root arm\|riscv --all` (or `--test`); the counters can be read over SWD | ARM 451, RISC-V 444, 0 failed |
 | `mux.py --test` | PC, serial line | one terminal per app, shared memory, keyboard input to an app, `kill` | `./shell.sh --root arm --test` (runs it after the boot) | 19 / 19 |
 | `test-shell.py` | PC, serial line | the shell commands (`ls`, `write`, `cat`, `rm`, `exec`, `wait`, `spawn`, `shm`, `kill`, `ps`, `free`, `vtest`), FAT32, the library apps, line editing; `--mat` adds the two 1000 × 1000 solvers | `./shell.sh --root arm --test`, or `./test-shell.py [--mat]` | 46 / 46 |
 
@@ -41,13 +41,13 @@ whose apps are not on the card is skipped (`skip` counts it):
 | RISC-V (`./shell.sh --root riscv`) | guest: Core 1, under `arm_sup` | native |
 
 It is always the same shell command: `exec`, and the OS picks the way. A guest has one
-thread (a second `sys_thread_create` returns -1) and no user mode; its stack is checked (overflow: -99).
+thread (a second `sys_thread_create` returns -1); its stack is checked (overflow: -99); user mode for a C guest without libraries (TLB-SMMU-MIXT.md 6.4).
 
 **Shell commands** (in `./shell.sh`, or `./shell.sh --mux` for one window per app):
 
 | Command | What it does |
 |---|---|
-| `exec [-u] [-l lib]... app.elf [args]` | starts an app; `-u` user mode (native only), `-l` chooses a library |
+| `exec [-u] [-l lib]... app.elf [args]` | starts an app; `-u` user mode (a guest: C, no libraries), `-l` chooses a library |
 | `exec app.elf args > F.TXT`, `a.elf \| b.elf` | redirection and pipes, also between native and guest apps |
 | `spawn a.elf b.elf ...` | starts several at once |
 | `ps`, `wait`, `kill [-9] name\|pid\|all` | list, wait for the end, stop |

@@ -24,6 +24,11 @@
 #include <string.h>
 
 extern void arm_ctx_switch (uint32_t** old_sp, uint32_t* new_sp, uint32_t lim);
+extern void arm_user_ret (void);
+extern void arm_user_drop (void);
+extern char arm_user_go[];
+extern const unix_api_t g_arm_api;
+uint32_t    g_ulr[RV_MAX_TASKS]; /* user mode: where a gated call returns to */
 extern void arm_task_trampoline (void);
 void arm_task_finish (uint32_t slot, int32_t rc);
 
@@ -142,6 +147,9 @@ arm_mpu_install (void)
   REG32 (MPU_RNR)   = 7u;
   REG32 (MPU_RBAR)  = rbar;
   REG32 (MPU_RLAR)  = rlar;
+  REG32 (MPU_RNR)   = 0u; /* user mode: the app store (its code), read only */
+  REG32 (MPU_RBAR)  = APP_STORE_BASE | (3u << 1);
+  REG32 (MPU_RLAR)  = (APP_STORE_BASE + APP_STORE_MB * 0x100000u - 32u) | 1u;
   REG32 (SCB_SHCSR) |= (1u << 16); /* MEMFAULTENA */
   REG32 (MPU_CTRL)  = (1u << 2) | (1u << 0); /* PRIVDEFENA | ENABLE */
   __asm__ volatile ("dsb sy\n\tisb" ::: "memory");
@@ -548,10 +556,20 @@ it_advance (uint32_t* xpsr)
           | ((it & 0xFCu) << 8);
 }
 
+/* Thread mode privileged again (user mode). */
+static __attribute__ ((noinline)) void
+priv_on (void)
+{
+  uint32_t c;
+  __asm__ volatile ("mrs %0, control" : "=r"(c));
+  __asm__ volatile ("msr control, %0" ::"r"(c & ~1u));
+}
+
 /* Return from the exception into arm_task_finish (slot, rc). */
 static __attribute__ ((noinline)) void
 end_task_at (uint32_t* frame, uint32_t rc)
 {
+  priv_on ();
   frame[0] = g_cur_slot;
   frame[1] = rc;
   frame[5] = 0u; /* lr: arm_task_finish never returns */
@@ -572,6 +590,36 @@ arm_fault_handler (arm_exc_t* x)
   uint32_t  fwords  = fp_ext ? 26u : 8u;
   uint32_t  sp_val  = (uint32_t)(uintptr_t)(frame + fwords)
                       + ((frame[7] & (1u << 9)) ? 4u : 0u);
+
+  /* User mode: a fetch from the supervisor. Its return from app_entry ends
+   * it; a call of its API runs privileged, back through arm_user_drop. */
+  if ((mmfsr & 1u) && GUEST_BRIDGE->tasks[g_cur_slot].user[1])
+    {
+      const uint32_t  pc  = frame[6] | 1u;
+      const uint32_t* api = (const uint32_t*)&g_arm_api;
+      unsigned        i   = 0u;
+      if (pc == ((uint32_t)(uintptr_t)arm_user_go | 1u)) /* its branch into the app */
+        {
+          REG32 (SCB_CFSR) = 1u;
+          frame[6]         = frame[4] & ~1u;
+          return;
+        }
+      while (i < sizeof (g_arm_api) / 4u && api[i] != pc)
+        i++;
+      if (i < sizeof (g_arm_api) / 4u || pc == (uint32_t)(uintptr_t)arm_user_ret)
+        {
+          REG32 (SCB_CFSR) = 1u;
+          if (i == sizeof (g_arm_api) / 4u)
+            {
+              end_task_at (frame, frame[0]);
+              return;
+            }
+          g_ulr[g_cur_slot] = frame[5];
+          frame[5]          = (uint32_t)(uintptr_t)arm_user_drop;
+          priv_on ();
+          return;
+        }
+    }
 
   if ((mmfsr & (MMFSR_DACCVIOL | MMFSR_MMARVALID))
           == (MMFSR_DACCVIOL | MMFSR_MMARVALID)
@@ -1050,7 +1098,21 @@ arm_sup_main (void)
             }
           g_cur_slot = idx;
           rr         = (idx + 1u) % RV_MAX_TASKS;
-          /* The task runs on PSP, with its stack's bottom as the limit. */
+          /* The task runs on PSP, with its stack's bottom as the limit. In
+           * user mode the MPU lets it reach the app store (region 0, its
+           * code), its block, its stack, its globals block; nothing else. */
+          const uint32_t* u = b->tasks[idx].user;
+          if (u[1])
+            {
+              REG32 (MPU_RNR)         = 1u;
+              REG32 (MPU_RBAR)        = u[0];
+              REG32 (MPU_RLAR)        = u[1];
+              REG32 (MPU_RBAR + 8u)   = u[2]; /* RBAR_A1, RLAR_A1: region 2 */
+              REG32 (MPU_RLAR + 8u)   = u[3];
+              REG32 (MPU_RBAR + 16u)  = u[4]; /* RBAR_A2, RLAR_A2: region 3 */
+              REG32 (MPU_RLAR + 16u)  = u[5];
+              __asm__ volatile ("dsb");
+            }
           arm_ctx_switch (&g_sched_sp, g_task_sp[idx], (b->tasks[idx].stack_lo + 7u) & ~7u);
           break;
         }

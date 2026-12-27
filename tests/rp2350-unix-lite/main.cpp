@@ -8314,12 +8314,7 @@ proc_spawn_inner (unsigned slot, const char* filename, int nargs, char* const* a
                   app_needs_t nd = elf_needs (app);
                   memstat_size (filename, is_guest_app, nd);
 #if USER_MODE
-                  if (s_exec_user && is_guest_app)
-                    {
-                      shprintf ("exec: -u: '%s' is a guest: only native apps can run in user mode\n", filename);
-                      return -3;
-                    }
-                  p->want_user = !is_guest_app && (nd.user || s_exec_user);
+                  p->want_user = s_exec_user || (!is_guest_app && nd.user);
 #endif
                     {
                       uint32_t fcr = 0u;
@@ -8462,6 +8457,14 @@ proc_launch (unsigned slot, const char* filename, int nargs, char* const* args,
 
   if (is_guest_app)
     {
+      if (p->want_user && (p->nlibs || p->init_count || p->fini_count))
+        {
+          shprintf ("exec: -u: a guest in user mode is a C app without libraries\n");
+          tlb_space_destroy (&p->space);
+          elf_release (p);
+          p->active = false;
+          return -3;
+        }
       if (core1_enter_guest () != 0)
         {
           tlb_space_destroy (&p->space);
@@ -8508,6 +8511,33 @@ proc_launch (unsigned slot, const char* filename, int nargs, char* const* args,
       rt->stack_top = static_cast<uint32_t> (
           reinterpret_cast<uintptr_t> (p->stack_lo + p->stack_sz));
       rt->stack_lo  = static_cast<uint32_t> (reinterpret_cast<uintptr_t> (p->stack_lo));
+      /* User mode: its block (globals, heap; the stack too without a block
+       * of its own), its stack and its globals block (a code-cache hit) are
+       * all it may touch, and its code. Its command line goes to the top of
+       * its stack, as for a native app (user_prepare). */
+      std::memset (rt->user, 0, sizeof rt->user);
+      if (p->want_user)
+        {
+          const uint32_t lo = static_cast<uint32_t> (reinterpret_cast<uintptr_t> (p->blk));
+          const uint32_t hi = lo + p->blk_len;
+          const uint32_t gl = static_cast<uint32_t> (reinterpret_cast<uintptr_t> (p->globals_blk));
+          const uint32_t gh = gl ? gl + ((p->globals_len + 31u) & ~31u) : 0u;
+          const uint32_t sl = rt->stack_lo, st = rt->stack_top;
+          unix_args_t* const a = reinterpret_cast<unix_args_t*> ((st - sizeof (unix_args_t)) & ~15u);
+          *a                   = p->args;
+          for (uint32_t i = 0u; i < p->args.argc; ++i)
+            a->argv[i] = a->str + (p->args.argv[i] - p->args.str);
+          rt->arg       = static_cast<uint32_t> (reinterpret_cast<uintptr_t> (a));
+          rt->stack_top = rt->arg;
+#if ROOT_RV /* arm_sup: MPU regions 1, 3 (read, write), 2 (no execution); 32-byte aligned, no overlap */
+          const bool     in   = sl >= lo && sl < hi;
+          const uint32_t u[6] = { lo | 2u, (hi - 32u) | 1u, sl | 3u, in ? 0u : (st - 32u) | 1u,
+                                  gl | 2u, gl ? (gh - 32u) | 1u : 0u };
+#else /* rv_sup: [lo, hi) pairs */
+          const uint32_t u[6] = { lo >> 2, hi >> 2, sl >> 2, st >> 2, gl >> 2, gh >> 2 };
+#endif
+          std::memcpy (rt->user, u, sizeof u);
+        }
       /* C++ .ELF guests (arm_sup): heap, constructors, destructors. */
       rt->heap_lo     = static_cast<uint32_t> (reinterpret_cast<uintptr_t> (p->heap_lo));
       rt->heap_hi     = static_cast<uint32_t> (reinterpret_cast<uintptr_t> (p->heap_hi));

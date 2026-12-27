@@ -29,6 +29,7 @@
 extern uint32_t         g_cur_slot;
 extern const unix_api_t g_rv_api;
 void                    rv_task_finish (uint32_t slot, int32_t rc);
+void                    rv_user_enter (uint32_t entry, const unix_api_t* api, uint32_t arg);
 
 #define RT_MAX_FRAMES (LIB_HDR_MAX + 2u) /* the app, its libraries, spare */
 
@@ -467,8 +468,9 @@ run_array (uint32_t base, uint32_t count, int reverse)
 }
 
 /* The task's end: its atexit functions, its destructors, then its
- * libraries' (in reverse constructor order); never returns. */
-static void __attribute__ ((noreturn))
+ * libraries' (in reverse constructor order); never returns. In flash, as
+ * rv_task_run. */
+static void __attribute__ ((noreturn, section (".xip_text"), noinline))
 rv_task_end (uint32_t slot, int32_t rc)
 {
   rv_task_slot_t* t = &RV_BRIDGE->tasks[slot];
@@ -512,6 +514,11 @@ rv_task_run (uint32_t slot)
   run_array (t->init_base, t->init_count, 0);
   int32_t (*entry) (const unix_api_t*, uint32_t)
       = (int32_t (*) (const unix_api_t*, uint32_t))(uintptr_t)(t->code_addr + t->entry_off);
+  if (t->user[1]) /* user mode: never returns (rv_user_trap ends it) */
+    {
+      const unix_api_t api = g_rv_api; /* on its stack: what it may read */
+      rv_user_enter ((uint32_t)(uintptr_t)entry, &api, t->arg);
+    }
   int32_t rc = entry (&g_rv_api, t->arg);
   rv_task_end (slot, rc);
 }

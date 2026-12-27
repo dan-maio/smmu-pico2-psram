@@ -61,8 +61,8 @@ guard_test (const char* app, bool guest)
   const uint32_t used0 = blk_used (pool ());
   for (const char* how : { "wild", "bus", "ill", "over", "tover", "tfault" })
     {
-      const bool over = std::strstr (how, "over") != nullptr; /* guests too: their supervisor checks */
 #if ROOT_RV
+      const bool     over = std::strstr (how, "over") != nullptr;
       const uint32_t hits = s_guard_hits;
 #endif
       const int rc = app_run_rc (app, how);
@@ -470,6 +470,32 @@ user_test (void)
     }
   check (bad == 0u && g_user_procs == 0u, ST_MSG ("user mode: 20 times three apps at once (%u failed)", bad));
   check (blk_used (pool ()) == used0 && probe[32] == 0x600DF00Du, "user mode: all the pool memory came back");
+  /* A guest in user mode: its supervisor's MPU/PMP and gate. */
+  if (need (6, "user mode, a guest", { ST_GUEST ("guard") }))
+    {
+      for (const char* how : { "mem", "atomic" })
+        {
+          rc = app_run_rc (ST_GUEST ("guard"), how, "-u");
+          check (rc == 0, ST_MSG ("user mode: a guest's %s works in it (exit %d; fault %lx at %lx, va %lx, insn %lx)",
+                                  how, rc, static_cast<unsigned long> (GUEST_BRIDGE->bad_mcause),
+                                  static_cast<unsigned long> (GUEST_BRIDGE->bad_mepc),
+                                  static_cast<unsigned long> (GUEST_BRIDGE->bad_va),
+                                  static_cast<unsigned long> (GUEST_BRIDGE->bad_insn)));
+        }
+      for (const char* how : { "wild", "over" })
+        {
+          rc = app_run_rc (ST_GUEST ("guard"), how, "-u");
+          check (rc == -99, ST_MSG ("user mode: a guest's %s ends it (exit %d)", how, rc));
+        }
+      rc = app_run_rc (ST_GUEST ("guard"), arg ("poke", mine), "-u");
+      check (rc == -99 && probe[32] == 0x600DF00Du, ST_MSG ("user mode: a guest's poke at the OS: ended (exit %d), nothing changed", rc));
+      rc = app_run_rc (ST_GUEST ("guard"), arg ("peek", 0x40070018u), "-u");
+      check (rc == -99, ST_MSG ("user mode: a guest's read of a peripheral: ended (exit %d)", rc));
+    }
+#if ROOT_RV
+  if (need (1, "user mode, a C++ guest", { "cppdemo-arm.elf" }))
+    check (app_run_rc ("cppdemo-arm.elf", nullptr, "-u") == -999, "user mode: a C++ guest is refused");
+#endif
 #undef ST_F
 #undef ST_G
 }

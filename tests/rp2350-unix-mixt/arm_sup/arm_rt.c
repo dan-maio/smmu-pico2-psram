@@ -24,6 +24,7 @@
 
 extern uint32_t         g_cur_slot;
 extern const unix_api_t g_arm_api;
+extern void arm_user_enter (uint32_t entry, const unix_api_t* api, uint32_t arg);
 void                    arm_task_finish (uint32_t slot, int32_t rc);
 
 /* Per task: the heap bounds and the atexit list. */
@@ -47,7 +48,7 @@ typedef struct
   {
     void (*fn) (void*);
     void* arg;
-  } atx[8]; /* atexit: 8 per task (fits the 20 KB) */
+  } atx[5]; /* atexit: 5 per task (fits the 20 KB; the test apps use 2 at most) */
 } arm_rt_task_t;
 
 static arm_rt_task_t g_rt[RV_MAX_TASKS];
@@ -409,6 +410,11 @@ arm_task_run (uint32_t slot)
       = (int32_t (*) (const unix_api_t*, uint32_t))(uintptr_t)((t->code_addr
                                                                 + t->entry_off)
                                                                | 1u);
+  if (t->user[1]) /* user mode: never returns (arm_fault_handler ends it) */
+    {
+      const unix_api_t api = g_arm_api; /* on its stack: what it may read */
+      arm_user_enter ((uint32_t)(uintptr_t)entry, &api, t->arg);
+    }
   int32_t rc = entry (&g_arm_api, t->arg);
   arm_task_end (slot, rc);
 }

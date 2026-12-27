@@ -177,6 +177,81 @@ rv_psram_amo (uint32_t va, uint32_t f5, uint32_t v)
   return old;
 }
 
+/* User mode (exec -u). PMP entries 5, 6: the app store (its code, 4 + 8 MB
+ * at 0x10400000, rv_user_init); 7: nothing else, ahead of the hardwired
+ * 8..10 (ROM, peripherals); 2..4: a small TLB of the pieces of its block and
+ * stack, loaded at its faults (an entry is a power of two, a block is not).
+ * A call into the supervisor faults and runs in M-mode (the gate), back
+ * through rv_user_drop (rv_entry.S). */
+_Static_assert (APP_STORE_BASE == 0x10400000u && APP_STORE_MB == 12u, "rv_user_init's PMP entries 5, 6");
+extern const unix_api_t g_rv_api;
+extern void     rv_user_ret (void);
+extern void     rv_user_drop (void);
+uint32_t        g_ura[RV_MAX_TASKS]; /* where a gated call returns to */
+static uint32_t g_upmp;              /* the next of entries 2..4 */
+
+__attribute__ ((section (".xip_text"), noinline)) static void
+rv_user_init (void)
+{
+  __asm__ volatile ("csrw pmpaddr5, %0\n\tcsrw pmpaddr6, %1\n\tcsrw pmpaddr7, %2\n\tcsrs pmpcfg1, %3"
+                    ::"r"(0x0417FFFFu), "r"(0x042FFFFFu), "r"(0x1FFFFFFFu), "r"(0x181D1D00u));
+}
+
+/* A fault of a task in user mode at va (a fetch: its pc): 1 if handled. */
+__attribute__ ((section (".xip_text"), noinline)) static int
+rv_user_trap (uint32_t* regs, uint32_t va)
+{
+  uint32_t m;
+  __asm__ volatile ("csrr %0, mstatus" : "=r"(m));
+  if (m & (3u << 11))
+    return 0; /* taken in M-mode */
+  if (regs[33] == 1u)
+    {
+      const uint32_t* api = (const uint32_t*)&g_rv_api;
+      unsigned        i   = 0u;
+      while (i < sizeof (g_rv_api) / 4u && api[i] != va)
+        i++;
+      if (i < sizeof (g_rv_api) / 4u || va == (uint32_t)(uintptr_t)rv_user_ret)
+        {
+          __asm__ volatile ("csrs mstatus, %0" ::"r"(3u << 11)); /* mret to M-mode */
+          if (i < sizeof (g_rv_api) / 4u)
+            {
+              g_ura[g_cur_slot] = regs[1];
+              regs[1]           = (uint32_t)(uintptr_t)rv_user_drop;
+            }
+          else /* its return from app_entry */
+            {
+              regs[11] = regs[10];
+              regs[10] = g_cur_slot;
+              regs[32] = (uint32_t)(uintptr_t)rv_task_finish;
+            }
+          return 1;
+        }
+    }
+  const rv_task_slot_t* t = &RV_BRIDGE->tasks[g_cur_slot];
+  if (va - ((t->stack_lo + 63u) & ~63u) < 64u)
+    return 0; /* its guard */
+  for (unsigned r = 0u; r < 6u; r += 2u)
+    {
+      const uint32_t lo = t->user[r] << 2, hi = t->user[r + 1u] << 2;
+      if (va < lo || va >= hi)
+        continue;
+      uint32_t len = 32u;
+      while (len < 0x10000000u && (va & ~(2u * len - 1u)) >= lo && (va & ~(2u * len - 1u)) + 2u * len <= hi)
+        len *= 2u;
+      const uint32_t a = ((va & ~(len - 1u)) >> 2) | ((len >> 3) - 1u);
+      if (g_upmp == 0u)
+        __asm__ volatile ("csrc pmpcfg0, %0\n\tcsrw pmpaddr2, %1\n\tcsrs pmpcfg0, %2" ::"r"(0xFFu << 16), "r"(a), "r"(0x1Fu << 16));
+      else if (g_upmp == 1u)
+        __asm__ volatile ("csrc pmpcfg0, %0\n\tcsrw pmpaddr3, %1\n\tcsrs pmpcfg0, %2" ::"r"(0xFFu << 24), "r"(a), "r"(0x1Fu << 24));
+      else
+        __asm__ volatile ("csrc pmpcfg1, %0\n\tcsrw pmpaddr4, %1\n\tcsrs pmpcfg1, %2" ::"r"(0xFFu), "r"(a), "r"(0x1Fu));
+      g_upmp = (g_upmp + 1u) % 3u;
+      return 1;
+    }
+  return 0;
+}
+
 void
 rv_trap_handler (uint32_t* regs)
 {
@@ -194,9 +269,12 @@ rv_trap_handler (uint32_t* regs)
           regs[10] = g_cur_slot;
           regs[11] = (uint32_t)-9;
           regs[1]  = 0u;
+          __asm__ volatile ("csrs mstatus, %0" ::"r"(3u << 11)); /* in M-mode (user mode) */
         }
       return;
     }
+  if (mcause == 1u && RV_BRIDGE->tasks[g_cur_slot].user[1] && rv_user_trap (regs, mepc))
+    return;
 
   /* Loads, stores and atomics: access faults (5, 7: the window, atomics on
    * PSRAM) and misaligned ones (4, 6). */
@@ -208,6 +286,8 @@ rv_trap_handler (uint32_t* regs)
     }
 
   const int win = (d.va - 0x60000000u) < 0x10000000u;
+  if (!win && (mcause & 1u) && RV_BRIDGE->tasks[g_cur_slot].user[1] && rv_user_trap (regs, d.va))
+    return; /* a piece of its own memory (user mode) */
   uint32_t  v   = regs[d.rs2];
   int       rc  = -1;
   switch (d.op)
@@ -609,6 +689,7 @@ rv_sup_main (void)
   b->sup_alive = RV_SUP_ALIVE_MAGIC;
 
   __asm__ volatile ("csrw mie, %0" ::"r"(8u)); /* MSIE: rv_trap_handler */
+  rv_user_init ();
 
   uint32_t rr = 0u;
   for (;;)
@@ -667,7 +748,8 @@ rv_sup_main (void)
           const uint32_t g = (b->tasks[idx].stack_lo + 63u) & ~63u;
           __asm__ volatile ("csrw pmpaddr1, %0\n\tcsrs pmpcfg0, %1" ::"r"((g >> 2) | 7u), "r"(0x18u << 8));
           rv_ctx_switch (&g_sched_sp, g_task_sp[idx]);
-          __asm__ volatile ("csrc pmpcfg0, %0" ::"r"(0xFFu << 8));
+          /* Off: its guard, and the pieces its user mode loaded. */
+          __asm__ volatile ("csrc pmpcfg0, %0\n\tcsrc pmpcfg1, %1" ::"r"(0xFFFFFF00u), "r"(0xFFu));
           ran = 1u;
           break;
         }

@@ -176,3 +176,40 @@ rv_task_trampoline:
     call rv_task_run
     /* never returns */
 1:  j    1b
+
+/* User mode (exec -u), in flash. rv_user_enter (entry, api, arg):
+ * app_entry (api, arg) in U-mode; its return lands on rv_user_ret, which it
+ * may not run: the fault ends the task with a0 (rv_user_trap). A call into
+ * the supervisor faults the same way and runs in M-mode (the gate); it
+ * returns through rv_user_drop, back to U-mode. Interrupts off while mepc
+ * is set: a trap would overwrite it. */
+.section .xip_text, "ax"
+.globl rv_user_enter
+rv_user_enter:
+    csrci mstatus, 8
+    csrw  mepc, a0
+    mv    a0, a1
+    mv    a1, a2
+    la    ra, rv_user_ret
+    j     1f
+
+.globl rv_user_ret
+rv_user_ret:
+    unimp
+
+.globl rv_user_drop
+rv_user_drop:
+    csrci mstatus, 8
+    la    t0, g_cur_slot
+    lw    t0, 0(t0)
+    slli  t0, t0, 2
+    la    t1, g_ura
+    add   t1, t1, t0
+    lw    t1, 0(t1)
+    csrw  mepc, t1
+1:
+    li    t0, 0x1800        /* MPP: U-mode */
+    csrc  mstatus, t0
+    li    t0, 0x80          /* MPIE: interrupts on again */
+    csrs  mstatus, t0
+    mret

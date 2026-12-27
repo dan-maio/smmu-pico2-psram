@@ -169,3 +169,42 @@ arm_task_trampoline:
     bl   arm_task_run
 1:
     b    1b
+
+/* User mode (exec -u). arm_user_enter (entry, api, arg): app_entry (api,
+ * arg) without privilege; its return lands on arm_user_ret, which it may not
+ * run: the fault ends the task with r0 (arm_fault_handler). A call into the
+ * supervisor faults the same way and is run privileged (the gate); it
+ * returns through arm_user_drop, which drops the privilege again. Without
+ * privilege the supervisor's own next instruction faults too: arm_user_go's
+ * branch, which arm_fault_handler then makes (pc = r12). */
+.align 2
+.globl arm_user_enter
+.thumb_func
+arm_user_enter:
+    mov  r12, r0
+    mov  r0, r1
+    mov  r1, r2
+    ldr  lr, =arm_user_ret
+    b    arm_user_nopriv
+
+.globl arm_user_ret
+.thumb_func
+arm_user_ret:
+    udf  #0
+
+.globl arm_user_drop
+.thumb_func
+arm_user_drop:
+    ldr  r2, =g_cur_slot
+    ldr  r2, [r2]
+    ldr  r3, =g_ulr
+    ldr  r12, [r3, r2, lsl #2]
+arm_user_nopriv:
+    mrs  r3, control
+    orr  r3, r3, #1         /* nPRIV */
+    msr  control, r3
+    isb
+.globl arm_user_go
+arm_user_go:
+    bx   r12
+.ltorg
