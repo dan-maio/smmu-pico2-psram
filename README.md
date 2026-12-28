@@ -986,6 +986,7 @@ cmake/seed-apps.py          writes seed_apps*.h
 cmake/os-config.cmake       os_config.json -> gen/os_config.h (Section 6.6)
 os_config.json              the OS constants: processes, SRAM pool, stacks, frames, app area, flash
 scripts/clone-deps.sh       clone + patch procedure (µOS++ and SCL)
+scripts/generate-psram.sh   the whole project for the PiZero from GitHub, every command logged (--flash arm|riscv: flash, then the shell)
 scripts/format-sdcard.sh    prepares the SD card (FAT32 + 1 GB swap)
 patches/micro-os-plus-iii/  the eight µOS++ patches (kernel, PSRAM, multicore)
 patches/micro-os-plus-iii-riscv/  the RISC-V port patches (apps in U-mode, stack guard)
