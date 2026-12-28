@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="512" viewBox="0 0 900 512">
+<title>RP2350-UnixMixt on a PSRAM RP2350-PiZero</title>
+<defs>
+<marker id="arr-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 9 5 L 0 9 z" fill="#2563eb"/></marker><marker id="arr-teal" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 9 5 L 0 9 z" fill="#0f766e"/></marker><marker id="arr-amber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 9 5 L 0 9 z" fill="#b45309"/></marker><marker id="arr-purple" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 9 5 L 0 9 z" fill="#6d28d9"/></marker><marker id="arr-red" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 9 5 L 0 9 z" fill="#b91c1c"/></marker><marker id="arr-green" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 9 5 L 0 9 z" fill="#15803d"/></marker><marker id="arr-gray" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 9 5 L 0 9 z" fill="#5b6776"/></marker><marker id="arr-ink" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M 0 1 L 9 5 L 0 9 z" fill="#17212b"/></marker>
+</defs>
+<rect x="0" y="0" width="900" height="512" fill="#ffffff"/>
+<text x="24" y="28" font-family="Source Sans 3, DejaVu Sans, sans-serif" font-size="12.5" font-weight="700" fill="#5b6776" text-anchor="start" letter-spacing="1.3">AT A GLANCE · CORTEX-M33-PICO2</text><text x="24" y="57" font-family="Source Sans 3, DejaVu Sans, sans-serif" font-size="25" font-weight="700" fill="#17212b" text-anchor="start">RP2350-UnixMixt on a PSRAM RP2350-PiZero</text>
+<rect x="20" y="72" width="420" height="54" rx="10" fill="#eff6ff" stroke="#2563eb" stroke-width="1.5"/>
+<text x="34" y="94" font-family="Source Sans 3, DejaVu Sans, sans-serif" font-size="14.8" font-weight="700" fill="#1e40af" text-anchor="start">Core 0 — root OS</text>
+<text x="34" y="113" font-family="Source Sans 3, DejaVu Sans, sans-serif" font-size="12.2" font-weight="400" fill="#17212b" text-anchor="start">shell · loader · Soft-MMU · guest-proxy · page tables</text>
+<rect x="460" y="72" width="420" height="54" rx="10" fill="#f5f3ff" stroke="#6d28d9" stroke-width="1.5"/>
+<text x="474" y="94" font-family="Source Sans 3, DejaVu Sans, sans-serif" font-size="14.6" font-weight="700" fill="#5b21b6" text-anchor="start">Core 1 — native app or guest supervisor</text>
+<text x="474" y="113" font-family="Source Sans 3, DejaVu Sans, sans-serif" font-size="11.7" font-weight="400" fill="#17212b" text-anchor="start">rv_sup / arm_sup for the opposite ISA; mailbox RPC to Core 0</text>
+<text x="450" y="145" font-family="Source Sans 3, DejaVu Sans, sans-serif" font-size="12.3" font-weight="400" fill="#5b6776" text-anchor="middle" font-style="italic">One image boots as ARM root (2× Cortex-M33) or RISC-V root (2× Hazard3); the other ISA runs as a guest on Core 1.</text>
+<text x="20" y="174" font-family="Source Sans 3, DejaVu Sans, sans-serif" font-size="12.0" font-weight="700" fill="#5b6776" text-anchor="start" letter-spacing="0.3">VIRTUAL MEMORY — 256 MB at 0x60000000, private per process (ASID) + 1 MB global SHM</text>
+<rect x="20" y="182" width="622" height="58" rx="8" fill="#eff6ff" stroke="#2563eb" stroke-width="1.4"/>
+<text x="34" y="204" font-family="Source Sans 3, DejaVu Sans, sans-serif" font-size="13.2" font-weight="700" fill="#1e40af" text-anchor="start">240 MB private window</text>
+<text x="34" y="225" font-family="Source Sans 3, DejaVu Sans, sans-serif" font-size="11.5" font-weight="400" fill="#17212b" text-anchor="start">mmap / sys_vmalloc / large new[] / .vram_bss / guard pages</text>
+<rect x="648" y="182" width="114" height="58" rx="8" fill="#f0fdfa" stroke="#0f766e" stroke-width="1.5"/>
+<text x="705" y="201" font-family="Source Sans 3, DejaVu Sans, sans-serif" font-size="12.6" font-weight="700" fill="#115e59" text-anchor="middle">15 MB fixed</text>
+<text x="705" y="218" font-family="DejaVu Sans Mono, monospace" font-size="10.7" font-weight="400" fill="#17212b" text-anchor="middle">0x6F000000</text>
+<text x="705" y="233" font-family="Source Sans 3, DejaVu Sans, sans-serif" font-size="9.4" font-weight="400" fill="#5b6776" text-anchor="middle">shared-lib data / CoW</text>
+<rect x="768" y="182" width="112" height="58" rx="8" fill="#f5f3ff" stroke="#6d28d9" stroke-width="1.4"/>
+<text x="824" y="201" font-family="Source Sans 3, DejaVu Sans, sans-serif" font-size="12.6" font-weight="700" fill="#5b21b6" text-anchor="middle">1 MB SHM</text>
+<text x="824" y="218" font-family="DejaVu Sans Mono, monospace" font-size="10.7" font-weight="400" fill="#17212b" text-anchor="middle">0x6FF00000</text>
+<text x="824" y="233" font-family="Source Sans 3, DejaVu Sans, sans-serif" font-size="10.0" font-weight="400" fill="#5b6776" text-anchor="middle">global, ASID 0</text>
+<text x="20" y="260" font-family="Source Sans 3, DejaVu Sans, sans-serif" font-size="11.6" font-weight="400" fill="#17212b" text-anchor="start">No hardware MMU: MPU/PMP blocks this window → every data access traps → Soft-TLB lookup → page-table walk → emulate the load/store.</text>
+<text x="20" y="276" font-family="Source Sans 3, DejaVu Sans, sans-serif" font-size="11.6" font-weight="400" fill="#5b6776" text-anchor="start">Code is never executed from VRAM; instructions, branches and .rodata stay in Flash XIP.</text>
+<rect x="20" y="306" width="209" height="122" rx="10" fill="#eff6ff" stroke="#2563eb" stroke-width="1.45"/>
+<text x="32" y="329" font-family="Source Sans 3, DejaVu Sans, sans-serif" font-size="13.1" font-weight="700" fill="#2563eb" text-anchor="start">16 MB QSPI Flash</text>
+<text x="32" y="352.0" font-family="Source Sans 3, DejaVu Sans, sans-serif" font-size="10.6" font-weight="400" fill="#17212b" text-anchor="start">kernel + 12 MB flash app store</text>
+<text x="32" y="369.5" font-family="Source Sans 3, DejaVu Sans, sans-serif" font-size="10.6" font-weight="400" fill="#17212b" text-anchor="start">XIP code: apps + libraries, linked at exec</text>
+<text x="32" y="387.0" font-family="Source Sans 3, DejaVu Sans, sans-serif" font-size="10.6" font-weight="400" fill="#17212b" text-anchor="start">read-only templates (shared libs)</text>
+<text x="32" y="404.5" font-family="Source Sans 3, DejaVu Sans, sans-serif" font-size="10.6" font-weight="400" fill="#17212b" text-anchor="start">no code runs from RAM or VRAM</text>
+<rect x="237" y="306" width="209" height="122" rx="10" fill="#f0fdfa" stroke="#0f766e" stroke-width="1.45"/>
+<text x="249" y="329" font-family="Source Sans 3, DejaVu Sans, sans-serif" font-size="13.1" font-weight="700" fill="#0f766e" text-anchor="start">8 MB PSRAM</text>
+<text x="249" y="352.0" font-family="Source Sans 3, DejaVu Sans, sans-serif" font-size="10.6" font-weight="400" fill="#17212b" text-anchor="start">512 KB L2 page-table pool</text>
+<text x="249" y="369.5" font-family="Source Sans 3, DejaVu Sans, sans-serif" font-size="10.6" font-weight="400" fill="#17212b" text-anchor="start">512 KB app area → Cache Data globals</text>
+<text x="249" y="387.0" font-family="Source Sans 3, DejaVu Sans, sans-serif" font-size="10.6" font-weight="400" fill="#17212b" text-anchor="start">8 × 64 KB library data windows</text>
+<text x="249" y="404.5" font-family="Source Sans 3, DejaVu Sans, sans-serif" font-size="10.6" font-weight="400" fill="#17212b" text-anchor="start">fast swap (5.5 / 6.5 MB) + ARM heap</text>
+<rect x="454" y="306" width="209" height="122" rx="10" fill="#fffbeb" stroke="#b45309" stroke-width="1.45"/>
+<text x="466" y="329" font-family="Source Sans 3, DejaVu Sans, sans-serif" font-size="13.1" font-weight="700" fill="#b45309" text-anchor="start">SRAM arena  ~388 / 344 KB</text>
+<text x="466" y="352.0" font-family="Source Sans 3, DejaVu Sans, sans-serif" font-size="10.6" font-weight="400" fill="#17212b" text-anchor="start">Soft-TLB (32 entries/core) + descriptors</text>
+<text x="466" y="369.5" font-family="Source Sans 3, DejaVu Sans, sans-serif" font-size="10.6" font-weight="400" fill="#17212b" text-anchor="start">4 KB TLB frames (floor 64 KB)</text>
+<text x="466" y="387.0" font-family="Source Sans 3, DejaVu Sans, sans-serif" font-size="10.6" font-weight="400" fill="#17212b" text-anchor="start">process stacks, heaps, globals</text>
+<text x="466" y="404.5" font-family="Source Sans 3, DejaVu Sans, sans-serif" font-size="10.6" font-weight="400" fill="#17212b" text-anchor="start">smallest, fastest tier; shares pool</text>
+<rect x="671" y="306" width="209" height="122" rx="10" fill="#f5f3ff" stroke="#6d28d9" stroke-width="1.45"/>
+<text x="683" y="329" font-family="Source Sans 3, DejaVu Sans, sans-serif" font-size="13.1" font-weight="700" fill="#6d28d9" text-anchor="start">microSD card</text>
+<text x="683" y="352.0" font-family="Source Sans 3, DejaVu Sans, sans-serif" font-size="10.6" font-weight="400" fill="#17212b" text-anchor="start">FAT32 partition 1: .elf apps + .lib libraries</text>
+<text x="683" y="369.5" font-family="Source Sans 3, DejaVu Sans, sans-serif" font-size="10.6" font-weight="400" fill="#17212b" text-anchor="start">raw partition 2: 1 GB cold swap</text>
+<text x="683" y="387.0" font-family="Source Sans 3, DejaVu Sans, sans-serif" font-size="10.6" font-weight="400" fill="#17212b" text-anchor="start">apps copied to the flash store on first exec</text>
+<text x="683" y="404.5" font-family="Source Sans 3, DejaVu Sans, sans-serif" font-size="10.6" font-weight="400" fill="#17212b" text-anchor="start">large data pages evicted here last</text>
+<text x="20" y="294" font-family="Source Sans 3, DejaVu Sans, sans-serif" font-size="11.4" font-weight="700" fill="#5b6776" text-anchor="start">Physical resources — Flash holds code; VMEM pages live in SRAM, PSRAM or microSD:</text>
+<rect x="20" y="440" width="860" height="54" rx="10" fill="#f8fafc" stroke="#cbd5e1" stroke-width="1.5"/>
+<text x="34" y="461" font-family="Source Sans 3, DejaVu Sans, sans-serif" font-size="11.8" font-weight="700" fill="#17212b" text-anchor="start">Three library paths:  FK_APP per app  ·  FK_LIBUNIT per process slot (64 KB PSRAM window)  ·  FK_LIBSHARE one global fixed-VA CoW copy per ISA</text>
+<text x="34" y="480" font-family="Source Sans 3, DejaVu Sans, sans-serif" font-size="11.7" font-weight="400" fill="#5b6776" text-anchor="start">Code in Flash  ·  writable data in PSRAM or VMEM  ·  every VMEM data access pays a trap; hot libraries stay on direct PSRAM/SRAM.</text>
+</svg>

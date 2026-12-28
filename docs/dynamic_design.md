@@ -56,7 +56,7 @@ the decisions that were open at the time.
 
 | Part | Size | Fixed by |
 |---|---:|---|
-| `.data` + hot code (+ alignment to `0x20007000`) | 28,672 B (`.data` 27,168 B) | the image |
+| `.data` + hot code (+ alignment to `0x20007000`) | 28,672 B (`.data` 27,248 B) | the image |
 | `s_sram` (SRAM arena: TLB frames + process pool) | 388 KB (`0x20007000`–`0x20068000`) | `frames_kb` + `sram_pool_kb_arm` (128 + 260 KB) |
 | other `.bss` before `s_procs` (guest-proxy stack 4 KB, spin stack 2 KB, loader/scan tables) | 9,072 B | source |
 | `s_procs[16]` (process pointer table) | 64 B (descriptors ~0.9 KB each are allocated from the SRAM pool on admission and freed on reap) | `MAX_PROC_SLOTS` |

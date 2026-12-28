@@ -428,7 +428,7 @@ to 8 KB in SRAM plus its XIP runtime in flash.
 
 | Region | Size | Purpose |
 |---|---:|---|
-| `.data` + hot code + pad (`0x20000000`) | 28,672 B (5.4%) | `.data`/globals, `.psram_ram`, hot `libtlb_smmu` code, SRAM flash writer (`.text.ramfunc`), alignment to `0x20007000`. Total `.data` = 27,168 B. |
+| `.data` + hot code + pad (`0x20000000`) | 28,672 B (5.4%) | `.data`/globals, `.psram_ram`, hot `libtlb_smmu` code, SRAM flash writer (`.text.ramfunc`), alignment to `0x20007000`. Total `.data` = 27,248 B. |
 | `s_sram` (`0x20007000`) | 397,312 B (74.6%) | **the SRAM arena**, 97 × 4 KB: the VRAM frames and the variable process pool (descriptors, heaps, main stacks, second-thread stacks, `rx`/`tx` temporary); the pool may take all but 64 KB. |
 | other `.bss` (1) (`0x20068000`) | 9,072 B (1.7%) | guest-proxy stack 4 KB, spin stack 2 KB, scan/area tables. |
 | `s_procs[16]` (`0x2006A370`) | 64 B (<0.1%) | Pointer table only; each live process's ~896 B descriptor is allocated from the SRAM pool on admission and freed on reap (VRAM tables are in PSRAM). |
@@ -440,7 +440,7 @@ to 8 KB in SRAM plus its XIP runtime in flash.
 
 ### RISC-V-root SRAM consumers (current `--all` build)
 
-* `.psram_ram` + `.data`/hot MMU (with the kernel's trap entry) 32,196 B + pad → 32 KB to
+* `.psram_ram` + `.data`/hot MMU (with the kernel's trap entry) 32,260 B + pad → 32 KB to
   `0x20008000`.
 * `.bss` 401,104 B (391.7 KB) from `0x20008000` to `0x20069ED0`, containing
   the `s_procs[16]` pointer table (64 B at `0x2000CBE4`; descriptors come from

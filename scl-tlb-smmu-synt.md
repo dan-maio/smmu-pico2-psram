@@ -152,7 +152,7 @@ build artifacts win; the main reconciliations are listed at the end.
 
 | Region | ARM root | RISC-V root | Purpose |
 |---|---:|---:|---|
-| `.data` + hot MMU code + `.psram_ram` + pad to `0x20007000` | 28,672 B (`.data` 27,168 B) | 32 KB, to `0x20008000` (32,196 B used, with the kernel's trap entry) | `.data`, hot `libtlb_smmu` code, PSRAM init and SRAM flash writer; `libtlb_smmu` code is copied to zero-wait SRAM |
+| `.data` + hot MMU code + `.psram_ram` + pad to `0x20007000` | 28,672 B (`.data` 27,248 B) | 32 KB, to `0x20008000` (32,260 B used, with the kernel's trap entry) | `.data`, hot `libtlb_smmu` code, PSRAM init and SRAM flash writer; `libtlb_smmu` code is copied to zero-wait SRAM |
 | `s_sram` shared arena | 397,312 B = 388 KB (97 × 4 KB) | 352,256 B = 344 KB (86 × 4 KB) | TLB frames + process pool; pool can take all but the 64 KB floor |
 | other `.bss` before process table | 9,072 B | included in `.bss` | guest-proxy stack 4 KB, spin stack 2 KB, scan/area tables |
 | `s_procs[MAX_PROC_SLOTS]` pointer table + pool descriptors | 64 B table at `0x2006A370`; descriptors (`~900 B` each) allocated from `s_sram` pool per live process | 64 B table at `0x2000CBE4`; descriptors from pool | Descriptor pool: ~896 B ARM / ~848 B RISC-V each, freed on reap; VRAM tables in PSRAM allocated lazily |

@@ -43,7 +43,7 @@
     },
     "sram_pool_kb_riscv": {
       "value": 216,
-      "doc": "RISC-V root: the same pool, smaller so that its \u00b5OS++ heap (the rest of RAM, including the 12 KB main-thread stack) stays about 54 KB"
+      "doc": "RISC-V root: the same pool, smaller so that its \u00b5OS++ heap (the rest of RAM, including the 12 KB main-thread stack) stays about 48 KB"
     }
   },
   "guest": {

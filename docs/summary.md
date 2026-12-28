@@ -8,9 +8,7 @@ date: "December 2026"
 
 The central trick is to **build the MMU in software** from the chip’s MPU/PMP permission faults. One codebase boots as an **ARM root** (two Cortex-M33 cores) or a **RISC-V root** (two Hazard3 cores); an app for the *other* instruction set runs as a **guest on Core 1**. Code always executes in place from Flash (XIP); big and writable data lives in a virtual-memory window backed by SRAM, PSRAM, and SD.
 
-<figure class="diagram">
-<img src="diagrams/summary-architecture.svg" alt="Overview of cortex-m33-pico2: Core 0 root OS and Core 1 native or guest, a 256 MB virtual-memory window split into a 240 MB private window, 15 MB fixed shared-library data and 1 MB global SHM, backed by Flash, PSRAM, SRAM and microSD; three library paths.">
-</figure>
+![Overview of cortex-m33-pico2: Core 0 root OS and Core 1 native or guest, a 256 MB virtual-memory window split into a 240 MB private window, 15 MB fixed shared-library data and 1 MB global SHM, backed by Flash, PSRAM, SRAM and microSD; three library paths.](diagrams/summary-architecture.svg){width=100%}
 
 ## Seven ideas that make it work
 
@@ -28,7 +26,7 @@ A process slot is a logical admission unit (up to 16), not a fixed memory partit
 
 ### 4. An OS-like userland that is also testable on a PC
 
-On top of µOS++ IIIe SMP, the project provides a small POSIX-style world: an interactive UART shell (`exec`, `spawn`, `wait`, `kill`, `ps`, `free`, `lib`, FAT32 commands), ~30 system calls in `libunix`, threads, shared memory, `mmap`, and C/C++ runtime support (exceptions, RTTI). `mux.py` gives each app its own terminal window over one UART, up to eight at once. A first-stage hardware **user mode** exists for native apps (`exec -u`). The same app and library sources build on Linux against a POSIX shim, so most logic is tested on a PC before flashing. It is not Linux: no `fork`, most apps are privileged by default, and the system is deliberately small and board-specific.
+On top of µOS++ IIIe SMP, the project provides a small POSIX-style world: an interactive UART shell (`exec`, `spawn`, `wait`, `kill`, `ps`, `free`, `lib`, FAT32 commands), ~30 system calls in `libunix`, threads, shared memory, `mmap`, and C/C++ runtime support (exceptions, RTTI). `mux.py` gives each app its own terminal window over one UART, up to eight at once. A hardware **user mode** (`exec -u`) runs native apps and guests without privilege, with their threads, growing heap, libraries and C++ exceptions; every pointer they pass to the OS is checked. The same app and library sources build on Linux against a POSIX shim, so most logic is tested on a PC before flashing. It is not Linux: no `fork`, most apps are privileged by default, and the system is deliberately small and board-specific.
 
 ### 5. Guest apps: the other instruction set on Core 1
 
@@ -178,7 +176,7 @@ Values are for the PSRAM tree unless marked **no-PSRAM** (`PICO2/mmu-pico2`).
 | **System call / `libunix`** | A request from an app to the OS (file I/O, memory, spawning, time, etc.), exposed through a roughly 30-entry C library called `libunix`. |
 | **Shell** | The interactive command prompt on the UART: run programs (`exec`, `spawn`), inspect them (`ps`, `free`, `lib`), wait for them, kill them, and operate on FAT32 files. |
 | **UART / `mux.py`** | The serial port used for console I/O, and the host-side tool that multiplexes it into separate terminal windows (up to eight apps plus the shell) over one wire. |
-| **User mode / `exec -u`** | A first-stage unprivileged hardware mode for native apps. The app is fenced off from OS memory and devices; most apps still run privileged by default. |
+| **User mode / `exec -u`** | An unprivileged hardware mode for native apps and guests (MPU on ARM, PMP on RISC-V). The app is fenced off from OS memory and devices, and the pointers it passes to the OS are checked; apps run privileged unless started with `-u`. |
 | **POSIX shim / host gate** | POSIX is the standard portable Unix API. A small compatibility layer lets the same app and library sources compile and run as normal Linux programs, so logic can be tested on a PC before flashing. |
 | **Exceptions / RTTI** | Standard C++ features — throwing/catching errors and runtime type information. Both roots and both guest supervisors carry the runtime support needed for them. |
 | **FAT32** | The file system on the microSD card’s first partition, where app `.elf` and library `.lib` files live. |
