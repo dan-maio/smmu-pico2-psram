@@ -910,8 +910,9 @@ walk of at most 24 KB.
   sizes to `MAX_PROC_SLOTS × (2 + uos_threads_per_proc)` (64 today; configure
   refuses more than 64). One thread more ends the app's thread with `too many
   µOS++ threads`.
-- **The app can break the OS.** Apps that use the µOS++ API run
-  privileged (user mode does not have this API) and µOS++ trusts its callers. An app that misuses the API can still stop the OS. µOS++
+- **The app can break the OS.** µOS++ trusts its callers: a
+  privileged app that uses its API is trusted fully (in user mode the gate
+  stops mistakes, not an attack: `docs/TLB-SMMU-MIXT.md`, 6.4). An app that misuses the API can still stop the OS. µOS++
   asserts (and the OS halts) when:
   - a thread exits while it still has live children;
   - a thread is destroyed while its children run;
