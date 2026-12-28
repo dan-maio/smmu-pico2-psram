@@ -1520,7 +1520,7 @@ What each flag group means:
 **RISC-V (`RV_FLAGS`):**
 
 ```text
--march=rv32imac_zicsr_zifencei_zba_zbb_zbs -mabi=ilp32
+-march=rv32imc_zicsr_zifencei_zba_zbb_zbs -mabi=ilp32
 -mcmodel=medany -mno-relax -msmall-data-limit=0
 -fno-asynchronous-unwind-tables -fno-unwind-tables
 ```

@@ -49,7 +49,7 @@ ARM_FLAGS = -mcpu=cortex-m33 -mthumb -mfloat-abi=hard -mfpu=fpv5-sp-d16 \
 # code runs wherever the OS puts it); -mno-relax = no linker relaxation
 # (the loader does not relax); -msmall-data-limit=0 = no gp-relative
 # small data (apps do not own gp); no unwind tables (no .eh_frame).
-RV_FLAGS  = -march=rv32imac_zicsr_zifencei_zba_zbb_zbs -mabi=ilp32 \
+RV_FLAGS  = -march=rv32imc_zicsr_zifencei_zba_zbb_zbs -mabi=ilp32 \
             -mcmodel=medany -mno-relax -msmall-data-limit=0 \
             -fno-asynchronous-unwind-tables -fno-unwind-tables $(COMMON)
 
@@ -80,7 +80,7 @@ $(ARM_OUT)/libunix-arm.a: $(LIB_SRC:%.c=$(ARM_OUT)/%.o)
 	$(ARM_AR) rcs $@ $^
 
 # ---- RISC-V ----
-RV_ARCH      = -march=rv32imac_zicsr_zifencei_zba_zbb_zbs -mabi=ilp32
+RV_ARCH      = -march=rv32imc_zicsr_zifencei_zba_zbb_zbs -mabi=ilp32
 RV_LIBGCC    = $(shell $(RV_CC) $(RV_ARCH) -print-libgcc-file-name)
 RV_LIBGCC_UNWIND = unwind-dw2.o unwind-dw2-fde.o unwind-sjlj.o unwind-c.o
 

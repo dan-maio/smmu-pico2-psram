@@ -186,7 +186,7 @@ NL_RV_A     = $(shell $(RV_CC) $(RV_FLAGS) -print-file-name=libc_nano.a)
 libc-riscv.lib: libc/sys.c libunix
 	rm -rf libc-rv.tmp && mkdir libc-rv.tmp
 	cd libc-rv.tmp && $(abspath $(RV_AR)) x $(NL_RV_A) && rm -f $(NL_DROP:%=libc_a-%.o)
-	$(RV_CC) -march=rv32imac_zicsr_zifencei_zba_zbb_zbs -mabi=ilp32 -nostdlib -r \
+	$(RV_CC) -march=rv32imc_zicsr_zifencei_zba_zbb_zbs -mabi=ilp32 -nostdlib -r \
 	  libc-rv.tmp/*.o -o libc-rv.tmp/newlib.o
 	$(RV_CC) $(RV_FLAGS) $(C_FLAGS) -I$(SDK) libc/sys.c libc-rv.tmp/newlib.o \
 	  $(LIBUNIX)/build-rv/libgcc-app-rv.a -o $@.full

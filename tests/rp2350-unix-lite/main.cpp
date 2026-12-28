@@ -1579,6 +1579,47 @@ __wrap___gnu_Unwind_Find_exidx (uint32_t pc, int* pcount)
 #endif
 #endif
 
+#if !defined(__arm__)
+/* Word atomics of RISC-V .ELF apps, built without the A extension
+ * (elf-app.mk): the root's own apps call these (guests rv_sup's, which run
+ * them in M-mode). */
+static uint32_t
+app_amo_add (volatile uint32_t* p, uint32_t v, int)
+{
+  return __atomic_fetch_add (p, v, __ATOMIC_SEQ_CST);
+}
+static uint32_t
+app_amo_sub (volatile uint32_t* p, uint32_t v, int)
+{
+  return __atomic_fetch_sub (p, v, __ATOMIC_SEQ_CST);
+}
+static uint32_t
+app_amo_and (volatile uint32_t* p, uint32_t v, int)
+{
+  return __atomic_fetch_and (p, v, __ATOMIC_SEQ_CST);
+}
+static uint32_t
+app_amo_or (volatile uint32_t* p, uint32_t v, int)
+{
+  return __atomic_fetch_or (p, v, __ATOMIC_SEQ_CST);
+}
+static uint32_t
+app_amo_xor (volatile uint32_t* p, uint32_t v, int)
+{
+  return __atomic_fetch_xor (p, v, __ATOMIC_SEQ_CST);
+}
+static uint32_t
+app_amo_swap (volatile uint32_t* p, uint32_t v, int)
+{
+  return __atomic_exchange_n (p, v, __ATOMIC_SEQ_CST);
+}
+static bool
+app_amo_cas (volatile uint32_t* p, uint32_t* e, uint32_t d, bool, int, int)
+{
+  return __atomic_compare_exchange_n (p, e, d, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+}
+#endif
+
 /* What .ELF apps can import, by name (their undefined symbols). The OS API
  * itself stays the sys table passed to app_entry. */
 struct app_export_t
@@ -1645,6 +1686,14 @@ static const app_export_t g_app_exports[] = {
   /* The frame tables of each module (crtbegin.o's constructor). */
   APP_EXPORT ("__register_frame_info", UG (app_register_frame_info)),
   APP_EXPORT ("__deregister_frame_info", UG (app_deregister_frame_info)),
+  /* Word atomics (apps are built without the A extension). */
+  APP_EXPORT ("__atomic_fetch_add_4", app_amo_add),
+  APP_EXPORT ("__atomic_fetch_sub_4", app_amo_sub),
+  APP_EXPORT ("__atomic_fetch_and_4", app_amo_and),
+  APP_EXPORT ("__atomic_fetch_or_4", app_amo_or),
+  APP_EXPORT ("__atomic_fetch_xor_4", app_amo_xor),
+  APP_EXPORT ("__atomic_exchange_4", app_amo_swap),
+  APP_EXPORT ("__atomic_compare_exchange_4", app_amo_cas),
 #endif
   /* Exceptions and RTTI (APP_RT_SYMBOLS above). */
 #define APP_RT_ROW(s) APP_EXPORT (#s, &app_rt_##s),

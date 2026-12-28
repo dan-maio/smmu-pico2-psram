@@ -76,7 +76,7 @@ objcopy <strip flags> x-ISA.lib.full x-ISA.lib
 - `-mlong-calls`: every call goes through a 32-bit address, since the
   library, the app and the OS may be far apart (SRAM, PSRAM, flash).
 
-**RISC-V** (`RV_FLAGS`): `-march=rv32imac_zicsr_zifencei_zba_zbb_zbs
+**RISC-V** (`RV_FLAGS`): `-march=rv32imc_zicsr_zifencei_zba_zbb_zbs
 -mabi=ilp32 -mcmodel=medany -mno-relax -msmall-data-limit=0
 -fno-asynchronous-unwind-tables -fno-unwind-tables`.
 - `ilp32`: soft float (Hazard3 has no FPU); floats come from libgcc.
@@ -656,7 +656,7 @@ longer stages all code or whole files in the PSRAM app area.
 `libs/libc` builds all of newlib-nano's libc as one library per ISA:
 - `libc-arm.lib` (`libc_nano.a` of the ARM compiler, hard float): 215,408 B
   (210 KB) file, 122 KB of code, 5 KB of globals;
-- `libc-riscv.lib` (rv32imac, soft float): 560,692 B (548 KB) file, 176 KB
+- `libc-riscv.lib` (rv32imc, soft float): 560,692 B (548 KB) file, 176 KB
   of code and constants, 5 KB of globals.
 
 An app that links neither libunix nor newlib (`nl-arm.elf`,

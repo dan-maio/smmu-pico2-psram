@@ -38,7 +38,7 @@ ARM_FLAGS  = -mcpu=cortex-m33 -mthumb -mfloat-abi=hard -mfpu=fpv5-sp-d16 \
              -mlong-calls $(ELF_COMMON)
 # RISC-V: PC-relative code (-mcmodel=medany), no linker relaxation (the
 # loader does not relax), no gp-relative small data, no unwind tables.
-RV_FLAGS   = -march=rv32imac_zicsr_zifencei_zba_zbb_zbs -mabi=ilp32 \
+RV_FLAGS   = -march=rv32imc_zicsr_zifencei_zba_zbb_zbs -mabi=ilp32 \
              -mcmodel=medany -mno-relax -msmall-data-limit=0 \
              -fno-asynchronous-unwind-tables -fno-unwind-tables $(ELF_COMMON)
 # The µOS++ API (native apps, each on its own root): the kernel's headers and

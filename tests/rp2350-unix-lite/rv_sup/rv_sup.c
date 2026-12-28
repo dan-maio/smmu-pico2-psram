@@ -45,8 +45,9 @@ int  rv_rt_rgn (uint32_t va, uint32_t* lo, uint32_t* hi);
 void rv_task_exit (uint32_t slot, int32_t rc); /* rv_rt.c: atexit, destructors, then rv_task_finish */
 void rv_rt_task_drop (uint32_t slot);
 
-/* Synchronous RPC call from Core 1 (Hazard3) to Core 0 (ARM proxy thread). */
-static int32_t
+/* Synchronous RPC call from Core 1 (Hazard3) to Core 0 (ARM proxy thread);
+ * also rv_rt.c's (the apps' atomics on the VMEM window). */
+int32_t
 rv_rpc (uint32_t op, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3,
         uint32_t* out_val)
 {

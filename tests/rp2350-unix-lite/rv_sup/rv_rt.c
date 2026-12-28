@@ -640,6 +640,80 @@ __wrap__Unwind_DeleteException (void* exc)
   __real__Unwind_DeleteException (exc);
 }
 
+/* Word atomics of RISC-V .ELF apps. Those are built without the A
+ * extension (elf-app.mk), so an atomic is a call, here: in SRAM, a task in
+ * user mode runs it in M-mode (the gate). No hardware atomic (rv_sup has no
+ * A extension either): on the WeAct, an AMO of a task in user mode on Core
+ * 1 of the Arm root never completes (the guard test's amo c), so interrupts
+ * off, a load and a store; all of a guest's threads run on Core 1 and Core
+ * 0 does not write its variables. On the VMEM window (shared memory too)
+ * Core 0 does it, as for a trapped AMO (RV_RPC_VMEM_AMO; f5: its funct5). */
+int32_t rv_rpc (uint32_t op, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3, uint32_t* out_val);
+#define RT_WIN(p) ((uint32_t)(uintptr_t)(p) - 0x60000000u < 0x10000000u)
+/* Only the exported entries must be in SRAM (the gate); their bodies run
+ * from flash, in M-mode (rv_sup's SRAM is full on the PiZero). */
+__attribute__ ((section (".xip_text"), noinline)) static uint32_t
+rt_rmw (volatile uint32_t* p, uint32_t v, uint32_t f5)
+{
+  uint32_t o = 0u, m;
+  if (RT_WIN (p))
+    {
+      (void)rv_rpc (RV_RPC_VMEM_AMO, (uint32_t)(uintptr_t)p, f5, v, 0u, &o);
+      return o;
+    }
+  __asm__ volatile ("csrrci %0, mstatus, 8" : "=r"(m)::"memory");
+  o  = *p;
+  *p = f5 == 0x00u ? o + v : f5 == 0x0Cu ? (o & v) : f5 == 0x08u ? (o | v) : f5 == 0x04u ? (o ^ v) : v;
+  __asm__ volatile ("csrs mstatus, %0" ::"r"(m & 8u) : "memory");
+  return o;
+}
+#define RT_AMO(op, f5, v)                                                                 \
+  uint32_t rt_##op (volatile uint32_t* p, uint32_t x, int m) __asm__ ("__atomic_" #op "_4"); \
+  uint32_t rt_##op (volatile uint32_t* p, uint32_t x, int m)                               \
+  {                                                                                       \
+    (void)m;                                                                              \
+    return rt_rmw (p, v, f5);                                                             \
+  }
+RT_AMO (fetch_add, 0x00u, x)
+RT_AMO (fetch_sub, 0x00u, 0u - x)
+RT_AMO (fetch_and, 0x0Cu, x)
+RT_AMO (fetch_or, 0x08u, x)
+RT_AMO (fetch_xor, 0x04u, x)
+RT_AMO (exchange, 0x01u, x)
+#undef RT_AMO
+/* Compare and exchange: on the window, a read and a write through Core 0
+ * (as its lr/sc are done). */
+__attribute__ ((section (".xip_text"), noinline)) static int
+rt_cas_x (volatile uint32_t* p, uint32_t* e, uint32_t d)
+{
+  uint32_t o = 0u, m;
+  if (RT_WIN (p))
+    {
+      (void)rv_rpc (RV_RPC_VMEM_READ, (uint32_t)(uintptr_t)p, 4u, 0u, 0u, &o);
+      if (o == *e)
+        return rv_rpc (RV_RPC_VMEM_WRITE, (uint32_t)(uintptr_t)p, 4u, d, 0u, 0) == 0;
+      *e = o;
+      return 0;
+    }
+  __asm__ volatile ("csrrci %0, mstatus, 8" : "=r"(m)::"memory");
+  o             = *p;
+  const int ok  = o == *e;
+  if (ok)
+    *p = d;
+  else
+    *e = o;
+  __asm__ volatile ("csrs mstatus, %0" ::"r"(m & 8u) : "memory");
+  return ok;
+}
+int rt_cas (volatile uint32_t* p, uint32_t* e, uint32_t d, int w, int s, int f) __asm__ ("__atomic_compare_exchange_4");
+int
+rt_cas (volatile uint32_t* p, uint32_t* e, uint32_t d, int w, int s, int f)
+{
+  (void)w, (void)s, (void)f;
+  return rt_cas_x (p, e, d);
+}
+#undef RT_WIN
+
 /* User mode (rv_user_trap): may a fetch fault at pc run in M-mode (the
  * gate)? A function of the export table in SRAM: those tasks import, and
  * those libsupc++ and the unwinder (in flash, which they run themselves)

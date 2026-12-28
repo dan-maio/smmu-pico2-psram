@@ -438,7 +438,7 @@ left (not an app, not a file on the card):
 | Built | From | Flags |
 |---|---|---|
 | 7 Arm apps + `mat_arm` | `tests/rp2350-unix-lite/apps/*.c`, `tests/rp2350-unix-mixt/solver/mat_arm.c` | Cortex-M33, hard float, `-Os -fno-pic -mlong-calls`, `-r`, `apps/app_elf.ld` |
-| 7 RISC-V apps + `mat_rv` | `tests/rp2350-unix-lite/apps_rv/*.c`, `tests/rp2350-unix-mixt/solver/mat_rv.c` (+ `-lgcc`, soft float) | `rv32imac_zicsr_zifencei_zba_zbb_zbs`, `-Os -mcmodel=medany -mno-relax`, `-r`, `apps/app_elf.ld` |
+| 7 RISC-V apps + `mat_rv` | `tests/rp2350-unix-lite/apps_rv/*.c`, `tests/rp2350-unix-mixt/solver/mat_rv.c` (+ `-lgcc`, soft float) | `rv32imc_zicsr_zifencei_zba_zbb_zbs`, `-Os -mcmodel=medany -mno-relax`, `-r`, `apps/app_elf.ld` |
 | `smp_mat_cpp_arm` / `smp_mat_cpp_rv` (C++) | one source, `tests/rp2350-unix-mixt/solver/smp_mat_cpp.cpp` | same CPU/ELF flags plus `-std=gnu++20 -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit`; RISC-V links `libgcc-app-rv.a` (without its DWARF unwinder) |
 | `shm_cpp_prod-arm` / `shm_cpp_cons-riscv` (C++) | `tests/rp2350-unix-mixt/shm_cpp/shm_cpp.h` + `prod.cpp` (ARM) / `cons.cpp` (RISC-V) | same C++ flags; portable C++ shared-memory producer/consumer loop with short consumer timeout, exit on `'x'` sent or received |
 | `rv_sup` (ARM root only; with the C/C++ runtime of RISC-V guests) | `tests/rp2350-unix-lite/rv_sup/` | `rv_sup.ld`: 8 KB at `0x2007C000` (SRAM), its C++ runtime (libsupc++, the DWARF unwinder) at `0x103F0000` (flash, in the ARM root's image) |

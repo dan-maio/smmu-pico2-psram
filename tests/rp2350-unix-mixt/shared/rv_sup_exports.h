@@ -62,6 +62,10 @@
   X (_ZTISt8bad_cast) X (_ZTISt10bad_typeid)                                \
   /* called by libsupc++ and the unwinder (in user mode: the gate) */       \
   X (__cxa_get_globals) X (__cxa_get_globals_fast) X (__wrap__Unwind_Find_FDE) \
-  X (_ZN9__gnu_cxx27__verbose_terminate_handlerEv) X (__wrap__Unwind_DeleteException)
+  X (_ZN9__gnu_cxx27__verbose_terminate_handlerEv) X (__wrap__Unwind_DeleteException) \
+  /* word atomics: apps are built without the A extension (in M-mode) */  \
+  X (__atomic_fetch_add_4) X (__atomic_fetch_sub_4) X (__atomic_fetch_and_4) \
+  X (__atomic_fetch_or_4) X (__atomic_fetch_xor_4) X (__atomic_exchange_4)   \
+  X (__atomic_compare_exchange_4)
 
 #endif /* RP2350_RV_SUP_EXPORTS_H_ */

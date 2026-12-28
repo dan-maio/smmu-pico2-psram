@@ -261,7 +261,7 @@ What the flags of `elf-app.mk` do:
 | `-r -Wl,--force-group-allocation -T app_elf.ld` | a partial link: the output stays relocatable, and the OS does the final link at `exec`. `app_elf.ld` merges the many small sections of C/C++ into a few (the loader takes at most 64) |
 | `-Os -ffreestanding -nostdlib -fno-pic` | small, no C library, plain code (the loader writes the addresses) |
 | ARM: `-mcpu=cortex-m33 -mthumb -mfloat-abi=hard -mfpu=fpv5-sp-d16 -mlong-calls` | the Cortex-M33 and its single-precision FPU; calls through a 32-bit address |
-| RISC-V: `-march=rv32imac_zicsr_zifencei_zba_zbb_zbs -mabi=ilp32` | Hazard3; no `f` in `-march`, so a float operation is a call into libgcc |
+| RISC-V: `-march=rv32imc_zicsr_zifencei_zba_zbb_zbs -mabi=ilp32` | Hazard3; no `f` in `-march`, so a float operation is a call into libgcc |
 | RISC-V: `-mcmodel=medany -mno-relax -msmall-data-limit=0 -fno-asynchronous-unwind-tables -fno-unwind-tables` | every address PC-relative (`auipc`); no linker relaxation (the loader does not relax, so nothing may move); no `gp`-relative small data (apps do not own `gp`); no `.eh_frame` |
 | C++: `-std=gnu++20 -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit` | C++ without the parts that need a runtime |
 | `ARM_LIBS`, `RV_LIBS` | libunix (`crt0` + `libunix-<isa>.a`) and libgcc; the Makefile runs `make` in `libunix/` first |

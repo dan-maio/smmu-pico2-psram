@@ -60,7 +60,7 @@ Reference sources in the tree:
    `cmake/guest-apps.cmake` (`app_elf`) flags exactly:
    - ARM `-mcpu=cortex-m33 -mthumb -mfloat-abi=hard -mfpu=fpv5-sp-d16
      -mlong-calls`;
-   - RISC-V `-march=rv32imac_zicsr_zifencei_zba_zbb_zbs -mabi=ilp32
+   - RISC-V `-march=rv32imc_zicsr_zifencei_zba_zbb_zbs -mabi=ilp32
      -mcmodel=medany -mno-relax -msmall-data-limit=0
      -fno-asynchronous-unwind-tables -fno-unwind-tables`;
    - C `-std=gnu11`; C++ `-std=gnu++20 -fno-exceptions -fno-rtti

@@ -162,7 +162,7 @@ ELF/toolchain flags:
 - ARM apps: `-mcpu=cortex-m33 -mthumb -mfloat-abi=hard -mfpu=fpv5-sp-d16
   -mlong-calls -Os -ffreestanding -nostdlib -fno-pic -Wall -Wextra -r
   -Wl,--force-group-allocation -T<LITE>/apps/app_elf.ld`.
-- RISC-V apps: `-march=rv32imac_zicsr_zifencei_zba_zbb_zbs -mabi=ilp32
+- RISC-V apps: `-march=rv32imc_zicsr_zifencei_zba_zbb_zbs -mabi=ilp32
   -mcmodel=medany -mno-relax -msmall-data-limit=0
   -fno-asynchronous-unwind-tables -fno-unwind-tables -Os -ffreestanding
   -nostdlib -fno-pic ... -r ... -T apps/app_elf.ld`; C++ EH variant uses

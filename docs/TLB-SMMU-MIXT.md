@@ -762,6 +762,14 @@ libraries). Its supervisor does it, with what fits in its small SRAM:
   on the reference count, run by a RISC-V guest in U-mode on Core 1 of the ARM root, did
   not complete (Core 1 could not even be halted), but it does in M-mode; that hang was in
   SRAM and its cause is not known.
+- **Atomics of apps:** the same hang came back on the WeAct (mmu-pico2, `guard amo c`: an
+  `amoadd` on a global right after a system call). So RISC-V apps are built without the A
+  extension (`rv32imc`): an atomic is a call of `__atomic_fetch_add_4` and the like. A guest
+  gets `rv_sup`'s (exported, so a task in U-mode runs them in M-mode through the gate; their
+  bodies are in flash): no hardware atomic, interrupts off, a load and a store (all of a
+  guest's threads run on Core 1; PSRAM needs no trap then), and on the VMEM window Core 0
+  does them (`RV_RPC_VMEM_AMO`). A native app on the RISC-V root gets the kernel's
+  (`g_app_exports`).
 - **Atomics on PSRAM:** PSRAM has no exclusive access: a hardware AMO there never ends (the
   core retries its write for ever). So a piece of PSRAM is loaded read only into a PMP entry
   for an app in U-mode (`rv_sup`, and a native app on the RISC-V root): its stores and AMOs

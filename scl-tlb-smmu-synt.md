@@ -988,7 +988,7 @@ for global sharing.
   `name-riscv.elf`; **ET_REL**; `-fno-pic` (no GOT/PLT); no TLS.
   - ARM flags: `-mcpu=cortex-m33 -mthumb -mfloat-abi=hard
     -mfpu=fpv5-sp-d16 -mlong-calls`.
-  - RISC-V flags: `-march=rv32imac_zicsr_zifencei_zba_zbb_zbs -mabi=ilp32
+  - RISC-V flags: `-march=rv32imc_zicsr_zifencei_zba_zbb_zbs -mabi=ilp32
     -mcmodel=medany -mno-relax -msmall-data-limit=0`.
   - Common: `-Os -ffreestanding -nostdlib -r -Wl,--force-group-allocation
     -T app_elf.ld`; strip unused symbols after partial link.

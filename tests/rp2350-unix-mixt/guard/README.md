@@ -40,7 +40,8 @@ do. `ADDR` is a hexadecimal address that is not the app's; each one must end the
 
 `amo g`, `amo h`, `amo s`, `amo c` (user mode too) do one atomic add on its global, its heap,
 its stack, and on its global after a system call; exit 0 if the value is right. On RISC-V
-this is an `amoadd.w`, which the OS does for it when the global is in PSRAM.
+the app is built without atomics (`rv32imc`): this is a call of `__atomic_fetch_add_4`, which
+`rv_sup` (guest) or the kernel (native, RISC-V root) does for it.
 
 Build: `make -C tests/rp2350-unix-mixt/guard` (both ISAs). The boot self-test runs all of
 it, native and guest, when the app is in the image (`--all`). By hand:
