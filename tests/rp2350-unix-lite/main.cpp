@@ -10475,6 +10475,7 @@ flash_evtest (void)
  * flash), then the best of `runs` cached runs. ms[]: first run, first
  * exec, cached run, cached exec ("run": its launch to its end; "exec":
  * from the exec command, loading included). 0, or -1 if a run failed. */
+static char s_bench_why[80]; /* why bench_app failed */
 static int
 bench_app (const char* app, unsigned runs, uint32_t ms[4])
 {
@@ -10494,6 +10495,10 @@ bench_app (const char* app, unsigned runs, uint32_t ms[4])
         sysclock.sleep_for (1);
       const bool     ok  = lp != nullptr && lp->done && lp->exit_code == 0;
       const uint32_t run = ok ? lp->t_run1 - lp->t_run0 : 0u, exec = ok ? lp->t_run1 - t0 : 0u;
+      if (!ok)
+        std::snprintf (s_bench_why, sizeof s_bench_why, "run %u: %s %d; %s", k,
+                       lp == nullptr ? "no process, cache" : lp->done ? "exit" : "still running, exit",
+                       lp ? lp->exit_code : 0, g_cache_debug);
       (void)run_shell_cmd ("wait");
       if (!ok)
         return -1;
@@ -13166,8 +13171,9 @@ os_main (int argc, char* argv[])
         char* q = line;
         for (unsigned i = 4u; i < 11u; ++i)
           b[i] = static_cast<uint32_t> (std::strtoul (q, &q, 10));
-        char msg[120];
-        std::snprintf (msg, sizeof msg, "%s%s: cold and 3 cached runs, all exit 0", app, k ? " (guest)" : "");
+        char msg[160];
+        std::snprintf (msg, sizeof msg, "%s%s: cold and 3 cached runs, all exit 0%s%s", app, k ? " (guest)" : "",
+                       rc ? " - " : "", rc ? s_bench_why : "");
         check (rc == 0, msg);
         std::snprintf (msg, sizeof msg, "%s%s: its %lu checks pass (interpreter, VMEM data, text, FFT/LU)", app,
                        k ? " (guest)" : "", static_cast<unsigned long> (b[4]));
