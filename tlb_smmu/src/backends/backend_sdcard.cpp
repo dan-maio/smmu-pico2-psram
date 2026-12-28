@@ -532,33 +532,48 @@ extern "C"
     (void)spi1_set_baud (300000u);
     delay_us (5000u);
 
-    cs_high ();
-    for (unsigned i = 0u; i < 16u; ++i)
-      (void)spi_xfer (0xFFu);
-
-    uint8_t r1 = 0xFFu;
-    for (unsigned tries = 0u; tries < 10u; ++tries)
+    /* A reset (a probe's, a watchdog's) may come in the middle of a
+     * transfer: the card still sends a multi-block read or is busy with a
+     * write. End it (CMD12), wait until it is free, then start it again;
+     * the whole start several times. */
+    uint8_t r1  = 0xFFu;
+    int     err = -10;
+    for (unsigned attempt = 0u; attempt < 8u && err != 0; ++attempt)
       {
+        if (attempt != 0u)
+          delay_us (50000u);
         cs_low ();
-        (void)spi_xfer (0xFFu);
-        r1 = sd_send_cmd (0u, 0u, 0x95u);
-        sd_deselect ();
-        if (r1 == 0x01u)
-          break;
-        delay_us (10000u);
-      }
-    if (r1 != 0x01u)
-      return -10;
+        (void)sd_send_cmd (12u, 0u, 0x61u);
+        (void)sd_wait_ready (500u);
+        cs_high ();
+        for (unsigned i = 0u; i < 16u; ++i)
+          (void)spi_xfer (0xFFu);
 
-    cs_low ();
-    r1 = sd_send_cmd (8u, 0x000001AAu, 0x87u);
-    uint8_t r7[4] = { 0 };
-    if (r1 == 0x01u)
-      for (unsigned i = 0u; i < 4u; ++i)
-        r7[i] = spi_xfer (0xFFu);
-    sd_deselect ();
-    if (r1 != 0x01u || r7[2] != 0x01u || r7[3] != 0xAAu)
-      return -11;
+        err = -10;
+        for (unsigned tries = 0u; tries < 10u; ++tries)
+          {
+            cs_low ();
+            (void)spi_xfer (0xFFu);
+            r1 = sd_send_cmd (0u, 0u, 0x95u);
+            sd_deselect ();
+            if (r1 == 0x01u)
+              break;
+            delay_us (10000u);
+          }
+        if (r1 != 0x01u)
+          continue;
+
+        cs_low ();
+        r1 = sd_send_cmd (8u, 0x000001AAu, 0x87u);
+        uint8_t r7[4] = { 0 };
+        if (r1 == 0x01u)
+          for (unsigned i = 0u; i < 4u; ++i)
+            r7[i] = spi_xfer (0xFFu);
+        sd_deselect ();
+        err = (r1 != 0x01u || r7[2] != 0x01u || r7[3] != 0xAAu) ? -11 : 0;
+      }
+    if (err != 0)
+      return err;
 
     uint32_t t0   = app_cycles ();
     uint32_t tlim = static_cast<uint32_t> (
