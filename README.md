@@ -714,14 +714,6 @@ image is byte-identical whatever folder the project is in.
   | Image | ARM root | RISC-V root |
   |---|---|---|
   | `--all` (66 apps + 44 libraries; `--test` implies it) | 471 pass / 0 fail / 1 skipped | 469 pass / 0 fail / 4 skipped (the skipped ones: the PSRAM heap/fallback, which the RISC-V root doesn't have, and the flash-cache hit on the first boot) |
-  | 20 built-in apps (`--apps all`), counted before 25 December | 84, 31 skipped (expected) | 81, 27 skipped |
-  | no apps (the default), counted before 25 December | 20, 75 skipped | 17, 71 skipped |
-
-  The last two rows were counted before steps 3–5 and the later flash
-  features (the JEDEC id, copy-on-write views, `lib ls` /
-  `lib rm`), which added checks that always run and checks that need
-  `--all` (`calc-arm.elf`, the `pc-prov-cons` libraries, `fmap-ISA.elf`,
-  `big-ISA.elf`, `bigcpp-ISA.elf`).
 
   Each app or library file adds one install check. Each of the 20 library
   test apps (10 per ISA, `docs/libraries.md`; on both roots, the other

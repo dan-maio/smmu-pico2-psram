@@ -480,11 +480,11 @@ borrow the SRAM pool's largest free block.
 | RISC-V apps natively (OPER-RV, TPC-RV, MAT-RV, the `apps_rv` built-ins) | the right output and exit codes |
 | error paths | an unknown import: `[scl] unresolved import: NAME`; a linked executable: `not a relocatable object (build it with -r)` |
 
-**Board** (Waveshare RP2350-PiZero, 16 December 2026):
+**Board** (Waveshare RP2350-PiZero; the self-test 28 December 2026, `mux.py` 16 December 2026):
 
 | | ARM root | RISC-V root |
 |---|---|---|
-| boot self-test, `--all` (27 apps) | 89 pass / 0 fail | 89 pass / 0 fail, with CPPDEMO and CPPEH as guests |
+| boot self-test, `--all` (66 apps and 44 libraries) | 471 pass / 0 fail | 469 pass / 0 fail, with CPPDEMO and CPPEH as guests |
 | `mux.py --test` | 19 / 0 | 19 / 0 |
 | `test-shell.py` | 26 / 0 | 26 / 0 |
 
