@@ -194,7 +194,7 @@ historical design notes:
   both presets; update README/docs tables/figures and current memory
   numbers; remember `lib_window_base` fixed `0x11100000`, `app_area_base`
   range, `lib_area_kb + psram_heap_kb ≤ 4096`, mailbox task max 8,
-  RISC-V µOS++ heap ≥46 KB link assert, ARM RAM end.
+  RISC-V µOS++ heap ≥48 KB link assert, ARM RAM end.
 - **Shell/help changes:** split `shprintf` lines; verify command output
   markers in `test-shell.py`/`mux.py`; check `help` end marker.
 - **Docs/figures/image/counts:** after any app/library/kernel change

@@ -157,7 +157,7 @@ build artifacts win; the main reconciliations are listed at the end.
 | other `.bss` before process table | 9,072 B | included in `.bss` | guest-proxy stack 4 KB, spin stack 2 KB, scan/area tables |
 | `s_procs[MAX_PROC_SLOTS]` pointer table + pool descriptors | 64 B table at `0x2006A370`; descriptors (`~900 B` each) allocated from `s_sram` pool per live process | 64 B table at `0x2000CBE4`; descriptors from pool | Descriptor pool: ~896 B ARM / ~848 B RISC-V each, freed on reap; VRAM tables in PSRAM allocated lazily |
 | other `.bss` after process table | ~28.1 KB (incl. pool/area block tables, `tlb_g`, stacks, cache/store state) | included in `.bss` | `tlb_g` ~7.9 KB, Core 1/shell stacks, SHM table, block tables, cache/store state, loader state |
-| µOS++ heap | 32,768 B at `0x200716E8`–`0x200796E8` (peak ~28.4 KB) | 49,456 B (`0x2006DED0`–`0x2007A000`, 12 KB main-thread stack from it; peak 45,696 B) | Thread stacks and kernel `new`; RISC-V link asserts ≥ 46 KB |
+| µOS++ heap | 32,768 B at `0x200716E8`–`0x200796E8` (peak ~30.3 KB) | 49,456 B (`0x2006DED0`–`0x2007A000`, 12 KB main-thread stack from it; peak 48,748 B) | Thread stacks and kernel `new`; RISC-V link asserts ≥ 48 KB |
 | boot stack / irq stack | 8,192 B boot stack (`0x200796E8`–`0x2007B6E8`) | 8 KB irq + 8 KB boot = 16 KB (`0x20069ED0`–`0x2006DED0`) | Fixed stacks |
 | spare before top reserve | ~2,328 B to `0x2007C000` | none separately; heap is the remainder | Limited room for enlarging pool/frames |
 | top reserve | 16 KB `0x2007C000`–`0x20080000`: `rv_sup` 8 KB slot (uses 6,144 B), 4 KB gap, mailbox 1 KB at `0x2007F000`, 3 KB guest stack | 24 KB `0x2007A000`–`0x20080000`: `arm_sup` 20 KB slot (uses 20,220 B), mailbox 1 KB, 3 KB guest stack | Guest supervisor and Core 0↔Core 1 RPC |

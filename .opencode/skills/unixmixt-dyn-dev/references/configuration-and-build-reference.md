@@ -107,7 +107,7 @@ editing the JSON triggers reconfigure. Missing/non-numeric values fail.
     `__flash_image_end ≤ 0x103F0000`, `.rv_sup_xip + size ≤
     __os_app_store_base`; RAM data/bss do not overlap.
   - RISC-V `unix_rv.ld`: `__flash_image_end ≤ __os_app_store_base`;
-    `_Heap_Begin + 46K ≤ _Heap_Limit` (µOS++ heap must keep ≥46 KB).
+    `_Heap_Begin + 48K ≤ _Heap_Limit` (µOS++ heap must keep ≥48 KB).
 - Current `--all` memory/image baseline (always rebuild and re-read maps):
   - ARM root: RAM ends `0x2007C000`; `.bss` ends `0x200716E8`; µOS++
     heap `.heap` `0x200716E8` +`0x8000` (32 KB) to `0x200796E8`, boot stack

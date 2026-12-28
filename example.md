@@ -434,7 +434,7 @@ to 8 KB in SRAM plus its XIP runtime in flash.
 | `s_procs[16]` (`0x2006A370`) | 64 B (<0.1%) | Pointer table only; each live process's ~896 B descriptor is allocated from the SRAM pool on admission and freed on reap (VRAM tables are in PSRAM). |
 | other `.bss` (2) (`0x2006A3B0`) | 29,496 B (5.5%) | `tlb_g` (~8 KB: soft-TLBs, frame metadata, the kernel space), Core 1/shell stacks, SHM table, cache/store state, pool/window block tables. |
 | tail | kernel/lib bss | the swap bitmap (1 bit per 4 KB swap slot, 32 KB for 1 GB) is no longer here: it is at the top of PSRAM, sized from the swap found at boot. |
-| `.heap` (`0x200716E8`) | 32,768 B (6.3%) | µOS++ small heap; the shell thread's 16 KB stack comes from it (peak use ~28.4 KB). Before the free store starts, the PSRAM test at boot borrows 8 KB of it. |
+| `.heap` (`0x200716E8`) | 32,768 B (6.3%) | µOS++ small heap; the shell thread's 16 KB stack comes from it (peak use ~30.3 KB). Before the free store starts, the PSRAM test at boot borrows 8 KB of it. |
 | `.stack` (`0x200796E8`) | 8,192 B (1.6%) | Boot stack; ends at `0x2007B6E8`. |
 | spare + top reserve | 26,904 B (5.1%) | 2,328 B spare to `0x2007C000`; 8 KB `rv_sup` slot at `0x2007C000` (uses 6,144 B); 1 KB mailbox at `0x2007F000`; 3 KB guest stack; 4 KB gap; 8 KB top untouched. |
 
@@ -451,7 +451,7 @@ to 8 KB in SRAM plus its XIP runtime in flash.
 * `irq_stack` 8 KB + `boot_stack` 8 KB = 16 KB (`0x20069ED0`–`0x2006DED0`).
 * µOS++ heap: 49,456 B (~48.3 KB) from `0x2006DED0` to `0x2007A000`, with the
   12 KB RISC-V main-thread stack allocated from it (the linker asserts at
-  least 46 KB remain; its peak use over the `--all` self-test is 45,696 B).
+  least 48 KB remain; its peak use over the `--all` self-test is 48,748 B).
 * Top reservation 32 KB (`0x2007A000`–`0x20082000`): `arm_sup.bin` 20 KB
   slot (uses 20,220 B), mailbox 1 KB, guest stack 3 KB, top 8 KB untouched.
 

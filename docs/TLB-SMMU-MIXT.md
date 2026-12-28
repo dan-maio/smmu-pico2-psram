@@ -137,7 +137,7 @@ the 8 KB stack (to `0x2007B6E8`): 2,328 B (~2.3 KB) stay free. RISC-V root: RAM 
 (`0x20000000`–`0x2007A000`; the top 24 KB are `arm_sup`, 20 KB with the C++
 runtime of ARM guests, the mailbox and its stack). `.data` + `.bss` end,
 then the irq and boot stacks (16 KB), and the rest is the
-µOS++ heap: 49,456 B (from `0x2006DED0` to `0x2007A000`; peak use 45,696 B with the 12 KB main-thread stack). The kernel code stays in
+µOS++ heap: 49,456 B (from `0x2006DED0` to `0x2007A000`; peak use 48,748 B with the 12 KB main-thread stack). The kernel code stays in
 flash on both. The apps' memory is the SRAM pool inside `.bss`: one arena with the TLB
 frames (`s_sram`, 388 KB on ARM, 344 KB on RISC-V), of which the pool may
 take all but the TLB's 64 KB floor; per process a globals + heap block and

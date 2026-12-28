@@ -82,7 +82,7 @@ maps and `main.cpp` before updating docs.
   `arm_sup` 20 KB at `0x2007A000` (RISC-V root), mailbox 1 KB at
   `0x2007F000`, supervisor stack top `0x20080000`. ARM µOS++ heap 32 KB
   + boot stack 8 KB in linker script; RISC-V heap is rest of RAM (~50 KB
-  at current config, link requires ≥46 KB, self-test peak ~41.6 KB).
+  at current config, link requires ≥48 KB, self-test peak ~48.7 KB).
 - **SRAM arena:** `frames_kb 128 + sram_pool_kb_root` = **388 KB ARM /
   344 KB RISC-V** (97/86 4 KB frames when pool empty). TLB frames can be
   lent to the process pool down to floor `frames_min_kb` 64 KB (16
@@ -297,7 +297,7 @@ readers.
 |---|---|
 | CMake: compiler not under `xpacks/.bin` | old build folder/missing xpm; `xpm install`, `cmake --fresh --preset arm|riscv` |
 | `micro-os-plus-iii is missing` | run `scripts/clone-deps.sh`; patches applied on branch `tlb-smmu-local` |
-| kernel link: image runs into app store / RAM overflow / RISC-V heap <46 KB | reduce `os_config` pools/stacks/frames/apps; check `unix.ld`/`unix_rv.ld` asserts |
+| kernel link: image runs into app store / RAM overflow / RISC-V heap <48 KB | reduce `os_config` pools/stacks/frames/apps; check `unix.ld`/`unix_rv.ld` asserts |
 | `cache: no SRAM pool block` | pool full/fragmented; `free`, `ps`, smaller needs, big data to VRAM/PSRAM heap; kill apps |
 | flash cache miss hangs/lost keys | flash erase up to ~81 ms; don't type during fill; park guest/Core1 failure; check flash log |
 | `exec: cannot run 'X' from flash: <reason>` | no room in the 12 MB store (copies of running apps can't be dropped), no SRAM for heap/stack, or a link error; free room with `flash rm`/`lib rm` or stop apps |

@@ -574,7 +574,7 @@ when a resource is short:
 |---|---|
 | configure (`cmake/os-config.cmake`) | a key missing or not a number; `frames_kb` not a multiple of 4 or above 2048 (`TLB_MAX_FRAMES` 512); `max_procs` outside 0..16; `MAX_PROC_SLOTS × (2 + uos_threads_per_proc)` above 64 (libtlb_smmu's thread binds; 64 now); `default_stack_kb` or `thread_stack_kb` 0 or above 64; a pool not a multiple of 4, or smaller than `default_stack_kb + default_heap_kb + thread_stack_kb`; `guest_max_tasks` outside 1..8; `app_area_align` not a power of two, or below 8; `app_area_base` not aligned to it; an app area outside PSRAM's free gap `0x11080000`–`0x110FFFFF`, or under 320 KB (256 KB of it hold the cached apps' globals); `app_area_blocks` below 2; `lib_window_base` not `0x11100000`; `lib_window_kb` not a multiple of 4; `lib_area_kb` not a multiple of `lib_window_kb`, above 4096 or smaller than one window; `psram_heap_kb` not a multiple of 4; `lib_area_kb + psram_heap_kb` above 4096; an app store not 4 KB aligned or outside the flash |
 | compile | the mailbox above 1 KB; fewer thread binds than `MAX_PROC_SLOTS × kMaxThreadsPerProc`; an app area under 320 KB; `guest_max_tasks` is decoupled from `max_procs` |
-| link | ARM root: SRAM overflow (`region 'RAM' overflowed`). RISC-V root: less than 46 KB of µOS++ heap left. Both: the kernel image running into the app store |
+| link | ARM root: SRAM overflow (`region 'RAM' overflowed`). RISC-V root: less than 48 KB of µOS++ heap left. Both: the kernel image running into the app store |
 
 **The SRAM budget.** The fixed costs are the SRAM arena (`frames_kb` + the
 pool of the root: the TLB uses what the pool does not hold, at least
@@ -591,7 +591,7 @@ largest free block. What is left with today's values (the `--all` build):
 | Root | Spare SRAM | So |
 |---|---|---|
 | ARM | ~2.3 KB (2,328 B) spare above the boot stack (RAM ends at `0x2007C000`; current `.bss` ends `0x200716E8`, µOS++ heap `0x200716E8`–`0x200796E8` is 32 KB, boot stack `0x200796E8`–`0x2007B6E8` is 8 KB; `s_procs` is a 64 B pointer table and descriptors come from the pool) | small margin; the arena is 388 KB |
-| RISC-V | the µOS++ heap is the rest of RAM between the boot stacks and `arm_sup`: 49,456 B (`0x2006DED0`–`0x2007A000`) with the 12 KB main-thread stack allocated from it; peak use over the `--all` self-test is 45,696 B, and the link refuses less than 46 KB | ~3.6 KB margin (peak to size) after the 12 KB main-thread stack |
+| RISC-V | the µOS++ heap is the rest of RAM between the boot stacks and `arm_sup`: 49,456 B (`0x2006DED0`–`0x2007A000`) with the 12 KB main-thread stack allocated from it; peak use over the `--all` self-test is 48,748 B, and the link refuses less than 48 KB | ~0.7 KB margin (peak to size) after the 12 KB main-thread stack |
 
 The RISC-V heap is used at run time (µOS++, `new`). The ARM root runs
 with 32 KB (its shell thread has a 16 KB stack from it); the RISC-V root

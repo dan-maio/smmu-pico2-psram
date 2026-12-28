@@ -44,7 +44,7 @@ run only from flash, linked from the SD card at `exec`; big data in VMEM.
   `0x2007C000` on ARM. RISC-V `.data` around `0x200002C0`, `.bss` from
   `0x20008000`, irq/boot stacks (16 KB) then µOS++ heap from `0x2006DED0`
   to `0x2007A000` (49,456 B with the 12 KB main-thread stack; self-test
-  peak 45,696 B; link requires ≥46 KB). `s_procs` is a 16-entry pointer
+  peak 48,748 B; link requires ≥48 KB). `s_procs` is a 16-entry pointer
   table (64 B); descriptors (~0.9 KB each) come from the SRAM pool at
   admission.
 - **Dynamic arena** (`s_sram`): `kArenaBytes = (FRAMES_KB +

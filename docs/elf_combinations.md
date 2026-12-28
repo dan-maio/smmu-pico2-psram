@@ -314,7 +314,7 @@ is slower. `sys_vread` / `sys_vwrite` (one call per block) help most there.
   - The RISC-V root's RAM in `unix_rv.ld` went from 496 KB to 488 KB.
   - Its µOS++ heap is 49,456 B now (from `0x2006DED0` to `0x2007A000`, with
     the 12 KB main-thread stack). The boot and the self-test use at most
-    45,696 B of it (9.17).
+    48,748 B of it (9.17).
 - **QEMU results:**
   - `cppdemo-arm.elf` reports 0 failed checks, and its heap is fully freed at
     the end.
@@ -708,7 +708,7 @@ heap and stack use the pool.
 - **What:** the RISC-V root's µOS++ heap is what's left between its
   `.bss` + stacks and `arm_sup`. It is 49,456 B with the 12 KB
   main-thread stack, and its peak use over the whole `--all` self-test is
-  45,696 B (printed as `OS heap: peak ...` before the totals).
+  48,748 B (printed as `OS heap: peak ...` before the totals).
 - **Why:**
   - Every static buffer, and the `arm_sup` area, comes out of it.
   - µOS++ allocates thread stacks from it, 2 KB at least each on RISC-V
@@ -716,7 +716,7 @@ heap and stack use the pool.
     the heap).
   - Below the peak the boot stops with `bad_alloc` (it did at 40,592 B);
     at 16.5 KB the root printed nothing at all.
-- **How to relax:** `unix_rv.ld` refuses a link with less than 46 KB
+- **How to relax:** `unix_rv.ld` refuses a link with less than 48 KB
   left, so a new static buffer fails at build time. Big temporaries
   borrow memory that is free while they are used: a pool block
   (`pool_tmp`, as `sdbench` does), or, for the PSRAM test at boot, the

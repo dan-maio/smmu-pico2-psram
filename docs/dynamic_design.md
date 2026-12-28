@@ -61,7 +61,7 @@ the decisions that were open at the time.
 | other `.bss` before `s_procs` (guest-proxy stack 4 KB, spin stack 2 KB, loader/scan tables) | 9,072 B | source |
 | `s_procs[16]` (process pointer table) | 64 B (descriptors ~0.9 KB each are allocated from the SRAM pool on admission and freed on reap) | `MAX_PROC_SLOTS` |
 | other `.bss` after `s_procs` (`tlb_g` 7,932 B, core1/shell stacks, SHM, cache/store state) | 29,496 B | source, `TLB_MAX_FRAMES`, `TLB_MAX_SPACES` |
-| µOS++ heap | 32 KB (peak use ~28.4 KB) | `unix.ld` |
+| µOS++ heap | 32 KB (peak use ~30.3 KB) | `unix.ld` |
 | boot stack | 8 KB | `unix.ld` |
 | spare | ~2.3 KB (2,328 B) | |
 | top: `rv_sup` 8 KB slot (uses 6,144 B), 4 KB gap, mailbox 1 KB, guest stack 3 KB | 16 KB | `unix.ld`, `guest_bridge.h` |
@@ -69,7 +69,7 @@ the decisions that were open at the time.
 The swap bitmap (32 KB for a 1 GB swap, 1 bit per 4 KB) is no longer in SRAM:
 the port reserves it at the top of PSRAM at boot (§5.6). The RISC-V root is
 the same with a 216 KB pool (its `s_sram` arena is 344 KB), the µOS++ heap as
-the rest (49,456 B with the 12 KB main-thread stack, peak 45,696 B over the
+the rest (49,456 B with the 12 KB main-thread stack, peak 48,748 B over the
 `--all` self-test), and `arm_sup` (20,220 B in a 20 KB slot) at the top.
 
 **So, of about 500 KB, the big allocations are**: the shared SRAM arena
@@ -303,7 +303,7 @@ it is 324 / 280 KB (arena 388 / 344 KB, 97 / 86 frames).
 **After §5.4** (about 2.9 KB more per root): on RISC-V 4 KB more went to
 the arena (`sram_pool_kb_riscv` 216: 344 KB, 86 frames, pool up to
 280 KB), its µOS++ heap standing at 49,456 B with the 12 KB main-thread
-stack (peak use 45,696 B over the `--all` self-test); on ARM
+stack (peak use 48,748 B over the `--all` self-test); on ARM
 about 2.4 KB stay free above the heap limit (the 16 KB shell stack is
 allocated from the 32 KB OS heap; RISC-V uses a 12 KB main-thread stack).
 

@@ -173,14 +173,14 @@ SECTIONS
   } > RAM
   _Heap_Limit = ORIGIN(RAM) + LENGTH(RAM);
   end = _Heap_Begin;
-  /* The heap is what is left of RAM (50,992 B on the board, 19 December
-   * 2026). Its peak use over the whole --all self-test is 41,600 B (the
-   * self-test prints "OS heap: peak ..."): the threads' stacks, 2 KB at
-   * least each on RISC-V. Below the peak the boot stops with bad_alloc.
-   * Keep 46 KB, about 5 KB above it (os_config.json: max_procs,
+  /* The heap is what is left of RAM (49,456 B on the PiZero, 28 December
+   * 2026). Its peak use over the whole --all self-test is 48,748 B on the
+   * PiZero (the self-test prints "OS heap: peak ..."): the threads' stacks,
+   * 2 KB at least each on RISC-V. Below the peak the boot stops with
+   * bad_alloc. Keep 48 KB, the peak and a little (os_config.json: max_procs,
    * app_image_kb, the stacks, frames_kb, sram_pool_kb_riscv). */
-  ASSERT(_Heap_Begin + 46K <= _Heap_Limit,
-         "RISC-V root: less than 46 KB of heap left (the boot needs about 41 KB, then stops with bad_alloc): lower max_procs / app_image_kb / stacks / frames_kb / sram_pool_kb_riscv in os_config.json")
+  ASSERT(_Heap_Begin + 48K <= _Heap_Limit,
+         "RISC-V root: less than 48 KB of heap left (the boot needs about 48 KB, then stops with bad_alloc): lower max_procs / app_image_kb / stacks / frames_kb / sram_pool_kb_riscv in os_config.json")
 
   /* Virtual memory sections in 256 MB trap window (auto-mapped by tlb_uos_smp_init). */
   .vram_data : ALIGN(4096)

@@ -99,7 +99,7 @@ cmake --preset riscv && cmake --build --preset riscv   # build/riscv/rp2350-unix
 
 Always build **both roots** after a change to shared code. Watch for
 `region RAM overflowed`: SRAM is tight (ARM ~2.4 KB spare; the RISC-V OS heap has
-~3.6 KB above its peak, and the link refuses less than 46 KB); prefer moving
+~0.7 KB above its peak, and the link refuses less than 48 KB); prefer moving
 data to PSRAM or into existing buffers over new static arrays.
 
 All apps, as `shell.sh --all` builds them (without flashing):
