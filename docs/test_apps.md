@@ -26,7 +26,7 @@ whose apps are not on the card is skipped (`skip` counts it):
 | libraries: shared, chains, cycles, callbacks, newlib, exceptions across libraries | `libs` apps |
 | both ISAs; dual core; shared memory, also across ISAs; 3- and 4-app mixes; Core 1 switched 8+ times; `max_procs` apps at once | `oper`, `smp`, `prod`, `cons`, `vmem`, `case` |
 | big code and data | `bigcpp` (native and guest, cold and cached) |
-| faults and `kill -9`; stack overflow (both threads); a fault with the files' locks held (`oswrite`, `osfile`) | `guard`, `files` |
+| faults and `kill -9`; stack overflow (both threads); a fault with the files' locks held (`oswrite`, `osfile`); bad pointers given to the OS, by a guest in user mode also valid ones that are not its own (`kputs`, `kwfile`) | `guard`, `files` |
 | descriptors, redirection, pipes, between native and guest | `files` |
 | user mode | `guard`, `files` |
 | `maps`, two threads beside a guest, swap race, no memory written after it was freed | `guard`, the OS |

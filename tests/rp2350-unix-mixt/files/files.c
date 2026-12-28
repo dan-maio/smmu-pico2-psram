@@ -219,6 +219,10 @@ main (int argc, char** argv)
     (void)sys_write_file ("BAD.TMP", wild, 100u);
   else if (strcmp (how, "open") == 0)
     (void)open ((char*)0x50000000u, O_RDONLY);
+  else if (strcmp (how, "kputs") == 0) /* the OS's memory (the guests' mailbox): -u only */
+    printf ("%d\n", puts ((char*)0x2007F000u));
+  else if (strcmp (how, "kwfile") == 0)
+    (void)sys_write_file ("BAD.TMP", (char*)0x2007F000u, 100u);
   if (how[0])
     return 77; /* it should not get here */
 #endif

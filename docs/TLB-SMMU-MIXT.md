@@ -765,13 +765,18 @@ libraries). Its supervisor does it, with what fits in its small SRAM:
 - **System calls:** a call of the supervisor's `unix_api_t` (a copy on the app's stack) is an
   instruction fault; if the address is one of its functions, the call runs with privilege
   and returns through a small stub that drops it again. Its return from `app_entry` faults
-  the same way and ends it with its exit code. The pointers it passes are not checked.
+  the same way and ends it with its exit code.
+- **Pointers:** each pointer it passes is checked against its own regions (block, stack,
+  globals block, window, the regions its heap grew by; the flash to read). Those its
+  supervisor uses itself (`puts`, `atomic_add`, the size words of `read_file` and
+  `flash_map`) it checks, and ends it with -99; those Core 0 uses (files, pipes, `shm_*`,
+  `flash_map` names, `vread`/`vwrite` buffers) Core 0 checks, and ends it with -9. The
+  runtime's own messages (`rt_fatal`) are copied to the task's stack first.
 - Its heap grows in user mode as with privilege; the self-test runs a guest with libraries
   in it and makes its heap grow until `new` fails.
 
 Not in it yet:
 
-- for guests in user mode: checked pointers;
 - on the RISC-V root a stack overflow of a thread in user mode is seen when it touches the
   64 bytes at the bottom of its stack that no PMP entry covers (`user_guard`); a frame of
   more than about 64 bytes may jump past them into another block of the same app;

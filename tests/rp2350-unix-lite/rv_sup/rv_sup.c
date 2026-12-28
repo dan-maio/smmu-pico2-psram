@@ -394,11 +394,45 @@ rv_sys_call (uint32_t op, uint32_t a, uint32_t b, uint32_t c)
     }
 }
 
+/* A task in user mode passed p (len 0: a string): may it use it itself?
+ * Its regions (user pairs, the regions its heap grew by), the flash to read.
+ * Not: it ends with -99, as for an access of its own. */
+XIP static int
+rv_str_end (const char* c, uint32_t hi)
+{
+  while ((uint32_t)(uintptr_t)c < hi && *c)
+    c++;
+  return (uint32_t)(uintptr_t)c < hi;
+}
+
+XIP static void
+rv_user_ptr (const void* p, uint32_t len, int write)
+{
+  const uint32_t* u  = RV_BRIDGE->tasks[g_cur_slot].user;
+  const uint32_t  va = (uint32_t)(uintptr_t)p;
+  uint32_t        lo = 0u, hi = !write && va - 0x10000000u < 0x01000000u ? 0x11000000u : 0u;
+  if (u[1] == 0u)
+    return;
+  for (unsigned r = 0u; r < 8u && hi == 0u; r += 2u)
+    if (va - (u[r] << 2) < (u[r + 1u] << 2) - (u[r] << 2))
+      hi = u[r + 1u] << 2;
+  if ((hi != 0u || rv_rt_rgn (va, &lo, &hi))
+      && (len ? va + len - 1u >= va && va + len - 1u < hi : rv_str_end (p, hi)))
+    return;
+  RV_BRIDGE->bad_mcause = write ? 7u : 5u;
+  RV_BRIDGE->bad_mepc   = g_ura[g_cur_slot];
+  RV_BRIDGE->bad_va     = va;
+  rv_task_finish (g_cur_slot, -99);
+}
+
 XIP static void
 rv_sys_puts (const char* s)
 {
   if (s)
-    (void)rv_sys_call (U_CALL_WRITE, 1u, (uint32_t)(uintptr_t)s, strlen (s));
+    {
+      rv_user_ptr (s, 0u, 0);
+      (void)rv_sys_call (U_CALL_WRITE, 1u, (uint32_t)(uintptr_t)s, strlen (s));
+    }
 }
 
 XIP static void
@@ -495,7 +529,10 @@ rv_sys_read_file (const char* name, void* dst, uint32_t max_len,
   int      r   = (int)rv_rpc (RV_RPC_READ_FILE, (uint32_t)(uintptr_t)name,
                               (uint32_t)(uintptr_t)dst, max_len, 0u, &got);
   if (out_len)
-    *out_len = got;
+    {
+      rv_user_ptr (out_len, 4u, 1);
+      *out_len = got;
+    }
   return r;
 }
 
@@ -589,6 +626,7 @@ rv_sys_atomic_add (volatile uint32_t* addr, uint32_t delta)
       (void)rv_rpc (RV_RPC_VMEM_AMO, va, 0x00u, delta, 0u, &old_v);
       return old_v;
     }
+  rv_user_ptr ((const void*)addr, 4u, 1);
   if (va - 0x20000000u >= 0x82000u) /* not in SRAM: no exclusive access */
     return rv_psram_amo (va, 0x00u, delta);
   return __atomic_fetch_add (addr, delta, __ATOMIC_SEQ_CST);
@@ -617,7 +655,10 @@ rv_sys_flash_map (const char* name, uint32_t* size)
   if (sz < 0)
     return 0;
   if (size)
-    *size = (uint32_t)sz;
+    {
+      rv_user_ptr (size, 4u, 1);
+      *size = (uint32_t)sz;
+    }
   return (const void*)(uintptr_t)out;
 }
 
@@ -630,7 +671,10 @@ rv_sys_flash_mmap_w (const char* name, uint32_t* size, uint32_t rw)
   if (sz < 0)
     return 0;
   if (size)
-    *size = (uint32_t)sz;
+    {
+      rv_user_ptr (size, 4u, 1);
+      *size = (uint32_t)sz;
+    }
   return (void*)(uintptr_t)out;
 }
 

@@ -8098,20 +8098,21 @@ guest_proxy_func (void*)
                   {
                     const char* nm = reinterpret_cast<const char*> (
                         static_cast<uintptr_t> (b->rpc_a0));
-                    void* r = tlb_shm_open (nm, static_cast<size_t> (b->rpc_a1),
-                                            b->rpc_a2);
+                    void* r = user_str (p, nm) ? tlb_shm_open (nm, static_cast<size_t> (b->rpc_a1),
+                                                               b->rpc_a2)
+                                               : nullptr;
                     out = static_cast<uint32_t> (reinterpret_cast<uintptr_t> (r));
                     ret = r ? 0 : -1;
                     break;
                   }
                 case RV_RPC_SHM_CLOSE:
-                  ret = tlb_shm_close (reinterpret_cast<const char*> (
-                      static_cast<uintptr_t> (b->rpc_a0)));
-                  break;
                 case RV_RPC_SHM_UNLINK:
-                  ret = tlb_shm_unlink (reinterpret_cast<const char*> (
-                      static_cast<uintptr_t> (b->rpc_a0)));
-                  break;
+                  {
+                    const char* nm = reinterpret_cast<const char*> (static_cast<uintptr_t> (b->rpc_a0));
+                    if (user_str (p, nm))
+                      ret = b->rpc_op == RV_RPC_SHM_CLOSE ? tlb_shm_close (nm) : tlb_shm_unlink (nm);
+                    break;
+                  }
                 case RV_RPC_GETC_NONBLOCK:
                   ret = app_getc_nb (p); /* -1: none yet, -2: the end */
                   break;
@@ -8151,7 +8152,7 @@ guest_proxy_func (void*)
                 case RV_RPC_VREAD: /* guest bulk copy VRAM -> its SRAM buffer */
                   if (b->rpc_a1 == 0u || buf_overlaps_vram (b->rpc_a1, b->rpc_a2))
                     ret = -2;
-                  else
+                  else if (user_buf (p, reinterpret_cast<void*> (static_cast<uintptr_t> (b->rpc_a1)), b->rpc_a2, true))
                     ret = tlb_read (&p->space, b->rpc_a0,
                                     reinterpret_cast<void*> (
                                         static_cast<uintptr_t> (b->rpc_a1)),
@@ -8160,7 +8161,7 @@ guest_proxy_func (void*)
                 case RV_RPC_VWRITE: /* guest bulk copy its SRAM buffer -> VRAM */
                   if (b->rpc_a1 == 0u || buf_overlaps_vram (b->rpc_a1, b->rpc_a2))
                     ret = -2;
-                  else
+                  else if (user_buf (p, reinterpret_cast<void*> (static_cast<uintptr_t> (b->rpc_a1)), b->rpc_a2, false))
                     ret = tlb_write (&p->space, b->rpc_a0,
                                      reinterpret_cast<const void*> (
                                          static_cast<uintptr_t> (b->rpc_a1)),
@@ -8178,7 +8179,7 @@ guest_proxy_func (void*)
                     const char* nm = reinterpret_cast<const char*> (
                         static_cast<uintptr_t> (b->rpc_a0));
                     uint32_t addr = 0u, sz = 0u;
-                    if (flash_data_find (nm, &addr, &sz))
+                    if (user_str (p, nm) && flash_data_find (nm, &addr, &sz))
                       {
                         out = addr;
                         ret = static_cast<int32_t> (sz);
@@ -8190,7 +8191,7 @@ guest_proxy_func (void*)
                     const char* nm = reinterpret_cast<const char*> (
                         static_cast<uintptr_t> (b->rpc_a0));
                     uint32_t sz = 0u;
-                    void*    r  = flash_mmap_for (p, nm, &sz, b->rpc_a1 == 1u);
+                    void*    r  = user_str (p, nm) ? flash_mmap_for (p, nm, &sz, b->rpc_a1 == 1u) : nullptr;
                     if (r != nullptr)
                       {
                         out = static_cast<uint32_t> (

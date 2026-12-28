@@ -77,6 +77,26 @@ constexpr uint32_t kUserWinBase = 0x60000000u, kUserWinSize = VRAM_WINDOW_MB * 0
 constexpr uint32_t kUserWinBase = TLB_VRAM_BASE, kUserWinSize = TLB_VRAM_SIZE;
 #endif
 
+/* A guest in user mode: the end of its region at a (its block, stack,
+ * globals block, library window, the regions its heap grew by), or 0. */
+static uint32_t
+guest_rgn_end (const proc_slot_t* p, uint32_t a)
+{
+  const auto     u = [] (const void* v) { return static_cast<uint32_t> (reinterpret_cast<uintptr_t> (v)); };
+  const uint8_t* w = lib_window_of (p);
+  const uint32_t r[4][2] = { { u (p->blk), p->blk_len },
+                             { u (p->stack_lo), p->stack_sz },
+                             { u (p->globals_blk), p->globals_blk ? (p->globals_len + 31u) & ~31u : 0u },
+                             { u (w), w ? kLibWindow : 0u } };
+  for (const auto& x : r)
+    if (a - x[0] < x[1])
+      return x[0] + x[1];
+  for (unsigned i = 0u; i < p->nxheap; ++i)
+    if (a - u (p->xheap[i].lo) < u (p->xheap[i].hi) - u (p->xheap[i].lo))
+      return u (p->xheap[i].hi);
+  return 0u;
+}
+
 /* May the process use [a, a + len) (write: for writing)? The window is
  * checked page by page in its page table; the rest by address. */
 static bool
@@ -105,6 +125,8 @@ user_range_ok (proc_slot_t* p, uint32_t a, uint32_t len, bool write)
   if (p->user != nullptr)
     return user_mem_ok (p->user, a, last, write);
 #endif
+  if (p->is_guest && p->want_user)
+    return (!write && a >= 0x10000000u && last < 0x11000000u) || last < guest_rgn_end (p, a);
   if (a >= 0x20000000u && last < 0x20082000u)
     return true;
 #if !defined(PICO2_NO_PSRAM)
@@ -126,6 +148,8 @@ user_str_ok (proc_slot_t* p, uint32_t a)
       if (p->user != nullptr)
         room = user_mem_room (p->user, at, room);
 #endif
+      if (const uint32_t e = p->is_guest && p->want_user ? guest_rgn_end (p, at) : 0u; e != 0u && e - at < room)
+        room = e - at;
       if (!user_range_ok (p, at, room, false))
         return false;
       const char* s = reinterpret_cast<const char*> (static_cast<uintptr_t> (at));

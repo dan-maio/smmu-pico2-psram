@@ -150,6 +150,15 @@ files_test (const char* app, bool guest)
       check (guest ? rc == -kSigKill || rc == -99 : rc == -kSigFault,
              ST_MSG ("%s %s: a bad pointer given to the OS ends the app (exit %d)", app, how, rc));
     }
+  /* A guest in user mode: a pointer to the OS's memory (valid, not its own) too;
+   * kputs its supervisor checks, kwfile Core 0. */
+  for (const char* how : { guest ? "kputs" : nullptr, guest ? "kwfile" : nullptr })
+    if (how != nullptr)
+      {
+        rc = app_run_rc (app, how, "-u");
+        check (rc == -kSigKill || rc == -99,
+               ST_MSG ("%s -u %s: a pointer to the OS's memory ends it (exit %d)", app, how, rc));
+      }
 }
 
 static void

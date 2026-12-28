@@ -78,14 +78,28 @@ arm_rt_rgn (uint32_t va, uint32_t* rlar)
   return 0u;
 }
 
+/* A line of the runtime, from the task's stack: the pointers of a task in
+ * user mode are checked (its supervisor, Core 0), and this is its memory. */
+static void
+rt_say (const char* a, const char* b)
+{
+  char     m[96];
+  uint32_t n = 0u;
+  for (; *a && n < sizeof m - 2u; ++a)
+    m[n++] = *a;
+  for (; b && *b && n < sizeof m - 2u; ++b)
+    m[n++] = *b;
+  m[n++] = '\n';
+  m[n]   = '\0';
+  g_arm_api.puts (m);
+}
+
 /* A fatal error in the app (out of memory in new, pure virtual call): say
  * so and end the task, as if it returned -1. */
 __attribute__ ((noreturn)) static void
 rt_fatal (const char* what)
 {
-  g_arm_api.puts ("\n[ARM guest] fatal: ");
-  g_arm_api.puts (what);
-  g_arm_api.puts ("\n");
+  rt_say ("\n[ARM guest] fatal: ", what);
   arm_task_finish (g_cur_slot, -1);
   for (;;)
     ;

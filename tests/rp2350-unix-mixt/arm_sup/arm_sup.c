@@ -755,11 +755,46 @@ arm_sys_call (uint32_t op, uint32_t a, uint32_t b, uint32_t c)
     }
 }
 
+/* A task in user mode passed p (len 0: a string): may it use it itself?
+ * Its MPU regions 1..3 and window (user pairs), the regions its heap grew
+ * by, the flash to read. Not: it ends with -99, as for an access of its own. */
+static int
+arm_str_end (const char* c, uint32_t hi)
+{
+  while ((uint32_t)(uintptr_t)c < hi && *c)
+    c++;
+  return (uint32_t)(uintptr_t)c < hi;
+}
+
+static void
+arm_user_ptr (const void* p, uint32_t len, int write)
+{
+  const uint32_t* u  = GUEST_BRIDGE->tasks[g_cur_slot].user;
+  const uint32_t  va = (uint32_t)(uintptr_t)p;
+  uint32_t        rlar, hi = !write && va - 0x10000000u < 0x01000000u ? 0x11000000u : 0u;
+  if (u[1] == 0u)
+    return;
+  for (unsigned r = 0u; r < 8u && hi == 0u; r += 2u)
+    if ((u[r + 1u] & 1u) && va - (u[r] & ~31u) <= (u[r + 1u] | 31u) - (u[r] & ~31u))
+      hi = (u[r + 1u] | 31u) + 1u;
+  if (hi == 0u && arm_rt_rgn (va, &rlar))
+    hi = (rlar | 31u) + 1u;
+  if (hi != 0u && (len ? va + len - 1u >= va && va + len - 1u < hi : arm_str_end (p, hi)))
+    return;
+  GUEST_BRIDGE->bad_mcause = 0u;
+  GUEST_BRIDGE->bad_mepc   = 0u;
+  GUEST_BRIDGE->bad_va     = va;
+  arm_task_finish (g_cur_slot, -99);
+}
+
 static void
 arm_sys_puts (const char* s)
 {
   if (s)
-    (void)arm_sys_call (U_CALL_WRITE, 1u, (uint32_t)(uintptr_t)s, strlen (s));
+    {
+      arm_user_ptr (s, 0u, 0);
+      (void)arm_sys_call (U_CALL_WRITE, 1u, (uint32_t)(uintptr_t)s, strlen (s));
+    }
 }
 
 static void
@@ -855,7 +890,10 @@ arm_sys_read_file (const char* name, void* dst, uint32_t max_len,
   int      r   = (int)arm_rpc (RV_RPC_READ_FILE, (uint32_t)(uintptr_t)name,
                                (uint32_t)(uintptr_t)dst, max_len, 0u, &got);
   if (out_len)
-    *out_len = got;
+    {
+      arm_user_ptr (out_len, 4u, 1);
+      *out_len = got;
+    }
   return r;
 }
 
@@ -943,6 +981,7 @@ arm_sys_atomic_add (volatile uint32_t* addr, uint32_t delta)
   uint32_t va = (uint32_t)(uintptr_t)addr;
   if ((va - 0x60000000u) < 0x10000000u)
     return rpc_out (RV_RPC_VMEM_AMO, va, 0x00u, delta, 0u);
+  arm_user_ptr ((const void*)addr, 4u, 1);
   if (va - 0x20000000u >= 0x82000u)
     {
       /* Not in SRAM: exclusive access does not work there (PSRAM); SIO
@@ -981,7 +1020,10 @@ flash_view (uint32_t op, const char* name, uint32_t* size, uint32_t rw)
   if (sz < 0)
     return 0;
   if (size)
-    *size = (uint32_t)sz;
+    {
+      arm_user_ptr (size, 4u, 1);
+      *size = (uint32_t)sz;
+    }
   return (void*)(uintptr_t)out;
 }
 

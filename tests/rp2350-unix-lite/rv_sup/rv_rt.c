@@ -66,14 +66,28 @@ static rv_rt_task_t g_rt[RV_MAX_TASKS];
 
 void rv_rt_task_drop (uint32_t slot);
 
+/* A line of the runtime, from the task's stack: the pointers of a task in
+ * user mode are checked (its supervisor, Core 0), and this is its memory. */
+__attribute__ ((section (".xip_text"), noinline)) static void
+rt_say (const char* a, const char* b)
+{
+  char     m[96];
+  uint32_t n = 0u;
+  for (; *a && n < sizeof m - 2u; ++a)
+    m[n++] = *a;
+  for (; b && *b && n < sizeof m - 2u; ++b)
+    m[n++] = *b;
+  m[n++] = '\n';
+  m[n]   = '\0';
+  g_rv_api.puts (m);
+}
+
 /* A fatal error in the app (out of memory in new, pure virtual call,
  * uncaught exception): say so and end the task, as if it returned -1. */
-__attribute__ ((noreturn)) static void
+__attribute__ ((noreturn, section (".xip_text"), noinline)) static void
 rt_fatal (const char* what)
 {
-  g_rv_api.puts ("\n[RISC-V guest] fatal: ");
-  g_rv_api.puts (what);
-  g_rv_api.puts ("\n");
+  rt_say ("\n[RISC-V guest] fatal: ", what);
   rv_task_finish (g_cur_slot, -1);
   for (;;)
     ;
@@ -425,7 +439,7 @@ __wrap___register_frame_info (const void* begin, void* ob)
   rv_rt_task_t* r = &g_rt[g_cur_slot];
   if (r->nframes >= RT_MAX_FRAMES)
     {
-      g_rv_api.puts ("[RISC-V guest] too many modules with exceptions: frames not registered\n");
+      rt_say ("[RISC-V guest] too many modules with exceptions: frames not registered", NULL);
       return;
     }
   r->frames[r->nframes++] = begin;
