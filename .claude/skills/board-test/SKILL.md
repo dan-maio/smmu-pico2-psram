@@ -1,0 +1,84 @@
+---
+name: board-test
+description: Flash the PiZero (cortex-m33-pico2), Pico 2 or WeAct (mmu-pico2) RP2350 board over SWD and read the boot self-test counters (pass/fail/skip), without the serial port. Use for every board test run of these repos.
+---
+
+# Board test (PiZero, Pico 2, WeAct)
+
+## Before every run (each one cost the user hours on 2026-12-28)
+
+1. **Ask which boards are on** when the user has not just said it. A board that
+   was on an hour ago may be off; the Pico 2 and the WeAct share one probe.
+2. **One run per board.** `pgrep -fa brd.sh` first; stop your own old runs by
+   PID. Two runs on one probe make "Programming Failed".
+3. **Analyse first, flash second.** Read the code (and the datasheet,
+   `~/Downloads/PICO2/docs/rp2350-datasheet.pdf`) until you can say what the
+   run will show; build all presets and fix every error/warning before
+   flashing. Write the expected counts down (table below + the new checks).
+4. **Hands off the probe while a run goes.** No SWD reset, no openocd read,
+   no killing brd.sh mid-poll: it breaks Core 1 (a HARDFAULT on core 1, PC=0)
+   and spoils the run. Read state only after FINAL or when it is stuck.
+5. **Stop after 2 failed runs**: report what is proven and ask.
+5b. **A change in a shared repo needs every board of that repo**: mmu-pico2
+   code runs on the Pico 2 and the WeAct; say so instead of "not affected".
+5c. **To queue a run after another**, wait with an anchored pattern:
+   `while pgrep -f "^/bin/bash $HOME/.claude/skills/board-test/brd.sh" >/dev/null; do sleep 5; done`.
+   A plain `pgrep -f brd.sh` matches the waiting shell itself: it never ends.
+5d. **Check the disassembly before flashing new low-level code**: `objdump -d`
+   for the instructions you expect (amo, csr) and for calls to itself. A
+   `__atomic_*` builtin in code built without A (`rv_sup`, the apps) is a
+   call of `__atomic_*_4`, so a function named that calls itself for ever.
+6. Never blame the hardware without proof: find the cause in the code (the
+   "SD card" failures were a reset in the middle of a card transfer, fixed in
+   `backend_sdcard.cpp`).
+
+## Scripts (persistent; never only in /tmp)
+
+- `brd.sh <pizero|weact|pico2> <arm|riscv>`: builds like `shell.sh --all` (with
+  the test apps the self-test needs, via EXTRA_APPS), checks the flash size
+  (PiZero/WeAct 16 MB, Pico 2 4 MB), flashes with 3 tries, then polls the
+  counters every 10 s until unchanged for 150 s. Always builds (incremental);
+  `NOFLASH=1`: only poll. Run it in the background; a read of 4008636142
+  (0xEEEEEEEE) is a bad SWD read, not a count. Its FINAL also comes when a
+  check hangs: compare the count with the expected one.
+- `rvread.tcl`: the RISC-V root's counters through the Debug Module (env VIDPID PASS FAIL SKIP).
+- `rvpc.tcl`: halt each hart, print pc/GPRs, resume (stuck board only).
+- `rvcsr.tcl`: hart 1's CSRs (dpc, mcause, mepc, mtval, pmpcfg/pmpaddr)
+  through the program buffer; abstract CSR reads give err2. Stuck board only.
+- `rvdump.sh`, `rvwords.sh`: SRAM dumps over SWD.
+- `ptycmd.py CMD...` / `ptyread.py [SEC]`: only when the user runs `mux.py --pty`: type into the shell PTY `/tmp/rp2350-root`, read the app PTYs `/tmp/rp2350-tty<N>`; everything goes to `/tmp/claude-1000/board-shell.log` for the user to `tail -f`. Never `tty.setraw` a PTY: it flushes unread output.
+- `doccheck.py REPO`: backticked paths/names in the docs that the code no
+  longer has (wildcards, build outputs, pico-sdk and example names are false
+  positives).
+
+| Board | Repo | Probe VID:PID | Serial (user's!) | `--all` + test apps, 2026-12-28 |
+|---|---|---|---|---|
+| PiZero (PSRAM) | ~/Downloads/cortex-m33/cortex-m33-pico2 | 0416:5951 | /dev/ttyACM0 | ARM 471/0/1, RISC-V 469/0/4 |
+| Pico 2 (4 MB) | ~/Downloads/PICO2/mmu-pico2 | 2e8a:000c | /dev/ttyACM1 | ARM 219/0, RISC-V 219/0 |
+| WeAct (16 MB) | ~/Downloads/PICO2/mmu-pico2 | 2e8a:000c | /dev/ttyACM1 | ARM 219/0, RISC-V 219/0 |
+
+Counts are from 068b7b2 / e392e40. **A count below the table with fail 0 is a
+hang in the next check, not a pass** (the WeAct "218" was `guard amo c` hung):
+never record it as a pass.
+
+The two probes can run at once. Never open the serial ports unless the user
+says so. A no-PSRAM board ends at its count and waits in the shell: not a hang.
+
+## When a run fails or stops short
+
+- ARM root: read `g_current_check`, `g_first_fail`, `g_last_fail` (160-byte
+  char arrays, `read_memory <addr> 8 160`, addresses from `arm-none-eabi-nm`).
+  **`g_current_check` is the last *finished* check: a hang is in the next one**
+  (find it in the source right after that message). `g_panic_msg`: a fault report.
+- Core 1 that cannot be halted = it is stuck inside one instruction (an AMO
+  whose exclusive write never succeeds, e.g. on PSRAM).
+- `tlb_sd_init failed (rc=-10/-11)` before 2026-12-28 builds: reset in the
+  middle of a card transfer; fixed since (CMD12, wait, retry).
+
+## After the code changes: the docs
+
+Sizes (`rv_sup`, `rv_sup_xip`, `arm_sup`), memory maps (`.data`, `.bss`, heap,
+stacks from `nm`/`objdump -h` of every preset), image ends, test counts and
+the patch lists change with the code: update them from the final builds and
+runs, in both repos, including `docs/summary.md`; run `doccheck.py`; rebuild
+only the PDFs whose `.md` changed (command in the user's memory).

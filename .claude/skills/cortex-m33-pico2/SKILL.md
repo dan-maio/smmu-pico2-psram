@@ -75,6 +75,12 @@ Hardware facts proven on the board (2026-12-28; datasheet says otherwise):
 - An AMO on PSRAM never completes (no exclusive access there; the core
   retries forever and cannot be halted): user PSRAM pieces are read-only in
   the PMP and their AMOs are emulated in the trap (`rv_psram_amo`).
+- An AMO of a RISC-V guest in user mode on Core 1 of the ARM root may never
+  complete on SRAM either (WeAct, `guard amo c`). So RISC-V apps and
+  libraries are built `rv32imc` (no A): an atomic is a call of
+  `__atomic_*_4`, which `rv_sup` (`rv_rt.c`, through the gate) or the RISC-V
+  root's `g_app_exports` does. Never add the A extension back to app flags;
+  `rv_sup` has no A either, so `__atomic_*` builtins in it call themselves.
 - Decisions, not open items: the RISC-V stack gap is kept (a 4 KB empty
   guard per user stack is not worth it, `TLB-SMMU-MIXT.md` 6.4); the
   `_Unwind_DeleteException` M-mode gate is permanent (without it the guest
