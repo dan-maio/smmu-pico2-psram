@@ -18,6 +18,14 @@
  *   spin     loops for ever, and never asks if it should stop
  *   tspin    its second thread does, the first one waits for it
  *   sleep    sleeps for ever, and never asks if it should stop
+ *   spjump   moves its stack pointer 64 KB down, below its stack, and loops
+ *            (user mode: a frame that jumps over the guard)
+ *   amo W    an atomic add (RISC-V: amoadd.w) on W: g its global, h its heap,
+ *            s its stack, c its global right after a system call; exit 0
+ *            if it added
+ *   spblk    moves its stack pointer to 40 bytes above the start of a block
+ *            of its heap, and loops: a switch must not save the thread's
+ *            registers below the block with privilege (ARM, user mode)
  *
  * and, for user mode (exec -u), what an app without privilege must not do
  * (ADDR: hexadecimal, an address that is not the app's):
@@ -233,6 +241,20 @@ trespass (const char* how, volatile uint32_t* at)
   return 0;
 }
 
+/* Its stack pointer at `at` for a while (a few thread switches), then back. */
+static void
+sp_at (uint32_t at)
+{
+  uint32_t n = 40000000u;
+#if defined(__arm__)
+  __asm__ volatile ("mov r4, sp\n\tmov sp, %0\n1:\n\tsubs %1, %1, #1\n\tbne 1b\n\tmov sp, r4"
+                    : "+r"(at), "+r"(n)::"r4", "memory");
+#else
+  __asm__ volatile ("mv s1, sp\n\tmv sp, %0\n1:\n\taddi %1, %1, -1\n\tbnez %1, 1b\n\tmv sp, s1"
+                    : "+r"(at), "+r"(n)::"s1", "memory");
+#endif
+}
+
 static uint32_t
 hex (const char* s)
 {
@@ -246,6 +268,18 @@ int
 main (int argc, char** argv)
 {
   const char* how = argc > 1 ? argv[1] : "";
+  if (argc > 2 && strcmp (how, "amo") == 0)
+    {
+      volatile uint32_t  st = 5u;
+      volatile uint32_t* w  = argv[2][0] == 'h' ? malloc (16u) : argv[2][0] == 's' ? &st : &g_count;
+      if (w == 0)
+        return 3;
+      *w = 5u;
+      if (argv[2][0] == 'c')
+        (void)getpid ();
+      (void)__atomic_fetch_add (w, 2u, __ATOMIC_SEQ_CST);
+      return *w == 7u ? 0 : 1;
+    }
   if (argc > 2)
     return trespass (how, (volatile uint32_t*)(uintptr_t)hex (argv[2]));
   if (strcmp (how, "atomic") == 0 || strcmp (how, "thread") == 0)
@@ -302,6 +336,20 @@ main (int argc, char** argv)
   else if (strcmp (how, "sleep") == 0)
     for (;;)
       usleep (1000000u);
-  printf ("usage: guard atomic|thread|mem|heap|wild|bus|ill|over|tover|tfault|spin|tspin|sleep\n");
+  else if (strcmp (how, "spjump") == 0)
+    {
+      volatile uint32_t here = 0u;
+      sp_at (((uint32_t)(uintptr_t)&here - 0x10000u) & ~15u);
+      return (int)here;
+    }
+  else if (strcmp (how, "spblk") == 0)
+    { /* bigger than its heap: a new block, this at its start (+ 8) */
+      uint8_t* const q = malloc (64u * 1024u);
+      if (q == 0)
+        return 3;
+      sp_at (((uint32_t)(uintptr_t)q & ~31u) + 40u);
+      return 0;
+    }
+  printf ("usage: guard atomic|thread|mem|heap|wild|bus|ill|over|tover|tfault|spin|tspin|sleep|spjump|spblk|amo g|h|s|c\n");
   return 100;
 }

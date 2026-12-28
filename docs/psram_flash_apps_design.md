@@ -45,7 +45,7 @@ itself (no probe needed), and Section 12 the questions that were open.
 | VRAM (`0x60000000`) is emulated: every load / store traps (about 2 µs). It can hold data but never code. | `tlb_emulate.c`, `tlb_emulate_rv.c` |
 | `libtlb_smmu` already maps a direct ROM / flash pointer into VRAM (`TLB_MAP_DIRECT`, `TLB_SRC_DIRECT`): a fault copies the 4 KB page from the source into a frame; a clean page is dropped on eviction (only dirty pages are written back); a write to a private mapping is copy-on-write. | `posix.h`, `tlb_vma.c`, `tlb_core.c` (fill, `evict`) |
 | At the time of this design, no flash-write code existed in the project; the SRAM flash writer is now implemented (§9, steps 3–5). | `grep` |
-| `max_procs` = 0 now (optional cap; OS-decided dynamic admission up to `MAX_PROC_SLOTS = 16`, pool-allocated descriptors) and `guest_max_tasks` = 6 (dynamic guest task allocation independent of slots) (`os_config.json`; `MAX_PROCS`, `RV_MAX_TASKS`; mailbox at `0x2007F000`, 1 KB: 72 B + 80 B per task), 8 terminal channels, 16 address spaces (`TLB_MAX_SPACES`). | `os_config.json`, `main.cpp`, `guest_bridge.h`, `rv_bridge.h`, `tlb_smmu.h` |
+| `max_procs` = 0 now (optional cap; OS-decided dynamic admission up to `MAX_PROC_SLOTS = 16`, pool-allocated descriptors) and `guest_max_tasks` = 6 (dynamic guest task allocation independent of slots) (`os_config.json`; `MAX_PROCS`, `RV_MAX_TASKS`; mailbox at `0x2007F000`, 1 KB: 72 B + 116 B per task), 8 terminal channels, 16 address spaces (`TLB_MAX_SPACES`). | `os_config.json`, `main.cpp`, `guest_bridge.h`, `rv_bridge.h`, `tlb_smmu.h` |
 | A process's threads take their stacks from the slot (`th_stack_address`); a guest's stack top is passed in its task slot. Any address works. | `main.cpp` |
 
 ## 2.1 Flash and PSRAM at the same time
@@ -406,7 +406,7 @@ stale or not, free space); `flash rm NAME`; `flash clear`.
 | `rp2350_uos_smp.cpp` | app area constants; `sdbench` scratch from the app area |
 | libunix | `UNIX_APP_NEEDS`, `unix_needs_t`; `sys_flash_map`, `sys_flash_mmap` |
 | `unix_abi.h` | the two calls appended; `unix_needs_t` |
-| `os_config.json` | `max_procs` 0 (dynamic, `MAX_PROC_SLOTS = 16`) and `guest_max_tasks` 6 (1..11, decoupled from `max_procs`) |
+| `os_config.json` | `max_procs` 0 (dynamic, `MAX_PROC_SLOTS = 16`) and `guest_max_tasks` 6 (1..8, decoupled from `max_procs`) |
 | `rv_sup`, `arm_sup` | park on `sup_halt_req` (for `flash_op`) |
 | `os_config.json` | done: every size is a key there (`sram_pool_kb_arm`, `sram_pool_kb_riscv`, `default_heap_kb`, `app_store_mb`, `app_area_kb`, ...), `gen/os_config.h` at configure time; `app_image_kb` went at step 2 |
 | tests | self-test: a big app (file > 40 KB, code > 24 KB), 8 processes, a cache miss then a hit (and after a changed file), a stale entry, `sys_flash_map` / `sys_flash_mmap`; host stream test compares streamed and RAM output on ARM/RISC-V/exidx/huge fixtures; the mixt scripts (optional `huge` fixture >300 KB code) |
@@ -466,7 +466,7 @@ the board, and committed on its own.
   `sram_pool_kb_arm` 184 and `sram_pool_kb_riscv` 164 at step 2 (later
   moved to 260 / 216 in the shared arena; so the RISC-V µOS++ heap keeps
   the rest of RAM: 53,168 B then, 44,976 B after steps 3–5, 50,992 B
-  before the 12 KB main-thread stack, 49,328 B now). libtlb_smmu's thread
+  before the 12 KB main-thread stack, 49,456 B now). libtlb_smmu's thread
   binds are sized from the file: `TLB_MAX_THREAD_BINDS` =
   `MAX_PROC_SLOTS × (2 + uos_threads_per_proc)` = 64 (configure refuses
   more than 64).
@@ -692,8 +692,8 @@ image. Everything `flash_op` needs, the OS reads on the board itself:
    direct mode (`mu_flash_cmd`), at boot: printed (`Flash: JEDEC ef 40 18,
    16 MB`-style) and shown by `uname`; the size is 2^capacity byte. A
    store that does not fit in the chip is refused.
-3. **The mailbox** (computed): 72 B + 80 B per task slot: 392 B with 4
-   slots, 552 B with the 6 of step 2, within the 1 KB at `0x2007F000`.
+3. **The mailbox** (computed): 72 B + 116 B per task slot: 536 B with 4
+   slots, 768 B with the 6 of step 2, within the 1 KB at `0x2007F000`.
 4. **Speed:** `bench APP [runs]` runs an app once with the flash store
    cleared (SD card -> flash), then the best of `runs` cached runs (run
    time, and exec time with loading). Measured earlier on the RISC-V root,

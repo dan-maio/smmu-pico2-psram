@@ -158,8 +158,8 @@ Both supervisors live permanently in reserved top-of-SRAM slots (so they keep wo
 
 | Guest Supervisor | Root OS | SRAM Slot | Flash XIP Companion | Capabilities |
 |---|---|---|---|---|
-| **`rv_sup`** (`rv_sup.c`) | ARM root | 8 KB @ `0x2007C000` (uses 6.3 KB) | `rv_sup_xip` (34 KB @ `0x103F0000`) | RV32I/C/A trap emulator, cooperative scheduler, C/C++ runtime + DWARF unwinder |
-| **`arm_sup`** (`arm_sup.c`) | RISC-V root | 20 KB @ `0x2007A000` (uses 19.3 KB) | *(all in SRAM)* | Thumb-16/32 + VFP + LDREX/STREX trap emulator, cooperative scheduler, C++ runtime + `.ARM.exidx` unwinder |
+| **`rv_sup`** (`rv_sup.c`) | ARM root | 8 KB @ `0x2007C000` (uses 6.0 KB) | `rv_sup_xip` (37 KB @ `0x103F0000`) | RV32I/C/A trap emulator, cooperative scheduler, C/C++ runtime + DWARF unwinder |
+| **`arm_sup`** (`arm_sup.c`) | RISC-V root | 20 KB @ `0x2007A000` (uses 19.7 KB) | *(all in SRAM)* | Thumb-16/32 + VFP + LDREX/STREX trap emulator, cooperative scheduler, C++ runtime + `.ARM.exidx` unwinder |
 
 - **Up to 6 simultaneous guest tasks (`guest_max_tasks`):** Core 0 allocates a mailbox task slot (`tasks[0..5]`, 84 bytes each, decoupled from the 16 process slots), fills in the guest app's Flash XIP `code_addr`, SRAM `stack_lo`/`stack_top`, `heap_lo`/`heap_hi`, `.init_array`/`.fini_array`, and `lib_hdr`, then sets `cmd = 1`. Core 1 runs all live guest tasks in a lightweight cooperative round-robin scheduler.
 - **Fault containment:** If a guest executes an illegal instruction or bad memory access outside VRAM, the supervisor records `bad_mcause`/`bad_mepc`/`bad_va`, cleans up its C++ unwind tables, marks **only that task** `RV_TASK_DONE` with `exit_code = -99`, and continues running all other guest tasks cleanly.

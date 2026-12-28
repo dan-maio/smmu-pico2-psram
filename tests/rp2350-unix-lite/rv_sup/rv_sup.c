@@ -133,7 +133,7 @@ rv_abort_task (uint32_t* regs, uint32_t mcause, uint32_t va, uint32_t insn)
 
 /* One access at any alignment (the hart traps on a misaligned one: byte by
  * byte), in the window (Core 0 serves it) or in plain memory. 0: done. */
-static int
+__attribute__ ((section (".xip_text"), noinline)) static int
 rv_mem_op (uint32_t va, uint32_t size, int write, uint32_t* val)
 {
   const int win = (va - 0x60000000u) < 0x10000000u;
@@ -143,6 +143,16 @@ rv_mem_op (uint32_t va, uint32_t size, int write, uint32_t* val)
   if (!win && !(va >= 0x10000000u && va < 0x12000000u)
       && !(va >= 0x20000000u && va < 0x20082000u))
     return -1;
+  if (!win && write && (va & (size - 1u)) == 0u)
+    { /* an aligned store (its PSRAM): one, not torn */
+      if (size == 4u)
+        *(volatile uint32_t*)(uintptr_t)va = *val;
+      else if (size == 2u)
+        *(volatile uint16_t*)(uintptr_t)va = (uint16_t)*val;
+      else
+        *(volatile uint8_t*)(uintptr_t)va = (uint8_t)*val;
+      return 0;
+    }
   uint32_t v = write ? *val : 0u;
   for (uint32_t i = 0u; i < size; ++i)
     {
@@ -187,7 +197,10 @@ rv_psram_amo (uint32_t va, uint32_t f5, uint32_t v)
  * there (rv_sup.ld); 7: nothing else, ahead of the hardwired 8..10 (ROM,
  * peripherals); 2..4: a small TLB of the pieces of its block, stack,
  * globals block, libraries' window and the regions its heap grew by, loaded
- * at its faults (an entry is a power of two, a block is not). A call
+ * at its faults (an entry is a power of two, a block is not); a piece in
+ * PSRAM is read only: PSRAM has no exclusive access, so a hardware AMO
+ * there never ends (Hazard3 retries its write for ever). Its stores and
+ * AMOs fault, and are done here. A call
  * into the supervisor's SRAM faults and runs in M-mode (the gate), back
  * through rv_user_drop (rv_entry.S); the runtime's data in SRAM it may
  * read is read for it (rv_rt_data). */
@@ -207,7 +220,8 @@ rv_user_init (void)
 }
 
 /* A fault of a task in user mode at va (a fetch: its pc): 1 if handled, 2
- * if va is the C++ runtime's data, which it may read. */
+ * if va is the C++ runtime's data, which it may read, 3 if a write to its
+ * own PSRAM (done for it). */
 __attribute__ ((section (".xip_text"), noinline)) static int
 rv_user_trap (uint32_t* regs, uint32_t va)
 {
@@ -257,14 +271,16 @@ rv_user_trap (uint32_t* regs, uint32_t va)
       const uint32_t a = ((va & ~(len - 1u)) >> 2) | ((len >> 3) - 1u);
       uint32_t       p2, p3, p4;
       __asm__ volatile ("csrr %0, pmpaddr2\n\tcsrr %1, pmpaddr3\n\tcsrr %2, pmpaddr4" : "=r"(p2), "=r"(p3), "=r"(p4));
-      if (a == p2 || a == p3 || a == p4)
-        return 0; /* loaded: not the PMP (an atomic on PSRAM, emulated) */
+      const int ps = va - 0x11000000u < 0x01000000u;
+      if (a == (p2 | 3u) || a == (p3 | 3u) || a == (p4 | 3u)) /* its 2 LSBs read 0 */
+        return ps && regs[33] == 7u ? 3 : 0; /* loaded: a write to its PSRAM, or not the PMP */
+      const uint32_t c = ps ? 0x1Cu : 0x1Fu; /* NAPOT; R (W, X): Hazard3's order (RP2350-E6) */
       if (g_upmp == 0u)
-        __asm__ volatile ("csrc pmpcfg0, %0\n\tcsrw pmpaddr2, %1\n\tcsrs pmpcfg0, %2" ::"r"(0xFFu << 16), "r"(a), "r"(0x1Fu << 16));
+        __asm__ volatile ("csrc pmpcfg0, %0\n\tcsrw pmpaddr2, %1\n\tcsrs pmpcfg0, %2" ::"r"(0xFFu << 16), "r"(a), "r"(c << 16));
       else if (g_upmp == 1u)
-        __asm__ volatile ("csrc pmpcfg0, %0\n\tcsrw pmpaddr3, %1\n\tcsrs pmpcfg0, %2" ::"r"(0xFFu << 24), "r"(a), "r"(0x1Fu << 24));
+        __asm__ volatile ("csrc pmpcfg0, %0\n\tcsrw pmpaddr3, %1\n\tcsrs pmpcfg0, %2" ::"r"(0xFFu << 24), "r"(a), "r"(c << 24));
       else
-        __asm__ volatile ("csrc pmpcfg1, %0\n\tcsrw pmpaddr4, %1\n\tcsrs pmpcfg1, %2" ::"r"(0xFFu), "r"(a), "r"(0x1Fu));
+        __asm__ volatile ("csrc pmpcfg1, %0\n\tcsrw pmpaddr4, %1\n\tcsrs pmpcfg1, %2" ::"r"(0xFFu), "r"(a), "r"(c));
       g_upmp = (g_upmp + 1u) % 3u;
       return 1;
     }
@@ -305,12 +321,14 @@ rv_trap_handler (uint32_t* regs)
     }
 
   const int win = (d.va - 0x60000000u) < 0x10000000u;
-  int       urt = 0; /* user mode: a load of the C++ runtime's data */
-  if (!win && (mcause & 1u) && RV_BRIDGE->tasks[g_cur_slot].user[1])
+  int       urt = 0, own = 0; /* user mode: a load of the C++ runtime's data, a write to its PSRAM */
+  const int user = RV_BRIDGE->tasks[g_cur_slot].user[1] != 0u;
+  if (!win && (mcause & 1u) && user)
     {
       urt = rv_user_trap (regs, d.va);
       if (urt == 1)
         return; /* a piece of its own memory */
+      own = urt == 3;
       urt = urt == 2 && d.op == RV_OP_LOAD;
     }
   uint32_t  v   = regs[d.rs2];
@@ -319,7 +337,7 @@ rv_trap_handler (uint32_t* regs)
     {
     case RV_OP_LOAD:
     case RV_OP_STORE:
-      if (win || urt || (d.va & (d.size - 1u)) != 0u) /* else a real bus fault */
+      if (win || urt || (own && d.op == RV_OP_STORE) || (d.va & (d.size - 1u)) != 0u) /* else a real bus fault */
         rc = rv_mem_op (d.va, d.size, d.op == RV_OP_STORE, &v);
       v = rv_load_ext (&d, v);
       break;
@@ -337,7 +355,7 @@ rv_trap_handler (uint32_t* regs)
     default:
       if (win)
         rc = rv_rpc (RV_RPC_VMEM_AMO, d.va, d.f5, v, 0u, &v);
-      else if (d.va - 0x11000000u < 0x01000000u && (d.va & 3u) == 0u)
+      else if (d.va - 0x11000000u < 0x01000000u && (d.va & 3u) == 0u && (own || !user))
         {
           v  = rv_psram_amo (d.va, d.f5, v);
           rc = 0;

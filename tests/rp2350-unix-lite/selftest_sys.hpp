@@ -426,8 +426,10 @@ user_test (void)
              && line_rc ("exec -u " ST_F " sum < ST1.TXT", "sum") == 300,
          "user mode: redirection, and the exit code");
   (void)run_shell_cmd ("rm ST*.TXT");
-  for (const char* how : { "wild", "bus", "ill", "over", "tover", "tfault" })
+  for (const char* how : { "wild", "bus", "ill", "over", "tover", "tfault", "spjump", ROOT_RV ? nullptr : "spblk" })
     {
+      if (how == nullptr)
+        continue;
       rc = app_run_rc (ST_G, how, "-u");
       check (rc == -kSigFault, ST_MSG ("user mode: %s: the fault ends the app (exit %d)", how, rc));
     }

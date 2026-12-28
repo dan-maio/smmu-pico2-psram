@@ -13,11 +13,11 @@ The project builds on three outside repositories, cloned under
 | µOS++ IIIe kernel (SMP) | `build/xpacks/@micro-os-plus/micro-os-plus-iii` | `smp-2026-11-27`, base `5ceef2e8` |
 | SCL, the Shared-Code Loader (`scl::reloc` links the `.ELF` apps and `.lib` libraries) | `build/xpacks/@dan-maio/SCL-shared-new` | `master`, base `83dfa1b` |
 | common-elf-reader (SCL's submodule: ELF parsing, the ARM relocation applier) | `.../SCL-shared-new/common-elf-reader` | base `e891244` |
-
 | µOS++ RISC-V port | `build/xpacks/@micro-os-plus/micro-os-plus-iii-riscv` | `smp`, base `eb91a03` |
+| µOS++ Cortex-M port | `build/xpacks/@micro-os-plus/micro-os-plus-iii-cortexm` | `smp`, base `9a29944` |
 
-(The other clones, `micro-os-plus-iii-cortexm` `9a29944` and
-`-devices-rp2xxx` `45fb301`, both on branch `smp`, are used as they are.)
+(The other clone, `micro-os-plus-iii-devices-rp2xxx` `45fb301`, on branch
+`smp`, is used as it is.)
 
 These are fixed commits, not branch tips: `clone-deps.sh` checks out
 exactly them (`UOS_*_COMMIT`, `SCL_COMMIT`), so a fresh checkout builds
@@ -33,6 +33,7 @@ form:
 ```
 patches/micro-os-plus-iii/      8 patches (kernel, board files)
 patches/micro-os-plus-iii-riscv/ 2 patches (trap entry: user mode, stack guard)
+patches/micro-os-plus-iii-cortexm/ 1 patch (context switch: user mode)
 patches/SCL-shared-new/         7 patches (scl::reloc)
 patches/elf32_read_parse-new/   1 patch   (common-elf-reader)
 ```
@@ -75,8 +76,8 @@ missing, or by hand) does it:
    commit (SCL with its submodules, for common-elf-reader); a clone
    already there is left alone, with a warning if it is not built on the
    pinned commit;
-2. creates the local branch **`tlb-smmu-local`** in the kernel, SCL and
-   common-elf-reader clones;
+2. creates the local branch **`tlb-smmu-local`** in the kernel, the two
+   ports, SCL and common-elf-reader clones;
 3. applies the patches of its folder in file-name order with `git am`,
    so each one is a commit (`git log` in the clone shows them);
 4. on a re-run, compares the patches' subjects with the commits on
@@ -95,7 +96,9 @@ missing.
 must be exactly the patch files, nothing more:
 
 ```sh
-git -C build/xpacks/@micro-os-plus/micro-os-plus-iii log --oneline 5ceef2e8..tlb-smmu-local   # 6
+git -C build/xpacks/@micro-os-plus/micro-os-plus-iii log --oneline 5ceef2e8..tlb-smmu-local   # 8
+git -C build/xpacks/@micro-os-plus/micro-os-plus-iii-riscv log --oneline eb91a03..tlb-smmu-local  # 2
+git -C build/xpacks/@micro-os-plus/micro-os-plus-iii-cortexm log --oneline 9a29944..tlb-smmu-local  # 1
 git -C build/xpacks/@dan-maio/SCL-shared-new log --oneline 83dfa1b..tlb-smmu-local            # 7
 git -C build/xpacks/@dan-maio/SCL-shared-new/common-elf-reader log --oneline e891244..tlb-smmu-local  # 1
 ```
@@ -135,6 +138,12 @@ The RISC-V port has its own folder, `patches/micro-os-plus-iii-riscv/`:
 | 0001 | with `RISCV_USER_MODE`: a trap from U-mode puts its frame on the thread's M-mode stack (`mscratch`), `sp` is saved in the frame, and `riscv_port_switch_in_hook` is called at each switch. Without the define the port is as before | an app in user mode has a stack the OS must not trust, and its PMP entries must follow the thread | 25 Dec 2026 | yes: `user_mode.hpp`, RISC-V root |
 | 0002 | `riscv_port_switch_in_hook (thread, frame)` returns the frame, which it may move; the trap return sets `mscratch` to the top of a frame's area whenever the frame is not just below the thread's saved `sp` | the stack guard of an app in M-mode: its trap frames go below the guard, not on the stack that overflowed into it | 26 Dec 2026 | yes: `user_mode.hpp` (`guard_set`), RISC-V root |
 
+The Cortex-M port has its own folder, `patches/micro-os-plus-iii-cortexm/`:
+
+| # | What | Why | When (first used) | Used now |
+|---|---|---|---|---|
+| 0001 | RP2350 `PendSV_Handler`: for a thread without privilege, `TTT` checks that the 100 bytes the switch saves below its `PSP` (r4-r11, lr, s16-s31) are in one MPU region it may write; if not, nothing is saved and the thread goes back to `0xF0000000`, where it faults | the save runs with privilege: an app in user mode that put its `PSP` at the start of one of its blocks made the OS write below the block | 28 Dec 2026 | yes: `user_mode.hpp`, ARM root (`guard spblk`) |
+
 # 4. The SCL patches (`patches/SCL-shared-new/`)
 
 SCL's `scl::reloc` links an `ET_REL` object (`gcc -r`) at a chosen
@@ -161,7 +170,7 @@ store, the writable data into RAM.
 # 6. Both repositories
 
 The no-PSRAM repository (`mmu-pico2`, Pico 2 and WeAct RP2350B) uses
-the same 14 patch files, byte for byte, applied the same way. There
+the same 19 patch files, byte for byte, applied the same way. There
 0003 and 0004 are compiled but do not run (no PSRAM: the port does not
 call `psram::init`), and the SCL patches are used the same way, the
 writable data going to SRAM instead of PSRAM.

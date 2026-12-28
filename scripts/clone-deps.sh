@@ -10,7 +10,10 @@
 #
 # Then the kernel gets the local patches in patches/micro-os-plus-iii/
 # (scheduler::cpu_online() CPU hot-plug, SMP wake placement, two PSRAM fixes,
-# a multicore volatile fix, no kernel lock in a mutex before the scheduler), applied with
+# a multicore volatile fix, no kernel lock in a mutex before the scheduler,
+# context-switch hooks, Core 1's mscratch), the RISC-V port those in
+# patches/micro-os-plus-iii-riscv/ and the Cortex-M port those in
+# patches/micro-os-plus-iii-cortexm/ (user mode), applied with
 # `git am` on a local branch, so `git log` in the clone shows them.
 #
 # It also clones SCL, the Shared-Code Loader (its scl::reloc loads the .ELF
@@ -129,6 +132,7 @@ clone SCL-shared-new "$SCL_BRANCH" "$SCL_COMMIT" "$SCL_GIT_BASE" "$SCL_XP"
 # --- Local patches ------------------------------------------------------------
 patch_clone "$XP/micro-os-plus-iii" "$HERE/patches/micro-os-plus-iii" micro-os-plus-iii
 patch_clone "$XP/micro-os-plus-iii-riscv" "$HERE/patches/micro-os-plus-iii-riscv" micro-os-plus-iii-riscv
+patch_clone "$XP/micro-os-plus-iii-cortexm" "$HERE/patches/micro-os-plus-iii-cortexm" micro-os-plus-iii-cortexm
 patch_clone "$SCL_XP/SCL-shared-new" "$HERE/patches/SCL-shared-new" SCL-shared-new
 patch_clone "$SCL_XP/SCL-shared-new/common-elf-reader" \
   "$HERE/patches/elf32_read_parse-new" "SCL's common-elf-reader"

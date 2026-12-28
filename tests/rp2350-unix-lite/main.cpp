@@ -10496,7 +10496,7 @@ bench_app (const char* app, unsigned runs, uint32_t ms[4])
       const bool     ok  = lp != nullptr && lp->done && lp->exit_code == 0;
       const uint32_t run = ok ? lp->t_run1 - lp->t_run0 : 0u, exec = ok ? lp->t_run1 - t0 : 0u;
       if (!ok)
-        std::snprintf (s_bench_why, sizeof s_bench_why, "run %u: %s %d; %s", k,
+        std::snprintf (s_bench_why, sizeof s_bench_why, "run %u: %s %d; %.40s", k,
                        lp == nullptr ? "no process, cache" : lp->done ? "exit" : "still running, exit",
                        lp ? lp->exit_code : 0, g_cache_debug);
       (void)run_shell_cmd ("wait");
@@ -13185,6 +13185,18 @@ os_main (int argc, char* argv[])
                  static_cast<unsigned long> (b[6] / 1000u), static_cast<unsigned long> (b[7] / 1000u),
                  static_cast<unsigned long> (b[8] / 1000u), static_cast<unsigned long> (b[9] / 1000u));
       }
+
+  /* An atomic instruction of an app in user mode, native and a guest (last:
+   * a hang stops only this). */
+  for (const char* app : { ROOT_RV ? "guard-riscv.elf" : "guard-arm.elf", ROOT_RV ? "guard-arm.elf" : "guard-riscv.elf" })
+    for (const char* w : { "amo g", "amo h", "amo s", "amo c" })
+      if (need (1, "user mode, amo", { app }))
+        {
+          char msg[96];
+          const int rc = app_run_rc (app, w, "-u");
+          std::snprintf (msg, sizeof msg, "user mode: %s %s: an atomic add (exit %d)", app, w, rc);
+          check (rc == 0, msg);
+        }
 
   tlb_stats_t    st;
   tlb_sd_stats_t sds;

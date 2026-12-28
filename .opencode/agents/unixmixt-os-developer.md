@@ -168,7 +168,7 @@ historical design notes:
   and `PIC.md` design; `scl::static` is RAM-copy/ARM-only/hosted.
 - Guest supervisors are fixed-address raw binaries; mailbox layout is
   shared by `rv_bridge.h` and `guest_bridge.h` with static asserts (80-byte
-  task slot, max 11 tasks due 1 KB mailbox; task IDs allocated dynamically,
+  task slot, max 8 tasks due 1 KB mailbox; task IDs allocated dynamically,
   decoupled from process slots). Guest heap grows by RPC;
   guests single-task/cooperative, syscalls and VRAM traps are synchronous
   RPCs to Core 0 `guest-proxy`.
@@ -193,7 +193,7 @@ historical design notes:
 - **`os_config.json` changes:** use validation checks; after change build
   both presets; update README/docs tables/figures and current memory
   numbers; remember `lib_window_base` fixed `0x11100000`, `app_area_base`
-  range, `lib_area_kb + psram_heap_kb ≤ 4096`, mailbox task max 11,
+  range, `lib_area_kb + psram_heap_kb ≤ 4096`, mailbox task max 8,
   RISC-V µOS++ heap ≥46 KB link assert, ARM RAM end.
 - **Shell/help changes:** split `shprintf` lines; verify command output
   markers in `test-shell.py`/`mux.py`; check `help` end marker.

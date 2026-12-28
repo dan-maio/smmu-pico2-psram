@@ -75,15 +75,15 @@ headers, `main.cpp`) before copying them.
    - SRAM arena ARM 388 KB (97 frames) / RV 344 KB (86), floor 64 KB (16),
      max pool 324/280 KB; dynamic process admission up to
      `MAX_PROC_SLOTS = 16` (`max_procs = 0` default optional cap);
-     `guest_max_tasks` 6 (1..11); `TLB_MAX_THREAD_BINDS = 64`;
+     `guest_max_tasks` 6 (1..8); `TLB_MAX_THREAD_BINDS = 64`;
      `DL_EXIDX_MAX = 64`; app area 512 KB; lib windows 512 KB (8 × 64 KB
      runtime pool); PSRAM heap 1 MB ARM; PSRAM swap 5.5/6.5 MiB nominal
      (1,400/1,656 usable 4 KB slots after top bitmap); app store 12 MB at
      `0x10400000`.
-   - ARM `.bss` ends `0x20071638`, heap `0x20071638`–`0x20079638`, boot
+   - ARM `.bss` ends `0x200716E8`, heap `0x200716E8`–`0x200796E8`, boot
      stack 8 KB to `0x2007b638`; RISC-V heap `0x2006df50`–`0x2007a000`
-     = 49,328 B.
-   - Board boot self-test with `--all`: ARM 441 pass / 0 fail; RISC-V 435 pass / 0 fail.
+     = 49,456 B.
+   - Board boot self-test with `--all`: ARM 471 pass / 0 fail; RISC-V 469 pass / 0 fail.
      Always record actual board output.
    - Host gate currently 44 checks (includes `huge` and `bigcpp`). Run and
      report actual summary lines.

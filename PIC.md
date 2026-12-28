@@ -149,7 +149,7 @@ as a file, about 122 KB of code and about 5 KB of globals.)
 | `kMaxLibs` / `MAX_SET` | 16 | A single app links at most this many library modules |
 | `MAX_SECTIONS` in `scl::reloc` | 64 | C++ sections are merged by `app_elf.ld`; new GOT-related sections must respect this |
 | `DL_EXIDX_MAX` | 64 (`4 × MAX_PROC_SLOTS`) | Registered ARM unwind tables; shared code changes the ownership/refcount model |
-| `LIB_HDR_MAX` / `guest_bridge.h` | 16; task slot 80 B | Guest mailbox and header changes must keep both roots' layouts identical; guest task IDs decoupled from process slots |
+| `LIB_HDR_MAX` / `guest_bridge.h` | 16; task slot 116 B | Guest mailbox and header changes must keep both roots' layouts identical; guest task IDs decoupled from process slots |
 
 # 3. Platform constraints: no hardware remapping
 

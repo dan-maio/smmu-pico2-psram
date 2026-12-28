@@ -35,6 +35,12 @@ do. `ADDR` is a hexadecimal address that is not the app's; each one must end the
 | `svc ADDR` (ARM), `ecall ADDR` (RISC-V) | its own way into the OS |
 | `priv ADDR` | tries to get privilege, then writes to it |
 | `sp ADDR` | calls the OS with its stack pointer there |
+| `spjump` | moves its stack pointer 64 KB down, below its stack, and loops: the switch or a fault must see it (RISC-V root: `user_floor`) |
+| `spblk` | moves its stack pointer 40 bytes above the start of a new heap block (ARM root): the switch must not save below the block |
+
+`amo g`, `amo h`, `amo s`, `amo c` (user mode too) do one atomic add on its global, its heap,
+its stack, and on its global after a system call; exit 0 if the value is right. On RISC-V
+this is an `amoadd.w`, which the OS does for it when the global is in PSRAM.
 
 Build: `make -C tests/rp2350-unix-mixt/guard` (both ISAs). The boot self-test runs all of
 it, native and guest, when the app is in the image (`--all`). By hand:

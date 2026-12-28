@@ -47,7 +47,7 @@ VMEM. Section 2.8 and `docs/big_code_and_data.md` explain it, with the
 | Virtual address window | 256 MB (`0x60000000`–`0x6FFFFFFF`), 4 KB pages | 255 MB private / ASID + 1 MB global SHM |
 | Page tables & Soft-TLB | 2-level demand `L1 → L2` (PSRAM) + per-core 32-entry 2-way ASID TLB | `~2.12 µs` TLB hit (`2.13×` vs 1-entry cache), `0 B` SRAM for L2 |
 | 3-tier memory backing | 64–388 KB SRAM cache ARM / 64–344 KB RISC-V (97/86 frames idle) + **5.5 / 6.5 MiB PSRAM swap** (1,400/1,656 usable 4 KB slots after top bitmap) + **1 GB microSD** | PSRAM **56.3 / 44.9 MB/s** (ARM), **54.1 / 43.5 MB/s** (RV32); SD **3.44 MB/s** SPI1 (default) / **4.93 MB/s** opt-in PIO 4-bit SDIO |
-| Dual-root SMP + cross-ISA | Unpinned µOS++ IIIe SMP; live `ARCHSEL` Core 1 switch | boot self-test with all 66 apps and 44 libraries: 456 checks on ARM, 457 on RISC-V |
+| Dual-root SMP + cross-ISA | Unpinned µOS++ IIIe SMP; live `ARCHSEL` Core 1 switch | boot self-test with all 66 apps and 44 libraries: 471 checks pass on ARM, 469 on RISC-V |
 | Code in flash | Apps and libraries linked from the SD card into the 12 MB flash app store at the first `exec`, run XIP, one copy per running instance | `bigcpp` (C++ app + 3 shared libraries, 2 MB of data in VMEM): 24/24 checks native and guest on both roots; benchmarks in `docs/big_code_and_data.md` |
 | Real 1000×1000 float solvers | `mat-arm.elf` (6.4 MB, hw FPU) & `mat-riscv.elf` (4.0 MB, soft-float) | **23.6 s** (`mat-arm`) & **13.4 s** (`mat-riscv`), `max\|x-x_true\| < 5e-6 PASS`, `0` SD wear |
 
@@ -242,7 +242,7 @@ selects `ROOT_RV = 1`):
   threads across both cores (`AFF=0+1`). Launching a RISC-V app takes Core 1
   offline via
   `scheduler::cpu_online(1, false)`, loads the Hazard3 guest supervisor
-  (`rv_sup.bin`, 6,320 B at `0x2007C000`; its C++ runtime runs from flash at
+  (`rv_sup.bin`, 6,144 B at `0x2007C000`; its C++ runtime runs from flash at
   `0x103F0000`), sets `ARCHSEL = 0x2`, resets Core 1, and
   serves its syscalls/VRAM traps through the shared `0x2007F000` mailbox. When
   the last RISC-V app exits or is killed, Core 1 automatically switches back to
@@ -415,7 +415,7 @@ folder, and CMake recompiles only what the change affects:
 | `SYS_KHZ` | `250000` | RP2350 system clock (`250 MHz`); PSRAM QMI auto-tunes to `125 MHz` |
 | `SD_PIO_SDIO` | `OFF` (`--spi`) | `OFF` = hardware `SPI1` (default, zero power-cycle quirks); `ON` = opt-in `PIO0` 4-bit SDIO (`--sdio`) |
 | `SD_SPI_MHZ` | `42` (`41.66 MHz`) | microSD bus clock (`25`, `32`, or `42` MHz) |
-| `INTERACTIVE_SHELL` | `ON` (presets, `shell.sh`) | `ON` = run the boot self-test (456 checks on ARM, 457 on RISC-V) then open interactive board shell; `OFF` = automated exit via `run.sh` |
+| `INTERACTIVE_SHELL` | `ON` (presets, `shell.sh`) | `ON` = run the boot self-test (471 checks pass on ARM, 469 on RISC-V) then open interactive board shell; `OFF` = automated exit via `run.sh` |
 | `frames_kb` (`os_config.json`, not `-D`) | `128` | TLB frames; with the pool, one SRAM arena the TLB uses except what the pool holds (`frames_min_kb`, 64: the TLB's floor) |
 | `UNIX_SWAP_KIND` | `TLB_SWAP_TIERED` | PSRAM fast swap (nominal 5.5/6.5 MiB, 1,400/1,656 usable 4 KB slots) + 1 GB microSD cold spill (override with `-DEXTRA_DEFS=UNIX_SWAP_KIND=TLB_SWAP_SDCARD` or `TLB_SWAP_PSRAM`) |
 
@@ -510,10 +510,10 @@ SECTIONS {
 - **`.embedded_block` in `FLASH`:** carries the RP2350 `IMAGE_DEF` block telling
   the boot ROM whether to start both cores as Arm Cortex-M33 or Hazard3 RISC-V.
 - **Top-of-SRAM reservation:** `RAM` stops at `496K` (`0x2007C000`) on the ARM
-  root (leaving 16 KB: 8 KB `rv_sup` slot (6,320 B; its C++ runtime is the
+  root (leaving 16 KB: 8 KB `rv_sup` slot (6,144 B; its C++ runtime is the
   separate `rv_sup_xip` in flash), 4 KB gap, mailbox, and guest stack) and at
   `488K` (`0x2007A000`) on the RISC-V root (leaving 24 KB: 20 KB `arm_sup`
-  slot (19,268 B), mailbox, and guest stack).
+  slot (20,220 B), mailbox, and guest stack).
 - **Hot `libtlb_smmu` & `.psram_ram` in `RAM AT > FLASH`:** `EXCLUDE_FILE`
   moves `libtlb_smmu`'s fault handler and Soft-TLB into zero-wait-state SRAM
   for `~2.12 µs` TLB hits, and keeps `psram::init()` in SRAM so QMI direct-mode
@@ -743,7 +743,7 @@ optimized step by step:
 - **CMSIS-DAP / XV-Link:** The USB debug probe (`0416:5951`) providing both SWD flashing/debugging and a USB-to-UART serial bridge (`/dev/ttyACMx`).
 - **DMA (Direct Memory Access):** RP2350 hardware engine (`0x50000000`) that copies blocks of memory without CPU loops. Channel 0 copies 4 KB swap pages between SRAM and 125 MHz PSRAM at up to 56 MB/s.
 - **FAT32 (Partition 1):** Standard file-system partition on the microSD card storing the seeded `.ELF` apps, user files, and logs (`ls`, `cat`, `write`, `rm`, `--push`, `--pull`).
-- **Guest Supervisor:** A small resident monitor (`rv_sup.bin`, 6,320 B, or `arm_sup.bin`, 19,268 B with the C++ runtime of ARM guests) loaded into top SRAM when Core 1 switches to the opposite ISA; it runs guest apps cooperatively and forwards their syscalls and VRAM traps through the shared `0x2007F000` mailbox.
+- **Guest Supervisor:** A small resident monitor (`rv_sup.bin`, 6,144 B, or `arm_sup.bin`, 20,220 B with the C++ runtime of ARM guests) loaded into top SRAM when Core 1 switches to the opposite ISA; it runs guest apps cooperatively and forwards their syscalls and VRAM traps through the shared `0x2007F000` mailbox.
 - **ISA (Instruction Set Architecture):** The machine-language "vocabulary" a CPU understands (its instructions, registers, and binary encoding). The RP2350 supports two different ISAs on the same silicon: **Arm Thumb-2** (Cortex-M33) and **RISC-V RV32** (Hazard3).
 - **L1 / L2 Page Tables:** Two-level virtual-to-physical translation hierarchy: a 1 KB L1 directory per space points to 2 KB L2 tables (allocated lazily on first touch in PSRAM, `0 B` SRAM overhead), each mapping 1 MB (256 × 4 KB pages).
 - **MMU / SMMU:** Memory Management Unit / Software MMU. Because RP2350 lacks a hardware MMU, `libtlb_smmu` emulates one in software by trapping accesses to `0x60000000`–`0x6FFFFFFF` and translating them in software.

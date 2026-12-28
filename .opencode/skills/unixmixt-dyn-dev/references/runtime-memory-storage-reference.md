@@ -39,11 +39,11 @@ run only from flash, linked from the SD card at `exec`; big data in VMEM.
   - RISC-V root: `arm_sup` 20 KB at `0x2007A000`; mailbox `0x2007F000`;
     stack top `0x20080000`.
 - Core kernel data: ARM `.data` at `0x20000000`, `.bss` at `0x20007000`,
-  ending `0x20071638`; µOS++ heap 32 KB (`0x20071638..0x20079638`) and
-  boot stack 8 KB (`0x20079638..0x2007B638`); 2,504 B spare below
+  ending `0x200716E8`; µOS++ heap 32 KB (`0x200716E8..0x200796E8`) and
+  boot stack 8 KB (`0x200796E8..0x2007B6E8`); 2,328 B spare below
   `0x2007C000` on ARM. RISC-V `.data` around `0x200002C0`, `.bss` from
-  `0x20008000`, irq/boot stacks (16 KB) then µOS++ heap from `0x2006DF50`
-  to `0x2007A000` (49,328 B with the 12 KB main-thread stack; self-test
+  `0x20008000`, irq/boot stacks (16 KB) then µOS++ heap from `0x2006DED0`
+  to `0x2007A000` (49,456 B with the 12 KB main-thread stack; self-test
   peak 45,696 B; link requires ≥46 KB). `s_procs` is a 16-entry pointer
   table (64 B); descriptors (~0.9 KB each) come from the SRAM pool at
   admission.
@@ -276,7 +276,7 @@ From `help` in `main.cpp`:
 - **Boot self-test:** runs at boot unless `INTERACTIVE_SHELL=OFF` semantics
   (presets ON runs self-test then shell); prints `[PASS]`/`[SKIP]`/summary
   `checks P pass / F fail / S skipped` + `RESULT: PASS`; groups skip if
-  required apps not in image; `--all`: ARM 441 pass / 0 fail, RISC-V 435 pass / 0 fail; step 2 spawns 12 concurrent apps on both roots.
+  required apps not in image; `--all`: ARM 471 pass / 0 fail, RISC-V 469 pass / 0 fail; step 2 spawns 12 concurrent apps on both roots.
 - **Board tests (user-run unless authorized):**
   - `mux.py --test DEV`: windows per app, dynamic exec/kill, SHM/ipc0 at
     `0x6ff00000`, headless quiet app writes `XXX.TXT`, keyboard case app,
@@ -299,7 +299,7 @@ From `help` in `main.cpp`:
 | SRAM arena | ARM 388 KB (97 frames), RISC-V 344 KB (86 frames) |
 | TLB floor | 64 KB (16 frames) |
 | Max process pool | 324 KB ARM / 280 KB RISC-V |
-| Max processes | OS-decided dynamic admission up to `MAX_PROC_SLOTS = 16` (`max_procs = 0` optional cap; pool descriptors ~0.9 KB each); guest tasks `guest_max_tasks` 1..11 decoupled from slots; 12 concurrent apps tested on both roots |
+| Max processes | OS-decided dynamic admission up to `MAX_PROC_SLOTS = 16` (`max_procs = 0` optional cap; pool descriptors ~0.9 KB each); guest tasks `guest_max_tasks` 1..8 decoupled from slots; 12 concurrent apps tested on both roots |
 | Default app needs | stack 16 KB, heap 8 KB, thread stack 4 KB; `memstat` learns smaller next run in RAM |
 | PSRAM app area | 512 KB (`0x11080000`): 256 KB temporary stream workspace + 256 KB cached globals |
 | Library windows | 512 KB (`0x11100000`): 8 × 64 KB runtime pool (header 528 B + globals), allocated only for `.lib`-using processes |

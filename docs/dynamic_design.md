@@ -56,21 +56,21 @@ the decisions that were open at the time.
 
 | Part | Size | Fixed by |
 |---|---:|---|
-| `.data` + hot code (+ alignment to `0x20007000`) | 28,672 B (`.data` 26,816 B) | the image |
+| `.data` + hot code (+ alignment to `0x20007000`) | 28,672 B (`.data` 27,168 B) | the image |
 | `s_sram` (SRAM arena: TLB frames + process pool) | 388 KB (`0x20007000`–`0x20068000`) | `frames_kb` + `sram_pool_kb_arm` (128 + 260 KB) |
 | other `.bss` before `s_procs` (guest-proxy stack 4 KB, spin stack 2 KB, loader/scan tables) | 9,072 B | source |
 | `s_procs[16]` (process pointer table) | 64 B (descriptors ~0.9 KB each are allocated from the SRAM pool on admission and freed on reap) | `MAX_PROC_SLOTS` |
-| other `.bss` after `s_procs` (`tlb_g` 7,932 B, core1/shell stacks, SHM, cache/store state) | 29,320 B | source, `TLB_MAX_FRAMES`, `TLB_MAX_SPACES` |
+| other `.bss` after `s_procs` (`tlb_g` 7,932 B, core1/shell stacks, SHM, cache/store state) | 29,496 B | source, `TLB_MAX_FRAMES`, `TLB_MAX_SPACES` |
 | µOS++ heap | 32 KB (peak use ~28.4 KB) | `unix.ld` |
 | boot stack | 8 KB | `unix.ld` |
-| spare | ~2.4 KB (2,504 B) | |
-| top: `rv_sup` 8 KB slot (uses 6,320 B), 4 KB gap, mailbox 1 KB, guest stack 3 KB | 16 KB | `unix.ld`, `guest_bridge.h` |
+| spare | ~2.3 KB (2,328 B) | |
+| top: `rv_sup` 8 KB slot (uses 6,144 B), 4 KB gap, mailbox 1 KB, guest stack 3 KB | 16 KB | `unix.ld`, `guest_bridge.h` |
 
 The swap bitmap (32 KB for a 1 GB swap, 1 bit per 4 KB) is no longer in SRAM:
 the port reserves it at the top of PSRAM at boot (§5.6). The RISC-V root is
 the same with a 216 KB pool (its `s_sram` arena is 344 KB), the µOS++ heap as
-the rest (49,328 B with the 12 KB main-thread stack, peak 45,696 B over the
-`--all` self-test), and `arm_sup` (19,268 B in a 20 KB slot) at the top.
+the rest (49,456 B with the 12 KB main-thread stack, peak 45,696 B over the
+`--all` self-test), and `arm_sup` (20,220 B in a 20 KB slot) at the top.
 
 **So, of about 500 KB, the big allocations are**: the shared SRAM arena
 388 / 344 KB (`frames_kb` 128 + pool 260 / 216 KB; the TLB keeps a 64 KB
@@ -103,7 +103,7 @@ hardware or protocol.
 | SRAM arena (`frames_kb` + pool) / OS heap | 388 KB = 128 + 260 KB (ARM), 344 KB = 128 + 216 KB (RISC-V); OS heap 32 KB ARM / ~50 KB RISC-V | P | `os_config.json`, `unix.ld` | yes (§5.1) |
 | PSRAM: L2 / app area (temp + Cache Data) / lib windows / heap / swap | 512 K / 512 K (256 K + 256 K) / 8×64 K / 1 M / rest | P | `os_config.json` | yes (§5.2) |
 | processes | dynamic, up to `MAX_PROC_SLOTS = 16` (`max_procs = 0` optional cap) | C | `s_procs[16]` pointer table + pool descriptors | implemented (§5.3) |
-| guest tasks (mailbox) | 6, at most 11 (1 KB mailbox) | C, X | `guest_bridge.h` | yes, with a mailbox in pool memory (§5.7) |
+| guest tasks (mailbox) | 6, at most 8 (1 KB mailbox) | C, X | `guest_bridge.h` | yes, with a mailbox in pool memory (§5.7) |
 | address spaces | 16 (`TLB_MAX_SPACES`) | C | `tlb_smmu.h` | yes: software ASIDs (§5.3) |
 | app terminals (PTYs) | 8 (`kMaxAppTtys`) | C | `main.cpp`, `mux.py` | yes: the channel is a byte (§5.3) |
 | threads per process | 2 + 2 µOS++ (`kMaxThreadsPerProc`) | A | `proc_slot_t` | yes (§5.4) |
@@ -302,7 +302,7 @@ it is 324 / 280 KB (arena 388 / 344 KB, 97 / 86 frames).
 
 **After §5.4** (about 2.9 KB more per root): on RISC-V 4 KB more went to
 the arena (`sram_pool_kb_riscv` 216: 344 KB, 86 frames, pool up to
-280 KB), its µOS++ heap standing at 49,328 B with the 12 KB main-thread
+280 KB), its µOS++ heap standing at 49,456 B with the 12 KB main-thread
 stack (peak use 45,696 B over the `--all` self-test); on ARM
 about 2.4 KB stay free above the heap limit (the 16 KB shell stack is
 allocated from the 32 KB OS heap; RISC-V uses a 12 KB main-thread stack).

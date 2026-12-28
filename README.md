@@ -438,7 +438,7 @@ left (not an app, not a file on the card):
 | Built | From | Flags |
 |---|---|---|
 | 7 Arm apps + `mat_arm` | `tests/rp2350-unix-lite/apps/*.c`, `tests/rp2350-unix-mixt/solver/mat_arm.c` | Cortex-M33, hard float, `-Os -fno-pic -mlong-calls`, `-r`, `apps/app_elf.ld` |
-| 7 RISC-V apps + `mat_rv` | `tests/rp2350-unix-lite/apps_rv/*.c`, `solver/mat_rv.c` (+ `-lgcc`, soft float) | `rv32imac_zba_zbb_zbs`, `-Os -mcmodel=medany -mno-relax`, `-r`, `apps/app_elf.ld` |
+| 7 RISC-V apps + `mat_rv` | `tests/rp2350-unix-lite/apps_rv/*.c`, `tests/rp2350-unix-mixt/solver/mat_rv.c` (+ `-lgcc`, soft float) | `rv32imac_zicsr_zifencei_zba_zbb_zbs`, `-Os -mcmodel=medany -mno-relax`, `-r`, `apps/app_elf.ld` |
 | `smp_mat_cpp_arm` / `smp_mat_cpp_rv` (C++) | one source, `tests/rp2350-unix-mixt/solver/smp_mat_cpp.cpp` | same CPU/ELF flags plus `-std=gnu++20 -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-use-cxa-atexit`; RISC-V links `libgcc-app-rv.a` (without its DWARF unwinder) |
 | `shm_cpp_prod-arm` / `shm_cpp_cons-riscv` (C++) | `tests/rp2350-unix-mixt/shm_cpp/shm_cpp.h` + `prod.cpp` (ARM) / `cons.cpp` (RISC-V) | same C++ flags; portable C++ shared-memory producer/consumer loop with short consumer timeout, exit on `'x'` sent or received |
 | `rv_sup` (ARM root only; with the C/C++ runtime of RISC-V guests) | `tests/rp2350-unix-lite/rv_sup/` | `rv_sup.ld`: 8 KB at `0x2007C000` (SRAM), its C++ runtime (libsupc++, the DWARF unwinder) at `0x103F0000` (flash, in the ARM root's image) |
@@ -549,7 +549,7 @@ string; each key has a `doc` line.
 | `default_heap_kb` | `8` | heap of an app that declares none (both ISAs) |
 | `uos_threads_per_proc` | `2` | threads an app may create through the µOS++ API (ARM root), besides its main and second threads; their stacks come from its heap (`docs/psram_flash_apps_design.md`, "The µOS++ API for apps"). libtlb_smmu gets `MAX_PROC_SLOTS × (2 + this)` thread binds: 64, checked on bind |
 | `sram_pool_kb_arm`, `sram_pool_kb_riscv` | `260`, `216` | the SRAM pool of each root: apps' heap and main-stack blocks (globals are in PSRAM `Cache Data`; on the ARM root a heap block that does not fit goes to the PSRAM heap area), second-thread stacks, and the `rx` / `tx` buffer. Smaller on RISC-V, which keeps the rest of RAM for its µOS++ heap |
-| `guest_max_tasks` | `6` | mailbox task slots for guests on Core 1: allocated dynamically per guest process, independent of the process-slot index; 1 to 11 (the 1 KB mailbox) |
+| `guest_max_tasks` | `6` | mailbox task slots for guests on Core 1: allocated dynamically per guest process, independent of the process-slot index; 1 to 8 (the 1 KB mailbox) |
 | `app_area_base`, `app_area_kb` | `"0x11080000"`, `512` | the PSRAM app area (inside PSRAM's free gap `0x11080000`–`0x110FFFFF`): its last 256 KB hold the globals of the apps cached in flash (`Cache Data`); the first 256 KB hold temporary streaming buffers (FAT cluster map, SCL sink/scratch, exidx scratch) |
 | `app_area_align`, `app_area_blocks` | `32`, `96` | app-area block alignment, blocks in use at once |
 | `lib_window_base`, `lib_window_kb`, `lib_area_kb` | `"0x11100000"`, `64`, `512` | the libraries' globals: a runtime bitmap of `lib_area_kb / lib_window_kb` windows (8 × 64 KB by default), allocated only when a process actually uses `.lib` files and freed at exit ([docs/libraries.md](docs/libraries.md)); the PSRAM heap area follows them |
@@ -572,7 +572,7 @@ when a resource is short:
 
 | When | What it refuses |
 |---|---|
-| configure (`cmake/os-config.cmake`) | a key missing or not a number; `frames_kb` not a multiple of 4 or above 2048 (`TLB_MAX_FRAMES` 512); `max_procs` outside 0..16; `MAX_PROC_SLOTS × (2 + uos_threads_per_proc)` above 64 (libtlb_smmu's thread binds; 64 now); `default_stack_kb` or `thread_stack_kb` 0 or above 64; a pool not a multiple of 4, or smaller than `default_stack_kb + default_heap_kb + thread_stack_kb`; `guest_max_tasks` outside 1..11; `app_area_align` not a power of two, or below 8; `app_area_base` not aligned to it; an app area outside PSRAM's free gap `0x11080000`–`0x110FFFFF`, or under 320 KB (256 KB of it hold the cached apps' globals); `app_area_blocks` below 2; `lib_window_base` not `0x11100000`; `lib_window_kb` not a multiple of 4; `lib_area_kb` not a multiple of `lib_window_kb`, above 4096 or smaller than one window; `psram_heap_kb` not a multiple of 4; `lib_area_kb + psram_heap_kb` above 4096; an app store not 4 KB aligned or outside the flash |
+| configure (`cmake/os-config.cmake`) | a key missing or not a number; `frames_kb` not a multiple of 4 or above 2048 (`TLB_MAX_FRAMES` 512); `max_procs` outside 0..16; `MAX_PROC_SLOTS × (2 + uos_threads_per_proc)` above 64 (libtlb_smmu's thread binds; 64 now); `default_stack_kb` or `thread_stack_kb` 0 or above 64; a pool not a multiple of 4, or smaller than `default_stack_kb + default_heap_kb + thread_stack_kb`; `guest_max_tasks` outside 1..8; `app_area_align` not a power of two, or below 8; `app_area_base` not aligned to it; an app area outside PSRAM's free gap `0x11080000`–`0x110FFFFF`, or under 320 KB (256 KB of it hold the cached apps' globals); `app_area_blocks` below 2; `lib_window_base` not `0x11100000`; `lib_window_kb` not a multiple of 4; `lib_area_kb` not a multiple of `lib_window_kb`, above 4096 or smaller than one window; `psram_heap_kb` not a multiple of 4; `lib_area_kb + psram_heap_kb` above 4096; an app store not 4 KB aligned or outside the flash |
 | compile | the mailbox above 1 KB; fewer thread binds than `MAX_PROC_SLOTS × kMaxThreadsPerProc`; an app area under 320 KB; `guest_max_tasks` is decoupled from `max_procs` |
 | link | ARM root: SRAM overflow (`region 'RAM' overflowed`). RISC-V root: less than 46 KB of µOS++ heap left. Both: the kernel image running into the app store |
 
@@ -590,8 +590,8 @@ largest free block. What is left with today's values (the `--all` build):
 
 | Root | Spare SRAM | So |
 |---|---|---|
-| ARM | ~2.4 KB (2,504 B) spare above the boot stack (RAM ends at `0x2007C000`; current `.bss` ends `0x20071638`, µOS++ heap `0x20071638`–`0x20079638` is 32 KB, boot stack `0x20079638`–`0x2007B638` is 8 KB; `s_procs` is a 64 B pointer table and descriptors come from the pool) | small margin; the arena is 388 KB |
-| RISC-V | the µOS++ heap is the rest of RAM between the boot stacks and `arm_sup`: 49,328 B (`0x2006DF50`–`0x2007A000`) with the 12 KB main-thread stack allocated from it; peak use over the `--all` self-test is 45,696 B, and the link refuses less than 46 KB | ~3.6 KB margin (peak to size) after the 12 KB main-thread stack |
+| ARM | ~2.3 KB (2,328 B) spare above the boot stack (RAM ends at `0x2007C000`; current `.bss` ends `0x200716E8`, µOS++ heap `0x200716E8`–`0x200796E8` is 32 KB, boot stack `0x200796E8`–`0x2007B6E8` is 8 KB; `s_procs` is a 64 B pointer table and descriptors come from the pool) | small margin; the arena is 388 KB |
+| RISC-V | the µOS++ heap is the rest of RAM between the boot stacks and `arm_sup`: 49,456 B (`0x2006DED0`–`0x2007A000`) with the 12 KB main-thread stack allocated from it; peak use over the `--all` self-test is 45,696 B, and the link refuses less than 46 KB | ~3.6 KB margin (peak to size) after the 12 KB main-thread stack |
 
 The RISC-V heap is used at run time (µOS++, `new`). The ARM root runs
 with 32 KB (its shell thread has a 16 KB stack from it); the RISC-V root
@@ -602,13 +602,13 @@ is tested with about 45 KB. Spend that margin with care.
 | Key | Change freely? | What a change does |
 |---|---|---|
 | `frames_kb` | yes, within the SRAM budget | fewer frames: more VRAM pages swapped to PSRAM/SD (slower); more: less SRAM for the rest. The boot self-test, `mux.py --test` and `test-shell.py` follow the value (they check that all frames are free, `N/N`) |
-| `max_procs` | yes, 0 to 16 | optional compatibility cap on concurrent processes; `0` (default) means the OS decides from runtime resources up to `MAX_PROC_SLOTS = 16`. Descriptors (~0.9 KB each) come from the SRAM pool on admission (freed on reap); each process also uses `2 + uos_threads_per_proc` thread binds from the 64-entry fixed port table (`TLB_MAX_THREAD_BINDS = 64`). More processes share the same pool and windows. The `--all` self-test spawns 12 concurrent `case` apps on both roots (`12 × 20.5 KB + descriptors` fits the 324/280 KB the pool can take down to the 64 KB TLB floor); above 8 apps run headless (8 mux channels), and guest apps are limited by `guest_max_tasks` (default 6, max 11) independently of `max_procs` |
+| `max_procs` | yes, 0 to 16 | optional compatibility cap on concurrent processes; `0` (default) means the OS decides from runtime resources up to `MAX_PROC_SLOTS = 16`. Descriptors (~0.9 KB each) come from the SRAM pool on admission (freed on reap); each process also uses `2 + uos_threads_per_proc` thread binds from the 64-entry fixed port table (`TLB_MAX_THREAD_BINDS = 64`). More processes share the same pool and windows. The `--all` self-test spawns 12 concurrent `case` apps on both roots (`12 × 20.5 KB + descriptors` fits the 324/280 KB the pool can take down to the 64 KB TLB floor); above 8 apps run headless (8 mux channels), and guest apps are limited by `guest_max_tasks` (default 6, max 8) independently of `max_procs` |
 | `default_stack_kb` | with care | the main-thread stack of every app that declares none, native or guest. The built-in apps are tested with 16 KB; a stack overflow is not caught at build time and can corrupt memory at run time |
 | `thread_stack_kb` | with care | the second thread of a native app that declares none (`tpc-arm`, the two-thread tests); tested with 4 KB, same risk |
 | `default_heap_kb` | with care | the starting heap of an app that declares none (both ISAs); it grows up to 7 extra native regions or 4 guest regions, and `new` / `malloc` fail only when the pool and PSRAM heap are full. The built-in apps are tested with 8 KB; `uosapi-arm.elf` declares none and checks growth |
 | `uos_threads_per_proc` | yes, within the binds | configure checks `MAX_PROC_SLOTS × (2 + n) ≤ 64` (16 × 4 = 64 at the default 2). Each costs 24 B of SRAM per process and a thread bind; the threads' stacks come from the app's heap, 4 KB each unless the app asks for another size. Only 2 has been tested |
 | `sram_pool_kb_arm`, `sram_pool_kb_riscv` | yes, within the SRAM budget | smaller: fewer apps at once. The seed limit no longer follows the pool (seeded files are up to the app store size; the linker still checks the kernel image fits below the store). ARM: bigger until the link overflows. RISC-V: every KB comes off the µOS++ heap |
-| `guest_max_tasks` | yes, 1 to 11 | mailbox task slots for guests on Core 1, allocated dynamically independent of the process slot; each costs 80 B of mailbox and a few words in `rv_sup` / `arm_sup`. A guest `exec` without a free task fails cleanly |
+| `guest_max_tasks` | yes, 1 to 8 | mailbox task slots for guests on Core 1, allocated dynamically independent of the process slot; each costs 116 B of mailbox and a few words in `rv_sup` / `arm_sup`. A guest `exec` without a free task fails cleanly |
 | `app_area_base`, `app_area_kb` | yes, inside the gap, at least 320 KB | the last 256 KB are the cached apps' globals (`Cache Data`, fixed); the rest holds temporary blocks: a streaming link's buffers (from the SRAM pool when they do not fit), the symbol tables of the card's library files, `flash put`'s buffer and `sdbench`'s 64 KB block. App code is never here: it runs from flash. Below `0x11080000` are the L2 tables, from `0x11100000` the library windows: configure refuses both |
 | `app_area_align` | yes, 8 or more | the alignment of every block, the cached apps' globals included: at least 8; 32 is safe. Bigger wastes up to that much per block |
 | `app_area_blocks` | yes | temporary blocks in use at once (link buffers, library symbol tables, `sdbench`); keep at least `max_procs + 2`. When the table is full, a link buffer comes from the SRAM pool |
@@ -617,7 +617,7 @@ is tested with about 45 KB. Spend that margin with care.
 | `lib_area_kb` | yes, a multiple of `lib_window_kb`, at most 4096 | number of dynamically allocated library windows = `lib_area_kb / lib_window_kb` (8 at default 512/64), used only by processes that actually link `.lib` files and freed at exit. Every KB comes off the PSRAM swap tier (`8 MB − 1 MB (L2 + app area) − lib_area_kb − psram_heap_root_kb`). The nominal swap string (`PSRAM_SWAP_MB_STR`) is generated by `cmake/os-config.cmake` from `TLB_PSRAM_SWAP_OFF` |
 | `flash_base` | **no** | the hardware's XIP address |
 | `flash_mb` | only to match the chip | 16 MB on this board. `free` and the flash writer (steps 3–5) use it; a value bigger than the chip would write past it. The build does not know the chip |
-| `app_store_base`, `app_store_mb` | with care | must stay above the kernel image (the link checks it): the image ends at 2,524 KB (ARM, with the µOS++ export table) and 2,694 KB (RISC-V) with `--all` (66 apps and 44 libraries; `libc-riscv.lib` alone is 548 KB), and on the ARM root `rv_sup`'s flash part takes the 64 KB at `0x103F0000`, so the 4 MB base leaves room. The store is also the streaming target for code/exports and the source of library files; moving or shrinking it loses what is stored there: cached code is rebuilt at the next `exec`, data files are gone |
+| `app_store_base`, `app_store_mb` | with care | must stay above the kernel image (the link checks it): the image ends at 2,555 KB (ARM, with the µOS++ export table) and 2,696 KB (RISC-V) with `--all` (66 apps and 44 libraries; `libc-riscv.lib` alone is 548 KB), and on the ARM root `rv_sup`'s flash part takes the 64 KB at `0x103F0000`, so the 4 MB base leaves room. The store is also the streaming target for code/exports and the source of library files; moving or shrinking it loses what is stored there: cached code is rebuilt at the next `exec`, data files are gone |
 
 **What the file does not set.** These are fixed in the code and the
 linker scripts, not in `os_config.json`: the PSRAM map (L2 tables
@@ -713,7 +713,7 @@ image is byte-identical whatever folder the project is in.
 
   | Image | ARM root | RISC-V root |
   |---|---|---|
-  | `--all` (66 apps + 44 libraries; `--test` implies it) | 456 pass / 0 fail | 457 pass / 0 fail (the skipped ones: the PSRAM heap/fallback, which the RISC-V root doesn't have, and the flash-cache hit on the first boot) |
+  | `--all` (66 apps + 44 libraries; `--test` implies it) | 471 pass / 0 fail / 1 skipped | 469 pass / 0 fail / 4 skipped (the skipped ones: the PSRAM heap/fallback, which the RISC-V root doesn't have, and the flash-cache hit on the first boot) |
   | 20 built-in apps (`--apps all`), counted before 25 December | 84, 31 skipped (expected) | 81, 27 skipped |
   | no apps (the default), counted before 25 December | 20, 75 skipped | 17, 71 skipped |
 
@@ -965,7 +965,7 @@ every limit:
   Data`, up to 8 dynamically allocated 64 KB library windows
   (`lib_area_kb / lib_window_kb`; 8 by default), OS-decided process
   admission up to `MAX_PROC_SLOTS = 16` (`max_procs = 0` default; guest
-  mailbox max 11, 8 app terminals).
+  mailbox max 8, 8 app terminals).
 - **Store and seeding limits:** 12 MB app store shared by code, data files
   and scratch; 256 × 64 B slots per 16 KB directory copy including the
   superblock (255 usable entries; two copies), 4 KB extents; at

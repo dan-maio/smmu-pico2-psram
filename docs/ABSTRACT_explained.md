@@ -740,7 +740,7 @@ Arm apps (`.ELF`, `e_machine` = ARM) run natively as unpinned SMP threads
 
 Launching a RISC-V app takes Core 1 offline via
   `scheduler::cpu_online(1, false)`, loads the Hazard3 guest supervisor
-  (`rv_sup.bin`, 6,320 B at `0x2007C000`; its C++ runtime runs from flash at
+  (`rv_sup.bin`, 6,144 B at `0x2007C000`; its C++ runtime runs from flash at
   `0x103F0000`), sets `ARCHSEL = 0x2`, resets Core 1, and
   serves its syscalls/VRAM traps through the shared `0x2007F000` mailbox.
 
@@ -1432,10 +1432,10 @@ SECTIONS {
 *Explanation: The RP2350 boot ROM reads a small metadata block at the start of the image to choose CPU architecture and boot behavior before running any code. Keeping it in Flash ensures the ROM can find it.*
 
 - **Top-of-SRAM reservation:** `RAM` stops at `496K` (`0x2007C000`) on the ARM
-  root (leaving 16 KB: 8 KB `rv_sup` slot (6,320 B; its C++ runtime is the
+  root (leaving 16 KB: 8 KB `rv_sup` slot (6,144 B; its C++ runtime is the
   separate `rv_sup_xip` in flash), 4 KB gap, mailbox, and guest stack) and at
   `488K` (`0x2007A000`) on the RISC-V root (leaving 24 KB: 20 KB `arm_sup`
-  slot (19,268 B), mailbox, and guest stack).
+  slot (20,220 B), mailbox, and guest stack).
 
 *Codebase involved:*
 
@@ -2099,7 +2099,7 @@ optimized step by step:
 
 *Explanation: This is the ordinary filesystem partition where applications and user files live, separate from raw swap storage.*
 
-- **Guest Supervisor:** A small resident monitor (`rv_sup.bin`, 6,320 B, or `arm_sup.bin`, 19,268 B with the C++ runtime of ARM guests) loaded into top SRAM when Core 1 switches to the opposite ISA; it runs guest apps cooperatively and forwards their syscalls and VRAM traps through the shared `0x2007F000` mailbox.
+- **Guest Supervisor:** A small resident monitor (`rv_sup.bin`, 6,144 B, or `arm_sup.bin`, 20,220 B with the C++ runtime of ARM guests) loaded into top SRAM when Core 1 switches to the opposite ISA; it runs guest apps cooperatively and forwards their syscalls and VRAM traps through the shared `0x2007F000` mailbox.
 
 *Codebase involved:*
 

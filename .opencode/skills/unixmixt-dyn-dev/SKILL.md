@@ -180,9 +180,9 @@ maps and `main.cpp` before updating docs.
   work. `MAX_SECTIONS=64`. `scl::static`/`xip-static` are not drop-in
   substitutes.
 - Guest supervisors are raw binaries at fixed SRAM addresses; mailbox
-  task slot is 80 B, max 11 tasks (1 KB mailbox). Guest task IDs are
+  task slot is 116 B, max 8 tasks (1 KB mailbox). Guest task IDs are
   allocated dynamically and decoupled from process slots (`guest_max_tasks`
-  1..11, independent of `max_procs`). Keep `rv_bridge.h` and
+  1..8, independent of `max_procs`). Keep `rv_bridge.h` and
   `guest_bridge.h` in sync (static asserts guard size).
 - Guest apps are cooperative single-task; `sys_thread_create()` returns
   -1; guest syscalls/VRAM traps are synchronous RPCs to Core 0

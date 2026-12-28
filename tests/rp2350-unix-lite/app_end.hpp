@@ -176,6 +176,8 @@ tlb_port_app_fault (tlb_app_fault_t* f)
 #if ROOT_RV
   if (in_user && f->has_va && f->va - lo < 32u + kGuardBytes)
     what = "stack overflow"; /* its guard (user_guard) */
+  if (in_user)
+    lo = user_floor (s_user_cur[port_cpu_id () & 1u]);
 #endif
   if (f->overflow || f->sp < lo || f->sp > hi + 16u)
     what = "stack overflow";
@@ -207,8 +209,13 @@ os_rtos_thread_switch_out_hook (thread* t, void* frame, bool magic_ok)
   constexpr bool its_own = false;
   constexpr bool in_user = false;
 #endif
-  const bool over = !magic_ok
-                    || (!its_own && static_cast<void*> (frame) < static_cast<void*> (t->stack ().bottom ()));
+  bool over = !magic_ok || (!its_own && static_cast<void*> (frame) < static_cast<void*> (t->stack ().bottom ()));
+#if USER_MODE && ROOT_RV
+  /* No stack limit register: its sp below its guard is an overflow that
+   * jumped over it (a big frame), seen here if not at a fault before. */
+  if (const user_t* const u = s_user_cur[port_cpu_id () & 1u]; in_user && u != nullptr)
+    over = over || static_cast<uint32_t*> (frame)[2] < user_floor (u);
+#endif
   if (!over && g_ending == 0u)
     return true;
   unsigned     idx = 0u;

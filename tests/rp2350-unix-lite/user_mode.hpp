@@ -268,16 +268,18 @@ user_unpriv (void)
 
 /* PMP entries 2..5 of this hart are a small TLB of the app's blocks: an
  * entry is a power of two, a block is not, so a fault loads the largest
- * piece of the block that holds the address (tlb_port_user_access). The
- * others: tlb_pmp_rv.c. */
+ * piece of the block that holds the address (tlb_port_user_access). A piece
+ * in PSRAM is read only: PSRAM has no exclusive access, so a hardware AMO
+ * there never ends (Hazard3 retries its write for ever); its stores and AMOs
+ * fault and the trap does them (code 3). The others: tlb_pmp_rv.c. */
 constexpr unsigned kPmpUser = 4u;
 static uint32_t    s_pmp_addr[2][kPmpUser]; /* what the entries hold; 0: off */
 static uint8_t     s_pmp_next[2];
 
 static void
-pmp_set (unsigned i, uint32_t addr)
+pmp_set (unsigned i, uint32_t addr, bool ro = false)
 {
-  const uint32_t cfg = addr != 0u ? 0x1Eu : 0u; /* NAPOT, read, write */
+  const uint32_t cfg = addr != 0u ? (ro ? 0x1Cu : 0x1Eu) : 0u; /* NAPOT, read (, write): Hazard3's order (RP2350-E6) */
   switch (i)
     {
 #define PMP_ONE(n, a, c, sh)                                                             \
@@ -310,15 +312,22 @@ static bool user_mem_ok (const user_t* u, uint32_t a, uint32_t last, bool write)
 
 /* The stack guard of a thread in U-mode (no stack limit register): the 64
  * bytes from the first 32-byte boundary of its stack, which no PMP entry
- * covers, so that an overflow faults there and runs into nothing below (a
- * second thread's stack is in the heap, above others). A frame of more than
- * about 64 bytes may still jump over them. */
+ * covers, so that an overflow faults there. A frame of more than about 64
+ * bytes may jump over them: its sp below them is then seen at its next fault
+ * or switch-out (app_end.hpp), and ends it. */
 constexpr uint32_t kGuardBytes = 64u;
 
 static uint32_t
 user_guard (const user_t* u)
 {
   return (u->slo + 31u) & ~31u;
+}
+
+/* Its sp below this: a stack overflow (app_end.hpp). */
+static uint32_t
+user_floor (const user_t* u)
+{
+  return user_guard (u) + kGuardBytes;
 }
 
 /* In a trap from U-mode, an access outside the window (tlb_emulate_rv.c). */
@@ -353,13 +362,14 @@ tlb_port_user_access (uint32_t va, uint32_t size, bool write)
             len *= 2u;
           }
         const uint32_t addr = ((va & ~(len - 1u)) >> 2) | ((len >> 3) - 1u);
+        const bool     ps   = va - 0x11000000u < 0x01000000u;
         for (unsigned k = 0u; k < kPmpUser; ++k)
           if (s_pmp_addr[h][k] == addr)
-            return 1; /* it is there: misaligned, an AMO on PSRAM, or the bus */
+            return write && ps ? 3 : 1; /* it is there: a write to its PSRAM; misaligned, or the bus */
         const unsigned k = s_pmp_next[h];
         s_pmp_next[h]    = static_cast<uint8_t> ((k + 1u) % kPmpUser);
         s_pmp_addr[h][k] = addr;
-        pmp_set (k, addr);
+        pmp_set (k, addr, ps);
         return 2;
       }
   return 1;

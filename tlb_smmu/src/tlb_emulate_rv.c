@@ -167,6 +167,17 @@ rv_any_op_l (uint32_t va, unsigned size, bool write, uint32_t* val)
     }
   if (!rv_plain_mem (va, size, write))
     return TLB_E_FAULT;
+  if ((va & (size - 1u)) == 0u)
+    { /* aligned: one access, not torn */
+      volatile void* q = (volatile void*)(uintptr_t)va;
+      if (size == 4u)
+        write ? (void)(*(volatile uint32_t*)q = v) : (void)(*val = *(volatile uint32_t*)q);
+      else if (size == 2u)
+        write ? (void)(*(volatile uint16_t*)q = (uint16_t)v) : (void)(*val = *(volatile uint16_t*)q);
+      else
+        write ? (void)(*(volatile uint8_t*)q = (uint8_t)v) : (void)(*val = *(volatile uint8_t*)q);
+      return TLB_OK;
+    }
   volatile uint8_t* p = (volatile uint8_t*)(uintptr_t)va;
   for (unsigned i = 0u; i < size; ++i)
     if (write)

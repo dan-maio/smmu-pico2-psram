@@ -307,12 +307,12 @@ is slower. `sys_vread` / `sys_vwrite` (one call per block) help most there.
     at load, so constructors can already print.
 - **Mailbox:** the heap bounds, the `.init_array` / `.fini_array` and the
   unwind table go through new fields of the mailbox task slot
-  (`rv_task_slot_t`, now 80 bytes with the libraries' fields, checked at compile time in both
+  (`rv_task_slot_t`, now 116 bytes with the libraries' fields, checked at compile time in both
   `rv_bridge.h` and `guest_bridge.h`).
 - **Memory cost:** `arm_sup` moved to `0x2007A000` and is now 20 KB
-  (19,268 bytes used, built with `--gc-sections`).
+  (20,220 bytes used, built with `--gc-sections`).
   - The RISC-V root's RAM in `unix_rv.ld` went from 496 KB to 488 KB.
-  - Its µOS++ heap is 49,328 B now (from `0x2006DF50` to `0x2007A000`, with
+  - Its µOS++ heap is 49,456 B now (from `0x2006DED0` to `0x2007A000`, with
     the 12 KB main-thread stack). The boot and the self-test use at most
     45,696 B of it (9.17).
 - **QEMU results:**
@@ -392,7 +392,7 @@ transport (local hook vs mailbox RPC) and scheduling/thread availability.
 
 ## 8. What the self-test covers on each root
 
-- **ARM root: 456 pass / 0 fail** with `--all`. They include
+- **ARM root: 471 pass / 0 fail** with `--all`. They include
   `cppdemo-arm.elf` and `cppeh-arm.elf`
   (native), `oper-arm.elf` + `oper-riscv.elf` (one native, one guest),
   `uosapi-arm.elf`, the µOS++ API (4 checks: the app, its exit, the OS
@@ -402,7 +402,7 @@ transport (local hook vs mailbox RPC) and scheduling/thread availability.
   `shp` per slot for each ISA, one global fixed-VA `shc` entry per ISA,
   `rv_sup`'s flash part at the address
   it was linked for, and a C++ app that ends the hard way (an uncaught exception; out of memory in `new`, after `new (std::nothrow)` returned null), for each ISA: then another app in its slot and the app normally again (6 checks per ISA, plus 1 for the guest: its heap grew from Core 0 and all came back; plus 1 on the RISC-V root: no ended process keeps unwind tables). Memory placement (`dynamic_design.md` §10): 3 checks on the SRAM pool (small blocks at its top, a big block below them), 4 on the SRAM arena the pool shares with the TLB frames (§5.1), 2 frame checks (after the SHM test and at the end, both roots) and 2 on the PSRAM fallback (ARM root).
-- **RISC-V root: 457 pass / 0 fail** with `--all`, the
+- **RISC-V root: 469 pass / 0 fail** with `--all`, the
   skips being the PSRAM heap/fallback (3), which this root doesn't have,
   and the flash-cache hit on the first boot. `cppdemo-arm.elf`, `cppeh-arm.elf` and the 10 ARM
   library test apps run as guests on Core 1 with `arm_sup`'s runtime; the
@@ -457,13 +457,13 @@ the cost.
   pool blocks, a TLB space and thread bind(s), and (if it uses `.lib` files)
   one dynamically allocated 64 KB library window from
   `lib_area_kb / lib_window_kb` (8 by default); guest tasks are allocated
-  dynamically (`guest_max_tasks` 1..11, independent of `max_procs`).
+  dynamically (`guest_max_tasks` 1..8, independent of `max_procs`).
   `exec` returns a clear error if any resource is short and releases all
   partial allocations.
 - **Why the bound exists:** interrupt/trap-safe arrays need a compile-time
   maximum (`MAX_PROC_SLOTS`, `TLB_MAX_THREAD_BINDS = 64`,
   `DL_EXIDX_MAX = 64`, `TLB_MAX_SPACES = 16`); within it occupancy is
-  allocator-driven. The mailbox still holds at most 11 guest tasks, and
+  allocator-driven. The mailbox still holds at most 8 guest tasks, and
   only 8 mux terminal channels exist (apps beyond 8 run headless). With
   PSRAM the SRAM pool (up to 324 KB ARM / 280 KB RISC-V in the 388 / 344 KB
   arena) is the practical limit: 12 case apps use 12 × 20.5 KB + descriptors.
@@ -706,7 +706,7 @@ heap and stack use the pool.
 ### 9.17 The RISC-V root's heap budget
 
 - **What:** the RISC-V root's µOS++ heap is what's left between its
-  `.bss` + stacks and `arm_sup`. It is 49,328 B with the 12 KB
+  `.bss` + stacks and `arm_sup`. It is 49,456 B with the 12 KB
   main-thread stack, and its peak use over the whole `--all` self-test is
   45,696 B (printed as `OS heap: peak ...` before the totals).
 - **Why:**
@@ -793,5 +793,5 @@ heap and stack use the pool.
    `app_entry`, then the destructors), since the libraries.
 3. **Step 2 memory (answered).** `arm_sup` grew to 18,256 bytes used in a
    20 KB area at `0x2007A000`. The RISC-V root's RAM went from 496 KB to
-   488 KB, and its µOS++ heap is 49,328 B now (from `0x2006DF50` to `0x2007A000`):
+   488 KB, and its µOS++ heap is 49,456 B now (from `0x2006DED0` to `0x2007A000`):
    enough to boot, but static buffers must stay small (9.17).

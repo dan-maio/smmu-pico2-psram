@@ -152,15 +152,15 @@ build artifacts win; the main reconciliations are listed at the end.
 
 | Region | ARM root | RISC-V root | Purpose |
 |---|---:|---:|---|
-| `.data` + hot MMU code + `.psram_ram` + pad to `0x20007000` | 28,672 B (`.data` 26,816 B) | 32 KB, to `0x20008000` (29,624 B used, with the kernel's trap entry) | `.data`, hot `libtlb_smmu` code, PSRAM init and SRAM flash writer; `libtlb_smmu` code is copied to zero-wait SRAM |
+| `.data` + hot MMU code + `.psram_ram` + pad to `0x20007000` | 28,672 B (`.data` 27,168 B) | 32 KB, to `0x20008000` (32,196 B used, with the kernel's trap entry) | `.data`, hot `libtlb_smmu` code, PSRAM init and SRAM flash writer; `libtlb_smmu` code is copied to zero-wait SRAM |
 | `s_sram` shared arena | 397,312 B = 388 KB (97 × 4 KB) | 352,256 B = 344 KB (86 × 4 KB) | TLB frames + process pool; pool can take all but the 64 KB floor |
 | other `.bss` before process table | 9,072 B | included in `.bss` | guest-proxy stack 4 KB, spin stack 2 KB, scan/area tables |
-| `s_procs[MAX_PROC_SLOTS]` pointer table + pool descriptors | 64 B table at `0x2006A370`; descriptors (`~900 B` each) allocated from `s_sram` pool per live process | 64 B table at `0x2000CB30`; descriptors from pool | Descriptor pool: ~896 B ARM / ~848 B RISC-V each, freed on reap; VRAM tables in PSRAM allocated lazily |
+| `s_procs[MAX_PROC_SLOTS]` pointer table + pool descriptors | 64 B table at `0x2006A370`; descriptors (`~900 B` each) allocated from `s_sram` pool per live process | 64 B table at `0x2000CBE4`; descriptors from pool | Descriptor pool: ~896 B ARM / ~848 B RISC-V each, freed on reap; VRAM tables in PSRAM allocated lazily |
 | other `.bss` after process table | ~28.1 KB (incl. pool/area block tables, `tlb_g`, stacks, cache/store state) | included in `.bss` | `tlb_g` ~7.9 KB, Core 1/shell stacks, SHM table, block tables, cache/store state, loader state |
-| µOS++ heap | 32,768 B at `0x20071638`–`0x20079638` (peak ~28.4 KB) | 49,328 B (`0x2006DF50`–`0x2007A000`, 12 KB main-thread stack from it; peak 45,696 B) | Thread stacks and kernel `new`; RISC-V link asserts ≥ 46 KB |
-| boot stack / irq stack | 8,192 B boot stack (`0x20079638`–`0x2007B638`) | 8 KB irq + 8 KB boot = 16 KB (`0x20069F50`–`0x2006DF50`) | Fixed stacks |
-| spare before top reserve | ~2,504 B to `0x2007C000` | none separately; heap is the remainder | Limited room for enlarging pool/frames |
-| top reserve | 16 KB `0x2007C000`–`0x20080000`: `rv_sup` 8 KB slot (uses 6,320 B), 4 KB gap, mailbox 1 KB at `0x2007F000`, 3 KB guest stack | 24 KB `0x2007A000`–`0x20080000`: `arm_sup` 20 KB slot (uses 19,268 B), mailbox 1 KB, 3 KB guest stack | Guest supervisor and Core 0↔Core 1 RPC |
+| µOS++ heap | 32,768 B at `0x200716E8`–`0x200796E8` (peak ~28.4 KB) | 49,456 B (`0x2006DED0`–`0x2007A000`, 12 KB main-thread stack from it; peak 45,696 B) | Thread stacks and kernel `new`; RISC-V link asserts ≥ 46 KB |
+| boot stack / irq stack | 8,192 B boot stack (`0x200796E8`–`0x2007B6E8`) | 8 KB irq + 8 KB boot = 16 KB (`0x20069ED0`–`0x2006DED0`) | Fixed stacks |
+| spare before top reserve | ~2,328 B to `0x2007C000` | none separately; heap is the remainder | Limited room for enlarging pool/frames |
+| top reserve | 16 KB `0x2007C000`–`0x20080000`: `rv_sup` 8 KB slot (uses 6,144 B), 4 KB gap, mailbox 1 KB at `0x2007F000`, 3 KB guest stack | 24 KB `0x2007A000`–`0x20080000`: `arm_sup` 20 KB slot (uses 20,220 B), mailbox 1 KB, 3 KB guest stack | Guest supervisor and Core 0↔Core 1 RPC |
 | top 8 KB | `0x20080000`–`0x20081FFF` unused | same | untouched |
 
 ![SRAM map: ARM and RISC-V roots](docs/figures/mem-sram.svg){width=100%}
@@ -232,7 +232,7 @@ exact code result for the current full-size card.
 | Flash range | Size / end | Use |
 |---|---|---|
 | `0x10000000`–`0x10269fe0` (ARM) / `0x1027d5c8` (RISC-V) | ~2.41 MB ARM with the 108-file `--all` build | Kernel image: vectors, `IMAGE_DEF`, OS text/rodata, µOS++ export table, embedded seed arrays for built-in apps/libraries |
-| up to `0x103F0000` | 64 KB slot | ARM root: `rv_sup_xip` = RISC-V guest C++ runtime (libsupc++ + DWARF unwinder), **34,100 B used** |
+| up to `0x103F0000` | 64 KB slot | ARM root: `rv_sup_xip` = RISC-V guest C++ runtime (libsupc++ + DWARF unwinder), **38,320 B used** |
 | `0x10400000`–`0x10404000` | 16 KB | App-store directory copy 0 (256 × 64 B slots; slot 0 is the superblock, 255 usable entries) |
 | `0x10404000`–`0x10408000` | 16 KB | App-store directory copy 1 (alternate copy; newer valid generation wins) |
 | `0x10408000`–`0x10FFF000` | ~11.97 MB | Extents: 4 KB aligned, first-fit; cached app/library code, initial globals templates, raw `.lib` copies, data files |
@@ -713,7 +713,7 @@ mode (`exec -u`).
 | App C library | `tests/rp2350-unix-lite/libunix/` (`crt0.c`, `stdio.c`, `string.c`, `sys.c`, `unix.h`) | `main(argc, argv)`, `printf`, string functions, `mmap`, `sys_*` wrappers |
 | App ABI | `tests/rp2350-unix-lite/unix_abi.h` | 30-entry `unix_api_t`, `UNIX_APP_NEEDS`, flags, `unix_args_t` |
 | Guest supervisors | `tests/rp2350-unix-lite/rv_sup/` (`rv_sup.c`, `rv_rt.c`, `rv_entry.S`, bridge header) and `tests/rp2350-unix-mixt/arm_sup/` (`arm_sup.c`, `arm_rt.c`, `arm_entry.S`) | Run guest tasks on Core 1, decode guest traps, forward RPC, run guest constructors/C++ runtime |
-| Shared mailbox definition | `tests/rp2350-unix-mixt/shared/guest_bridge.h` | 1 KB mailbox layout at `0x2007F000`, 80 B per task slot, `lib_hdr_t` 528 B |
+| Shared mailbox definition | `tests/rp2350-unix-mixt/shared/guest_bridge.h` | 1 KB mailbox layout at `0x2007F000`, 116 B per task slot, `lib_hdr_t` 528 B |
 | Build configuration | `CMakeLists.txt`, `CMakePresets.json`, `cmake/*.cmake`, `os_config.json` | Profiles, validated compile-time constants, seed-app embedding, board/toolchain setup |
 | Host tools/scripts | `shell.sh`, `scripts/clone-deps.sh`, `scripts/format-sdcard.sh`, `tests/rp2350-unix-mixt/{mux.py,term.py,xfer.py,test-shell.py}` | Build/flash/attach, dependency cloning, SD formatting, serial mux/transfer/test automation |
 | Tests | `tests/rp2350-unix-mixt/host/`, `tests/rp2350-unix-mixt/{test-shell.py,mux.py}`, `tests/rp2350-unix-mixt/bigcpp/`, built-in boot self-test | Host portability gate, `bigcpp` (big code, big data, 3 libraries) + board tests |
@@ -750,7 +750,7 @@ differences are a small set of names and a few startup/launch details:
 | Kernel cores | 2 × Cortex-M33 | 2 × Hazard3 RV32 |
 | `ARCHSEL` normal | `0x0` (Arm + Arm) | `0x3` (RV + RV) |
 | `ARCHSEL` with guest | `0x2` (Core 1 = RISC-V) | `0x1` (Core 1 = Arm) |
-| Guest supervisor | `rv_sup.bin` 6,320 B at `0x2007C000`; its C++ runtime `rv_sup_xip.bin` 34,100 B at `0x103F0000` | `arm_sup.bin` 19,268 B at `0x2007A000` |
+| Guest supervisor | `rv_sup.bin` 6,144 B at `0x2007C000`; its C++ runtime `rv_sup_xip.bin` 38,320 B at `0x103F0000` | `arm_sup.bin` 20,220 B at `0x2007A000` |
 | Kernels' hot code/Data | `.text`/rodata XIP from Flash; `.data`, hot MMU code, PSRAM init, SRAM flash writer in SRAM | same pattern (XIP from Flash; hot code/data in SRAM) |
 | Native apps | `*-arm.elf` | `*-riscv.elf` |
 | Guest apps | `*-riscv.elf` | `*-arm.elf` |
@@ -900,7 +900,7 @@ mailbox round trip (use `sys_vread`/`sys_vwrite` for bulk data).
 
 | Medium | What the Linux-like OS layer puts there |
 |---|---|
-| **Flash** | Kernel text/rodata/vector table/IMAGE_DEF and embedded seed arrays (XIP); `rv_sup_xip` 34,100 B; 12 MB app store directory/extents/data; flash-writer scratch sector |
+| **Flash** | Kernel text/rodata/vector table/IMAGE_DEF and embedded seed arrays (XIP); `rv_sup_xip` 38,320 B; 12 MB app store directory/extents/data; flash-writer scratch sector |
 | **SRAM** | Kernel `.data`/hot MMU code, `.bss`, process table, `s_sram` arena/pool, OS heap/stacks, supervisors and mailbox, TLB/SHM tables, loader/scan/cache state |
 | **PSRAM** | L2/app area/library windows/ARM heap/swap as described above; cached app globals (`Cache Data`); link workspace; per-slot library globals |
 | **microSD** | FAT32 apps, libraries, user/data source files; 1 GB raw cold-swap partition |
@@ -910,7 +910,7 @@ mailbox round trip (use `sys_vread`/`sys_vwrite` for bulk data).
 | Item | Default / limit |
 |---|---:|
 | Processes (`max_procs`) | OS-decided dynamic admission up to `MAX_PROC_SLOTS = 16` (`max_procs` optional cap default 0; descriptors from SRAM pool, runtime library windows, decoupled guest tasks); `--all` spawns 12 concurrent apps on both roots; 8 terminals (extra apps headless) |
-| Guest tasks (`guest_max_tasks`) | 6 default (1..11; mailbox max 11, `72 B + 80 B` per task must fit 1 KB); task IDs allocated dynamically and decoupled from process slots |
+| Guest tasks (`guest_max_tasks`) | 6 default (1..8; mailbox max 8, `72 B + 116 B` per task must fit 1 KB); task IDs allocated dynamically and decoupled from process slots |
 | Threads per process | Native: 2 app-visible threads (main + one `thread_create`) + 2 µOS++ API threads on ARM root; guest: 1 |
 | TLB thread binds | 64 (`MAX_PROC_SLOTS × (2 + uos_threads_per_proc)`); checked on bind |
 | App terminals | 8 dynamic app channels + shell channel 0 |
@@ -923,7 +923,7 @@ mailbox round trip (use `sys_vread`/`sys_vwrite` for bulk data).
 | Shared memory | 16 named segments, 1 MB total region, names < 24 chars |
 | FAT32 names / transfer | 63-char long names; push limit 216 KB (221,184 B) per file; seeded `.lib` ≤ 1 MB; seeded app ≤ 12 MB |
 | UART | 115200 8N1; one line; 8 app windows; 64 B input ring per app |
-| Boot self-test `--all` (108 seeded files) | ARM: 441 pass / 0 fail; RISC-V: 435 pass / 0 fail |
+| Boot self-test `--all` (110 seeded files) | ARM: 471 pass / 0 fail; RISC-V: 469 pass / 0 fail |
 | Host portability gate | **44 passed / 0 failed**, including stream-reloc and `huge` fixture |
 | `bigcpp` (native + guest, cold + cached) | 24 checks, 0 failed on host and on both roots; timings in `docs/big_code_and_data.md` |
 
@@ -1166,7 +1166,7 @@ gets its own flash copy.
 | Max libraries cached per app group | 16 entries (15 libraries + app); dynamic library files on card (no fixed 24-file cap) |
 | `huge` fixture | Optional, not in `--all`: 8,000 functions + 32,768-word table; loaded ~306,944 B ARM / ~363,614 B RISC-V; files **587,388 B / 687,192 B**; can be added with `--app`; not default-seeded |
 | Small app size examples | `oper` 4,808/20,976 B file, 3,068/7,940 B placed; `tpc` 6,972/24,136, 3,336/8,912; `mat` 9,144/29,824, 5,464/10,880; `cppdemo` 6,268/3,000; `cppeh` 7,608/3,592 |
-| Validation | Host gate **44 passed/0 failed** (includes host `huge` and stream-reloc byte-for-byte tests); `bigcpp` 24/0 on host and both roots; board `--all` self-test ARM 441 pass / 0 fail, RISC-V 435 pass / 0 fail |
+| Validation | Host gate **44 passed/0 failed** (includes host `huge` and stream-reloc byte-for-byte tests); `bigcpp` 24/0 on host and both roots; board `--all` self-test ARM 471 pass / 0 fail, RISC-V 469 pass / 0 fail |
 
 # 6. How the four modules cooperate during one `exec`
 
@@ -1202,8 +1202,8 @@ gets its own flash copy.
 
 | Medium | What lives there | Who uses it | Persistence / concurrency | Capacity / limit |
 |---|---|---|---|---:|
-| **Flash (16 MB)** | Kernel image XIP, embedded seed arrays, `rv_sup_xip`, 12 MB app store (directory, cached app/lib extents, raw `.lib`, data files, scratch) | CPU XIP / Core 0 loader / Core 1 guest runtime | Persistent; written on cache miss, `flash put`, directory commit; Core 1 parked during write | 16 MB total; current `--all` image ends `0x10269fe0` / `0x1027d5c8` (~2.27/2.34 MiB); `rv_sup_xip` 34,100 B of 64 KB; store 12 MB |
-| **SRAM (520 KB)** | Hot MMU/TLB/flash-writer code, kernel `.data/.bss`, stacks, heap 32 KB / 49,328 B (RISC-V with 12 KB main-thread stack), `s_procs[16]` pointer table + pool-allocated descriptors (~900 B each), `s_sram` arena 388/344 KB (frames + pool), supervisors + mailbox, TLB/SHM/store state | Both cores; SMMU frames; process pool; supervisors | Volatile; hot code/data copied from flash at boot; pool/frames dynamic | 520 KB total; lower 512 KB used; top 8 KB unused; floor 64 KB frames; pool max 324/280 KB |
+| **Flash (16 MB)** | Kernel image XIP, embedded seed arrays, `rv_sup_xip`, 12 MB app store (directory, cached app/lib extents, raw `.lib`, data files, scratch) | CPU XIP / Core 0 loader / Core 1 guest runtime | Persistent; written on cache miss, `flash put`, directory commit; Core 1 parked during write | 16 MB total; current `--all` image ends `0x10269fe0` / `0x1027d5c8` (~2.27/2.34 MiB); `rv_sup_xip` 38,320 B of 64 KB; store 12 MB |
+| **SRAM (520 KB)** | Hot MMU/TLB/flash-writer code, kernel `.data/.bss`, stacks, heap 32 KB / 49,456 B (RISC-V with 12 KB main-thread stack), `s_procs[16]` pointer table + pool-allocated descriptors (~900 B each), `s_sram` arena 388/344 KB (frames + pool), supervisors + mailbox, TLB/SHM/store state | Both cores; SMMU frames; process pool; supervisors | Volatile; hot code/data copied from flash at boot; pool/frames dynamic | 520 KB total; lower 512 KB used; top 8 KB unused; floor 64 KB frames; pool max 324/280 KB |
 | **PSRAM (8 MB)** | 512 KB L2/L1/VMA tables, 512 KB app area (256 KB temp workspace + 256 KB Cache Data), 512 KB library-window pool (8 × 64 KB runtime), ARM 1 MB heap; PSRAM fast swap 5.5/6.5 MB nominal and top 32 KB swap bitmap | CPU cached alias + DMA uncached alias | Persistent only while powered (contents invalid after power); swap pages hold dirty VRAM state | 8 MB; default fast slots 1,400/1,656 after bitmap; ARM heap 0 on RV; 8 × 64 KB library windows; arena/metadata taken from swap |
 | **microSD** | Partition 1 FAT32: `.elf` apps, `.lib` libraries, user/log/data source files; Partition 2 raw cold swap up to 1 GB | OS FAT32 driver and SMMU SD backend, both under TLB/SD lock | Persistent across reboot; swap content invalid/reset at boot; FAT files persist | FAT names up to 63 chars; swap 1 GB nominal, ~1,023.75 MiB minus guard; bitmap max 262,144 slots total; SD 41.66 MHz default |
 
@@ -1213,7 +1213,7 @@ gets its own flash copy.
 
 | Area | Limit | Where it comes from | Consequence |
 |---|---:|---|---|
-| Processes | OS-decided dynamic admission up to `MAX_PROC_SLOTS = 16` (`max_procs` optional cap default 0); descriptors from SRAM pool; runtime library windows; guest tasks decoupled (max 11) | `os_config.json`, `main.cpp`, pool, 8 terminals | More apps share one pool; >8 have no mux window; `exec` reports clean resource errors |
+| Processes | OS-decided dynamic admission up to `MAX_PROC_SLOTS = 16` (`max_procs` optional cap default 0); descriptors from SRAM pool; runtime library windows; guest tasks decoupled (max 8) | `os_config.json`, `main.cpp`, pool, 8 terminals | More apps share one pool; >8 have no mux window; `exec` reports clean resource errors |
 | Address spaces | 16 (`TLB_MAX_SPACES`) | `tlb_smmu.h` | Matches `MAX_PROC_SLOTS = 16` |
 | Threads/binds | 64 binds (`MAX_PROC_SLOTS × (2 + uos_threads_per_proc)`); checked on bind | `os_config.json`; TLB port | More bind slots cost SRAM; native thread stacks from heap |
 | Stack/heap | Defaults 16 / 8 / 4 KB; stack cap 64 KB; heap can grow by 7 native regions or 4 guest regions | `UNIX_APP_NEEDS`, `unix_abi.h`, `kHeapGrowRegions`, `RT_HEAP_RGNS` | Overflow not caught by guard on main stack in all paths; big buffers belong in VRAM |
@@ -1266,7 +1266,7 @@ guarantees for every workload.
 | `mat-riscv` solo 1000×1000, 4.0 MB working set, guest on ARM root | **13.44 s** (was 15.23 s); **0 SD wear** fits 5.5/6.5 MB PSRAM tier |
 | `spawn mat-arm mat-riscv` concurrent 10.4 MB | `mat-riscv` ~35.87 s (measured at 62.5 MHz while mat-arm ran); automatic SD spill **8,090 reads / 809 writes, 0 errors** |
 | Flash sector erase | up to **~81 ms** per sector (Board spin/park cost) |
-| Boot self-test `--all` (108 seeded files) | ARM 441 pass / 0 fail; RISC-V 435 pass / 0 fail |
+| Boot self-test `--all` (110 seeded files) | ARM 471 pass / 0 fail; RISC-V 469 pass / 0 fail |
 | Host portability + stream-reloc gate | **44 passed / 0 failed** |
 
 # 10. Why the design is shaped this way
@@ -1349,7 +1349,7 @@ the code/build values:
 | "ARM root kernel runs from SRAM" | Both roots execute kernel `.text`/rodata from Flash XIP; only hot `libtlb_smmu` code, `.psram_ram`, flash writer/hot data are copied to SRAM |
 | "32 VMAs per address space" | **85 VMAs** (one 2 KB PSRAM table); `TLB_MAX_VMAS` derives from table size |
 | "32 frames / 64 KB fixed frame pool" | Arena is **388 KB / 97 frames** ARM, **344 KB / 86 frames** RISC-V |
-| "rv_sup 5,404 B / arm_sup 18,740 B" | Current binaries: `rv_sup.bin` **6,320 B** (SRAM) + `rv_sup_xip.bin` **34,100 B**; `arm_sup.bin` **19,268 B** |
+| "rv_sup 5,404 B / arm_sup 18,740 B" | Current binaries: `rv_sup.bin` **6,144 B** (SRAM) + `rv_sup_xip.bin` **38,320 B**; `arm_sup.bin` **20,220 B** |
 | "process entry 900 B always / VRAM tables in SRAM" | **896 B ARM / 848 B RISC-V**; L1/VMA/L2 tables are in the 512 KB PSRAM pool, allocated lazily |
 | "fixed 16-entry atexit table" | Dynamic list nodes from the app's heap (40-handler self-test); no 16 cap |
 | "guest heap fixed / only ARM grows" | Native heap grows up to 7 regions; guest heap grows up to 4 regions via `RV_RPC_HEAP_GROW` |
@@ -1394,7 +1394,7 @@ the code/build values:
    85 VMAs, 16 tables/SHM/process spaces, 15 libraries/app, 64 sections,
    64 KB stack cap, 12 MB app store, 48 cached apps, 1 GB swap total.
 10. The system is verified by a 44-test host gate, the `bigcpp` suite and
-    board self-tests (ARM 441 pass / 0 fail, RISC-V 435 pass / 0 fail with `--all`);
+    board self-tests (ARM 471 pass / 0 fail, RISC-V 469 pass / 0 fail with `--all`);
     measured PSRAM DMA is ~71–92 µs per 4 KB page and SD SPI1 ~1.2–2.1 ms,
     which explains why the fast tier is PSRAM and SD is only the cold safety
     net.
