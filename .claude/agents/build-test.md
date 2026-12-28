@@ -60,4 +60,4 @@ tree         : clean | changed: <files>
 
 Then the errors and warnings, verbatim. End with: board tests are for the
 user to run (`./shell.sh --root arm --all`, `./shell.sh --root riscv --all`,
-`--test`).
+`--test`). A complete `--all` boot self-test on the PiZero is ARM 471 / 0 (1 skip), RISC-V 469 / 0 (4 skips).

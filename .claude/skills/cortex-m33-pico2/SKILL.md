@@ -68,7 +68,17 @@ refused. ARM: C++ exceptions run in the app's thread; `__cxa_get_globals`
 same: PMP is NAPOT only, entry 1 shuts the gated block (padded to 128 KB),
 mcause 1 → `tlb_port_user_call`, M-mode CSRs of inline µOS++ code →
 `tlb_port_user_csr`, OS data reads → `tlb_port_user_access` 3 (4: trap
-nesting reads 0); `_Unwind_Find_FDE` gated. Not yet: guests.
+nesting reads 0); `_Unwind_Find_FDE` gated. Guests too (`arm_sup`, `rv_sup`): threads, libraries, a growing heap, C++ exceptions, checked pointers.
+
+Hardware facts proven on the board (2026-12-28; datasheet says otherwise):
+- Hazard3 `pmpaddr` reads back with bits 1:0 = 0: compare with `| 3u`.
+- An AMO on PSRAM never completes (no exclusive access there; the core
+  retries forever and cannot be halted): user PSRAM pieces are read-only in
+  the PMP and their AMOs are emulated in the trap (`rv_psram_amo`).
+- Decisions, not open items: the RISC-V stack gap is kept (a 4 KB empty
+  guard per user stack is not worth it, `TLB-SMMU-MIXT.md` 6.4); the
+  `_Unwind_DeleteException` M-mode gate is permanent (without it the guest
+  hangs).
 
 - Whatever the OS does for such an app (system call, emulated access) must
   check the app's pointers first: it runs with the OS's rights.
@@ -113,8 +123,8 @@ make -C tests/rp2350-unix-mixt/host test     # apps/libraries on Linux
   `./shell.sh --root arm --all` and `./shell.sh --root riscv --all`
   (and `--test`), and to paste the output. `shell.sh` picks the XV-Link when
   two probes are connected; `--dev` chooses another port.
-- Expected on the PiZero with `--all`: self-test ARM 471, RISC-V 469, 0 failed
-  (26 December 2026); `mux.py` 19/19; `test-shell.py` 46/46 (25 December). The RISC-V
+- Expected on the PiZero with `--all`: self-test ARM 471 (1 skip), RISC-V 469 (4 skips), 0 failed
+  (28 December 2026); `mux.py` 19/19; `test-shell.py` 46/46 (25 December). The RISC-V
   boot self-test takes 5 to 6 minutes.
 - Take the user's reported results as given; don't ask for numbers again.
 - The OS must work without a probe attached: no design may depend on SWD.
@@ -144,7 +154,12 @@ with *Implemented ...*.
 
 - Analyse before changing; don't guess. If something is unclear, ask.
 - Explain plainly and briefly.
-- Commits end with `Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>`.
+- Commits end with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
 - Stop only processes you started. Temporary files go in the session
   scratchpad, not in the tree.
 - `build/`, `xpacks/`, app outputs and `__pycache__` are not tracked.
+- Board runs: follow "Before every run" in `~/.claude/skills/board-test/SKILL.md`
+  (ask which boards are on, one `brd.sh` per board, build every preset
+  before flashing, hands off the probe while a run goes, stop after 2
+  failed runs). Never blame the card or the board without proof.
+- Ask before commit and push; push only to the local bare origin, never GitHub.
