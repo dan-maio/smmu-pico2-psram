@@ -54,13 +54,19 @@ description: Flash the PiZero (cortex-m33-pico2), Pico 2 or WeAct (mmu-pico2) RP
 
 | Board | Repo | Probe VID:PID | Serial (user's!) | `--all` + test apps, 2026-12-28 |
 |---|---|---|---|---|
-| PiZero (PSRAM) | ~/Downloads/cortex-m33/cortex-m33-pico2 | 0416:5951 | /dev/ttyACM0 | ARM 471/0/1, RISC-V 469/0/4 |
-| Pico 2 (4 MB) | ~/Downloads/PICO2/mmu-pico2 | 2e8a:000c | /dev/ttyACM1 | ARM 219/0, RISC-V 219/0 |
-| WeAct (16 MB) | ~/Downloads/PICO2/mmu-pico2 | 2e8a:000c | /dev/ttyACM1 | ARM 219/0, RISC-V 219/0 |
+| PiZero (PSRAM) | ~/Downloads/cortex-m33/cortex-m33-pico2 | 0416:5951 | XV-Link, ttyACM0 or 1 | ARM 471/0/1, RISC-V 469/0/4 |
+| Pico 2 (4 MB) | ~/Downloads/PICO2/mmu-pico2 | 2e8a:000c | Debug Probe, ttyACM0 or 1 | ARM 219/0, RISC-V 219/0 |
+| WeAct (16 MB) | ~/Downloads/PICO2/mmu-pico2 | 2e8a:000c | Debug Probe, ttyACM0 or 1 | ARM 219/0, RISC-V 219/0 |
 
 Counts are from 068b7b2 / e392e40. **A count below the table with fail 0 is a
 hang in the next check, not a pass** (the WeAct "218" was `guard amo c` hung):
 never record it as a pass.
+
+The ttyACM numbers follow the USB plug order: `ls -l /dev/serial/by-id/`
+(opens nothing). If the user's terminal is silent while the counters move,
+read UART0 over SWD (`rvwords.sh "<VIDPID>" 0x40070018 7`: FR, ILPR, IBRD,
+FBRD, LCR_H, CR; GPIO0/1 CTRL at 0x40028004/0C = 2; pads 0x40038004):
+right values = the link or the terminal, not the firmware.
 
 The two probes can run at once. Never open the serial ports unless the user
 says so. A no-PSRAM board ends at its count and waits in the shell: not a hang.
@@ -86,6 +92,22 @@ says so. A no-PSRAM board ends at its count and waits in the shell: not a hang.
   images and one fresh configure (`cmake --preset X -B <scratch>`).
 - The boards here always have a flash code cache and a formatted card:
   "first run on a new board" paths are never exercised by these runs.
+
+## Dependency changes (µOS++, SCL) before they go upstream
+
+The dependencies are pinned commits on dan-maio's GitHub (clone-deps.sh,
+patches.md Section 0). To test a change to them without touching the repos:
+1. clone the dependency repos into the scratchpad, commit the change there,
+   add `<name>.git` symlinks;
+2. a scratch copy of the project (`git clone <repo>`, `xpm install`), then
+   `UOS_GIT_BASE=file://<dir> UOS_*_COMMIT=<new> SCL_COMMIT=<new> scripts/clone-deps.sh`;
+3. `REPO=<copy> BUILDONLY=1 brd.sh ...` for all six images, the host gate
+   (`make -C tests/rp2350-unix-mixt/host test`, 44/44), then
+   `REPO=<copy> brd.sh` on the boards that are on;
+4. after the push and the new pins, compare the real images with the
+   tested ones: `objcopy -O binary` + md5 (riscv-none-elf-objcopy for the
+   RISC-V ELFs; the ELFs themselves differ in debug paths).
+A submodule pointer must name a commit that exists on GitHub.
 
 ## After the code changes: the docs
 
