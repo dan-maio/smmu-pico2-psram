@@ -4896,8 +4896,13 @@ static int __attribute__ ((noinline))
 cache_lookup (unsigned slot, const char* filename, uint32_t flen, uint32_t crc,
               uint16_t machine, cache_hit_t* hit)
 {
-  if (!s_flash_ready || !app_area_ok () || s_dir_copy < 0 || s_cache_disabled)
+  if (!s_flash_ready || !app_area_ok () || s_cache_disabled)
     return -1;
+  if (s_dir_copy < 0)
+    {
+      g_cache_misses++;
+      return 0; /* empty store (a new board): the first exec creates the directory */
+    }
   const uint32_t nh = name_hash_ci (filename);
   for (unsigned i = 1u; i < kFlashDirEntries; ++i)
     {

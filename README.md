@@ -135,12 +135,14 @@ The compilers and OpenOCD are **not** taken from the system: xpm installs
 them (Section 3).
 
 **The SD card** needs two partitions: partition 1 FAT32 (the files and the
-apps), partition 2 raw swap (1 GB). Prepare a blank card once, on Linux,
-with the card in a USB reader:
+apps), partition 2 raw swap (1 GB). Prepare a blank card once, on Linux or
+macOS, with the card in a USB reader:
 
 ```sh
 lsblk                                        # find the card, e.g. /dev/sdX
 sudo scripts/format-sdcard.sh /dev/sdX 1024  # ALL DATA ON IT IS ERASED
+# macOS: diskutil list external, then the whole disk:
+#   sudo scripts/format-sdcard.sh /dev/diskN 1024
 ```
 
 The script refuses a device that is not removable or has a partition
@@ -167,7 +169,9 @@ installs them by version, the way `npm` installs JavaScript packages:
   "devDependencies": {
     "@xpack-dev-tools/arm-none-eabi-gcc": "15.2.1-1.1.1",
     "@xpack-dev-tools/riscv-none-elf-gcc": "15.2.0-1.1",
-    "@xpack-dev-tools/openocd": "0.12.0-7.1"
+    "@xpack-dev-tools/openocd": "0.12.0-7.1",
+    "@xpack-dev-tools/cmake": "3.31.9-1.1",
+    "@xpack-dev-tools/ninja-build": "1.13.1-1.1"
   }
 }
 ```
@@ -177,6 +181,7 @@ installs them by version, the way `npm` installs JavaScript packages:
 | Arm GCC `15.2.1-1.1.1` | the ARM root, and the Arm apps and `arm_sup` of the RISC-V root |
 | RISC-V GCC `15.2.0-1.1` | the RISC-V root, and the RISC-V apps and `rv_sup` of the ARM root |
 | OpenOCD `0.12.0-7.1` | flashing; it has the RP2350 target (`target/rp2350.cfg`) |
+| CMake `3.31.9`, Ninja `1.13.1` | configure and build, the same on every host (macOS has neither) |
 
 Each root needs **both** compilers: it also builds the apps of the other ISA.
 
@@ -198,6 +203,8 @@ xpm install
 xpacks/.bin/arm-none-eabi-gcc   -> ../@xpack-dev-tools/arm-none-eabi-gcc/.content/bin/arm-none-eabi-gcc
 xpacks/.bin/riscv-none-elf-gcc  -> ../@xpack-dev-tools/riscv-none-elf-gcc/.content/bin/riscv-none-elf-gcc
 xpacks/.bin/openocd             -> ../@xpack-dev-tools/openocd/.content/bin/openocd
+xpacks/.bin/cmake               -> ../@xpack-dev-tools/cmake/.content/bin/cmake
+xpacks/.bin/ninja               -> ../@xpack-dev-tools/ninja-build/.content/bin/ninja
 ```
 
 `xpacks/` is in `.gitignore`: each machine creates it with `xpm install`.

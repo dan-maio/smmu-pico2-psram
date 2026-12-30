@@ -2,6 +2,7 @@
 # brd.sh <pizero|weact|pico2> <arm|riscv>: build like shell.sh --all, check the flash
 # size, flash over SWD (3 tries), poll the boot self-test counters until they
 # settle. Never opens the serial port.
+#   BUILDONLY=1  only build (no flash, no poll).
 #   NOFLASH=1  only poll (no build, no flash). Otherwise it always builds: make
 #   and cmake rebuild only what changed, so the image never holds stale apps.
 set -u
@@ -39,6 +40,7 @@ if [ -z "${NOFLASH:-}" ]; then
   cmake --preset ${PFX}$ISA "${CFG[@]}" -DSD_PIO_SDIO=0 -DINTERACTIVE_SHELL=ON -DAPPS=all \
     -DEXTRA_APPS="$EXTRA" >/dev/null || exit 1
   cmake --build --preset ${PFX}$ISA >/dev/null || { echo BUILD FAILED; exit 1; }
+  [ -n "${BUILDONLY:-}" ] && { echo "BUILT $BOARD $ISA"; exit 0; }
 fi
 if [ $ISA = arm ]; then ELF=build/${PFX}arm/rp2350-unix-lite.elf; NM=arm-none-eabi-nm
 else ELF=build/${PFX}riscv/rp2350-unix-mixt-rv.elf; NM=riscv-none-elf-nm; fi

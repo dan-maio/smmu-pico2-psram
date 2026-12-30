@@ -258,7 +258,8 @@ two busy threads run one per core, and `smp-arm.elf`'s sleeping threads report
 | Arm GCC `15.2.1-1.1.1` | xPack `@xpack-dev-tools/arm-none-eabi-gcc`, in `xpacks/.bin/` |
 | RISC-V GCC `15.2.0-1.1` | xPack `@xpack-dev-tools/riscv-none-elf-gcc`, in `xpacks/.bin/` |
 | OpenOCD `0.12.0-7.1` (RP2350 support) | xPack `@xpack-dev-tools/openocd`, in `xpacks/.bin/` |
-| xpm, CMake ≥ 3.25, Ninja, Git | `PATH` |
+| CMake `3.31.9`, Ninja `1.13.1` | xPacks `@xpack-dev-tools/cmake`, `ninja-build`, in `xpacks/.bin/` |
+| xpm, Git | `PATH` |
 | Python 3 | `cmake/seed-apps.py`, `mux.py`, `xfer.py`, `term.py`, `test-shell.py` |
 | µOS++ IIIe SMP | cloned by `scripts/clone-deps.sh` (below) |
 
