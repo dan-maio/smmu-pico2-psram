@@ -38,7 +38,8 @@ description: Flash the PiZero (cortex-m33-pico2), Pico 2 or WeAct (mmu-pico2) RP
   the test apps the self-test needs, via EXTRA_APPS), checks the flash size
   (PiZero/WeAct 16 MB, Pico 2 4 MB), flashes with 3 tries, then polls the
   counters every 10 s until unchanged for 150 s. Always builds (incremental);
-  `NOFLASH=1`: only poll. Run it in the background; a read of 4008636142
+  `NOFLASH=1`: only poll; `BUILDONLY=1`: only build (check every image of a
+  change without a board). Run it in the background; a read of 4008636142
   (0xEEEEEEEE) is a bad SWD read, not a count. Its FINAL also comes when a
   check hangs: compare the count with the expected one.
 - `rvread.tcl`: the RISC-V root's counters through the Debug Module (env VIDPID PASS FAIL SKIP).
@@ -74,6 +75,17 @@ says so. A no-PSRAM board ends at its count and waits in the shell: not a hang.
   whose exclusive write never succeeds, e.g. on PSRAM).
 - `tlb_sd_init failed (rc=-10/-11)` before 2026-12-28 builds: reset in the
   middle of a card transfer; fixed since (CMD12, wait, retry).
+
+## Changes made on another host (e.g. the macOS test, 2026-12-29)
+
+- Diff each file against `HEAD` first: the copy may be older than the repo.
+- Look for the same code in the other repo (cortex-m33-pico2 vs mmu-pico2):
+  a bug fixed in one is usually in both.
+- A tool added to `package.json` changes every host's build (`xpacks/.bin`
+  comes first in PATH): `xpm install`, then `BUILDONLY=1` for all six
+  images and one fresh configure (`cmake --preset X -B <scratch>`).
+- The boards here always have a flash code cache and a formatted card:
+  "first run on a new board" paths are never exercised by these runs.
 
 ## After the code changes: the docs
 

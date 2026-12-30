@@ -3,6 +3,35 @@ title: "The patches: why, when, how"
 subtitle: "cortex-m33-pico2 — the local patches to µOS++, SCL and common-elf-reader"
 ---
 
+# 0. Now: upstream, not applied (30 December 2026)
+
+The 19 patches below are commits on the dan-maio branches since 30
+December 2026. `scripts/clone-deps.sh` clones those branches at the
+commits that hold them and applies nothing; `patches/` and this document
+stay as history: what each change does, why, and what in the OS uses it.
+
+| Repository | Branch | Commits, in order (patches) | Pinned |
+|---|---|---|---|
+| `dan-maio/micro-os-plus-iii` | `smp-2026-11-27` | `caa3e55e` `17759097` `6f2ecfcb` `c001a512` `6584c114` `e4a9c640` `7a48ab6c` `3824ea3c` (0001–0008) | `3824ea3c` |
+| `dan-maio/micro-os-plus-iii-riscv` | `smp` | `049c902` `b524aa7` (0001–0002) | `b524aa7` |
+| `dan-maio/micro-os-plus-iii-cortexm` | `smp` | `c515893` (0001) | `c515893` |
+| `dan-maio/SCL-shared-new` | `master` | `ff09f50` `b44c95d` `9a25d16` `4f5a026` `cb78b79` `4214e5a` `4605693` (0001–0007) | `4605693` |
+| `dan-maio/elf32_read_parse-new` | `master` | `6dce250` (0001) | `6dce250` (SCL's submodule) |
+
+Three were changed on the way up (the files in `patches/` are the
+versions before); the board tests (PiZero, Pico 2, both roots) ran on
+the commits above:
+- kernel 0006 tests `scheduler::started ()` instead of a new global flag;
+- Cortex-M 0001 checks only with the MPU on (`MPU_CTRL.ENABLE`): without
+  it `TTT` reports no region for any address, and every thread without
+  privilege would be ended at its first switch;
+- SCL 0006 points the `common-elf-reader` submodule at `6dce250`, the
+  commit on GitHub (the patch pointed at a local commit).
+
+A clone made before (on `tlb-smmu-local`) makes `clone-deps.sh` warn "not
+built on the pinned commit": delete `build/xpacks` and run it again. The
+bases in Section 1 and the steps in Section 2 are those of before.
+
 # 1. Why there are patches
 
 The project builds on three outside repositories, cloned under
@@ -67,7 +96,7 @@ This project does not clone the suite (it needs 4 of its packages): it
 clones those repositories at the commits the suite records, then adds
 its own patches.
 
-# 2. How they are applied
+# 2. How they were applied (until 30 December 2026)
 
 `scripts/clone-deps.sh` (run by `shell.sh` when the kernel clone is
 missing, or by hand) does it:

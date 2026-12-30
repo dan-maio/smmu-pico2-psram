@@ -45,7 +45,7 @@ user just asked for it.
   `test-shell.py`), host tests (`host/`).
 - `os_config.json` → `gen/os_config.h` (memory map and limits; checked in
   `cmake/os-config.cmake`).
-- `patches/` — local patches applied to the dependencies by
+- `patches/` — history (upstream since 30 December 2026, no longer applied): the local patches once applied to the dependencies by
   `scripts/clone-deps.sh`: µOS++ kernel 8, RISC-V port 2, SCL 7,
   common-elf-reader 1 (`patches.md` explains each).
 - `docs/`, top-level `*.md` — design notes and handbooks, each with a PDF.

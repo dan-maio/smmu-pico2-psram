@@ -287,7 +287,7 @@ The project has no machine-specific paths.
 `build/xpacks/@micro-os-plus/`, the folder layout `xpm run link-deps` makes in
 the µOS++ tests (it also clones SCL, the `.ELF` loader, into
 `build/xpacks/@dan-maio/SCL-shared-new` with the patches of
-`patches/SCL-shared-new/` and `patches/elf32_read_parse-new/`):
+`patches/SCL-shared-new/` and `patches/elf32_read_parse-new/` (since 30 December 2026 on the dan-maio branches, not applied: `patches.md`)):
 
 | Package | Branch | CMake target used |
 |---|---|---|
@@ -298,7 +298,7 @@ the µOS++ tests (it also clones SCL, the `.ELF` loader, into
 
 Then it commits the local patches of `patches/micro-os-plus-iii/` (8) and
 `patches/micro-os-plus-iii-riscv/` (2), on a branch named `tlb-smmu-local`
-in each clone (all of them: `patches.md`):
+in each clone (all of them: `patches.md`; since 30 December 2026 they are on the dan-maio branches and no longer applied: `patches.md`):
 - `scheduler::cpu_online()`, CPU hot-plug: Core 1 leaves scheduling for a
   guest app and joins it again afterwards (Section 5);
 - wake placement (Section 5.4);

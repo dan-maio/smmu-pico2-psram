@@ -16,7 +16,7 @@ before editing; update this file when build/config changes.
   or incomplete.
 - Host requirements: CMake ≥3.25 for presets (`cmake_minimum_required`
   3.20), Ninja, Python 3, Git, xpm.
-- `scripts/clone-deps.sh` clones/patches under `build/xpacks/`:
+- `scripts/clone-deps.sh` clones under `build/xpacks/`, at pinned commits that hold the patches below (since 30 December 2026 on the dan-maio branches, not applied: `patches.md`):
   - `@micro-os-plus/micro-os-plus-iii` branch `smp-2026-11-27` + 8
     patches in `patches/micro-os-plus-iii/` (applied on local branch
     `tlb-smmu-local`);

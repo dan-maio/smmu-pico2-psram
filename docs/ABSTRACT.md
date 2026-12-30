@@ -393,7 +393,7 @@ from `github.com/dan-maio` into `build/xpacks/@micro-os-plus/`:
 - `micro-os-plus-iii-cortexm`, `-riscv` and `-devices-rp2xxx` (branch `smp`);
 - SCL (`SCL-shared-new`, branch `master`, the `.ELF` loader) into
   `build/xpacks/@dan-maio/`, with `patches/SCL-shared-new/` and, for its
-  common-elf-reader submodule, `patches/elf32_read_parse-new/`.
+  common-elf-reader submodule, `patches/elf32_read_parse-new/`. (since 30 December 2026 on the dan-maio branches, not applied: `patches.md`; all these patches).
 
 The compilers and OpenOCD are xPacks, pinned in `package.json`: Arm GCC
 `15.2.1-1.1.1`, RISC-V GCC `15.2.0-1.1` and OpenOCD `0.12.0-7.1`. `xpm
